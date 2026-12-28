@@ -32,7 +32,7 @@ use honk_outbound::proxy::ProxyRegistry;
 use honk_provider::download_route::{Route, SharedOutbounds};
 use honk_provider::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;
 
 struct DetourStream {

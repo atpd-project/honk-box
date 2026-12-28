@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose};
-#[cfg(feature = "tailscale")]
+#[cfg(feature = "wireguard")]
 use honk_config::node::MasqueConfig;
 use honk_config::node::{
     AnyTlsConfig, Hysteria2Config, NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig,
@@ -732,7 +732,7 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             test_udp: true,
             reuse_tcp: false,
         },
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         Case {
             node: make_node(
                 "masque-h3",
@@ -749,7 +749,7 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             test_udp: true,
             reuse_tcp: false,
         },
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         Case {
             node: make_node(
                 "masque-h2",
@@ -766,7 +766,7 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             test_udp: true,
             reuse_tcp: false,
         },
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         Case {
             node: make_node(
                 "masque-h1",
@@ -783,7 +783,7 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             test_udp: true,
             reuse_tcp: false,
         },
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         Case {
             node: make_node(
                 "masque-plain-h2c",
@@ -800,7 +800,7 @@ async fn honk_outbound_matrix_interoperates_with_shoes_server() -> Result<()> {
             test_udp: true,
             reuse_tcp: false,
         },
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         Case {
             node: make_node(
                 "masque-plain-h1",

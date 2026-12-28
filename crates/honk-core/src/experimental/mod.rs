@@ -3,5 +3,5 @@
 
 pub mod mode;
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod state_startup_cli_tests;

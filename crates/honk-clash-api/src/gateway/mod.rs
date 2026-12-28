@@ -18,6 +18,7 @@ mod proxies;
 mod stats;
 
 use crate::proxies::DelayContext;
+#[cfg(feature = "v2ray_api")]
 use crate::sing_api::{Engine, Listeners};
 pub use crate::streams::StreamSamplers;
 use crate::streams::{self, StreamContext};
@@ -34,8 +35,13 @@ use honk_core::mode::DatapathFlagsHandle;
 use honk_core::mode::SharedModeState;
 use honk_group::alive::AliveDialerSet;
 use honk_group::group::SharedGroupManager;
+#[cfg(feature = "v2ray_api")]
 use honk_provider::download_route::SharedOutbounds;
 use std::sync::Arc;
+
+#[cfg(not(feature = "v2ray_api"))]
+const V2RAY_API_DISABLED: &str =
+    "v2ray_api is not included in this build, rebuild with --features v2ray_api";
 
 pub struct ClashState {
     pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
@@ -139,6 +145,10 @@ impl GatewayClashApiComponent {
             );
             Some(addr)
         };
+        #[cfg(not(feature = "v2ray_api"))]
+        if cfg.api_services().next().is_some() {
+            anyhow::bail!("{V2RAY_API_DISABLED}");
+        }
         if listen.is_none() && cfg.api_services().next().is_none() {
             return Ok(None);
         }
@@ -189,6 +199,14 @@ impl GatewayClashApiComponent {
     pub fn from_launch(
         launch: honk_core::ClashApiLaunch,
     ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
+        #[cfg(not(feature = "v2ray_api"))]
+        if launch
+            .config
+            .try_read()
+            .is_ok_and(|config| config.api_services().next().is_some())
+        {
+            anyhow::bail!("{V2RAY_API_DISABLED}");
+        }
         let stream_samplers = Arc::new(StreamSamplers::new());
         let state = Arc::new(ClashState {
             diagnostics: launch.diagnostics,
@@ -275,6 +293,7 @@ pub fn from_launch(
 }
 
 /// What the `type: "api"` services run on.
+#[cfg(feature = "v2ray_api")]
 fn sing_api_engine(state: &Arc<ClashState>) -> Engine {
     let outbounds = SharedOutbounds {
         router: Arc::clone(&state.router),
@@ -423,9 +442,14 @@ async fn serve_when_ready_with_shutdown(
     }
     let config = Arc::clone(&*state.config.read().await);
     // Kept until the end of this function, which stops them.
+    #[cfg(feature = "v2ray_api")]
     let _sing_api = Listeners::start(&config, &sing_api_engine(&state))
         .await
         .inspect_err(|error| tracing::error!("{error:#}"));
+    #[cfg(not(feature = "v2ray_api"))]
+    if config.api_services().next().is_some() {
+        tracing::error!("{V2RAY_API_DISABLED}");
+    }
     let listener = match listen {
         Some(listen) => bind_listener(listen, &state.connection_tracker).await,
         None => None,
@@ -448,7 +472,7 @@ async fn serve_when_ready_with_shutdown(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "v2ray_api"))]
 pub(crate) fn test_sing_api_engine(config: &Config) -> Engine {
     let core =
         honk_core::engine::EngineCore::build_with_options(config, None, None, None, false, None)

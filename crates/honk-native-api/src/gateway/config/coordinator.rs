@@ -1,7 +1,7 @@
 mod completion;
 mod managed_entries;
 mod revisions;
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;
 mod validation;
 
@@ -14,7 +14,7 @@ use super::super::{
 use super::*;
 use honk_config::sources::LoadedConfig;
 use honk_core::configuration::{Activation, ActivationFailure, ActivationRequest};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlCommand;
 use honk_core::reload_policy::{LogFiles, StartupDowngrades};
 use honk_provider::subscription::SubscriptionSupervisorHandle;
@@ -56,7 +56,7 @@ impl Worker {
 }
 
 impl ConfigService {
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start(
         self: &Arc<Self>,

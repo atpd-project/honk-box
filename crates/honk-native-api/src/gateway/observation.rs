@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use honk_config::Config;
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use serde_json::json;
 
 use super::{catalog::NodePages, events::EventHub};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
 use honk_core::observe::{Observation, Owner, catalog::Catalog, flows::FlowStore};
 
@@ -23,18 +23,18 @@ pub struct NativeObservation {
     pub(crate) trace_rate: super::security::RequestRate,
     pub(crate) settings: super::settings::Settings,
     pub(crate) providers: super::providers::ProviderApi,
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
 
 impl NativeObservation {
     #[cfg(test)]
     pub(crate) fn new(config: &Config) -> Self {
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             Self::with_degradations(config, Arc::default())
         }
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         {
             Self::new_portable(config)
         }
@@ -52,18 +52,18 @@ impl NativeObservation {
 
     /// Build a cross-platform [`NativeObservation`] bound to an explicit `instance_id`.
     pub fn new_portable_with_id(config: &Config, instance_id: String) -> Self {
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             Self::build_inner(config, instance_id, Arc::default())
         }
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         {
             Self::build_inner(config, instance_id)
         }
     }
 
     /// Builds the observation for `control` and wires the engine to record into it.
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) async fn attach(control: &mut ControlPlane) -> Arc<Self> {
         let config = Arc::clone(&*control.config_handle().read().await);
         let native = Arc::new(Self::with_degradations(
@@ -81,7 +81,7 @@ impl NativeObservation {
 
     /// `degradations` may already hold startup entries; every later change
     /// publishes `runtime.updated`.
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn with_degradations(
         config: &Config,
         degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
@@ -92,7 +92,7 @@ impl NativeObservation {
     fn build_inner(
         config: &Config,
         instance_id: String,
-        #[cfg(all(unix, feature = "gateway"))] degradations: Arc<
+        #[cfg(all(unix, feature = "ebpf"))] degradations: Arc<
             honk_ebpf_runtime::degradations::Degradations,
         >,
     ) -> Self {
@@ -124,7 +124,7 @@ impl NativeObservation {
             config.experimental.native_api.record_logs,
             level.as_str(),
         ));
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             let hub = Arc::downgrade(&events);
             degradations.set_notify(Arc::new(move || {
@@ -157,7 +157,7 @@ impl NativeObservation {
             trace_rate: super::security::RequestRate::new(),
             settings: super::settings::Settings::new(config),
             providers: super::providers::ProviderApi::new(),
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             degradations,
         };
         owner.settings.activate(&owner, config);

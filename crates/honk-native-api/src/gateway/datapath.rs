@@ -1,6 +1,6 @@
 //! One projection of backend-owned observations for runtime and datapath reads.
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use super::timestamp;
 use super::{
     NativeState, full_detail, invalid_query, parse_query,
@@ -11,11 +11,11 @@ use axum::{
     http::Uri,
     response::{IntoResponse, Response},
 };
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::janitor::JanitorTelemetrySnapshot;
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::degradations::{Component, Degradation as RuntimeDegradation};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::ebpf::{
     DatapathAttachment, DatapathAttachmentKind, DatapathCheck, DatapathDiagnosticsObservation,
     DatapathFlagsSnapshot, DatapathKind, DatapathMapEntry, DatapathMapPressure,
@@ -24,7 +24,7 @@ use honk_ebpf_runtime::ebpf::{
 };
 use serde::Serialize;
 use serde_json::{Value, json};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use std::{collections::BTreeMap, sync::atomic::Ordering, time::SystemTime};
 
 pub(super) fn userspace_summary() -> DatapathSummary {
@@ -119,7 +119,7 @@ struct SafeError {
     message: &'static str,
 }
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 mod ebpf_projection {
     use super::*;
 
@@ -350,10 +350,10 @@ mod ebpf_projection {
     }
 }
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(super) use ebpf_projection::summary;
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(super) async fn get(
     state: &NativeState,
     uri: &Uri,
@@ -380,7 +380,7 @@ pub(super) async fn get(
     get_portable(state).await
 }
 
-#[cfg(not(all(unix, feature = "gateway")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub(super) async fn get(
     state: &NativeState,
     uri: &Uri,
@@ -408,7 +408,7 @@ pub(super) fn capability() -> Value {
     json!({"available": true, "kinds": ["ebpf", "mock"], "details": ["attachments", "maps"]})
 }
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 mod x_honk_projection {
     use super::ebpf_projection::{map_attachments, safe_error};
     use super::*;
@@ -1055,7 +1055,7 @@ mod x_honk_projection {
     }
 }
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(super) async fn get_x_honk_diagnostics(
     state: &NativeState,
     uri: &Uri,
@@ -1109,7 +1109,7 @@ pub(super) async fn get_x_honk_diagnostics(
     get_x_honk_diagnostics_portable(state).await
 }
 
-#[cfg(not(all(unix, feature = "gateway")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub(super) async fn get_x_honk_diagnostics(
     state: &NativeState,
     uri: &Uri,
@@ -1157,7 +1157,7 @@ pub(super) fn x_honk_capability() -> Value {
 }
 
 #[cfg(test)]
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 mod tests {
     use super::ebpf_projection::detail;
     use super::x_honk_projection::{X_HONK_DATAPATH_SCHEMA_VERSION, build_x_honk_diagnostics};

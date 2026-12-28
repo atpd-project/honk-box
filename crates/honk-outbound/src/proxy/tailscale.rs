@@ -1,4 +1,5 @@
-//! Fail-closed Tailscale/Headscale outbound handler delegating to `honk-proto-tailscale`.
+//! Fail-closed Tailscale/Headscale outbound handler delegating to `honk-proto-tailscale`
+//! when the `tailscale` feature is enabled.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -6,18 +7,45 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::node::Node;
+#[cfg(feature = "tailscale")]
 use honk_proto_tailscale::TailscaleBackendRegistry;
 
+#[cfg(feature = "tailscale")]
 pub use honk_proto_tailscale::TailscaleOutboundBackend;
 
 use super::{PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, TcpOutbound};
 
+/// Runtime backend supplying tailnet dialing for a named `tailscale { ... }` instance.
+#[cfg(not(feature = "tailscale"))]
+#[async_trait]
+pub trait TailscaleOutboundBackend: Send + Sync {
+    /// True once the tailnet engine has received `SelfNode` and `MapResponse` IPs/peers.
+    fn is_ready(&self) -> bool;
+
+    /// Open a TCP stream through the userspace netstack to `target`.
+    async fn dial_tcp(
+        &self,
+        target: SocketAddr,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<ProxyStream>;
+
+    /// Open a framed UDP transport through the userspace netstack to `target`.
+    async fn dial_udp(&self, target: SocketAddr) -> anyhow::Result<Arc<dyn PacketTransport>>;
+}
+
+#[cfg(not(feature = "tailscale"))]
+fn tailscale_disabled_error() -> anyhow::Error {
+    anyhow::anyhow!("tailscale is not included in this build, rebuild with --features tailscale")
+}
+
 /// Outbound handler mapping synthetic `tailscale` nodes to live [`TailscaleOutboundBackend`]s.
+#[cfg(feature = "tailscale")]
 #[derive(Default)]
 pub struct TailscaleHandler {
     registry: TailscaleBackendRegistry,
 }
 
+#[cfg(feature = "tailscale")]
 impl TailscaleHandler {
     pub fn new() -> Self {
         Self::default()
@@ -36,6 +64,24 @@ impl TailscaleHandler {
     }
 }
 
+/// Stub Tailscale outbound handler when the `tailscale` feature is disabled.
+#[cfg(not(feature = "tailscale"))]
+#[derive(Default)]
+pub struct TailscaleHandler;
+
+#[cfg(not(feature = "tailscale"))]
+impl TailscaleHandler {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn register(&self, _name: impl Into<String>, _backend: Arc<dyn TailscaleOutboundBackend>) {}
+
+    pub fn remove(&self, _name: &str) {}
+
+    pub fn clear(&self) {}
+}
+
 #[async_trait]
 impl TcpOutbound for TailscaleHandler {
     async fn dial(
@@ -45,7 +91,15 @@ impl TcpOutbound for TailscaleHandler {
         _target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        self.registry.dial_tcp(node, target, connect_timeout).await
+        #[cfg(feature = "tailscale")]
+        {
+            self.registry.dial_tcp(node, target, connect_timeout).await
+        }
+        #[cfg(not(feature = "tailscale"))]
+        {
+            let _ = (node, target, connect_timeout);
+            Err(tailscale_disabled_error())
+        }
     }
 }
 
@@ -58,18 +112,34 @@ impl PacketOutbound for TailscaleHandler {
         _target_domain: Option<&str>,
         _connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        self.registry.dial_udp(node, target).await
+        #[cfg(feature = "tailscale")]
+        {
+            self.registry.dial_udp(node, target).await
+        }
+        #[cfg(not(feature = "tailscale"))]
+        {
+            let _ = (node, target);
+            Err(tailscale_disabled_error())
+        }
     }
 }
 
 #[async_trait]
 impl ProbeableOutbound for TailscaleHandler {
     async fn test_connectivity(&self, node: &Node) -> bool {
-        self.registry.is_ready(node)
+        #[cfg(feature = "tailscale")]
+        {
+            self.registry.is_ready(node)
+        }
+        #[cfg(not(feature = "tailscale"))]
+        {
+            let _ = node;
+            false
+        }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tailscale"))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -232,5 +302,28 @@ mod tests {
         let mut ubuf = [0u8; 32];
         let (n, _) = udp.recv_packet(&mut ubuf).await.unwrap();
         assert_eq!(&ubuf[..n], b"udp-hi");
+    }
+}
+
+#[cfg(all(test, not(feature = "tailscale")))]
+mod disabled_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tailscale_without_feature_returns_clear_error() {
+        let handler = TailscaleHandler::new();
+        let err = handler
+            .dial(
+                &Node::default(),
+                "127.0.0.1:80".parse().unwrap(),
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "tailscale is not included in this build, rebuild with --features tailscale"
+        );
     }
 }

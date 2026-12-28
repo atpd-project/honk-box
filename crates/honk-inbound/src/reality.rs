@@ -10,8 +10,6 @@
 //!    prepended stream to BoringSSL `tokio_boring::accept`.
 
 use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Context as _;
@@ -24,7 +22,7 @@ use boring::x509::X509;
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sha2::{Sha256, Sha512};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const TLS_RECORD_HANDSHAKE: u8 = 0x16;
@@ -573,68 +571,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
-/// Replays already-read prefix bytes before delegating reads to `inner`.
-pub(crate) struct PrependStream<S> {
-    inner: S,
-    prefix: Vec<u8>,
-    offset: usize,
-}
-
-impl<S> std::fmt::Debug for PrependStream<S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PrependStream")
-            .field(
-                "remaining",
-                &(self.prefix.len().saturating_sub(self.offset)),
-            )
-            .finish_non_exhaustive()
-    }
-}
-
-impl<S> PrependStream<S> {
-    pub(crate) fn new(inner: S, prefix: Vec<u8>) -> Self {
-        Self {
-            inner,
-            prefix,
-            offset: 0,
-        }
-    }
-}
-
-impl<S: AsyncRead + Unpin> AsyncRead for PrependStream<S> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.offset < self.prefix.len() {
-            let remaining = &self.prefix[self.offset..];
-            let n = remaining.len().min(buf.remaining());
-            buf.put_slice(&remaining[..n]);
-            self.offset += n;
-            return Poll::Ready(Ok(()));
-        }
-        Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin> AsyncWrite for PrependStream<S> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
+pub(crate) use crate::relay::PrependStream;
 
 #[cfg(test)]
 mod tests {

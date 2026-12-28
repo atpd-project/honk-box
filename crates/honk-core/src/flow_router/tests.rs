@@ -1436,7 +1436,7 @@ async fn router_builders_wire_tracker_process_lookup_and_supports_dns() {
     assert_eq!(snap[0].process.as_deref(), Some("allowed-app"));
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 #[tokio::test]
 async fn inbound_udp_crosses_every_hop_of_its_outbound() {
     use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};

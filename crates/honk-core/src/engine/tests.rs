@@ -364,7 +364,7 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
     assert_eq!(core.check_schedule().1, Duration::from_secs(10));
 
     // Gateway ControlPlane + EngineCore path: exact same 1-10s clamp on startup and reload.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     {
         for (configured_ms, expected) in [
             (250, Duration::from_secs(1)),

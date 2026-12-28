@@ -485,5 +485,5 @@ fn unavailable(id: &RequestId) -> ApiError {
     .with_retry_after(1)
 }
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;

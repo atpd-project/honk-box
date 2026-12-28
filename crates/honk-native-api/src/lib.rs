@@ -1,8 +1,13 @@
 #![recursion_limit = "256"]
-#![cfg_attr(not(all(unix, feature = "gateway")), allow(dead_code))]
+#![cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 
 //! Native control-plane HTTP API and Streamable HTTP MCP endpoint layered
 //! above `honk-core`.
+
+#[cfg(all(feature = "ebpf", not(unix)))]
+compile_error!(
+    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
+);
 
 mod dns_rule_text;
 pub mod gateway;

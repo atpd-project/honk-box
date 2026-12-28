@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use anyhow::Context;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 type SharedEbpfBackend = Arc<tokio::sync::RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>;
 
 /// Shared outbound mode; native targets retain identity rather than display names.
@@ -257,7 +257,7 @@ impl ModeState {
     }
 
     /// The mode-dependent part of the eBPF datapath policy.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub fn direct_offload_mode_bits(&self) -> u32 {
         if self.is_global() {
             let direct = match &self.selection {
@@ -340,9 +340,9 @@ pub struct PreparedModePublication {
     reset_native: bool,
     #[cfg(feature = "native_api")]
     observation: Option<Arc<crate::observe::Observation>>,
-    #[cfg(all(unix, feature = "native_api"))]
+    #[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
     flags_inner: Option<tokio::sync::OwnedMutexGuard<DatapathFlagsInner>>,
-    #[cfg(all(unix, feature = "native_api"))]
+    #[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
     backend_guard:
         Option<tokio::sync::OwnedRwLockWriteGuard<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>,
 }
@@ -356,7 +356,7 @@ impl PreparedModePublication {
         }
         #[cfg(feature = "native_api")]
         {
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             {
                 let mut this = self;
                 if let (Some(inner), Some(mut backend)) =
@@ -389,7 +389,7 @@ impl PreparedModePublication {
                         .publish("runtime.updated", serde_json::json!({}), None);
                 }
             }
-            #[cfg(not(unix))]
+            #[cfg(not(all(unix, feature = "ebpf")))]
             {
                 let modes = Arc::clone(&self.state.read().modes);
                 publish_mode(&self.state, ModeState::native(modes));
@@ -409,7 +409,7 @@ pub struct ModeController {
     mode_db: parking_lot::RwLock<Option<Arc<honk_provider::state::cache::CacheDb>>>,
     #[cfg(feature = "native_api")]
     observation: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     datapath_flags: parking_lot::RwLock<Option<DatapathFlagsHandle>>,
 }
 
@@ -442,13 +442,13 @@ impl ModeController {
             mode_db: parking_lot::RwLock::new(mode_db),
             #[cfg(feature = "native_api")]
             observation: parking_lot::RwLock::new(None),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             datapath_flags: parking_lot::RwLock::new(None),
         }
     }
 
     /// Update `mode_db` and restore mode state in-place while preserving `shared_state()` identity.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn restore_from_cache(
         &self,
         config: &honk_config::Config,
@@ -525,7 +525,7 @@ impl ModeController {
             .map(|obs| obs.catalog.snapshot())
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub fn with_datapath_flags(self, flags: DatapathFlagsHandle) -> Self {
         assert!(
             Arc::ptr_eq(&flags.mode_state, &self.state),
@@ -535,7 +535,7 @@ impl ModeController {
         self
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub fn set_datapath_flags(&self, flags: DatapathFlagsHandle) {
         assert!(
             Arc::ptr_eq(&flags.mode_state, &self.state),
@@ -606,7 +606,7 @@ impl ModeController {
         &self,
         change: impl FnOnce(&mut ModeState) -> Result<Persistence, ModeMutationError>,
     ) -> Result<ModeState, ModeMutationError> {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             let flags = self.datapath_flags.read().clone();
             if let Some(flags) = flags {
@@ -721,7 +721,7 @@ impl ModeController {
     /// (`replaces_sources == false`) and legacy Clash mode preserve the current mode.
     pub async fn prepare_publication(&self, replaces_sources: bool) -> PreparedModePublication {
         let reset_native = replaces_sources && self.is_native();
-        #[cfg(all(unix, feature = "native_api"))]
+        #[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
         let (flags_inner, backend_guard) = if reset_native {
             let flags = self.datapath_flags.read().clone();
             if let Some(flags) = flags {
@@ -739,22 +739,22 @@ impl ModeController {
             reset_native,
             #[cfg(feature = "native_api")]
             observation: self.observation.read().clone(),
-            #[cfg(all(unix, feature = "native_api"))]
+            #[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
             flags_inner,
-            #[cfg(all(unix, feature = "native_api"))]
+            #[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
             backend_guard,
         }
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Clone)]
 pub struct DatapathFlagsHandle {
     inner: Arc<tokio::sync::Mutex<DatapathFlagsInner>>,
     mode_state: SharedModeState,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Clone)]
 struct DatapathFlagsState {
     nfqueue_enabled: bool,
@@ -766,7 +766,7 @@ struct DatapathFlagsState {
     quiescence_failed: bool,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 impl DatapathFlagsState {
     fn compose(&self, mode: &ModeState) -> u32 {
         let mut flags = mode.direct_offload_mode_bits()
@@ -790,7 +790,7 @@ impl DatapathFlagsState {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 struct DatapathFlagsInner {
     backend: SharedEbpfBackend,
     mode_state: SharedModeState,
@@ -839,7 +839,7 @@ fn apply_native_clash_mode(
     Ok(())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 impl DatapathFlagsHandle {
     pub fn new(
         backend: SharedEbpfBackend,
@@ -1091,12 +1091,12 @@ impl DatapathFlagsHandle {
     }
 }
 
-#[cfg(all(unix, feature = "native_api"))]
+#[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
 pub struct DatapathFlagsPublication<'a> {
     inner: tokio::sync::MutexGuard<'a, DatapathFlagsInner>,
 }
 
-#[cfg(all(unix, feature = "native_api"))]
+#[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
 impl DatapathFlagsPublication<'_> {
     /// No await or flags/backend acquisition; uses the already-owned publication backend.
     /// Failure leaves the previous mode/source intact. After routing-root commit the
@@ -1126,7 +1126,7 @@ impl DatapathFlagsPublication<'_> {
 }
 
 #[cfg(test)]
-#[cfg(all(unix, feature = "native_api"))]
+#[cfg(all(unix, feature = "ebpf", feature = "native_api"))]
 mod request_tests;
 
 #[cfg(test)]
@@ -1229,7 +1229,7 @@ mod controller_tests {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 mod tests {
     use super::*;
 

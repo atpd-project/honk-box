@@ -1,5 +1,5 @@
 #![recursion_limit = "256"]
-#![cfg_attr(not(unix), allow(dead_code))]
+#![cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 
 //! `honk-core`: unified cross-platform proxy engine library.
 //!
@@ -12,15 +12,24 @@
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
+#[cfg(all(feature = "ebpf", not(unix)))]
+compile_error!(
+    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
+);
+#[cfg(all(feature = "native_api_ebpf", not(unix)))]
+compile_error!(
+    "feature 'native_api_ebpf' is not supported on this target (supported: unix/linux/android); remove --features native_api_ebpf or build for a unix target"
+);
+
 pub mod box_runtime;
 #[cfg(feature = "clash_api")]
 pub use honk_provider::clash_log;
 #[doc(hidden)]
 pub mod configuration;
 pub mod connection_tracker;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod control;
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub mod control {
     pub(crate) mod cache;
     pub use honk_router::sniff::packet_sniffer;
@@ -37,7 +46,7 @@ pub mod dns;
 mod ebpf_routing_tests;
 pub mod engine;
 pub mod experimental;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 #[doc(hidden)]
 pub mod logging;
 pub mod rule_set_remote;
@@ -45,11 +54,10 @@ pub use experimental::mode;
 mod bridged;
 pub mod flow_router;
 mod flow_sniff;
-#[cfg(any(unix, feature = "userspace"))]
 mod group_health;
 #[cfg(feature = "native_api")]
 pub mod native_bridge;
-#[cfg(all(target_os = "linux", test))]
+#[cfg(all(target_os = "linux", feature = "ebpf", test))]
 mod network_namespace_tests;
 pub use honk_provider::ntp;
 #[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
@@ -60,9 +68,9 @@ pub mod pool;
 mod proxy_sniff_tests;
 pub use honk_provider::relay;
 pub mod reload_policy;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod routing_memory_tests;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod routing_tests;
 pub mod service;
 pub use honk_provider::stats;
@@ -77,7 +85,7 @@ pub use honk_provider::QUIET_TARGET;
 
 /// Trust the CA certificates of the `certificate` section from now on. Call it before
 /// the first download.
-#[cfg(any(unix, feature = "userspace"))]
+#[cfg(any(all(unix, feature = "ebpf"), feature = "userspace"))]
 pub fn install_roots(config: &honk_config::Config) -> anyhow::Result<()> {
     let roots = config.certificate.as_ref();
     honk_transport::tls::install_roots(roots)?;
@@ -90,22 +98,22 @@ pub fn install_roots(config: &honk_config::Config) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub const VERSION: &str = env!("HONK_VERSION");
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub const REVISION: &str = env!("HONK_REVISION");
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 pub const TARGET: &str = env!("HONK_TARGET");
 
-#[cfg(all(unix, any(test, feature = "test_support")))]
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
 #[doc(hidden)]
 pub mod test_support;
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 mod runtime;
-#[cfg(all(unix, test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 pub(crate) use runtime::TEST_INSTANCE_LOCK;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub use runtime::*;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) use runtime::{reclaim_memory, report_runtime_admission_error};

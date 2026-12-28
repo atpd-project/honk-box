@@ -4,21 +4,66 @@
 #[cfg(feature = "server_inbounds")]
 mod anytls;
 mod auto_redirect;
+#[cfg(feature = "cloudflared")]
 mod cloudflared;
 mod direct;
 #[cfg(feature = "server_inbounds")]
 mod h3_stop;
-#[cfg(feature = "server_inbounds")]
+#[cfg(all(feature = "server_inbounds", feature = "quic"))]
 mod hysteria2;
 mod mixed;
 #[cfg(feature = "server_inbounds")]
 mod mux;
-#[cfg(feature = "server_inbounds")]
+#[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
 mod naive;
 #[cfg(feature = "server_inbounds")]
 mod proxy_protocol;
-#[cfg(feature = "server_inbounds")]
+#[cfg(all(feature = "server_inbounds", feature = "reality"))]
 mod reality;
+#[cfg(all(feature = "server_inbounds", not(feature = "reality")))]
+mod reality {
+    use std::io;
+    use tokio::net::TcpStream;
+
+    pub(crate) use crate::relay::PrependStream;
+
+    const REALITY_DISABLED_MSG: &str =
+        "reality is not included in this build, rebuild with --features reality";
+
+    #[derive(Clone)]
+    pub(crate) struct RealityServerConfig;
+
+    impl RealityServerConfig {
+        pub(crate) fn new(
+            _dest: String,
+            _private_key_raw: &str,
+            _short_id_hexes: &[String],
+            _server_names: Vec<String>,
+        ) -> anyhow::Result<Self> {
+            anyhow::bail!("{REALITY_DISABLED_MSG}")
+        }
+
+        pub(crate) fn with_max_time_diff_secs(self, _secs: i64) -> Self {
+            self
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) enum RealityAcceptResult {
+        Authenticated(honk_transport::tls::FastTlsStream<TcpStream>),
+        FallbackHandled,
+    }
+
+    pub(crate) async fn accept(
+        _stream: TcpStream,
+        _cfg: &RealityServerConfig,
+    ) -> io::Result<RealityAcceptResult> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            REALITY_DISABLED_MSG,
+        ))
+    }
+}
 mod redirect;
 mod relay;
 #[cfg(feature = "server_inbounds")]
@@ -44,7 +89,7 @@ mod trojan;
 mod trusttunnel;
 #[cfg(feature = "server_inbounds")]
 mod trusttunnel_h3;
-#[cfg(feature = "server_inbounds")]
+#[cfg(all(feature = "server_inbounds", feature = "quic"))]
 mod tuic;
 pub mod tun;
 mod udp_sessions;
@@ -284,9 +329,13 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
             let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(feature = "server_inbounds")]
+        #[cfg(all(feature = "server_inbounds", feature = "quic"))]
         InboundConfig::Hysteria2(c) => {
             hysteria2::prevalidate(c)?;
+        }
+        #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+        InboundConfig::Hysteria2(_) => {
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
         }
         #[cfg(feature = "server_inbounds")]
         InboundConfig::Trojan(c) => {
@@ -299,13 +348,23 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "anytls")?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(feature = "server_inbounds")]
+        #[cfg(all(feature = "server_inbounds", feature = "quic"))]
         InboundConfig::Tuic(c) => {
             tuic::prevalidate(c)?;
         }
-        #[cfg(feature = "server_inbounds")]
+        #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+        InboundConfig::Tuic(_) => {
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
+        }
+        #[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
         InboundConfig::Naive(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "naive")?;
+        }
+        #[cfg(all(feature = "server_inbounds", not(feature = "naive_outbound")))]
+        InboundConfig::Naive(_) => {
+            anyhow::bail!(
+                "naive_outbound is not included in this build, rebuild with --features naive_outbound"
+            );
         }
         #[cfg(feature = "server_inbounds")]
         InboundConfig::TrustTunnel(c) => {
@@ -352,8 +411,15 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
         | InboundConfig::Socks(_)
         | InboundConfig::Http(_)
         | InboundConfig::Redirect(_)
-        | InboundConfig::Direct(_)
-        | InboundConfig::Cloudflared(_) => {}
+        | InboundConfig::Direct(_) => {}
+        #[cfg(feature = "cloudflared")]
+        InboundConfig::Cloudflared(_) => {}
+        #[cfg(not(feature = "cloudflared"))]
+        InboundConfig::Cloudflared(_) => {
+            anyhow::bail!(
+                "cloudflared is not included in this build, rebuild with --features cloudflared"
+            );
+        }
         InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
             unreachable!("handled before listen_addr")
         }
@@ -504,12 +570,18 @@ impl InboundEntry {
                 InboundConfig::Vmess(c) => {
                     entry.tasks.push(vmess::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server_inbounds")]
+                #[cfg(all(feature = "server_inbounds", feature = "quic"))]
                 InboundConfig::Hysteria2(c) => {
                     let (task, endpoint) =
                         hysteria2::spawn(*c, listen, router, tracker, shutdown).await?;
                     entry.tasks.push(task);
                     entry.endpoints.push(endpoint);
+                }
+                #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+                InboundConfig::Hysteria2(_) => {
+                    anyhow::bail!(
+                        "quic is not included in this build, rebuild with --features quic"
+                    );
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::Trojan(c) => {
@@ -519,18 +591,30 @@ impl InboundEntry {
                 InboundConfig::AnyTls(c) => {
                     entry.tasks.push(anytls::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server_inbounds")]
+                #[cfg(all(feature = "server_inbounds", feature = "quic"))]
                 InboundConfig::Tuic(c) => {
                     let (task, endpoint) =
                         tuic::spawn(*c, listen, router, tracker, shutdown).await?;
                     entry.tasks.push(task);
                     entry.endpoints.push(endpoint);
                 }
-                #[cfg(feature = "server_inbounds")]
+                #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+                InboundConfig::Tuic(_) => {
+                    anyhow::bail!(
+                        "quic is not included in this build, rebuild with --features quic"
+                    );
+                }
+                #[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
                 InboundConfig::Naive(c) => {
                     entry
                         .tasks
                         .push(naive::spawn(*c, listen, router, shutdown).await?);
+                }
+                #[cfg(all(feature = "server_inbounds", not(feature = "naive_outbound")))]
+                InboundConfig::Naive(_) => {
+                    anyhow::bail!(
+                        "naive_outbound is not included in this build, rebuild with --features naive_outbound"
+                    );
                 }
                 #[cfg(feature = "server_inbounds")]
                 InboundConfig::TrustTunnel(c) => {
@@ -585,10 +669,17 @@ impl InboundEntry {
                         .tasks
                         .extend(direct::spawn(c, listen, router, tracker, shutdown).await?);
                 }
+                #[cfg(feature = "cloudflared")]
                 InboundConfig::Cloudflared(c) => {
                     entry
                         .tasks
                         .push(cloudflared::spawn(c, listen, router).await?);
+                }
+                #[cfg(not(feature = "cloudflared"))]
+                InboundConfig::Cloudflared(_) => {
+                    anyhow::bail!(
+                        "cloudflared is not included in this build, rebuild with --features cloudflared"
+                    );
                 }
             }
             anyhow::Ok(())

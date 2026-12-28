@@ -631,5 +631,5 @@ impl Write for DetailsBudget {
     }
 }
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;

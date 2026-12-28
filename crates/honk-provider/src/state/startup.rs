@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use honk_config::Config;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::degradations;
 use tracing::{debug, error, warn};
 
@@ -27,7 +27,7 @@ pub type PersistenceDegradationReporter = Arc<dyn Fn(PersistenceDegradation) + S
 
 type ReporterRef<'a> = Option<&'a (dyn Fn(PersistenceDegradation) + Send + Sync)>;
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 fn report_to(degradations: &degradations::Degradations, entry: PersistenceDegradation) {
     degradations.set_with_rule(
         degradations::Component::Persistence,
@@ -96,7 +96,7 @@ pub fn open_state_db_with_reporter(
     open_state_db_inner(strict, needed, data_dir, reporter)
 }
 
-#[cfg(all(unix, any(test, feature = "test_support")))]
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
 pub fn open_state_db(
     db_store: bool,
     config: &Config,
@@ -135,7 +135,7 @@ pub fn spawn_open_state_db_with_reporter(
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub fn spawn_open_state_db(
     db_store: bool,
     config: &Config,
@@ -166,7 +166,7 @@ pub fn reset_non_strict_with_reporter(
     None
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub fn reset_non_strict(
     data_dir: &std::path::Path,
     degradations: &degradations::Degradations,
@@ -261,7 +261,7 @@ pub fn claim_state_with_reporter(
     claim_state_with_spec_and_reporter(state_db, reset, &spec, data_dir, legacy_roots, reporter)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub fn claim_state(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,
@@ -322,7 +322,7 @@ pub fn claim_state_with_spec_and_reporter(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub fn claim_state_with_spec(
     state_db: Option<Arc<state::StateDb>>,
     reset: bool,

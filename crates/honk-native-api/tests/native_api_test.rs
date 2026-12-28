@@ -1,6 +1,6 @@
 //! Native HTTP boundary regressions using owned loopback servers, not UI conformance.
 
-#![cfg(feature = "gateway")]
+#![cfg(feature = "ebpf")]
 
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicU64;

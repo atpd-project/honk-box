@@ -1,4 +1,4 @@
-//! Built-in RFC 8555 ACME client (`with_acme` feature) backed by `instant-acme`.
+//! Built-in RFC 8555 ACME client (`acme` feature) backed by `instant-acme`.
 //!
 //! Aligns with `sing-box 1.14+` `certificate_providers` (`type: "acme"`):
 //! - Let's Encrypt (production & staging), ZeroSSL, or custom directory URL

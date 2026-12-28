@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use super::ControlPlane;
 use honk_config::{Config, node::GroupPolicy};
 use honk_dns::persist::unix_now;
@@ -222,7 +222,7 @@ pub(crate) fn start_state_tick(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 impl ControlPlane {
     /// Open the cache tables of the state database, import a legacy
     /// `cache.db`, restore and persist Selector choices and delay samples, and
@@ -317,7 +317,7 @@ impl ControlPlane {
 }
 
 #[cfg(test)]
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 mod tests {
     use super::*;
     use crate::control::tests::support::{canonical_socks5, control_plane};

@@ -13,7 +13,7 @@ use crate::proxy::{
 };
 
 fn hysteria2_disabled_error() -> anyhow::Error {
-    anyhow::anyhow!("Hysteria2 outbound is disabled (build without `with-quic` feature)")
+    anyhow::anyhow!("quic is not included in this build, rebuild with --features quic")
 }
 
 #[cfg(windows)]
