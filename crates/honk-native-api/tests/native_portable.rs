@@ -189,9 +189,12 @@ async fn edit_replace_and_reopen() {
             "rules": [{ "domain": ["initial.test"], "outbound": "direct" }]
         }
     });
-    std::fs::write(
+    honk_platform::secure_fs::write_atomic(
         &editable_path,
-        serde_json::to_string_pretty(&editable_initial).unwrap(),
+        serde_json::to_string_pretty(&editable_initial)
+            .unwrap()
+            .as_bytes(),
+        true,
     )
     .unwrap();
     let cfg_val = json!({
