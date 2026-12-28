@@ -12,9 +12,9 @@ name = "honk_service"
 path = "src/lib.rs"
 
 [features]
-default = ["ssmapi"]
+default = []
 ssmapi = ["dep:honk-inbound", "dep:serde", "dep:serde_json"]
-with_acme = ["dep:base64", "dep:instant-acme", "dep:reqwest", "dep:serde", "dep:serde_json"]
+acme = ["dep:base64", "dep:instant-acme", "dep:reqwest", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 honk-adapter.workspace = true

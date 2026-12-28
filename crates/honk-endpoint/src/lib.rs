@@ -12,13 +12,19 @@ use honk_config::endpoint::{EndpointConfig, EndpointType};
 use honk_transport::ProxyStream;
 
 mod bridge;
+#[cfg(feature = "wireguard")]
 pub mod masque;
+#[cfg(feature = "tailscale")]
 pub mod tailscale;
+#[cfg(feature = "wireguard")]
 pub mod wireguard;
 
 pub use honk_adapter::StartStage as EndpointStartStage;
+#[cfg(feature = "wireguard")]
 pub use masque::MasqueEndpoint;
+#[cfg(feature = "tailscale")]
 pub use tailscale::TailscaleEndpoint;
+#[cfg(feature = "wireguard")]
 pub use wireguard::WireGuardEndpoint;
 
 /// Unified bidirectional L3 endpoint adapter.
@@ -54,14 +60,48 @@ pub trait Endpoint: Send + Sync {
 pub fn prevalidate(cfg: &EndpointConfig) -> anyhow::Result<()> {
     cfg.validate().map_err(anyhow::Error::msg)?;
     match cfg {
-        EndpointConfig::WireGuard(wg) => WireGuardEndpoint::new(wg.clone()).prevalidate(),
-        EndpointConfig::Masque(mq) => MasqueEndpoint::new(mq.clone()).prevalidate(),
+        EndpointConfig::WireGuard(wg) => {
+            #[cfg(feature = "wireguard")]
+            {
+                WireGuardEndpoint::new(wg.clone()).prevalidate()
+            }
+            #[cfg(not(feature = "wireguard"))]
+            {
+                let _ = wg;
+                anyhow::bail!(
+                    "wireguard is not included in this build, rebuild with --features wireguard"
+                )
+            }
+        }
+        EndpointConfig::Masque(mq) => {
+            #[cfg(feature = "wireguard")]
+            {
+                MasqueEndpoint::new(mq.clone()).prevalidate()
+            }
+            #[cfg(not(feature = "wireguard"))]
+            {
+                let _ = mq;
+                anyhow::bail!(
+                    "wireguard is not included in this build, rebuild with --features wireguard"
+                )
+            }
+        }
         EndpointConfig::Tailscale(ts) => {
-            anyhow::ensure!(
-                !ts.name.trim().is_empty(),
-                "endpoint name must not be empty"
-            );
-            Ok(())
+            #[cfg(feature = "tailscale")]
+            {
+                anyhow::ensure!(
+                    !ts.name.trim().is_empty(),
+                    "endpoint name must not be empty"
+                );
+                Ok(())
+            }
+            #[cfg(not(feature = "tailscale"))]
+            {
+                let _ = ts;
+                anyhow::bail!(
+                    "tailscale is not included in this build, rebuild with --features tailscale"
+                )
+            }
         }
     }
 }
@@ -82,9 +122,45 @@ impl EndpointManager {
         let mut manager = Self::new();
         for cfg in endpoints {
             let endpoint: Arc<dyn Endpoint> = match cfg {
-                EndpointConfig::WireGuard(wg) => Arc::new(WireGuardEndpoint::new(wg.clone())),
-                EndpointConfig::Masque(mq) => Arc::new(MasqueEndpoint::new(mq.clone())),
-                EndpointConfig::Tailscale(ts) => Arc::new(TailscaleEndpoint::new((**ts).clone())),
+                EndpointConfig::WireGuard(wg) => {
+                    #[cfg(feature = "wireguard")]
+                    {
+                        Arc::new(WireGuardEndpoint::new(wg.clone()))
+                    }
+                    #[cfg(not(feature = "wireguard"))]
+                    {
+                        let _ = wg;
+                        anyhow::bail!(
+                            "wireguard is not included in this build, rebuild with --features wireguard"
+                        );
+                    }
+                }
+                EndpointConfig::Masque(mq) => {
+                    #[cfg(feature = "wireguard")]
+                    {
+                        Arc::new(MasqueEndpoint::new(mq.clone()))
+                    }
+                    #[cfg(not(feature = "wireguard"))]
+                    {
+                        let _ = mq;
+                        anyhow::bail!(
+                            "wireguard is not included in this build, rebuild with --features wireguard"
+                        );
+                    }
+                }
+                EndpointConfig::Tailscale(ts) => {
+                    #[cfg(feature = "tailscale")]
+                    {
+                        Arc::new(TailscaleEndpoint::new((**ts).clone()))
+                    }
+                    #[cfg(not(feature = "tailscale"))]
+                    {
+                        let _ = ts;
+                        anyhow::bail!(
+                            "tailscale is not included in this build, rebuild with --features tailscale"
+                        );
+                    }
+                }
             };
             manager.register(endpoint)?;
         }
@@ -175,8 +251,10 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[cfg(feature = "wireguard")]
     use base64::{Engine as _, engine::general_purpose};
     use honk_adapter::{InboundMeta, TargetAddr};
+    #[cfg(feature = "wireguard")]
     use honk_config::endpoint::{EndpointPeer, WireGuardEndpointConfig};
     use parking_lot::Mutex;
 
@@ -352,6 +430,7 @@ mod tests {
         assert!(log.lock().contains(&("first".into(), "close")));
     }
 
+    #[cfg(feature = "wireguard")]
     #[tokio::test]
     async fn wireguard_endpoint_starts_on_ephemeral_port_and_closes_cleanly() {
         let priv_key = general_purpose::STANDARD.encode([7u8; 32]);

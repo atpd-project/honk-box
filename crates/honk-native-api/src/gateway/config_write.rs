@@ -51,7 +51,7 @@ pub(crate) enum WriteError {
     ChangedButNotDurable,
 }
 
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) use unix_impl::remove_stale_temporaries;
 #[cfg(all(unix, test))]
 use unix_impl::*;

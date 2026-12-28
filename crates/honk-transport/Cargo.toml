@@ -65,6 +65,8 @@ tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
+grpc = []
+reality = []
 rprx = []
 flow_observation = []
 owned_tasks = []

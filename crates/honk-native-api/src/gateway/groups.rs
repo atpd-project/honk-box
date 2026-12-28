@@ -559,7 +559,7 @@ async fn apply_selection(
     let result = if let Some(engine) = &state.engine {
         engine.apply_selector(request).await
     } else {
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let Some(control_tx) = &state.control_tx {
             honk_core::control::ControlClient::new(control_tx.clone())
                 .select(request)
@@ -567,7 +567,7 @@ async fn apply_selection(
         } else {
             Err(honk_core::engine::ControlError::Unavailable)
         }
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         Err(honk_core::engine::ControlError::Unavailable)
     };
     result.map_err(|reason| {

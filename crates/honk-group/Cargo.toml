@@ -8,7 +8,7 @@ authors.workspace = true
 
 [dependencies]
 honk-config.workspace = true
-honk-outbound.workspace = true
+honk-outbound = { workspace = true, default-features = false }
 honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
@@ -28,7 +28,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-honk-outbound = { workspace = true, features = ["test_util"] }
+honk-outbound = { workspace = true, default-features = false, features = ["test_util"] }
 honk-transport = { workspace = true, features = ["test_util"] }
 base64.workspace = true
 boring.workspace = true

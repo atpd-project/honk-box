@@ -15,7 +15,7 @@ impl CapturedConfig {
             .parse()
             .map_err(|cause| dependency_error(source, "dns", cause))?;
         let mut shared = honk_router::SharedMatchers::default();
-        #[cfg_attr(not(all(unix, feature = "gateway")), allow(unused_variables))]
+        #[cfg_attr(not(all(unix, feature = "ebpf")), allow(unused_variables))]
         let router = Router::from_config_sharing(
             &config.routing_for_router(),
             &config.experimental.clash_api.effective_modes(),
@@ -30,7 +30,7 @@ impl CapturedConfig {
             )
         })?;
         if config.has_ebpf_inbound() {
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             ControlPlane::compile_routing_plan(&config, &router).map_err(|err| {
                 err.downcast::<DetailedConfigError>()
                     .map(|mut detailed| {
@@ -46,7 +46,7 @@ impl CapturedConfig {
                         )
                     })
             })?;
-            #[cfg(not(all(unix, feature = "gateway")))]
+            #[cfg(not(all(unix, feature = "ebpf")))]
             config.validate_s1_slot_limit(source)?;
         }
         DnsRouter::new_sharing(

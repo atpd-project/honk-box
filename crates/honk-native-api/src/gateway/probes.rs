@@ -41,7 +41,7 @@ use super::{
 use honk_core::observe::catalog::CatalogIdentity;
 
 mod planning;
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;
 mod wire;
 

@@ -654,12 +654,33 @@ impl SwapOps for EndpointOps {
         _immediate: bool,
     ) -> anyhow::Result<RunningEndpoint> {
         let endpoint: Arc<dyn honk_endpoint::Endpoint> = match &config {
+            #[cfg(feature = "wireguard")]
             EndpointCfg::WireGuard(wg) => {
                 Arc::new(honk_endpoint::WireGuardEndpoint::new(wg.clone()))
             }
+            #[cfg(not(feature = "wireguard"))]
+            EndpointCfg::WireGuard(_) => {
+                anyhow::bail!(
+                    "wireguard is not included in this build, rebuild with --features wireguard"
+                );
+            }
+            #[cfg(feature = "wireguard")]
             EndpointCfg::Masque(mq) => Arc::new(honk_endpoint::MasqueEndpoint::new(mq.clone())),
+            #[cfg(not(feature = "wireguard"))]
+            EndpointCfg::Masque(_) => {
+                anyhow::bail!(
+                    "wireguard is not included in this build, rebuild with --features wireguard"
+                );
+            }
+            #[cfg(feature = "tailscale")]
             EndpointCfg::Tailscale(ts) => {
                 Arc::new(honk_endpoint::TailscaleEndpoint::new((**ts).clone()))
+            }
+            #[cfg(not(feature = "tailscale"))]
+            EndpointCfg::Tailscale(_) => {
+                anyhow::bail!(
+                    "tailscale is not included in this build, rebuild with --features tailscale"
+                );
             }
         };
         for stage in StartStage::ALL {

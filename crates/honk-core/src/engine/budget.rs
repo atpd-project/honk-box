@@ -33,15 +33,15 @@ pub struct ResourceBudget {
 
 impl ResourceBudget {
     pub(crate) fn for_host() -> Self {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         let nofile = crate::runtime::raise_nofile_rlimit().unwrap_or_else(|error| {
             tracing::warn!(%error, "failed to read NOFILE rlimit; using fallback budget");
             WINDOWS_EQUIVALENT_NOFILE
         });
-        #[cfg(not(unix))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         let nofile = WINDOWS_EQUIVALENT_NOFILE;
         let budget = Self::for_nofile(nofile);
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let Some(bytes) = crate::runtime::total_memory_bytes() {
             return budget.with_memory(bytes);
         }

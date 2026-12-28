@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [features]
 default = []
+v2ray_api = ["dep:prost"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -20,7 +21,7 @@ honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["clash_api", "userspace"] }
 honk-dns.workspace = true
 honk-group.workspace = true
-honk-outbound.workspace = true
+honk-outbound = { workspace = true, default-features = false }
 honk-platform.workspace = true
 honk-provider.workspace = true
 honk-router.workspace = true
@@ -37,7 +38,7 @@ hyper.workspace = true
 jiff.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
-prost.workspace = true
+prost = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

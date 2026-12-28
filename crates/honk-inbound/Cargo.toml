@@ -7,14 +7,18 @@ repository.workspace = true
 authors.workspace = true
 
 [features]
-default = ["server_inbounds"]
-server_inbounds = []
+default = []
+server_inbounds = ["dep:honk-proto-trusttunnel"]
+quic = ["honk-outbound/quic"]
+naive_outbound = ["honk-outbound/naive_outbound"]
+cloudflared = []
+reality = ["honk-transport/reality"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-outbound.workspace = true
-honk-proto-trusttunnel.workspace = true
+honk-outbound = { workspace = true, default-features = false }
+honk-proto-trusttunnel = { workspace = true, optional = true }
 honk-transport.workspace = true
 honk-tun.workspace = true
 aes-gcm.workspace = true

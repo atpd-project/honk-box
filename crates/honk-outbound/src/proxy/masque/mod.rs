@@ -12,15 +12,15 @@ use super::{
     WarmableOutbound,
 };
 
-#[cfg(feature = "tailscale")]
+#[cfg(feature = "wireguard")]
 pub use honk_proto_masque::MasqueRuntime;
 
-/// Stub MASQUE runtime when the `tailscale` feature is disabled.
-#[cfg(not(feature = "tailscale"))]
+/// Stub MASQUE runtime when the `wireguard` feature is disabled.
+#[cfg(not(feature = "wireguard"))]
 #[derive(Debug)]
 pub struct MasqueRuntime;
 
-#[cfg(not(feature = "tailscale"))]
+#[cfg(not(feature = "wireguard"))]
 impl MasqueRuntime {
     pub fn from_node(_node: &Node) -> Self {
         Self
@@ -55,14 +55,16 @@ impl TcpOutbound for MasqueHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_masque::dial_ephemeral(node, target, target_domain, connect_timeout).await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
-            anyhow::bail!("MASQUE outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 
@@ -73,7 +75,7 @@ impl TcpOutbound for MasqueHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::Masque(masque_rt) = &runtime.runtime {
                 return masque_rt.dial(target, target_domain, connect_timeout).await;
@@ -98,15 +100,17 @@ impl PacketOutbound for MasqueHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_masque::dial_udp_ephemeral(node, target, target_domain, connect_timeout)
                 .await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
-            anyhow::bail!("MASQUE outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 
@@ -117,7 +121,7 @@ impl PacketOutbound for MasqueHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::Masque(masque_rt) = &runtime.runtime {
                 return masque_rt
@@ -143,7 +147,7 @@ impl WarmableOutbound for MasqueHandler {
         connect_timeout: Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::Masque(masque_rt) = &runtime.runtime {
                 return masque_rt.warm(connect_timeout).await;
@@ -151,10 +155,12 @@ impl WarmableOutbound for MasqueHandler {
             let _ = connect_timeout;
             Ok(())
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (runtime, connect_timeout);
-            anyhow::bail!("MASQUE outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 }
@@ -162,11 +168,11 @@ impl WarmableOutbound for MasqueHandler {
 #[async_trait]
 impl ProbeableOutbound for MasqueHandler {
     async fn test_connectivity(&self, node: &Node) -> bool {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_masque::test_connectivity(node).await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = node;
             false

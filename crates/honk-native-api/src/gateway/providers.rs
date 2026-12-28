@@ -25,7 +25,7 @@ use super::{
 };
 use honk_adapter::ReloadOutcome;
 #[cfg(test)]
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 use honk_provider::subscription::FetchFailure;
 use honk_provider::subscription::{
     ProviderLoad, RefreshRefusal, RefreshReport, SubscriptionMergeReply,
@@ -649,5 +649,5 @@ fn download_route_json(detour: &str, group_id: impl Fn(&str) -> Option<String>) 
     json!({"route": route, "group_id": group})
 }
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;

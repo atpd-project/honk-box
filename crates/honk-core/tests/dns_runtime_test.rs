@@ -1,3 +1,5 @@
+#![cfg(all(unix, feature = "ebpf"))]
+
 use std::sync::Arc;
 
 use honk_config::Config;

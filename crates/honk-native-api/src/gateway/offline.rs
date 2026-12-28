@@ -17,7 +17,7 @@ use honk_config::error::{DetailedConfigError, ErrorCategory};
 use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use honk_core::configuration::{DependencyReader, DependencySnapshot};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
 use honk_dns::forwarder::HostsSourceSet;
 use honk_dns::policy::PolicyId;
@@ -702,11 +702,11 @@ impl Capture {
     }
 }
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod ech_tests;
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tls_file_tests;
 
-#[cfg(all(unix, feature = "gateway", test))]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;

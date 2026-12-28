@@ -118,7 +118,7 @@ pub(crate) struct QuicScoreProbeTarget {
     /// publishing, so a probe cannot republish what a reload just cleared.
     needed: parking_lot::Mutex<bool>,
     reporter: Option<crate::engine::DegradationReporter>,
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     degradations: Option<Arc<honk_ebpf_runtime::degradations::Degradations>>,
 }
 
@@ -144,7 +144,7 @@ impl QuicScoreProbeTarget {
             unresolved: AtomicBool::new(false),
             needed: parking_lot::Mutex::new(true),
             reporter,
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             degradations: None,
         };
         target.report();
@@ -152,7 +152,7 @@ impl QuicScoreProbeTarget {
     }
 
     /// Lists `quic_probe` in `degradations` while the probes are disabled.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn new(
         url: String,
         resolver: Option<honk_group::alive::ResolveHook>,
@@ -216,7 +216,7 @@ impl QuicScoreProbeTarget {
         if let (Some(reason), Some(report)) = (active_reason, self.reporter.as_ref()) {
             report("quic_probe_disabled", reason.to_owned());
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let Some(degradations) = self.degradations.as_ref() {
             let component = honk_ebpf_runtime::degradations::Component::QuicProbe;
             match active_reason {
@@ -247,7 +247,7 @@ pub(crate) fn quic_probe_url(config: &Config) -> Option<String> {
 
 /// Without a startup target, a reload that adds a Score group cannot start
 /// QUIC probes; that stays listed until a restart builds the target.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) fn report_quic_probe_restart(
     degradations: &honk_ebpf_runtime::degradations::Degradations,
     config: &Config,
@@ -260,7 +260,7 @@ pub(crate) fn report_quic_probe_restart(
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 fn quic_probe_disabled(reason: &'static str) -> honk_ebpf_runtime::degradations::Issue {
     honk_ebpf_runtime::degradations::Issue {
         code: "quic_probe_disabled",
@@ -832,5 +832,5 @@ pub(crate) fn is_broadcast_or_multicast(ip: &std::net::IpAddr) -> bool {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "ebpf"))]
 mod tests;

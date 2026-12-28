@@ -27,7 +27,7 @@ pub(crate) mod secrets;
 mod security;
 mod server;
 mod settings;
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 mod startup;
 pub(crate) mod store;
 pub(crate) mod telemetry;
@@ -36,7 +36,7 @@ mod types;
 pub use component::{PortableDbStartup, UnifiedNativeApiComponent};
 pub use observation::NativeObservation;
 pub use server::NativeServer;
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub use startup::GatewayNativeApiBridge;
 pub use types::{ApiError, ErrorCode};
 
@@ -54,7 +54,7 @@ use honk_config::{Config, experimental::NativeApiConfig};
 use tokio::sync::{RwLock, watch};
 
 use honk_core::connection_tracker::{ConnectionEntry, ConnectionTracker};
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
 use honk_core::engine::{EngineCore, EnginePhase};
 use honk_core::observe::timestamp;
@@ -82,13 +82,13 @@ pub struct NativeState {
     traffic_router: Arc<RwLock<honk_router::Router>>,
     engine: Option<Arc<EngineCore>>,
     datapath_cap: Option<Arc<dyn honk_adapter::DatapathCapability>>,
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     backend: Option<Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>>,
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     janitor_telemetry: Option<Arc<honk_core::control::janitor::JanitorTelemetry>>,
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     control_tx: Option<tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
@@ -254,13 +254,13 @@ impl NativeState {
             tracker: engine.connection_tracker(),
             engine: Some(engine),
             datapath_cap,
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             backend: None,
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             janitor_telemetry: None,
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             datapath_flags: None,
-            #[cfg(all(unix, feature = "gateway"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             control_tx: None,
             started_at,
             started,
@@ -280,17 +280,17 @@ impl NativeState {
     }
 
     pub(crate) fn has_runtime_mode(&self) -> bool {
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             self.engine.is_some() || self.datapath_flags.is_some()
         }
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         {
             self.engine.is_some()
         }
     }
 
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub async fn new(
         control: &mut ControlPlane,
         listen: SocketAddr,
@@ -301,7 +301,7 @@ impl NativeState {
         Self::with_observation(control, observation, listen, started_at, started).await
     }
 
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) async fn with_observation(
         control: &mut ControlPlane,
         observation: Arc<observation::NativeObservation>,
@@ -654,7 +654,7 @@ async fn runtime(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respo
         }
         let phase = *state.phase.borrow();
         let healthy = state.healthy.load(Ordering::Acquire);
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         let (datapath_summary, degradations) = if let Some(backend) = &state.backend {
             let obs = backend.read().await.observe_datapath();
             let degs: Vec<Degradation> = state
@@ -679,7 +679,7 @@ async fn runtime(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respo
         } else {
             (datapath::userspace_summary(), Vec::new())
         };
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         let (datapath_summary, degradations) =
             (datapath::userspace_summary(), Vec::<Degradation>::new());
         (
@@ -1120,7 +1120,7 @@ fn runtime_mode(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Respon
         let snapshot = engine.mode_controller().snapshot();
         return Ok(Json(runtime_mode_response(&snapshot)).into_response());
     }
-    #[cfg(all(unix, feature = "gateway"))]
+    #[cfg(all(unix, feature = "ebpf"))]
     if let Some(flags) = state.datapath_flags.as_ref() {
         let snapshot = flags.snapshot();
         return Ok(Json(runtime_mode_response(&snapshot)).into_response());
@@ -1177,7 +1177,7 @@ async fn set_runtime_mode(
                 ),
             })?
     } else {
-        #[cfg(all(unix, feature = "gateway"))]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let Some(control_tx) = &state.control_tx {
             honk_core::control::client::ControlClient::new(control_tx.clone())
                 .mode(honk_core::engine::ModeRequest::ClashMode(body.mode))
@@ -1204,7 +1204,7 @@ async fn set_runtime_mode(
                 id,
             ));
         }
-        #[cfg(not(all(unix, feature = "gateway")))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         return Err(error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::TemporarilyUnavailable,
@@ -1224,7 +1224,7 @@ async fn set_runtime_mode(
 }
 
 #[cfg(test)]
-#[cfg(all(unix, feature = "gateway"))]
+#[cfg(all(unix, feature = "ebpf"))]
 mod tests {
     use super::server::sample_traffic;
     use super::*;

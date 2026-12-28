@@ -923,7 +923,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
     })
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) struct GatewayCoreParts {
     pub(crate) started_config: Arc<Config>,
     pub(crate) router: Arc<RwLock<Router>>,
@@ -951,7 +951,7 @@ pub(crate) struct GatewayCoreParts {
 }
 
 impl EngineCore {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn from_gateway_parts(p: GatewayCoreParts) -> anyhow::Result<Arc<Self>> {
         let authorizations = SubscriptionAuthorizations::new(&p.started_config.subscriptions)?;
         let endpoints: SharedEndpointManager = Arc::new(parking_lot::RwLock::new(Arc::new(

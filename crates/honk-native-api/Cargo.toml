@@ -13,16 +13,9 @@ path = "src/lib.rs"
 
 [features]
 default = []
-# Unix eBPF gateway Native API adapter (kernel trace dictionary + eBPF backend bridge)
-gateway = [
-    "honk-core/native_api",
-    "honk-core/native_api_ebpf",
-    "dep:honk-ebpf-common",
-    "dep:honk-ebpf-runtime",
-]
 tailscale = ["honk-core/tailscale"]
 clash_api = ["honk-core/clash_api"]
-ebpf = ["honk-core/ebpf"]
+ebpf = ["honk-core/ebpf", "dep:honk-ebpf-common", "dep:honk-ebpf-runtime"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -30,7 +23,7 @@ honk-config.workspace = true
 honk-core = { workspace = true, default-features = false, features = ["userspace", "native_api"] }
 honk-dns = { workspace = true, features = ["inspect"] }
 honk-group.workspace = true
-honk-outbound.workspace = true
+honk-outbound = { workspace = true, default-features = false }
 honk-provider.workspace = true
 honk-platform.workspace = true
 honk-router = { workspace = true, features = ["native_api"] }

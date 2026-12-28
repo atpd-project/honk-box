@@ -20,7 +20,7 @@ honk-proto-shadowsocks.workspace = true
 honk-proto-shadowtls.workspace = true
 honk-proto-snell.workspace = true
 honk-proto-socks.workspace = true
-honk-proto-tailscale.workspace = true
+honk-proto-tailscale = { workspace = true, optional = true }
 honk-proto-trojan.workspace = true
 honk-proto-trusttunnel.workspace = true
 honk-proto-tuic = { workspace = true, optional = true }
@@ -85,14 +85,13 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-default = ["with_naive_outbound", "with_quic"]
-with_naive_outbound = ["dep:honk-proto-naive"]
-with_quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
-tailscale = [
-    "honk-proto-tailscale/tailscale",
-    "dep:honk-proto-wireguard",
-    "dep:honk-proto-masque",
-]
+default = []
+naive_outbound = ["dep:honk-proto-naive"]
+quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
+tailscale = ["dep:honk-proto-tailscale", "honk-proto-tailscale/tailscale"]
+wireguard = ["dep:honk-proto-wireguard", "dep:honk-proto-masque"]
+grpc = ["honk-transport/grpc"]
+reality = ["honk-transport/reality"]
 # VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
 # descriptor facts stay unconditional; normal feature-off builds have neither
 # handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.

@@ -576,7 +576,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     #[tokio::test]
     async fn a_provider_override_picks_the_dns_server_of_its_nodes() {
         if crate::test_support::run_exact_in_child(
@@ -1280,7 +1280,7 @@ mod tests {
         assert!(ips.iter().all(IpAddr::is_loopback), "{ips:?}");
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     #[tokio::test]
     async fn tcp_and_udp_cross_the_exit_of_their_group() {
         use crate::test_support::routed_udp::{PASSWORD, Peer, dns_reply, front, trojan_peer};
@@ -1361,7 +1361,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     #[tokio::test]
     async fn a_failed_member_is_replaced_and_loses_rank() {
         use crate::test_support::routed_udp::{Peer, front};
@@ -1614,7 +1614,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     #[tokio::test]
     async fn dns_uses_rule_sets_and_crosses_its_detour() {
         use crate::test_support::routed_udp::{Peer, front};
@@ -2136,7 +2136,7 @@ mod reload_tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, feature = "ebpf"))]
 mod health_tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

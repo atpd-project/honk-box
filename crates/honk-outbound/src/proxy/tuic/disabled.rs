@@ -13,7 +13,7 @@ use crate::proxy::{
 };
 
 fn tuic_disabled_error() -> anyhow::Error {
-    anyhow::anyhow!("TUIC outbound is disabled (build without `with-quic` feature)")
+    anyhow::anyhow!("quic is not included in this build, rebuild with --features quic")
 }
 
 #[cfg(windows)]

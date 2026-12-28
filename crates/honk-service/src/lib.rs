@@ -11,7 +11,7 @@ pub mod resolved;
 #[cfg(feature = "ssmapi")]
 pub mod ssmapi;
 
-#[cfg(feature = "with_acme")]
+#[cfg(feature = "acme")]
 pub mod acme;
 
 /// Pause after a failed accept, so running out of file descriptors does not spin.

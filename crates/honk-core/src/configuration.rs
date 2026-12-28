@@ -12,10 +12,10 @@ pub use operator::{admit_operator_config, load_operator_config_captured};
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use crate::control::{ControlCommand, ReloadReply};
 use honk_adapter::ReloadOutcome;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ pub struct ActivationRequest {
 }
 
 pub enum PendingActivation {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     ControlPlane {
         reply: oneshot::Receiver<ReloadReply>,
         #[cfg(feature = "native_api")]
@@ -87,7 +87,7 @@ impl ReloadRequester {
 }
 
 enum ActivationBackend {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     ControlPlane {
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
@@ -103,7 +103,7 @@ pub struct Activation {
 }
 
 impl Activation {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub fn new(
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
@@ -128,7 +128,7 @@ impl Activation {
         request: ActivationRequest,
     ) -> Result<PendingActivation, ActivationFailure> {
         match &mut self.backend {
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             ActivationBackend::ControlPlane {
                 commands,
                 request_id,
@@ -188,7 +188,7 @@ impl Activation {
 
     pub async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
         match (&self.backend, pending) {
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             (
                 ActivationBackend::ControlPlane {
                     commands,
@@ -242,7 +242,7 @@ impl Activation {
                     outcome => Ok(outcome),
                 }
             }
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             _ => Err(ActivationFailure::EngineUnavailable),
         }
     }

@@ -335,7 +335,7 @@ impl CertificateProvider for LocalCertificateProvider {
                 Ok(())
             }
             StartStage::Start => {
-                #[cfg(feature = "with_acme")]
+                #[cfg(feature = "acme")]
                 if let CertificateProviderConfig::Acme {
                     tag,
                     domain,
@@ -394,9 +394,15 @@ impl CertificateProvider for LocalCertificateProvider {
                 if self.pair.read().is_none()
                     && matches!(self.config, CertificateProviderConfig::Acme { .. })
                 {
+                    #[cfg(feature = "acme")]
                     warn!(
                         provider = %self.tag(),
-                        "ACME PEM files not found; built-in RFC 8555 issuance requires `with_acme` (instant-acme)"
+                        "ACME PEM files not found"
+                    );
+                    #[cfg(not(feature = "acme"))]
+                    warn!(
+                        provider = %self.tag(),
+                        "acme is not included in this build, rebuild with --features acme"
                     );
                 }
                 if let Some((cert_p, key_p)) = self.resolved_paths() {

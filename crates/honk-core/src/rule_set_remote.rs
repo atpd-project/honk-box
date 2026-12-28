@@ -4,23 +4,23 @@
 //! module adapts the background updater's reload callback to
 //! [`crate::control::ControlCommand`].
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_adapter::ReloadOutcome;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::download_route::SharedOutbounds;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::rule_set_remote::RuleSetReloadResult;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use tokio::sync::mpsc;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use tracing::{info, warn};
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use crate::control::ControlCommand;
 
 /// Spawn the background rule-set updater task backed by `honk_provider`,
 /// forwarding updates into the control plane via `ControlCommand::ReloadConfig`.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) fn spawn_rule_set_updater(
     outbounds: SharedOutbounds,
     cmd_tx: mpsc::Sender<ControlCommand>,

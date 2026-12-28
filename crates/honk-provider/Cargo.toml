@@ -19,6 +19,7 @@ test_support = ["honk-dns/test_support"]
 clash_api = ["dep:tracing-subscriber"]
 rprx = ["honk-outbound/rprx"]
 tailscale = []
+ebpf = ["dep:honk-ebpf-runtime"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -59,7 +60,7 @@ url.workspace = true
 uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-honk-ebpf-runtime.workspace = true
+honk-ebpf-runtime = { workspace = true, optional = true }
 libc.workspace = true
 nix.workspace = true
 

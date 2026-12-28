@@ -14,8 +14,8 @@ path = "src/lib.rs"
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-netstack = { workspace = true, features = ["sharded"] }
-honk-proto-masque.workspace = true
-honk-tailscale.workspace = true
+honk-proto-masque = { workspace = true, optional = true }
+honk-tailscale = { workspace = true, optional = true }
 honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
@@ -27,6 +27,12 @@ quinn.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+
+[features]
+default = []
+tailscale = ["dep:honk-tailscale"]
+# honk-tailscale::wg hosts the shared WireGuard Noise engine.
+wireguard = ["dep:honk-tailscale", "dep:honk-proto-masque"]
 
 [lints]
 workspace = true

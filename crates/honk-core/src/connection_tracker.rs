@@ -176,7 +176,7 @@ pub(crate) enum CloseAction {
         close: Arc<StreamClose>,
         dial: Option<DialKey>,
     },
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
         client: SocketAddr,
@@ -665,7 +665,7 @@ impl ConnectionTracker {
         if let CloseAction::Stream { close, .. } = &owner.action {
             close.close();
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let CloseAction::Udp {
             pool,
             client,

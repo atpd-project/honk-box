@@ -17,7 +17,32 @@ use tokio::net::TcpStream;
 use crate::transport_quality::tcp::ObservedTcp;
 use crate::v2ray_transport::grpc::wrap_grpc_with_retainer;
 
+#[cfg(feature = "grpc")]
 pub mod grpc;
+#[cfg(not(feature = "grpc"))]
+pub mod grpc {
+    use honk_adapter::AsyncReadWrite;
+    use honk_config::node::Node;
+    use std::io;
+
+    const GRPC_DISABLED_MSG: &str =
+        "grpc is not included in this build, rebuild with --features grpc";
+
+    pub async fn wrap_grpc(
+        _node: &Node,
+        _inner: Box<dyn AsyncReadWrite>,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        anyhow::bail!("{GRPC_DISABLED_MSG}")
+    }
+
+    pub async fn wrap_grpc_with_retainer(
+        _node: &Node,
+        _inner: Box<dyn AsyncReadWrite>,
+        _retain_error: fn(&io::Error) -> Option<io::Error>,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
+        anyhow::bail!("{GRPC_DISABLED_MSG}")
+    }
+}
 pub mod h2_io;
 mod http_transport;
 pub mod relay_upload;

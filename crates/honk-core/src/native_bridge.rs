@@ -1,28 +1,28 @@
 //! Zero-HTTP-dependency bridge between `honk-core`'s Unix gateway runtime and
 //! the Native API control-plane implementation (`honk-native-api`).
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use std::time::{Instant, SystemTime};
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use async_trait::async_trait;
 use honk_config::Config;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_config::diagnostic::DetailedDiagnostic;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use tokio::sync::mpsc;
 use tracing_subscriber::{EnvFilter, reload};
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use tracing_subscriber::{Layer, Registry};
 
 use crate::configuration::{ReloadAnswer, SourceUpdate};
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use crate::control::{ControlCommand, ControlPlane};
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 type Reload = Box<dyn Fn(Option<&str>) + Send + Sync>;
@@ -96,7 +96,7 @@ impl NativeSighupHandle {
 }
 
 /// Lifecycle and startup bridge for the Unix gateway Native API.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 #[async_trait]
 pub trait NativeApiBridge: Send + Sync {
     /// Open `--store db`, returning the admitted startup configuration and sources.

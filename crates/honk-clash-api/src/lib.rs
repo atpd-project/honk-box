@@ -6,6 +6,7 @@ mod archive;
 pub mod gateway;
 mod proxies;
 mod score;
+#[cfg(feature = "v2ray_api")]
 mod sing_api;
 mod streams;
 

@@ -12,15 +12,15 @@ use super::{
     WarmableOutbound,
 };
 
-#[cfg(feature = "tailscale")]
+#[cfg(feature = "wireguard")]
 pub use honk_proto_wireguard::WireGuardRuntime;
 
-/// Stub WireGuard runtime when the `tailscale` feature is disabled.
-#[cfg(not(feature = "tailscale"))]
+/// Stub WireGuard runtime when the `wireguard` feature is disabled.
+#[cfg(not(feature = "wireguard"))]
 #[derive(Debug)]
 pub struct WireGuardRuntime;
 
-#[cfg(not(feature = "tailscale"))]
+#[cfg(not(feature = "wireguard"))]
 impl WireGuardRuntime {
     pub fn from_node(_node: &Node) -> Self {
         Self
@@ -55,14 +55,16 @@ impl TcpOutbound for WireGuardHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_wireguard::dial_ephemeral(node, target, target_domain, connect_timeout).await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
-            anyhow::bail!("WireGuard outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 
@@ -73,7 +75,7 @@ impl TcpOutbound for WireGuardHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::WireGuard(wg_rt) = &runtime.runtime {
                 return wg_rt.dial(target, target_domain, connect_timeout).await;
@@ -98,15 +100,17 @@ impl PacketOutbound for WireGuardHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_wireguard::dial_udp_ephemeral(node, target, target_domain, connect_timeout)
                 .await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
-            anyhow::bail!("WireGuard outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 
@@ -117,7 +121,7 @@ impl PacketOutbound for WireGuardHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::WireGuard(wg_rt) = &runtime.runtime {
                 return wg_rt.dial_udp(target, target_domain, connect_timeout).await;
@@ -141,7 +145,7 @@ impl WarmableOutbound for WireGuardHandler {
         connect_timeout: Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             if let crate::runtime::ProtocolRuntime::WireGuard(wg_rt) = &runtime.runtime {
                 return wg_rt.warm(connect_timeout).await;
@@ -149,10 +153,12 @@ impl WarmableOutbound for WireGuardHandler {
             let _ = connect_timeout;
             Ok(())
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = (runtime, connect_timeout);
-            anyhow::bail!("WireGuard outbound requires the 'tailscale' feature")
+            anyhow::bail!(
+                "wireguard is not included in this build, rebuild with --features wireguard"
+            )
         }
     }
 }
@@ -160,11 +166,11 @@ impl WarmableOutbound for WireGuardHandler {
 #[async_trait]
 impl ProbeableOutbound for WireGuardHandler {
     async fn test_connectivity(&self, node: &Node) -> bool {
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             honk_proto_wireguard::test_connectivity(node).await
         }
-        #[cfg(not(feature = "tailscale"))]
+        #[cfg(not(feature = "wireguard"))]
         {
             let _ = node;
             false
@@ -172,12 +178,12 @@ impl ProbeableOutbound for WireGuardHandler {
     }
 }
 
-#[cfg(all(test, not(feature = "tailscale")))]
+#[cfg(all(test, not(feature = "wireguard")))]
 mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn wireguard_without_tailscale_feature_returns_clear_error() {
+    async fn wireguard_without_wireguard_feature_returns_clear_error() {
         let handler = WireGuardHandler::new();
         let err = handler
             .dial(
@@ -188,6 +194,6 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("tailscale"));
+        assert!(err.to_string().contains("wireguard"));
     }
 }

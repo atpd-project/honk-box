@@ -10,7 +10,7 @@ use super::chain::ChainHandler;
 use super::direct::DirectHandler;
 use super::http::HttpProxyHandler;
 use super::hysteria2::Hysteria2Handler;
-#[cfg(feature = "tailscale")]
+#[cfg(feature = "wireguard")]
 use super::masque::MasqueHandler;
 use super::naive::NaiveProxyHandler;
 use super::shadow_tls::ShadowTlsHandler;
@@ -22,7 +22,7 @@ use super::tuic::TuicHandler;
 use super::vless::VLessHandler;
 #[cfg(feature = "rprx")]
 use super::vmess::VmessHandler;
-#[cfg(feature = "tailscale")]
+#[cfg(feature = "wireguard")]
 use super::wireguard::WireGuardHandler;
 use super::{
     DirectMark, MissingProtocolHandler, MultiTargetTransport, PacketOutbound, PacketRejection,
@@ -196,7 +196,8 @@ impl ProxyRegistry {
             ($( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {
                 match protocol {
                     $(NodeProtocol::$name)|* => cfg!(feature = "rprx"),
-                    NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "tailscale"),
+                    NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "wireguard"),
+                    NodeProtocol::Tailscale => cfg!(feature = "tailscale"),
                     _ => true,
                 }
             };
@@ -324,7 +325,7 @@ impl ProxyRegistry {
                 .with_tunneled_tcp(shadow_tls.clone())
                 .with_probeable(shadow_tls),
         );
-        #[cfg(feature = "tailscale")]
+        #[cfg(feature = "wireguard")]
         {
             let wg = Arc::new(WireGuardHandler::new());
             registry.register(

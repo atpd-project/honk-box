@@ -14,19 +14,19 @@ use super::{
     WarmRequirement, WarmableOutbound,
 };
 
-#[cfg(feature = "with_naive_outbound")]
+#[cfg(feature = "naive_outbound")]
 pub use honk_proto_naive::{
     NaivePaddingStream, NaiveRuntime, PaddingType, generate_padding_header,
 };
 
-#[cfg(all(test, feature = "with_naive_outbound"))]
+#[cfg(all(test, feature = "naive_outbound"))]
 mod tests;
 
-#[cfg(not(feature = "with_naive_outbound"))]
+#[cfg(not(feature = "naive_outbound"))]
 #[derive(Debug)]
 pub struct NaiveRuntime;
 
-#[cfg(not(feature = "with_naive_outbound"))]
+#[cfg(not(feature = "naive_outbound"))]
 impl NaiveRuntime {
     pub fn from_node(_node: &Node) -> Self {
         Self
@@ -47,12 +47,14 @@ impl NaiveRuntime {
     }
 }
 
-#[cfg(not(feature = "with_naive_outbound"))]
+#[cfg(not(feature = "naive_outbound"))]
 fn naive_disabled_error() -> anyhow::Error {
-    anyhow::anyhow!("NaiveProxy outbound is disabled (build without `with-naive-outbound` feature)")
+    anyhow::anyhow!(
+        "naive_outbound is not included in this build, rebuild with --features naive_outbound"
+    )
 }
 
-#[cfg(feature = "with_naive_outbound")]
+#[cfg(feature = "naive_outbound")]
 async fn open_uot_transport(
     node: &Node,
     runtime: Option<&crate::runtime::NodeRuntime>,
@@ -129,7 +131,7 @@ impl TcpOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             honk_proto_naive::dial_naive_tcp(
                 node,
@@ -140,7 +142,7 @@ impl TcpOutbound for NaiveProxyHandler {
             )
             .await
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
             Err(naive_disabled_error())
@@ -155,7 +157,7 @@ impl TcpOutbound for NaiveProxyHandler {
         tcp: TcpStream,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             honk_proto_naive::dial_naive_with_tcp(
                 node,
@@ -167,7 +169,7 @@ impl TcpOutbound for NaiveProxyHandler {
             )
             .await
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (node, target, target_domain, tcp, connect_timeout);
             Err(naive_disabled_error())
@@ -181,7 +183,7 @@ impl TcpOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             let node = runtime.node.as_ref();
             let config = node
@@ -210,7 +212,7 @@ impl TcpOutbound for NaiveProxyHandler {
                 target_domain: target_domain.map(str::to_owned),
             })
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (runtime, target, target_domain, connect_timeout);
             Err(naive_disabled_error())
@@ -225,7 +227,7 @@ impl TcpOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         options: TunnelDialOptions,
     ) -> anyhow::Result<ProxyStream> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             honk_proto_naive::dial_naive_over(
                 runtime.node.as_ref(),
@@ -236,7 +238,7 @@ impl TcpOutbound for NaiveProxyHandler {
             )
             .await
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (runtime, carrier, target, target_domain, options);
             Err(naive_disabled_error())
@@ -252,7 +254,7 @@ impl WarmableOutbound for NaiveProxyHandler {
         connect_timeout: Duration,
         _requirement: WarmRequirement,
     ) -> anyhow::Result<()> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             let crate::runtime::ProtocolRuntime::Naive(pool) = &runtime.runtime else {
                 return Ok(());
@@ -265,7 +267,7 @@ impl WarmableOutbound for NaiveProxyHandler {
             )
             .await
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (runtime, connect_timeout);
             Err(naive_disabled_error())
@@ -284,7 +286,7 @@ impl SharedSourceOutbound for NaiveProxyHandler {
         speculative: bool,
     ) -> anyhow::Result<PreparedUdpTransport<dyn MultiTargetTransport>> {
         let _ = speculative;
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             let transport = open_uot_transport(
                 runtime.node.as_ref(),
@@ -301,7 +303,7 @@ impl SharedSourceOutbound for NaiveProxyHandler {
                 transport as Arc<dyn MultiTargetTransport>,
             ))
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (runtime, target, target_domain, connect_timeout);
             Err(naive_disabled_error())
@@ -318,7 +320,7 @@ impl PacketOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             let transport =
                 open_uot_transport(node, None, target, target_domain, connect_timeout).await?;
@@ -327,7 +329,7 @@ impl PacketOutbound for NaiveProxyHandler {
             );
             Ok(transport)
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (node, target, target_domain, connect_timeout);
             Err(naive_disabled_error())
@@ -341,7 +343,7 @@ impl PacketOutbound for NaiveProxyHandler {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        #[cfg(feature = "with_naive_outbound")]
+        #[cfg(feature = "naive_outbound")]
         {
             let transport = open_uot_transport(
                 runtime.node.as_ref(),
@@ -356,7 +358,7 @@ impl PacketOutbound for NaiveProxyHandler {
             );
             Ok(transport)
         }
-        #[cfg(not(feature = "with_naive_outbound"))]
+        #[cfg(not(feature = "naive_outbound"))]
         {
             let _ = (runtime, target, target_domain, connect_timeout);
             Err(naive_disabled_error())

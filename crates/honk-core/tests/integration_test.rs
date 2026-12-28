@@ -1,5 +1,7 @@
 //! Cross-component integration tests using mock eBPF and loopback transports.
 
+#![cfg(all(unix, feature = "ebpf"))]
+
 use honk_config::{Config, node, routing};
 use honk_core::{control::ControlPlane, stats::StatsManager};
 use honk_dns::{self as dns, DnsResolver};
