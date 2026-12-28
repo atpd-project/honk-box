@@ -31,7 +31,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FUNCTIONAL_ONLY = False
-UDP_CAPABLE = {"ss-aes256","ss-chacha20","ss-2022","ss-2022-multi","vless-plain","vless-tls-vision","vless-reality-vision","trojan-tls","hysteria2","snell-v6","vmess","anytls","tuic","naive","socks","shadowtls","shadowtls-ss2022","shadowtls-snell-v6","shadowtls-vless-plain","shadowtls-vmess","shadowtls-trojan"}
+UDP_CAPABLE = {"ss-aes256","ss-chacha20","ss-2022","ss-2022-multi","vless-plain","vless-tls-vision","vless-reality-vision","trojan-tls","hysteria2","snell-v6","vmess","anytls","tuic","socks","shadowtls","shadowtls-ss2022","shadowtls-snell-v6","shadowtls-vless-plain","shadowtls-vmess","shadowtls-trojan"}
 TARGET_HTTP_PORT = 18080
 FALLBACK_TLS_PORT = 18443
 
