@@ -34,6 +34,7 @@ where
 
 /// `own_config` is false if the arguments name a merged copy of the user's files.
 pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
+    crate::launch::validate_raw_daemon_args(&args, crate::launch::TargetPlatform::current())?;
     honk_core::configure_process_environment();
     honk_core::register_allocator_purge(crate::purge_allocator_pages);
 
@@ -45,12 +46,7 @@ pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> 
     cli.select_datapath();
     honk_core::preload_startup_btf(&cli);
 
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    #[cfg(target_os = "android")]
-    builder.worker_threads(
-        std::thread::available_parallelism().map_or(4, |cpus| cpus.get().clamp(2, 4)),
-    );
-    let runtime = builder.enable_all().build()?;
+    let runtime = crate::launch::build_tokio_runtime(false, true)?;
     block_on_worker(&runtime, async_main(cli))
 }
 
@@ -76,10 +72,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
         )),
     )
     .await;
-    if let Err(error) = &result {
-        tracing::error!("fatal error, shutting down: {error:#}");
-    }
-    result
+    crate::launch::log_fatal_result(result)
 }
 
 #[cfg(test)]
