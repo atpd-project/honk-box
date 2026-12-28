@@ -172,7 +172,7 @@ impl Activation {
                             let prepared = obs.sources.prepare_accept(&update);
                             obs.sources.accept(prepared, generation);
                         }
-                        let cfg = core.view().config;
+                        let cfg = Arc::clone(&core.view().config);
                         obs.sources.generation_committed(
                             &crate::observe::catalog::revision_for(&cfg),
                             generation,
