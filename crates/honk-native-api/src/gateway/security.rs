@@ -64,11 +64,21 @@ impl RequestRate {
     }
 }
 
+/// Monotonic clock: a wall-clock step must not mute the alarm.
+fn warn_due(last: &parking_lot::Mutex<Option<Instant>>) -> bool {
+    let mut last = last.lock();
+    let due = last.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(10));
+    if due {
+        *last = Some(Instant::now());
+    }
+    due
+}
+
 /// WARN at most every 10 seconds for each place, DEBUG in between: any peer can cause these.
 macro_rules! warn_throttled {
     ($($arg:tt)+) => {{
         static LAST: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
-        if honk_core::logging::warn_due(&LAST) {
+        if warn_due(&LAST) {
             tracing::warn!($($arg)+);
         } else {
             tracing::debug!($($arg)+);

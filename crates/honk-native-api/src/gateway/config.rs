@@ -70,7 +70,7 @@ pub(crate) struct ConfigService {
     pub(crate) sources: Arc<AcceptedSources>,
     sender: Mutex<Option<mpsc::Sender<Work>>>,
     last_reload: RwLock<Option<Value>>,
-    phase: RwLock<Option<tokio::sync::watch::Receiver<honk_core::control::EnginePhase>>>,
+    phase: RwLock<Option<tokio::sync::watch::Receiver<honk_core::engine::EnginePhase>>>,
     /// The secret set for the accepted sources, keyed by the `SourceUpdate` it was built from.
     secrets: Mutex<Option<(Arc<SourceUpdate>, Arc<ListenerSecrets>)>>,
     /// The accepted snapshot `warn_secret_collisions` last reported, by `SourceUpdate` and generation.
@@ -278,11 +278,11 @@ impl ConfigService {
     }
     pub(crate) fn attach_phase(
         &self,
-        phase: tokio::sync::watch::Receiver<honk_core::control::EnginePhase>,
+        phase: tokio::sync::watch::Receiver<honk_core::engine::EnginePhase>,
     ) {
         *self.phase.write() = Some(phase);
     }
-    fn engine_phase(&self) -> Option<honk_core::control::EnginePhase> {
+    fn engine_phase(&self) -> Option<honk_core::engine::EnginePhase> {
         self.phase.read().as_ref().map(|phase| *phase.borrow())
     }
     pub(crate) fn last_reload(&self) -> Option<Value> {
@@ -517,7 +517,7 @@ impl ConfigService {
     /// Only validation runs while the engine is not running.
     fn check_phase(&self, work: &Work) -> Result<(), ApiError> {
         if matches!(work, Work::Validate { .. })
-            || self.engine_phase() == Some(honk_core::control::EnginePhase::Running)
+            || self.engine_phase() == Some(honk_core::engine::EnginePhase::Running)
         {
             return Ok(());
         }

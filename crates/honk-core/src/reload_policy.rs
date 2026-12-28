@@ -54,7 +54,7 @@ impl StartupDowngrades {
 }
 
 /// Cross-platform restart-required field check for pure userspace / Windows reloads.
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "native_api")))]
 pub fn restart_required_fields_for_api(
     active: &Config,
     candidate: &Config,
@@ -64,7 +64,7 @@ pub fn restart_required_fields_for_api(
     restart_required_fields(active, candidate)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "native_api"))]
 pub fn restart_required_fields_for_api(
     active: &Config,
     candidate: &Config,

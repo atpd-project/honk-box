@@ -248,7 +248,7 @@ fn capture_inner(
         config.extend_nodes(loaded_nodes);
     }
     // Match the runtime's exact choice: same-fetch active nodes win over cached candidates.
-    honk_core::control::reload::rebase_subscription_nodes(active, &mut config);
+    honk_core::engine::reload::rebase_subscription_nodes(active, &mut config);
     let config = config
         .assemble(honk_config::resolve_group_filters)
         .map_err(|mut error| {
