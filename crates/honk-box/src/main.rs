@@ -346,13 +346,12 @@ mod userspace_entry {
             let (reload_requester, mut reload_rx) = honk_core::configuration::ReloadRequester::new(
                 own_config.then(|| cli.config.clone()),
             );
-            let task = if let Some(clash_api) =
-                honk_clash_api::gateway::GatewayClashApiComponent::from_engine(
-                    &cfg,
-                    Arc::clone(&core),
-                    reload_requester,
-                    log_handle,
-                )? {
+            if let Some(clash_api) = honk_clash_api::gateway::GatewayClashApiComponent::from_engine(
+                &cfg,
+                Arc::clone(&core),
+                reload_requester,
+                log_handle,
+            )? {
                 box_rt.register_component(Arc::new(clash_api));
                 let reload_core = Arc::clone(&core);
                 let reload_path = cli.config.clone();
@@ -393,8 +392,7 @@ mod userspace_entry {
                 }))
             } else {
                 None
-            };
-            task
+            }
         };
         #[cfg(not(feature = "clash_api"))]
         anyhow::ensure!(
