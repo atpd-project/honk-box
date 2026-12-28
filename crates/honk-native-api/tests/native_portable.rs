@@ -287,8 +287,15 @@ async fn edit_replace_and_reopen() {
     }
     assert_eq!(final_state, "succeeded");
 
-    // Reopen config from disk and confirm updated content survived.
-    let reopened = Config::from_file(path.to_str().unwrap()).unwrap();
+    // Reopen config from disk with include expansion and confirm updated content survived.
+    let reopened = Config::from_json_file_with_sources(
+        &path,
+        &std::collections::HashMap::new(),
+        honk_config::sources::SourceLimits::default(),
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .config;
     assert_eq!(reopened.routing.rules.len(), 1);
     assert!(
         std::fs::read_to_string(&editable_path)
