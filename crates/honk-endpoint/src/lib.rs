@@ -11,6 +11,7 @@ use honk_adapter::{InboundRouter, PacketTransport};
 use honk_config::endpoint::{EndpointConfig, EndpointType};
 use honk_transport::ProxyStream;
 
+#[cfg(feature = "wireguard")]
 mod bridge;
 #[cfg(feature = "wireguard")]
 pub mod masque;
