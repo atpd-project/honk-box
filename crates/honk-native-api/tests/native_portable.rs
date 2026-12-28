@@ -289,7 +289,7 @@ async fn edit_replace_and_reopen() {
 
     // Reopen config from disk and confirm updated content survived.
     let reopened = Config::from_file(path.to_str().unwrap()).unwrap();
-    assert_eq!(reopened.route.rules.len(), 1);
+    assert_eq!(reopened.routing.rules.len(), 1);
     assert!(
         std::fs::read_to_string(&editable_path)
             .unwrap()
