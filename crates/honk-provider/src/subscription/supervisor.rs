@@ -929,6 +929,7 @@ pub struct SubscriptionSupervisor {
     #[cfg(feature = "native_api")]
     caches: bool,
     command_tx: Option<mpsc::Sender<SupervisorCommand>>,
+    commands: Option<mpsc::Receiver<SupervisorCommand>>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -952,6 +953,7 @@ impl SubscriptionSupervisor {
         state.reconcile(initial);
         let startup_diagnostics = state.prepare_startup(config, static_diagnostics).await;
 
+        let (command_tx, commands) = mpsc::channel(MAX_REFRESH_QUEUE);
         Ok(Self {
             #[cfg(feature = "native_api")]
             observations: Arc::clone(&state.observations),
@@ -959,7 +961,8 @@ impl SubscriptionSupervisor {
             caches: state.store.is_some(),
             prepared: Some(state),
             startup_diagnostics: Some(startup_diagnostics),
-            command_tx: None,
+            command_tx: Some(command_tx),
+            commands: Some(commands),
             task: None,
         })
     }
@@ -1007,7 +1010,10 @@ impl SubscriptionSupervisor {
             self.task.is_none(),
             "subscription supervisor already started"
         );
-        let (command_tx, commands) = mpsc::channel(MAX_REFRESH_QUEUE);
+        let commands = self
+            .commands
+            .take()
+            .expect("subscription supervisor already started");
         let mut state = self
             .prepared
             .take()
@@ -1016,7 +1022,6 @@ impl SubscriptionSupervisor {
         for provider in state.providers.values_mut() {
             provider.restart_deadline(now);
         }
-        self.command_tx = Some(command_tx);
         self.task = Some(tokio::spawn(state.run(commands, merge_tx)));
     }
 
@@ -1035,7 +1040,9 @@ impl SubscriptionSupervisor {
     }
 
     pub async fn shutdown(mut self) -> anyhow::Result<usize> {
-        let remaining = if let Some(command_tx) = self.command_tx.take() {
+        let remaining = if self.task.is_some()
+            && let Some(command_tx) = self.command_tx.take()
+        {
             let (done, wait) = oneshot::channel();
             if command_tx
                 .send(SupervisorCommand::Shutdown { done })

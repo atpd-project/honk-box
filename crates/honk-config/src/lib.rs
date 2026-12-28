@@ -22,6 +22,7 @@ pub mod node;
 pub mod ntp;
 pub mod options;
 pub mod paths;
+pub mod reload_policy;
 pub mod route;
 pub mod routing;
 pub mod share_link;

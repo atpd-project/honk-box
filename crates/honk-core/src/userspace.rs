@@ -104,6 +104,20 @@ impl UserspaceRouter {
     fn view(&self) -> Arc<PublishedEngineView> {
         self.core.view()
     }
+    /// Atomically reload and persist under a single `reload_lock`, rolling back on persist error.
+    pub async fn reload_and_persist<E>(
+        &self,
+        cfg: &Config,
+        persist: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<(), E>, anyhow::Error> {
+        match self.core.reload_and_persist(cfg.clone(), persist).await? {
+            Ok(outcome) => {
+                anyhow::ensure!(outcome.accepted(), "configuration reload rejected");
+                Ok(Ok(()))
+            }
+            Err(err) => Ok(Err(err)),
+        }
+    }
     /// Atomically reload routing rules, groups, nodes, runtimes, and DNS via [`EngineCore`].
     pub async fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let outcome = self

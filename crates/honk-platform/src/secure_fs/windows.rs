@@ -539,9 +539,7 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
     let temp_w = to_wide(&temp);
     let target_w = to_wide(&target);
     let result = (|| -> Result<(), SecureFsError> {
-        let mut file = borrow_for_io(handle.0)?;
-        file.write_all(data)?;
-        drop(file);
+        borrow_for_io(handle.0)?.write_all(data)?;
         // SAFETY: flushes buffered file data before replacement.
         if unsafe { FlushFileBuffers(handle.0) } == FALSE {
             return Err(last_err());
@@ -641,9 +639,7 @@ pub(super) fn probe_writable_dir(dir: &Path) -> io::Result<()> {
         Some(&attrs),
     )
     .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error.to_string()))?;
-    let mut file = borrow_for_io(handle.0)?;
-    let write_res = file.write_all(b"1");
-    drop(file);
+    let write_res = borrow_for_io(handle.0)?.write_all(b"1");
     drop(handle);
     let probe_w = to_wide(&probe);
     // SAFETY: removes probe file created exclusively above.

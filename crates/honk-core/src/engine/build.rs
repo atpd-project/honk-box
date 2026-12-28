@@ -171,6 +171,7 @@ pub(crate) fn install_url_member_resolver(
     group_manager: SharedGroupManager,
     #[cfg(feature = "native_api")] native: Option<Arc<crate::observe::Observation>>,
 ) {
+    #[cfg(feature = "native_api")]
     use honk_group::group::GroupMember as Gm;
     alive_set.set_url_member_resolver(Some(Arc::new(move |group: &str| {
         let manager = group_manager.read();
@@ -716,6 +717,7 @@ impl EngineCore {
         );
         #[cfg(feature = "native_api")]
         let native = build_observation(&active_cfg);
+        #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
         let mut mode_controller = ModeController::new(&active_cfg, mode_db);
         #[cfg(feature = "native_api")]
         if let Some(obs) = &native {

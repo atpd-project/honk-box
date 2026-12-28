@@ -374,22 +374,19 @@ async fn commit(engine: &Engine, content: &str, config: &Config, expected: &str)
     let path = std::fs::canonicalize(&engine.config_path).map_err(unwritable)?;
     let staged = Staged::write(&path, content).map_err(unwritable)?;
     unchanged(engine, expected)?;
-    let previous = engine.userspace.loaded_config();
-    engine.userspace.reload(config).await.map_err(|error| {
-        refuse(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &format!("the configuration was refused; nothing was changed: {error:#}"),
-        )
-    })?;
-    if let Err(error) = staged.replace(&path) {
-        if let Err(error) = engine.userspace.reload(&previous).await {
-            tracing::error!(
-                error = format!("{error:#}"),
-                "an edit that could not be saved stays active until the next reload"
-            );
-        }
-        return Err(unwritable(error));
-    }
+    // Reload, disk replace, and any rollback execute under a single EngineCore reload_lock
+    // so concurrent Clash/SIGHUP/subscription reloads cannot interleave before rollback.
+    let persisted = engine
+        .userspace
+        .reload_and_persist(config, || staged.replace(&path))
+        .await
+        .map_err(|error| {
+            refuse(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!("the configuration was refused; nothing was changed: {error:#}"),
+            )
+        })?;
+    persisted.map_err(unwritable)?;
     let mut result = applied(engine, config);
     result["content_sha256"] = json!(digest(content.as_bytes()));
     Ok(Json(result))

@@ -297,16 +297,45 @@ impl EngineCore {
         )
         .await
     }
+    pub async fn reload_and_persist<E>(
+        &self,
+        candidate: Config,
+        persist: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<ReloadOutcome, E>, DetailedConfigError> {
+        let _reload = self.reload_lock.lock().await;
+        let previous = self.state.config.read().await.as_ref().clone();
+        let outcome = self.reload_config_locked(candidate, Vec::new()).await?;
+        if let Err(err) = persist() {
+            if let Err(rb) = self.reload_config_locked(previous, Vec::new()).await {
+                tracing::error!(error = %rb, "rollback after persist failure failed");
+            }
+            return Ok(Err(err));
+        }
+        Ok(Ok(outcome))
+    }
     async fn reload_config_local(
+        &self,
+        candidate: Config,
+        diagnostics: Vec<DetailedDiagnostic>,
+    ) -> Result<ReloadOutcome, DetailedConfigError> {
+        let _reload = self.reload_lock.lock().await;
+        self.reload_config_locked(candidate, diagnostics).await
+    }
+    async fn reload_config_locked(
         &self,
         candidate: Config,
         mut diagnostics: Vec<DetailedDiagnostic>,
     ) -> Result<ReloadOutcome, DetailedConfigError> {
-        let _reload = self.reload_lock.lock().await;
         let current_cfg = Arc::clone(&*self.state.config.read().await);
         let mut next_cfg = with_tailnet_nodes(&candidate);
         let retained = rebase_subscription_nodes(&current_cfg, &mut next_cfg);
         normalize_reload_metadata(&current_cfg, &mut next_cfg);
+        if let Some(f) = crate::reload_policy::restart_required_fields(&current_cfg, &next_cfg)
+            .into_iter()
+            .next()
+        {
+            return Err(cfg_err("restart-required", f.path, f.message));
+        }
         let source = diagnostics
             .first()
             .map_or_else(|| DiagnosticSources::new(None).root(), |d| d.source.clone());
