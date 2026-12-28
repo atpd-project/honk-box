@@ -321,3 +321,77 @@ async fn reload_and_persist_holds_reload_lock_across_persist_and_rollback() {
         "rollback under reload_lock must restore previous config"
     );
 }
+
+#[tokio::test]
+async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reloads() {
+    use crate::flow_router::source::FlowSource;
+
+    let make_cfg = |ms: u64| {
+        let mut c = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+        c.runtime_mut().connect_timeout_ms = ms;
+        c
+    };
+
+    // Userspace EngineCore + reload: below-min (250ms -> 1s), in-range (4500ms), above-max (30s -> 10s).
+    let core = build_core(&make_cfg(250));
+    let source = EngineFlowSource::new(Arc::clone(&core.state));
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_secs(1)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_secs(1));
+
+    assert!(
+        core.reload_config(make_cfg(4_500), Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_millis(4_500)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_millis(4_500));
+
+    assert!(
+        core.reload_config(make_cfg(30_000), Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_secs(10)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_secs(10));
+
+    // Gateway ControlPlane + EngineCore path: exact same 1-10s clamp on startup and reload.
+    #[cfg(unix)]
+    {
+        for (configured_ms, expected) in [
+            (250, Duration::from_secs(1)),
+            (4_500, Duration::from_millis(4_500)),
+            (30_000, Duration::from_secs(10)),
+        ] {
+            let mut cfg = make_cfg(configured_ms);
+            cfg.ebpf_inbound_mut().nfqueue_enable = false;
+            cfg.ensure_builtin_nodes();
+            let router = honk_router::Router::from_config(&cfg.routing_for_router()).unwrap();
+            let cp = crate::control::ControlPlane::new(
+                cfg,
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+                router,
+                Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+                honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
+                crate::control::tests::support::test_dns_forwarder(),
+            )
+            .unwrap();
+            assert_eq!(
+                cp.engine().view().connect_timeout,
+                expected,
+                "gateway connect_timeout_ms={configured_ms}"
+            );
+            assert_eq!(cp.engine().check_schedule().1, expected);
+        }
+    }
+}

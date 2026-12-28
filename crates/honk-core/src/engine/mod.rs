@@ -114,7 +114,7 @@ impl PublishedEngineView {
         let bridges = Arc::new(Bridges::of(config.nodes(), config.groups()));
         let policy_fingerprint = router.policy_fingerprint();
         let needs_process_lookup = router_needs_process_lookup(&config, &router);
-        let connect_timeout = Duration::from_millis(config.runtime().connect_timeout_ms.max(1000));
+        let connect_timeout = config.runtime().clamped_connect_timeout();
         Arc::new(Self {
             config,
             router,
@@ -439,7 +439,7 @@ impl EngineCore {
         let rt = view.config.runtime();
         (
             Duration::from_secs(rt.check_interval_secs.max(10)),
-            Duration::from_millis(rt.connect_timeout_ms.clamp(1000, 10000)),
+            rt.clamped_connect_timeout(),
         )
     }
     pub async fn refresh_subscription(self: &Arc<Self>, name: &str) -> anyhow::Result<usize> {
