@@ -5,12 +5,15 @@ name: Interop
 # selection fails instead of going green. Peers are pinned (version + SHA256
 # in .github/ci/pins.env, docker digests below); upgrading a peer is its own
 # PR. Nightly bidirectional matrices and old-peer compatibility lanes are
-# deliberately not here yet.
+# plus the full bidirectional role matrix job below (functional-only).
 on:
   pull_request:
     branches: [main, stable, testing, android]
     paths:
       - 'crates/honk-outbound/**'
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-core/**'
+      - 'ci/unified-e2e-stress.py'
       - 'crates/honk-group/**'
       - 'crates/honk-config/**'
       - 'crates/honk-transport/**'
@@ -27,6 +30,9 @@ on:
     branches: [testing]
     paths:
       - 'crates/honk-outbound/**'
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-core/**'
+      - 'ci/unified-e2e-stress.py'
       - 'crates/honk-group/**'
       - 'crates/honk-config/**'
       - 'crates/honk-transport/**'
@@ -258,3 +264,66 @@ jobs:
           name: interop-shoes-trusttunnel-junit
           path: target/nextest/ci/junit.xml
           if-no-files-found: ignore
+
+  matrix-bidirectional:
+    name: Interop bidirectional matrix (all protocols, both roles)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-unified-e2e
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' }}
+      - name: Install boring-sys build deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev openssl
+      - name: Build unified honk-box binary (release)
+        run: cargo build --locked --release -p honk-box --bin honk-box
+      - name: Download pinned peers (sing-box reF1nd, shoes, TrustTunnel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          asset="sing-box-$BENCH_SING_BOX_VERSION-linux-amd64-glibc.tar.gz"
+          gh release download "v$BENCH_SING_BOX_VERSION" -R reF1nd/sing-box-releases -p "$asset" -D "$RUNNER_TEMP/ref1nd-dl"
+          echo "$BENCH_SING_BOX_LINUX_SHA256  $RUNNER_TEMP/ref1nd-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ref1nd-dl/$asset" -C "$RUNNER_TEMP/ref1nd-dl"
+          cp "$(find "$RUNNER_TEMP/ref1nd-dl" -type f -name sing-box | head -n 1)" ./sing-box
+          chmod +x ./sing-box && ./sing-box version
+          asset="shoes_${BENCH_SHOES_VERSION}_amd64.deb"
+          gh release download "v$BENCH_SHOES_VERSION" -R atpd-project/shoes -p "$asset" -D "$RUNNER_TEMP/shoes-deb"
+          echo "$BENCH_SHOES_SHA256  $RUNNER_TEMP/shoes-deb/$asset" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/shoes-deb/$asset" "$RUNNER_TEMP/shoes-root"
+          cp "$RUNNER_TEMP/shoes-root/usr/bin/shoes" ./shoes && chmod +x ./shoes
+          asset="trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz"
+          gh release download "v$BENCH_TRUSTTUNNEL_VERSION" -R TrustTunnel/TrustTunnel -p "$asset" -D "$RUNNER_TEMP/tt-dl"
+          echo "$BENCH_TRUSTTUNNEL_SHA256  $RUNNER_TEMP/tt-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tt-dl/$asset" -C "$RUNNER_TEMP/tt-dl"
+          cp "$(find "$RUNNER_TEMP/tt-dl" -type f -name trusttunnel_endpoint | head -n 1)" ./trusttunnel_endpoint
+          chmod +x ./trusttunnel_endpoint
+      # Both roles for every protocol with a honk inbound/outbound pair:
+      # honk client -> sing-box/shoes/official server AND sing-box client ->
+      # honk server (ss AEAD/2022/multi, vless plain/vision/reality, trojan,
+      # hy2, snell v6, vmess, anytls, tuic, naive, http, socks, shadowtls x6,
+      # trusttunnel h2/h3), TCP verify64k + UDP echo where UDP-capable.
+      # --require-peers: a missing peer is FAIL, never N/A.
+      # Excluded by construction: wireguard/masque/tailscale have no honk
+      # inbound (client direction covered by shoes matrix job); snell v3-v5
+      # server direction covered by docker job above.
+      - name: Run bidirectional interop matrix (functional only)
+        run: |
+          python3 ci/unified-e2e-stress.py ./target/release/honk-box \
+            --functional-only --require-peers \
+            --sing-box ./sing-box --shoes ./shoes --trusttunnel ./trusttunnel_endpoint

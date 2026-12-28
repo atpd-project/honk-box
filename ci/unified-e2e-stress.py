@@ -30,6 +30,8 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+FUNCTIONAL_ONLY = False
+UDP_CAPABLE = {"ss-aes256","ss-chacha20","ss-2022","ss-2022-multi","vless-plain","vless-tls-vision","vless-reality-vision","trojan-tls","hysteria2","snell-v6","vmess","anytls","tuic","naive","socks","shadowtls","shadowtls-ss2022","shadowtls-snell-v6","shadowtls-vless-plain","shadowtls-vmess","shadowtls-trojan"}
 TARGET_HTTP_PORT = 18080
 FALLBACK_TLS_PORT = 18443
 
@@ -456,6 +458,12 @@ def print_par4_cpu(name: str, res: dict) -> None:
 
 
 def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16, cpu_pids=None):
+    if FUNCTIONAL_ONLY:
+        # Interop gate: the 64 KiB SHA-256 verify already ran before this call;
+        # skip bulk/latency so the full bidirectional matrix fits a PR lane.
+        return {"name": name, "single_mbs": 0.0, "single_min_mbs": 0.0, "single_max_mbs": 0.0,
+                "par4_mbs": 0.0, "par4_min_mbs": 0.0, "par4_max_mbs": 0.0,
+                "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0, "reqs": 0}
     # 1. Single-stream throughput: one download swings widely between runs on
     # unchanged code, so report the median and range of several.
     expected_len = bulk_mb * 1024 * 1024
@@ -956,6 +964,15 @@ def build_singbox_client_config(
                 "detour": "out-shadowtls-trojan-detour",
             },
     ]
+    outbounds += [
+        {"type": "trusttunnel", "tag": "out-trusttunnel-h2", "server": "127.0.0.1",
+         "server_port": server_base_port + 26, "username": "alice", "password": TROJAN_PASS,
+         "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h2"]}},
+        {"type": "trusttunnel", "tag": "out-trusttunnel-h3", "server": "127.0.0.1",
+         "server_port": server_base_port + 26, "username": "alice", "password": TROJAN_PASS,
+         "quic": True, "congestion_controller": "bbr",
+         "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}},
+    ]
     if include_naive:
         outbounds.append(
             {
@@ -1031,6 +1048,8 @@ def run_singbox_client_against(
         ("shadowtls-vmess", client_port_base + 24),
         ("shadowtls-trojan", client_port_base + 25),
     ]
+    if server_base_port == 20000:  # honk server has trusttunnel inbound; sing-box server does not
+        sb_protocols += [("trusttunnel-h2", client_port_base + 26), ("trusttunnel-h3", client_port_base + 27)]
     include_naive = singbox_supports_naive_outbound(singbox_bin)
     if not include_naive:
         sb_protocols = [item for item in sb_protocols if item[0] != "naive"]
@@ -1078,7 +1097,12 @@ def run_singbox_client_against(
                     cpu_pids={"client": sb_client_proc.pid, "server": server_pid, "harness": os.getpid()},
                 )
                 print_par4_cpu(f"sing-box/{tag}/{name}", results[name])
-                if name in profile_protocols():
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-{tag}-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                    print(f"[bench-singbox] PASS {tag}/{name}-udp", flush=True)
+                if name in profile_protocols() and not FUNCTIONAL_ONLY:
                     syscall_profile(
                         f"sing-box/{tag}/{name}",
                         {"server": server_pid, "client": sb_client_proc.pid},
@@ -1371,6 +1395,7 @@ def run_singbox_control_group(
             server_log_path=sb_srv_log_path,
             sb_server_cfg=sb_cfg,
         )
+        results.update(run_honk_client_against_singbox(honk_bin, workdir, pub_b64, selected_protocols))
         return results
     except Exception as exc:
         sb_log.flush()
@@ -1730,6 +1755,80 @@ def run_concord_client_group(concord_bin, workdir, client_protocols, server_pid)
     return results
 
 
+def run_honk_client_against_singbox(honk_bin, workdir, pub_b64, selected_protocols):
+    """honk client -> sing-box server for every protocol sing-box can serve.
+
+    Mirror of run_singbox_client_against (sing-box client -> honk server):
+    together they are the bidirectional role matrix. TCP verify64k for all,
+    UDP echo for UDP_CAPABLE. Failures are recorded, never downgraded.
+    """
+    # name -> sing-box server port (22000 base, same offsets as honk server)
+    cases = [
+        ("ss-aes256", 22002), ("ss-chacha20", 22003), ("ss-2022", 22012),
+        ("ss-2022-multi", 22013), ("vless-plain", 22004),
+        ("vless-tls-vision", 22005), ("vless-reality-vision", 22006),
+        ("trojan-tls", 22007), ("hysteria2", 22008), ("snell-v6", 22010),
+        ("vmess", 22014), ("anytls", 22015), ("tuic", 22016),
+        ("naive", 22017), ("http", 22001), ("socks", 22001),
+        ("shadowtls", 22011), ("shadowtls-ss2022", 22021),
+        ("shadowtls-snell-v6", 22022), ("shadowtls-vless-plain", 22023),
+        ("shadowtls-vmess", 22024), ("shadowtls-trojan", 22025),
+    ]
+    if selected_protocols is not None:
+        cases = [c for c in cases if c[0] in selected_protocols]
+    results = {}
+    procs = []
+    try:
+        for i, (name, sport) in enumerate(cases):
+            cport = 27000 + i
+            node = dict(node_for_protocol(name, sport, pub_b64))
+            node["tag"] = "target_node"
+            if name.startswith("shadowtls"):
+                # node_for_protocol hardcodes honk-server inner ports (200xx);
+                # sing-box shadowtls detours to its own inner inbound (220xx),
+                # so the inner node port is nominal but keep it consistent.
+                node["server_port"] = sport
+            outbounds = [node]
+            if name.startswith("shadowtls"):
+                outbounds.insert(0, {
+                    "tag": "shadowtls_detour", "type": "shadowtls",
+                    "server": "127.0.0.1", "server_port": sport, "version": 3,
+                    "password": SHADOWTLS_PASS,
+                    "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                })
+            outbounds.append({"tag": "proxy", "type": "selector", "outbounds": ["target_node"]})
+            ccfg = os.path.join(workdir, f"honk_to_singbox_{name}.json")
+            with open(ccfg, "w") as f:
+                json.dump({"log": {"level": "warn"},
+                           "inbounds": [{"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}],
+                           "outbounds": outbounds, "route": {"final": "proxy"}}, f)
+            clog = open(os.path.join(workdir, f"honk_to_singbox_{name}.log"), "w")
+            proc = subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT)
+            procs.append((name, cport, proc, clog))
+        for name, cport, proc, clog in procs:
+            try:
+                wait_port(cport, timeout=10.0)
+                body = http_get_via_socks5(cport, "/verify64k")
+                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-honk-to-singbox-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                print(f"[interop] PASS honk->singbox/{name}", flush=True)
+                results[f"honk-to-singbox-{name}"] = {"name": name, "single_mbs": 0.0, "par4_mbs": 0.0, "p50_ms": 0.0}
+            except Exception as exc:
+                print(f"[interop] FAIL honk->singbox/{name}: {exc}", flush=True)
+                clog.flush()
+                with open(os.path.join(workdir, f"honk_to_singbox_{name}.log")) as f:
+                    print(f.read()[-1500:], file=sys.stderr, flush=True)
+                results[f"honk-to-singbox-{name}"] = {"failed": str(exc)}
+        return results
+    finally:
+        for _, _, proc, clog in procs:
+            proc.terminate()
+            clog.close()
+
+
 def parse_protocols(raw: str) -> set[str] | None:
     tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
     if not tokens or tokens == ["all"]:
@@ -1791,8 +1890,16 @@ def main():
     parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
     parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
     parser.add_argument("--protocols", dest="protocols", default="", help="Comma-separated protocol filter (empty = all)")
+    parser.add_argument("--functional-only", action="store_true", help="Skip bulk/latency benchmarks; run only functional interop verifies (PR gate)")
+    parser.add_argument("--require-peers", action="store_true", help="Fail if sing-box/shoes/trusttunnel peer binaries are missing (no silent N/A)")
     args = parser.parse_args()
     selected_protocols = parse_protocols(args.protocols)
+    global FUNCTIONAL_ONLY
+    FUNCTIONAL_ONLY = args.functional_only
+    if args.require_peers:
+        missing = [n for n, v in (("--sing-box", args.singbox_bin), ("--shoes", args.shoes_bin), ("--trusttunnel", args.trusttunnel_bin)) if not v or not os.path.exists(v)]
+        if missing:
+            raise SystemExit(f"error: --require-peers missing peer binaries: {missing}")
     honk_bin = args.honk_bin
 
     with tempfile.TemporaryDirectory(prefix="honk-e2e-") as workdir:
@@ -2145,7 +2252,12 @@ def main():
                     )
                 )
                 print_par4_cpu(name, bench_results[-1])
-                if name in profile_protocols():
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-{tag}-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                    print(f"[bench-singbox] PASS {tag}/{name}-udp", flush=True)
+                if name in profile_protocols() and not FUNCTIONAL_ONLY:
                     syscall_profile(name, {"server": server_proc.pid, "client": client_pid}, cport)
 
             # 6. Optional sing-box & meow-rs server control groups (same runner, same honk client, same certs/keys)
