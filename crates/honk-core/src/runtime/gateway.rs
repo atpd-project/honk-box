@@ -397,15 +397,8 @@ pub async fn run_with_apis(
         cli.store == ConfigStore::File,
         "--store db needs the native-api feature"
     );
-    let mock_mode = cli.mock_ebpf || cfg!(not(feature = "ebpf"));
-    let _instance_lock = instance_lock(mock_mode)?;
-    #[cfg(feature = "ebpf")]
-    let btf_preload = (!mock_mode).then(|| {
-        ebpf::real::spawn_kernel_btf_load_with_object_and_cache(
-            cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
-            Some(&cli.data_dir),
-        )
-    });
+    let initial_mock = cli.mock_ebpf || cli.userspace_only || cfg!(not(feature = "ebpf"));
+    let mut _instance_lock = instance_lock(initial_mock)?;
     #[cfg(feature = "native_api")]
     let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
@@ -430,7 +423,12 @@ pub async fn run_with_apis(
             cfg
         };
         #[cfg(not(feature = "native_api"))]
-        let mut config = load_operator_config(cli.config.to_str().unwrap(), &mut diagnostics)?;
+        let path = cli
+            .config
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("non-UTF-8 config path"))?;
+        #[cfg(not(feature = "native_api"))]
+        let mut config = load_operator_config(path, &mut diagnostics)?;
         #[cfg(not(feature = "native_api"))]
         anyhow::ensure!(
             !config.experimental.native_api.enabled,
@@ -438,14 +436,23 @@ pub async fn run_with_apis(
         );
         #[cfg(not(feature = "dns_syslog"))]
         audit::validate_config(&config.log)?;
+        let has_ebpf = config.has_ebpf_inbound();
         anyhow::ensure!(
-            !(cli.userspace_only && config.has_ebpf_inbound()),
-            "the configuration got an ebpf inbound while honk was starting; start honk again"
+            !(cli.userspace_only && has_ebpf),
+            "ebpf inbound added during startup; restart honk"
+        );
+        anyhow::ensure!(
+            has_ebpf || (cli.bpf_object.is_none() && cli.bpf_pin_root.is_none()),
+            "real eBPF flags require an ebpf inbound"
+        );
+        anyhow::ensure!(
+            !has_ebpf || cli.mock_ebpf || cfg!(feature = "ebpf"),
+            "ebpf inbound needs 'ebpf' feature or --mock-ebpf"
         );
         CompiledFeatures::THIS_BUILD.admit(&config)?;
         platform::validate_android_datapath_config(
             &config,
-            cfg!(target_os = "android") && !mock_mode,
+            cfg!(target_os = "android") && !cli.mock_ebpf && has_ebpf,
         )?;
         let requested_data_dir = cli.requested_data_dir(&config);
         let (runtime_data_dir, data_dir_creation_error) =
@@ -474,58 +481,48 @@ pub async fn run_with_apis(
             )
         })?;
         config.ensure_builtin_nodes();
-        let default_level = if cli.debug {
-            "debug"
-        } else {
-            config.log.effective_level()
-        };
-        let env_filter =
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new(format!("{default_level},{QUIET_LOG_TARGETS}"))
-            });
-        let log_file_path = resolved_log_file_path(&config, cli.log_file.as_deref());
-        let (log_file_layer, log_file_level) = if let Some(path) = log_file_path.as_ref() {
-            let file = RotatingLogFile::open(path, LOG_FILE_LIMIT)?;
-            let (filter, level) = tracing_subscriber::reload::Layer::new(env_filter.clone());
-            (
-                Some(
-                    tracing_subscriber::fmt::layer()
-                        .with_timer(LocalTime)
-                        .with_ansi(false)
-                        .with_writer(std::sync::Mutex::new(file))
-                        .with_filter(filter),
-                ),
-                Some(level),
-            )
-        } else {
-            (None, None)
-        };
-        Ok((
-            config,
-            requested_data_dir,
-            data_dir_creation_error,
-            log_file_path,
-            log_file_layer,
-            log_file_level,
-            env_filter,
-        ))
+        Ok((config, requested_data_dir, data_dir_creation_error))
     })();
-    let (
-        mut config,
-        requested_data_dir,
-        data_dir_creation_error,
-        log_file_path,
-        log_file_layer,
-        log_file_level,
-        env_filter,
-    ) = match startup {
-        Ok(s) => s,
-        Err(err) => {
-            report_startup_failure(&diagnostics);
-            return Err(err);
-        }
+    let (mut config, requested_data_dir, data_dir_creation_error) =
+        startup.inspect_err(|_| report_startup_failure(&diagnostics))?;
+    let default_level = if cli.debug {
+        "debug"
+    } else {
+        config.log.effective_level()
+    };
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(format!("{default_level},{QUIET_LOG_TARGETS}"))
+    });
+    let log_file_path = resolved_log_file_path(&config, cli.log_file.as_deref());
+    let (log_file_layer, log_file_level) = if let Some(path) = log_file_path.as_ref() {
+        let file = RotatingLogFile::open(path, LOG_FILE_LIMIT)?;
+        let (filter, level) = tracing_subscriber::reload::Layer::new(env_filter.clone());
+        (
+            Some(
+                tracing_subscriber::fmt::layer()
+                    .with_timer(LocalTime)
+                    .with_ansi(false)
+                    .with_writer(std::sync::Mutex::new(file))
+                    .with_filter(filter),
+            ),
+            Some(level),
+        )
+    } else {
+        (None, None)
     };
 
+    let userspace_only = !config.has_ebpf_inbound();
+    let mock_mode = cli.mock_ebpf || userspace_only;
+    if userspace_only {
+        _instance_lock = None;
+    }
+    #[cfg(feature = "ebpf")]
+    let btf_preload = (!mock_mode).then(|| {
+        ebpf::real::spawn_kernel_btf_load_with_object_and_cache(
+            cli.bpf_object.is_none().then_some(DEFAULT_BPF_OBJECT),
+            Some(&cli.data_dir),
+        )
+    });
     #[cfg(feature = "clash_api")]
     let (clash_log_layer, clash_log_handle) = clash_log::layer();
     #[cfg(feature = "native_api")]
@@ -635,7 +632,7 @@ pub async fn run_with_apis(
     #[cfg(all(target_os = "android", feature = "ebpf"))]
     honk_transport::util::set_wan_device(detect_default_interface().as_deref());
     #[cfg(feature = "ebpf")]
-    let bpf_object_bytes: Option<std::borrow::Cow<'static, [u8]>> = (!cli.mock_ebpf)
+    let bpf_object_bytes: Option<std::borrow::Cow<'static, [u8]>> = (!mock_mode)
         .then(|| match &cli.bpf_object {
             Some(path) => std::fs::read(path)
                 .map(std::borrow::Cow::Owned)
@@ -702,8 +699,7 @@ pub async fn run_with_apis(
         let (store, diags) = subscription_inputs.take().unwrap();
         Some(prepare_startup_subscriptions(&mut config, store, diags).await?)
     };
-    let nfqueue_unavailable =
-        !cli.userspace_only && prepare_nfqueue_startup(&mut config, mock_mode);
+    let nfqueue_unavailable = !userspace_only && prepare_nfqueue_startup(&mut config, mock_mode);
     #[cfg(feature = "ebpf")]
     let nfqueue_prebind =
         (!mock_mode && !platform::is_android_host() && config.ebpf_inbound().nfqueue_enable)
@@ -739,7 +735,7 @@ pub async fn run_with_apis(
 
     #[cfg(feature = "ebpf")]
     let mut interface_handoff = None;
-    let ebpf_backend: Box<dyn ebpf::EbpfBackend> = if cli.mock_ebpf {
+    let ebpf_backend: Box<dyn ebpf::EbpfBackend> = if mock_mode {
         #[cfg(feature = "ebpf")]
         {
             _dae0_guard = None;
@@ -768,7 +764,9 @@ pub async fn run_with_apis(
             let dae0_source = daens::Dae0Source::Ready(&dae0_setup);
             let (backend, handoff) = ebpf::real::start_interfaces_with_btf(
                 obj,
-                &cli.bpf_pin_root,
+                cli.bpf_pin_root
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new("/sys/fs/bpf")),
                 startup_tproxy_port,
                 dae0_source,
                 &startup_lan_interface,
@@ -855,7 +853,7 @@ pub async fn run_with_apis(
     honk_transport::bootstrap::set_node_host_resolver(Some(honk_dns::node_host::resolver(
         &control_plane.dns_service(),
     )));
-    if cli.userspace_only {
+    if userspace_only {
         control_plane.startup_downgrades().record_userspace_only();
     }
     if nfqueue_unavailable {

@@ -104,9 +104,9 @@ pub struct Cli {
     #[arg(short = 'b', long)]
     pub bpf_object: Option<PathBuf>,
 
-    /// BPF pin root directory
-    #[arg(long, default_value = "/sys/fs/bpf")]
-    pub bpf_pin_root: PathBuf,
+    /// BPF pin root directory (defaults to `/sys/fs/bpf` only on the real-eBPF branch)
+    #[arg(long)]
+    pub bpf_pin_root: Option<PathBuf>,
 
     /// Run in debug mode with verbose logging
     #[arg(short, long)]
@@ -142,15 +142,12 @@ pub struct Cli {
 impl Cli {
     /// Leaves out the kernel datapath if the configuration has no `ebpf` inbound to feed
     /// it. A file that does not load fails startup, and needs no datapath either.
-    // shortcut: `--store db` always takes the kernel datapath unless `--mock-ebpf` is given;
-    // read the revision here if db instances without an `ebpf` inbound turn up.
     pub fn select_datapath(&mut self) {
         // A pipe can be read only once, so startup gets it and keeps the kernel datapath.
         let is_pipe = std::fs::metadata(&self.config).is_ok_and(|file| !file.is_file());
         if self.command.is_none() && self.store == ConfigStore::File && !is_pipe {
             self.userspace_only =
                 load_startup_config(&self.config).is_none_or(|config| !config.has_ebpf_inbound());
-            self.mock_ebpf |= self.userspace_only;
         }
     }
 
@@ -188,7 +185,7 @@ pub enum ConfigStore {
 /// worker initialization or configuration parsing runs.
 pub fn preload_startup_btf(cli: &Cli) {
     #[cfg(feature = "ebpf")]
-    if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
+    if cli.command.is_none() && !cli.mock_ebpf && !cli.userspace_only && cli.bpf_object.is_none() {
         ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
     }
     #[cfg(not(feature = "ebpf"))]

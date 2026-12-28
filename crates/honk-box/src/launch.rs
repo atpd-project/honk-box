@@ -2,7 +2,7 @@
 //!
 //! Pure helpers in this module run before any `-D` directory creation, config
 //! merge, stdin read, temp file write, DB open, instance lock, device open, or
-//! listener bind, and are shared by both `core_entry` and `userspace_entry`.
+//! listener bind, and are shared by the unified `entry` and CLI dispatchers.
 
 use std::path::{Path, PathBuf};
 
@@ -26,11 +26,87 @@ impl TargetPlatform {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ConfigStoreArg {
     #[default]
     File,
     Db,
+}
+
+/// Selected daemon execution backend from the 9-row CLI matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BackendKind {
+    Userspace,
+    MockEbpf,
+    RealEbpf,
+}
+
+/// Inputs to [`select_backend`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BackendRequest {
+    pub platform: TargetPlatform,
+    pub has_ebpf_inbound: bool,
+    pub mock_ebpf: bool,
+    pub explicit_real_flags: bool,
+    pub has_ebpf_cap: bool,
+    pub has_mock_cap: bool,
+}
+
+/// Enforce the 9-row CLI backend selection matrix:
+/// 1. Windows, no eBPF inbound, no mock, no real -> Userspace
+/// 2. Windows, any, mock, any -> Reject
+/// 3. Windows, any, no mock, real -> Reject
+/// 4. Windows, eBPF inbound, no mock, no real -> Reject
+/// 5. Unix, any, mock, real -> Reject
+/// 6. Unix, no eBPF inbound, no mock, real -> Reject
+/// 7. Unix, no eBPF inbound, mock or not, no real -> Userspace
+/// 8. Unix, eBPF inbound, mock, no real -> MockEbpf if capable, else Reject
+/// 9. Unix, eBPF inbound, no mock, real or not -> RealEbpf if capable, else Reject
+pub(crate) fn select_backend(req: BackendRequest) -> Result<BackendKind> {
+    match req.platform {
+        TargetPlatform::Windows => {
+            if req.mock_ebpf {
+                bail!("--mock-ebpf is not supported on Windows");
+            }
+            if req.explicit_real_flags {
+                bail!(
+                    "real eBPF backend flags (-b/--bpf-object, --bpf-pin-root) are not supported on Windows"
+                );
+            }
+            if req.has_ebpf_inbound {
+                bail!("ebpf inbound is not supported on Windows (missing eBPF capability)");
+            }
+            Ok(BackendKind::Userspace)
+        }
+        TargetPlatform::Unix => {
+            if req.mock_ebpf && req.explicit_real_flags {
+                bail!("--mock-ebpf cannot be combined with -b/--bpf-object or --bpf-pin-root");
+            }
+            if !req.has_ebpf_inbound {
+                if req.explicit_real_flags {
+                    bail!(
+                        "real eBPF backend flags (-b/--bpf-object, --bpf-pin-root) require an ebpf inbound"
+                    );
+                }
+                return Ok(BackendKind::Userspace);
+            }
+            if req.mock_ebpf {
+                if req.has_mock_cap {
+                    Ok(BackendKind::MockEbpf)
+                } else {
+                    bail!(
+                        "ebpf inbound with --mock-ebpf requires building honk-box with the 'core' feature"
+                    );
+                }
+            } else if req.has_ebpf_cap {
+                Ok(BackendKind::RealEbpf)
+            } else {
+                bail!(
+                    "ebpf inbound requires building honk-box with the 'ebpf' feature (or pass --mock-ebpf)"
+                );
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -326,8 +402,8 @@ pub(crate) fn validate_daemon_launch(
     Ok(())
 }
 
-/// Validate raw `argv` (including `argv[0]`) directly inside `core_entry` and
-/// `userspace_entry` so direct callers cannot bypass `cli::dispatch_args`.
+/// Validate raw `argv` (including `argv[0]`) directly inside `entry` so direct
+/// callers cannot bypass `cli::dispatch_args`.
 pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform) -> Result<()> {
     let mut config_paths = Vec::new();
     let mut config_dirs = Vec::new();
@@ -406,7 +482,6 @@ pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform
 }
 
 /// Convert a config path to UTF-8 without panicking.
-#[cfg(any(not(all(unix, feature = "core")), test))]
 pub(crate) fn config_path_str(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow::anyhow!("config path '{}' is not valid UTF-8", path.display()))
@@ -424,11 +499,11 @@ pub(crate) fn worker_threads_from_env() -> Option<usize> {
     parse_worker_threads(env_val.as_deref())
 }
 
-/// Build the Tokio runtime shared by `core_entry` and `userspace_entry`.
+/// Build the Tokio runtime shared by `entry`'s gateway and userspace runners.
 ///
-/// `core_entry` passes `allow_current_thread = false, android_default_clamp = true`
+/// The gateway arm passes `allow_current_thread = false, android_default_clamp = true`
 /// so its top-level future always executes on a worker thread and Android keeps
-/// its `2..=4` default pool clamp. `userspace_entry` passes `true, false` so
+/// its `2..=4` default pool clamp. The userspace arm passes `true, false` so
 /// `TOKIO_WORKER_THREADS=1` uses a current-thread runtime and other platforms
 /// keep Tokio's default multi-thread sizing.
 pub(crate) fn build_tokio_runtime(
@@ -768,6 +843,77 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn select_backend_covers_all_nine_matrix_rows_and_missing_caps() {
+        let req = |platform,
+                   has_ebpf_inbound,
+                   mock_ebpf,
+                   explicit_real_flags,
+                   has_ebpf_cap,
+                   has_mock_cap| {
+            select_backend(BackendRequest {
+                platform,
+                has_ebpf_inbound,
+                mock_ebpf,
+                explicit_real_flags,
+                has_ebpf_cap,
+                has_mock_cap,
+            })
+        };
+
+        // Row 1: Windows, no ebpf, no mock, no real -> Userspace
+        assert_eq!(
+            req(TargetPlatform::Windows, false, false, false, false, false).unwrap(),
+            BackendKind::Userspace
+        );
+        // Row 2: Windows, any, mock, any -> Reject
+        for has_ebpf in [false, true] {
+            for real in [false, true] {
+                assert!(req(TargetPlatform::Windows, has_ebpf, true, real, true, true).is_err());
+            }
+        }
+        // Row 3: Windows, any, no mock, real -> Reject
+        for has_ebpf in [false, true] {
+            assert!(req(TargetPlatform::Windows, has_ebpf, false, true, true, true).is_err());
+        }
+        // Row 4: Windows, ebpf, no mock, no real -> Reject
+        assert!(req(TargetPlatform::Windows, true, false, false, true, true).is_err());
+        // Row 5: Unix, any, mock, real -> Reject
+        for has_ebpf in [false, true] {
+            assert!(req(TargetPlatform::Unix, has_ebpf, true, true, true, true).is_err());
+        }
+        // Row 6: Unix, no ebpf, no mock, real -> Reject
+        assert!(req(TargetPlatform::Unix, false, false, true, true, true).is_err());
+        // Row 7: Unix, no ebpf, mock or not, no real -> Userspace (even with no mock/ebpf cap!)
+        assert_eq!(
+            req(TargetPlatform::Unix, false, false, false, false, false).unwrap(),
+            BackendKind::Userspace
+        );
+        assert_eq!(
+            req(TargetPlatform::Unix, false, true, false, false, false).unwrap(),
+            BackendKind::Userspace
+        );
+        assert_eq!(
+            req(TargetPlatform::Unix, false, true, false, true, true).unwrap(),
+            BackendKind::Userspace
+        );
+        // Row 8: Unix, ebpf, mock, no real -> MockEbpf only if has_mock_cap
+        assert_eq!(
+            req(TargetPlatform::Unix, true, true, false, false, true).unwrap(),
+            BackendKind::MockEbpf
+        );
+        assert!(req(TargetPlatform::Unix, true, true, false, false, false).is_err());
+        // Row 9: Unix, ebpf, no mock, real or not -> RealEbpf only if has_ebpf_cap
+        for real in [false, true] {
+            assert_eq!(
+                req(TargetPlatform::Unix, true, false, real, true, true).unwrap(),
+                BackendKind::RealEbpf
+            );
+            assert!(req(TargetPlatform::Unix, true, false, real, false, true).is_err());
+            assert!(req(TargetPlatform::Unix, true, false, real, false, false).is_err());
+        }
     }
 
     #[test]
