@@ -479,7 +479,7 @@ mod x_honk_projection {
         error: Option<String>,
     }
 
-    const X_HONK_DATAPATH_SCHEMA_VERSION: u32 = 3;
+    pub(super) const X_HONK_DATAPATH_SCHEMA_VERSION: u32 = 3;
 
     #[derive(Serialize)]
     struct XHonkMapHealthSummary {
@@ -1160,7 +1160,7 @@ pub(super) fn x_honk_capability() -> Value {
 #[cfg(all(unix, feature = "gateway"))]
 mod tests {
     use super::ebpf_projection::detail;
-    use super::x_honk_projection::build_x_honk_diagnostics;
+    use super::x_honk_projection::{X_HONK_DATAPATH_SCHEMA_VERSION, build_x_honk_diagnostics};
     use super::*;
     use honk_ebpf_runtime::ebpf::{DatapathAttachment, EbpfBackend, mock::MockEbpfBackend};
 
