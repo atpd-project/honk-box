@@ -566,70 +566,71 @@ impl EngineCore {
             .mode_controller
             .prepare_publication(replaces_sources)
             .await;
-        let mut group_guard = self.state.group_manager.write();
-        let mut runtime_guard = self.state.runtime_registry.write();
-        let endpoints_guard = self.state.endpoints.write();
-        let mut published_guard = self.state.published_view.write();
-        let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
-        let next_cfg_arc = Arc::new(next_cfg);
-        self.dns_provider
-            .prepare_publication(b.dns_runtime)
-            .commit();
-        self.state
-            .dns_service
-            .reverse
-            .set_enabled(next_cfg_arc.dns.reverse_mapping);
-        *self.dns_pool.write() = b.dns_pool;
-        *runtime_guard = Arc::clone(&b.runtimes);
-        old_runtimes.mark_moved_out(b.reused_ids);
-        b.runtimes.activate_background_dial_admission();
-        if let Some(ref db) = self.cache_db {
-            let db_cb = Arc::clone(db);
-            b.groups.set_persist_callback(Some(Arc::new(move |g, n, m| {
-                db_cb.save_network_selector(g, n, m)
-            })));
-        }
-        if let Some(target) = &self.quic_score_target {
-            target.set_needed(crate::control::probers::needs_quic_probe(&next_cfg_arc));
-        }
-        self.wire_generation(
-            &next_cfg_arc,
-            &b.cfg_nodes,
-            &b.cfg_groups,
-            &b.groups,
-            &b.runtimes,
-        );
-        b.groups.publish_score_membership();
-        *router_guard = b.router.clone();
-        *config_guard = Arc::clone(&next_cfg_arc);
-        *group_guard = Arc::clone(&b.groups);
-        self.commit_metadata_locked(
-            &current_cfg,
-            &next_cfg_arc,
-            replaces_sources,
-            retained_providers,
-            delivered_provider,
-            Some(b.generation),
-            diagnostic_update,
-        );
-        #[cfg(feature = "native_api")]
-        if let (Some(native), Some(identity)) = (&self.state.native, b.prepared_catalog) {
-            native.committed(identity, prev_gen, b.generation);
-        }
-        #[cfg(not(feature = "native_api"))]
-        let _ = prev_gen;
-        let mode_reset_failed = mode_pub.commit().is_err();
-        self.publish_sync_view(
-            &mut published_guard,
-            Arc::clone(&next_cfg_arc),
-            b.router,
-            Arc::clone(&b.groups),
-            Arc::clone(&b.runtimes),
-            Arc::clone(&endpoints_guard),
-            b.generation,
-        );
-        // Drop 11..=6 before prepared_box.commit() so EndpointComponent can lock 10 -> 11 safely.
-        drop((published_guard, endpoints_guard, runtime_guard, group_guard));
+        let mode_reset_failed = {
+            let mut group_guard = self.state.group_manager.write();
+            let mut runtime_guard = self.state.runtime_registry.write();
+            let endpoints_guard = self.state.endpoints.write();
+            let mut published_guard = self.state.published_view.write();
+            let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
+            let next_cfg_arc = Arc::new(next_cfg);
+            self.dns_provider
+                .prepare_publication(b.dns_runtime)
+                .commit();
+            self.state
+                .dns_service
+                .reverse
+                .set_enabled(next_cfg_arc.dns.reverse_mapping);
+            *self.dns_pool.write() = b.dns_pool;
+            *runtime_guard = Arc::clone(&b.runtimes);
+            old_runtimes.mark_moved_out(b.reused_ids);
+            b.runtimes.activate_background_dial_admission();
+            if let Some(ref db) = self.cache_db {
+                let db_cb = Arc::clone(db);
+                b.groups.set_persist_callback(Some(Arc::new(move |g, n, m| {
+                    db_cb.save_network_selector(g, n, m)
+                })));
+            }
+            if let Some(target) = &self.quic_score_target {
+                target.set_needed(crate::control::probers::needs_quic_probe(&next_cfg_arc));
+            }
+            self.wire_generation(
+                &next_cfg_arc,
+                &b.cfg_nodes,
+                &b.cfg_groups,
+                &b.groups,
+                &b.runtimes,
+            );
+            b.groups.publish_score_membership();
+            *router_guard = b.router.clone();
+            *config_guard = Arc::clone(&next_cfg_arc);
+            *group_guard = Arc::clone(&b.groups);
+            self.commit_metadata_locked(
+                &current_cfg,
+                &next_cfg_arc,
+                replaces_sources,
+                retained_providers,
+                delivered_provider,
+                Some(b.generation),
+                diagnostic_update,
+            );
+            #[cfg(feature = "native_api")]
+            if let (Some(native), Some(identity)) = (&self.state.native, b.prepared_catalog) {
+                native.committed(identity, prev_gen, b.generation);
+            }
+            #[cfg(not(feature = "native_api"))]
+            let _ = prev_gen;
+            let mode_reset_failed = mode_pub.commit().is_err();
+            self.publish_sync_view(
+                &mut published_guard,
+                Arc::clone(&next_cfg_arc),
+                b.router,
+                Arc::clone(&b.groups),
+                Arc::clone(&b.runtimes),
+                Arc::clone(&endpoints_guard),
+                b.generation,
+            );
+            mode_reset_failed
+        };
         let post_box_task = prepared_box.take().and_then(PreparedBoxReload::commit);
         drop((config_guard, router_guard));
         // Phase 4: Async post-commit reconciliation outside all locks.

@@ -607,30 +607,33 @@ impl ModeController {
         change: impl FnOnce(&mut ModeState) -> Result<Persistence, ModeMutationError>,
     ) -> Result<ModeState, ModeMutationError> {
         #[cfg(unix)]
-        if let Some(flags) = self.datapath_flags.read().clone() {
-            let mut inner = flags.inner.lock().await;
-            let state = inner.state.clone();
-            let mut mode = inner.mode_state.read().clone();
-            let persistence = change(&mut mode)?;
-            if !state.initialized {
-                return Err(ModeMutationError::Unavailable(
-                    "datapath flags are not initialized".to_owned(),
-                ));
+        {
+            let flags = self.datapath_flags.read().clone();
+            if let Some(flags) = flags {
+                let mut inner = flags.inner.lock().await;
+                let state = inner.state.clone();
+                let mut mode = inner.mode_state.read().clone();
+                let persistence = change(&mut mode)?;
+                if !state.initialized {
+                    return Err(ModeMutationError::Unavailable(
+                        "datapath flags are not initialized".to_owned(),
+                    ));
+                }
+                let flags_bits = state.compose(&mode);
+                {
+                    let mut backend = inner.backend.write().await;
+                    backend.set_datapath_flags(flags_bits).map_err(|err| {
+                        ModeMutationError::Unavailable(format!(
+                            "failed to publish datapath flags {flags_bits:#010x}: {err}"
+                        ))
+                    })?;
+                }
+                inner.state = state;
+                publish_mode(&inner.mode_state, mode.clone());
+                drop(inner);
+                self.after_commit(&mode, persistence);
+                return Ok(mode);
             }
-            let flags_bits = state.compose(&mode);
-            {
-                let mut backend = inner.backend.write().await;
-                backend.set_datapath_flags(flags_bits).map_err(|err| {
-                    ModeMutationError::Unavailable(format!(
-                        "failed to publish datapath flags {flags_bits:#010x}: {err}"
-                    ))
-                })?;
-            }
-            inner.state = state;
-            publish_mode(&inner.mode_state, mode.clone());
-            drop(inner);
-            self.after_commit(&mode, persistence);
-            return Ok(mode);
         }
         let mut mode = self.state.read().clone();
         let persistence = change(&mut mode)?;
@@ -720,7 +723,8 @@ impl ModeController {
         let reset_native = replaces_sources && self.is_native();
         #[cfg(all(unix, feature = "native_api"))]
         let (flags_inner, backend_guard) = if reset_native {
-            if let Some(flags) = self.datapath_flags.read().clone() {
+            let flags = self.datapath_flags.read().clone();
+            if let Some(flags) = flags {
                 let inner = flags.inner.clone().lock_owned().await;
                 let backend = Arc::clone(&inner.backend).write_owned().await;
                 (Some(inner), Some(backend))
