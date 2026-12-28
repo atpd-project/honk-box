@@ -137,8 +137,6 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Deprecated no-op; deleted with core_entry.rs.
-    pub fn select_datapath(&mut self) {}
     pub fn cli_tun_options(&self) -> Option<honk_config::inbound::CliTunOptions> {
         self.tun.then(|| honk_config::inbound::CliTunOptions {
             name: self.tun_name.clone(),
@@ -191,22 +189,6 @@ pub fn validate_outbound_override(config: &Config, outbound: &str) -> anyhow::Re
     );
     Ok(())
 }
-/// Starts kernel BTF parsing and embedded eBPF layout validation when safe.
-pub fn preload_startup_btf(cli: &Cli) {
-    #[cfg(feature = "ebpf")]
-    if cli.command.is_none()
-        && !cli.mock_ebpf
-        && cli.bpf_object.is_none()
-        && cli.store == ConfigStore::File
-        && std::fs::metadata(&cli.config).is_ok_and(|f| f.is_file())
-        && load_startup_config(&cli.config).is_some_and(|c| c.has_ebpf_inbound())
-    {
-        ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
-    }
-    #[cfg(not(feature = "ebpf"))]
-    let _ = cli;
-}
-
 pub async fn handle_clash_command(cli: &Cli) -> anyhow::Result<()> {
     handle_clash_command_with_native(
         cli,

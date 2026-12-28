@@ -65,5 +65,5 @@ Every symbol, branch, and test from the deleted entrypoints and selection logic 
 
 ## Deletion Gate Status
 
-- Commit 1 (prep): holds `core_entry.rs`, `mod userspace_entry`, and the temporary empty `Cli::select_datapath()` no-op pending re-check of the fixes above.
-- Commit 2 (deletion): merges `main.rs`, deletes `core_entry.rs`, `mod userspace_entry`, dual `main()`, and `Cli::select_datapath()`.
+- Commit 1 (prep, `819f071e`): passed independent pre-deletion review with all blocking findings resolved.
+- Commit 2 (deletion): merged `main.rs`, deleted `core_entry.rs`, `mod userspace_entry`, dual `main()`, `Cli::select_datapath()`, and `preload_startup_btf()`.
