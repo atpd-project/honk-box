@@ -54,7 +54,7 @@ const KNOWN_CORE_SUBCOMMANDS: &[&str] = &[
     "mcp",
 ];
 
-fn takes_value(flag: &str) -> bool {
+pub(crate) fn takes_value(flag: &str) -> bool {
     matches!(
         flag,
         "-c" | "--config"
@@ -79,6 +79,44 @@ fn takes_value(flag: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GlobalSourceFlag<'a> {
+    Config(&'a str),
+    ConfigDir(&'a str),
+    Directory(&'a str),
+}
+
+/// Match an inline global source flag (`--config=val`, `-c=val`, `-cval`,
+/// `--config-directory=val`, `-C=val`, `-Cval`, `--directory=val`, `-D=val`, `-Dval`).
+pub(crate) fn match_inline_global_flag(
+    arg: &str,
+    allow_config: bool,
+) -> Option<GlobalSourceFlag<'_>> {
+    if let Some(val) = arg
+        .strip_prefix("--directory=")
+        .or_else(|| arg.strip_prefix("-D="))
+        .or_else(|| arg.strip_prefix("-D").filter(|v| !v.is_empty()))
+    {
+        return Some(GlobalSourceFlag::Directory(val));
+    }
+    if let Some(val) = arg
+        .strip_prefix("--config-directory=")
+        .or_else(|| arg.strip_prefix("-C="))
+        .or_else(|| arg.strip_prefix("-C").filter(|v| !v.is_empty()))
+    {
+        return Some(GlobalSourceFlag::ConfigDir(val));
+    }
+    if allow_config
+        && let Some(val) = arg
+            .strip_prefix("--config=")
+            .or_else(|| arg.strip_prefix("-c="))
+            .or_else(|| arg.strip_prefix("-c").filter(|v| !v.is_empty()))
+    {
+        return Some(GlobalSourceFlag::Config(val));
+    }
+    None
+}
+
 fn parse_store_value(val: &str) -> Result<ConfigStoreArg> {
     match val {
         "file" => Ok(ConfigStoreArg::File),
@@ -87,10 +125,19 @@ fn parse_store_value(val: &str) -> Result<ConfigStoreArg> {
     }
 }
 
+fn set_store(slot: &mut Option<ConfigStoreArg>, val: &str) -> Result<()> {
+    let parsed = parse_store_value(val)?;
+    if slot.replace(parsed).is_some() {
+        bail!("duplicate --store flag is not allowed");
+    }
+    Ok(())
+}
+
 /// Parse daemon-relevant flags from `rest` (the tokens remaining after global
 /// `-c`/`-C`/`-D`/`--disable-color` and the optional `run` subcommand).
 pub(crate) fn parse_daemon_flags(rest: &[String]) -> Result<DaemonFlags> {
     let mut flags = DaemonFlags::default();
+    let mut store: Option<ConfigStoreArg> = None;
     let mut after_double_dash = false;
     let mut i = 0;
     while i < rest.len() {
@@ -130,11 +177,11 @@ pub(crate) fn parse_daemon_flags(rest: &[String]) -> Result<DaemonFlags> {
                 let Some(val) = rest.get(i) else {
                     bail!("missing value after --store");
                 };
-                flags.store = parse_store_value(val)?;
+                set_store(&mut store, val)?;
             }
             other => {
                 if let Some(val) = other.strip_prefix("--store=") {
-                    flags.store = parse_store_value(val)?;
+                    set_store(&mut store, val)?;
                 } else if other.starts_with("--bpf-object=")
                     || other.starts_with("-b=")
                     || (other.starts_with("-b") && other.len() > 2)
@@ -154,6 +201,7 @@ pub(crate) fn parse_daemon_flags(rest: &[String]) -> Result<DaemonFlags> {
         }
         i += 1;
     }
+    flags.store = store.unwrap_or_default();
     Ok(flags)
 }
 
@@ -328,29 +376,22 @@ pub(crate) fn validate_raw_daemon_args(args: &[String], platform: TargetPlatform
                 };
                 directory = Some(PathBuf::from(val));
             }
-            other => {
-                if let Some(val) = other
-                    .strip_prefix("--config=")
-                    .or_else(|| other.strip_prefix("-c="))
-                {
-                    config_paths.push(PathBuf::from(val));
-                } else if let Some(val) = other
-                    .strip_prefix("--config-directory=")
-                    .or_else(|| other.strip_prefix("-C="))
-                {
-                    config_dirs.push(PathBuf::from(val));
-                } else if let Some(val) = other
-                    .strip_prefix("--directory=")
-                    .or_else(|| other.strip_prefix("-D="))
-                {
-                    directory = Some(PathBuf::from(val));
-                } else {
-                    if !other.starts_with('-') {
+            other => match match_inline_global_flag(other, true) {
+                Some(GlobalSourceFlag::Config(val)) => config_paths.push(PathBuf::from(val)),
+                Some(GlobalSourceFlag::ConfigDir(val)) => config_dirs.push(PathBuf::from(val)),
+                Some(GlobalSourceFlag::Directory(val)) => directory = Some(PathBuf::from(val)),
+                None => {
+                    rest.push(other.to_owned());
+                    if takes_value(other) {
+                        if let Some(val) = args.get(i + 1) {
+                            i += 1;
+                            rest.push(val.clone());
+                        }
+                    } else if !other.starts_with('-') {
                         saw_leading_token = true;
                     }
-                    rest.push(other.to_owned());
                 }
-            }
+            },
         }
         i += 1;
     }
@@ -663,9 +704,70 @@ mod tests {
     fn invalid_store_and_missing_flag_values_fail_cleanly() {
         assert!(parse_daemon_flags(&s(&["--store", "bogus"])).is_err());
         assert!(parse_daemon_flags(&s(&["--store"])).is_err());
+        assert!(parse_daemon_flags(&s(&["--store", "db", "--store", "file"])).is_err());
+        assert!(parse_daemon_flags(&s(&["--store=db", "--store=file"])).is_err());
+        assert!(parse_daemon_flags(&s(&["--store", "db", "--store", "db"])).is_err());
         assert!(parse_daemon_flags(&s(&["--bpf-object"])).is_err());
         assert!(parse_daemon_flags(&s(&["-b"])).is_err());
         assert!(parse_daemon_flags(&s(&["--bpf-pin-root"])).is_err());
+    }
+
+    #[test]
+    fn attached_short_flags_double_dash_and_value_skipping_in_raw_args() {
+        // Attached short flags: -cstdin, -ca.json, -Cdir, -Ddir
+        assert!(
+            validate_raw_daemon_args(
+                &s(&["honk-box", "--store", "db", "-cstdin"]),
+                TargetPlatform::Unix
+            )
+            .is_err()
+        );
+        assert!(
+            validate_raw_daemon_args(
+                &s(&["honk-box", "--store", "db", "-ca.json"]),
+                TargetPlatform::Windows
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_raw_daemon_args(&s(&["honk-box", "-Cdir"]), TargetPlatform::Windows).is_ok()
+        );
+        assert!(
+            validate_raw_daemon_args(&s(&["honk-box", "-Ddir"]), TargetPlatform::Windows).is_err()
+        );
+        assert!(
+            validate_raw_daemon_args(
+                &s(&["honk-box", "--store", "db", "-Cdir"]),
+                TargetPlatform::Unix
+            )
+            .is_err()
+        );
+        // After `--`, `-c a.json` does not count as a global config source.
+        assert!(
+            validate_raw_daemon_args(
+                &s(&["honk-box", "run", "--", "-c", "a.json"]),
+                TargetPlatform::Windows
+            )
+            .is_err()
+        );
+        // Value of `--data-dir` is skipped so `-c` is not treated as a global flag.
+        assert!(
+            validate_raw_daemon_args(
+                &s(&["honk-box", "--data-dir", "-c", "a.json"]),
+                TargetPlatform::Windows
+            )
+            .is_err()
+        );
+        // Duplicate --store fails even in raw daemon args.
+        assert!(
+            validate_raw_daemon_args(
+                &s(&[
+                    "honk-box", "-c", "a.json", "--store", "db", "--store", "file"
+                ]),
+                TargetPlatform::Unix
+            )
+            .is_err()
+        );
     }
 
     #[test]
