@@ -126,7 +126,7 @@ pub struct Cli {
     #[arg(long, value_enum, default_value = "file")]
     pub store: ConfigStore,
 
-    /// Set by [`Cli::select_datapath`]: the configuration has no `ebpf` inbound.
+    /// Set by the launcher when the configuration has no `ebpf` inbound.
     #[arg(skip)]
     pub userspace_only: bool,
 
@@ -140,17 +140,6 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// Leaves out the kernel datapath if the configuration has no `ebpf` inbound to feed
-    /// it. A file that does not load fails startup, and needs no datapath either.
-    pub fn select_datapath(&mut self) {
-        // A pipe can be read only once, so startup gets it and keeps the kernel datapath.
-        let is_pipe = std::fs::metadata(&self.config).is_ok_and(|file| !file.is_file());
-        if self.command.is_none() && self.store == ConfigStore::File && !is_pipe {
-            self.userspace_only =
-                load_startup_config(&self.config).is_none_or(|config| !config.has_ebpf_inbound());
-        }
-    }
-
     pub(super) fn explicit_data_dir(&self) -> Option<&std::path::Path> {
         let default = std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR);
         (self.data_dir != default).then_some(&self.data_dir)

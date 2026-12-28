@@ -311,10 +311,60 @@ async fn run_engine_subcommand(core_cli: honk_core::Cli) -> anyhow::Result<()> {
     .await
 }
 
+#[cfg(all(unix, feature = "core"))]
+fn load_file_config_admitted(
+    path: &Path,
+) -> Result<honk_config::Config, honk_config::error::DetailedConfigError> {
+    let mut diagnostics = Vec::new();
+    #[cfg(feature = "native_api")]
+    {
+        honk_core::load_operator_config_captured(path, &mut diagnostics).map(|(cfg, _)| cfg)
+    }
+    #[cfg(not(feature = "native_api"))]
+    {
+        let path_str = path.to_str().unwrap_or("");
+        honk_core::load_operator_config(path_str, &mut diagnostics)
+    }
+}
+
+#[cfg(all(unix, feature = "core"))]
+fn materialize_pipe_config(path: &Path) -> anyhow::Result<Option<crate::cli::MergedConfig>> {
+    let is_non_regular = std::fs::metadata(path).is_ok_and(|f| !f.is_file());
+    if !is_non_regular {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("read config stream '{}'", path.display()))?;
+    let temp = crate::cli::write_merged_temp_config(&raw)?;
+    Ok(Some(temp))
+}
+
+#[cfg(all(unix, feature = "core"))]
+fn peek_db_has_ebpf(cli: &Cli) -> Option<bool> {
+    #[cfg(feature = "native_api")]
+    {
+        use honk_core::native_bridge::NativeApiBridge as _;
+        let data_dir = cli
+            .data_dir
+            .as_deref()
+            .unwrap_or_else(|| Path::new(honk_config::paths::DEFAULT_DATA_DIR));
+        let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
+        if let Ok(text) = bridge.export_db(data_dir, false) {
+            return honk_config::Config::from_json_str(&text)
+                .ok()
+                .map(|cfg| cfg.has_ebpf_inbound());
+        }
+    }
+    load_file_config_admitted(&cli.config)
+        .ok()
+        .map(|cfg| cfg.has_ebpf_inbound())
+}
+
 /// `own_config` is false if the arguments name a merged copy of the user's files.
 pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     crate::launch::validate_raw_daemon_args(&args, TargetPlatform::current())?;
-    let cli = Cli::parse_from(args);
+    #[cfg_attr(not(all(unix, feature = "core")), allow(unused_mut))]
+    let mut cli = Cli::parse_from(args);
 
     #[cfg(all(unix, feature = "core"))]
     if cli.command.is_some() {
@@ -346,21 +396,43 @@ pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> 
 
     #[cfg(all(unix, feature = "core"))]
     {
-        let is_pipe = std::fs::metadata(&cli.config).is_ok_and(|f| !f.is_file());
-        if cli.store == ConfigStoreArg::Db || is_pipe {
+        if cli.store == ConfigStoreArg::Db {
             anyhow::ensure!(
                 !cli.has_userspace_only_cli_flags(),
-                "--tun, --auto-route, and --outbound are not yet supported with --store db or piped configs"
+                "--tun, --auto-route, and --outbound are not yet supported with --store db"
             );
+            let userspace_only = match peek_db_has_ebpf(&cli) {
+                Some(has_ebpf) => {
+                    let backend = crate::launch::select_backend(BackendRequest {
+                        platform: TargetPlatform::current(),
+                        has_ebpf_inbound: has_ebpf,
+                        mock_ebpf: cli.mock_ebpf,
+                        explicit_real_flags: cli.explicit_real_flags(),
+                        has_ebpf_cap: cfg!(all(unix, feature = "ebpf")),
+                        has_mock_cap: cfg!(all(unix, feature = "core")),
+                    })?;
+                    backend == BackendKind::Userspace
+                }
+                None => false,
+            };
             prepare_core_process()?;
-            let core_cli = into_core_cli(cli, own_config, false);
+            let core_cli = into_core_cli(cli, own_config, userspace_only);
+            if !userspace_only && !core_cli.mock_ebpf {
+                honk_core::preload_startup_btf(&core_cli);
+            }
             let runtime = crate::launch::build_tokio_runtime(false, true)?;
             return block_on_worker(&runtime, run_core_gateway(core_cli));
         }
 
-        let config_path = crate::launch::config_path_str(&cli.config)?;
-        let mut diagnostics = Vec::new();
-        match honk_core::load_operator_config(config_path, &mut diagnostics) {
+        // Materialize non-regular config streams (e.g. FIFO / /dev/fd/N) once so
+        // backend selection and startup share the same bytes without double-reading.
+        let _pipe_temp = materialize_pipe_config(&cli.config)?;
+        let effective_own_config = own_config && _pipe_temp.is_none();
+        if let Some(temp) = _pipe_temp.as_ref() {
+            cli.config = temp.0.clone();
+        }
+        let _config_path = crate::launch::config_path_str(&cli.config)?;
+        match load_file_config_admitted(&cli.config) {
             Ok(cfg) => {
                 let backend = crate::launch::select_backend(BackendRequest {
                     platform: TargetPlatform::current(),
@@ -371,14 +443,15 @@ pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> 
                     has_mock_cap: cfg!(all(unix, feature = "core")),
                 })?;
                 if backend == BackendKind::Userspace {
-                    return run_userspace_blocking(cli, own_config);
+                    prepare_core_process()?;
+                    return run_userspace_blocking(cli, Some(cfg), effective_own_config);
                 }
                 anyhow::ensure!(
                     !cli.has_userspace_only_cli_flags(),
                     "--tun, --auto-route, and --outbound are only supported when running the userspace backend (no ebpf inbound)"
                 );
                 prepare_core_process()?;
-                let core_cli = into_core_cli(cli, own_config, false);
+                let core_cli = into_core_cli(cli, effective_own_config, false);
                 if backend == BackendKind::RealEbpf {
                     honk_core::preload_startup_btf(&core_cli);
                 }
@@ -389,7 +462,7 @@ pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> 
                 // Delegate invalid files to gateway startup so full diagnostics are reported
                 // without touching kernel BPF state or acquiring the host-wide lock.
                 prepare_core_process()?;
-                let core_cli = into_core_cli(cli, own_config, true);
+                let core_cli = into_core_cli(cli, effective_own_config, true);
                 let runtime = crate::launch::build_tokio_runtime(false, true)?;
                 return block_on_worker(&runtime, run_core_gateway(core_cli));
             }
@@ -397,14 +470,18 @@ pub fn run_with_args(args: Vec<String>, own_config: bool) -> anyhow::Result<()> 
     }
 
     #[cfg(not(all(unix, feature = "core")))]
-    run_userspace_blocking(cli, own_config)
+    run_userspace_blocking(cli, None, own_config)
 }
 
-fn run_userspace_blocking(cli: Cli, own_config: bool) -> anyhow::Result<()> {
+fn run_userspace_blocking(
+    cli: Cli,
+    preloaded_cfg: Option<honk_config::Config>,
+    own_config: bool,
+) -> anyhow::Result<()> {
     honk_platform::configure_process_environment();
     let _timer_resolution = honk_platform::enable_high_resolution_timer();
     let runtime = crate::launch::build_tokio_runtime(true, false)?;
-    let result = runtime.block_on(async_userspace_main(cli, own_config));
+    let result = runtime.block_on(async_userspace_main(cli, preloaded_cfg, own_config));
     crate::launch::log_fatal_result(result)
 }
 
@@ -440,8 +517,12 @@ fn init_userspace_logging(
     } else {
         cfg.log.effective_level()
     };
+    #[cfg(unix)]
+    let default_filter = format!("{default_level},{}", honk_core::logging::QUIET_LOG_TARGETS);
+    #[cfg(not(unix))]
+    let default_filter = default_level.to_owned();
     let console_filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_level));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default_filter));
     let console_layer: Box<
         dyn tracing_subscriber::Layer<tracing_subscriber::Registry> + Send + Sync,
     > = if cli.disable_timestamp {
@@ -491,12 +572,18 @@ fn init_userspace_logging(
 
 async fn async_userspace_main(
     cli: Cli,
+    preloaded_cfg: Option<honk_config::Config>,
     #[cfg_attr(not(feature = "native_api"), allow(unused_variables))] own_config: bool,
 ) -> anyhow::Result<()> {
     let cli_tun = cli.cli_tun_options();
-    let config_path = crate::launch::config_path_str(&cli.config)?;
-    let mut cfg = honk_config::Config::from_file(config_path)
-        .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
+    let mut cfg = match preloaded_cfg {
+        Some(cfg) => cfg,
+        None => {
+            let config_path = crate::launch::config_path_str(&cli.config)?;
+            honk_config::Config::from_file(config_path)
+                .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?
+        }
+    };
     honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())
         .with_context(|| format!("CLI --tun conflict with config '{}'", cli.config.display()))?;
 
@@ -508,7 +595,10 @@ async fn async_userspace_main(
         has_ebpf_cap: cfg!(all(unix, feature = "ebpf")),
         has_mock_cap: cfg!(all(unix, feature = "core")),
     })?;
-    debug_assert_eq!(backend, BackendKind::Userspace);
+    anyhow::ensure!(
+        backend == BackendKind::Userspace,
+        "selected backend {backend:?} cannot run on the userspace runner"
+    );
 
     let effective_data_dir = cli.data_dir.clone().or_else(|| {
         let configured = cfg.runtime().data_dir.trim();
@@ -647,11 +737,8 @@ async fn async_userspace_main(
             move || userspace.shared_outbounds(),
         )));
     }
-    // [1] Reject explicit eBPF inbound on non-eBPF/userspace builds; omit otherwise (S5).
-    if cfg.has_ebpf_inbound() {
-        box_rt.register_component(Arc::new(honk_core::box_runtime::EbpfInboundStub));
-    }
-    // [2] Inbounds (registered unconditionally so reloads can add listeners).
+    // [1] Inbounds (registered unconditionally so reloads can add listeners).
+    // Note: `select_backend` already guaranteed `!cfg.has_ebpf_inbound()` above.
     let userspace_inbounds: Vec<_> = cfg
         .inbounds
         .iter()

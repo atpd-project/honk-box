@@ -398,7 +398,11 @@ pub async fn run_with_apis(
         "--store db needs the native-api feature"
     );
     let initial_mock = cli.mock_ebpf || cli.userspace_only || cfg!(not(feature = "ebpf"));
-    let mut _instance_lock = instance_lock(initial_mock)?;
+    let mut _instance_lock = if cli.store == ConfigStore::File {
+        instance_lock(initial_mock)?
+    } else {
+        None
+    };
     #[cfg(feature = "native_api")]
     let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
@@ -512,6 +516,9 @@ pub async fn run_with_apis(
     };
 
     let userspace_only = !config.has_ebpf_inbound();
+    if cli.store == ConfigStore::Db && !userspace_only {
+        _instance_lock = instance_lock(cli.mock_ebpf || cfg!(not(feature = "ebpf")))?;
+    }
     let mock_mode = cli.mock_ebpf || userspace_only;
     if userspace_only {
         _instance_lock = None;

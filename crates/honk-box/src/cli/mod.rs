@@ -36,7 +36,7 @@ pub enum Dispatch {
 }
 
 /// The temporary file holding a merged configuration, secrets included; deleted on drop.
-pub struct MergedConfig(PathBuf);
+pub struct MergedConfig(pub(crate) PathBuf);
 
 impl Drop for MergedConfig {
     fn drop(&mut self) {
@@ -281,7 +281,7 @@ fn build_run_args(
     Ok((out, temporary))
 }
 
-fn write_merged_temp_config(rendered: &str) -> Result<MergedConfig> {
+pub(crate) fn write_merged_temp_config(rendered: &str) -> Result<MergedConfig> {
     use std::io::Write as _;
 
     let merged_path =
