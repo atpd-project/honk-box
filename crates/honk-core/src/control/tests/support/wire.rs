@@ -181,7 +181,7 @@ impl Wire {
                 }
                 return Err(error.into());
             }
-            if from.sll_pkttype == libc::PACKET_OUTGOING as u8 {
+            if from.sll_pkttype == libc::PACKET_OUTGOING {
                 visit(&bytes[..length as usize]);
             }
         }

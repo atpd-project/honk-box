@@ -994,14 +994,18 @@ mod tests {
         }
 
         let free_tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mixed_port = free_tcp.local_addr().unwrap().port();
-        drop(free_tcp);
         let free_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let udp_port = free_udp.local_addr().unwrap().port();
-        drop(free_udp);
         let free_wg = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        #[cfg(feature = "server")]
+        let free_tuic = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mixed_port = free_tcp.local_addr().unwrap().port();
+        let udp_port = free_udp.local_addr().unwrap().port();
         let wg_port = free_wg.local_addr().unwrap().port();
-        drop(free_wg);
+        #[cfg(feature = "server")]
+        let tuic_port = free_tuic.local_addr().unwrap().port();
+        #[cfg(feature = "server")]
+        drop(free_tuic);
+        drop((free_tcp, free_udp, free_wg));
 
         let mixed_cfg = InboundConfig::Mixed(Box::new(MixedInboundConfig {
             tag: "sibling-mixed".into(),
@@ -1041,7 +1045,7 @@ mod tests {
         };
 
         #[cfg(feature = "server")]
-        let (tuic_port, tuic_cert, tuic_key) = {
+        let (tuic_cert, tuic_key) = {
             use boring::asn1::Asn1Time;
             use boring::ec::{EcGroup, EcKey};
             use boring::hash::MessageDigest;
@@ -1049,9 +1053,6 @@ mod tests {
             use boring::pkey::PKey;
             use boring::x509::{X509Builder, X509NameBuilder};
 
-            let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-            let port = free.local_addr().unwrap().port();
-            drop(free);
             let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
             let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
             let mut name = X509NameBuilder::new().unwrap();
@@ -1068,7 +1069,6 @@ mod tests {
                 .unwrap();
             cert.sign(&key, MessageDigest::sha256()).unwrap();
             (
-                port,
                 String::from_utf8(cert.build().to_pem().unwrap()).unwrap(),
                 String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
             )

@@ -178,6 +178,7 @@ impl EndpointManager {
             #[cfg(any(feature = "wireguard", feature = "tailscale"))]
             manager.register(endpoint)?;
             #[cfg(not(any(feature = "wireguard", feature = "tailscale")))]
+            #[allow(unreachable_code)]
             let _ = endpoint;
         }
         Ok(manager)

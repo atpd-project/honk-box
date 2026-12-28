@@ -175,7 +175,11 @@ def check_dependency_trees() -> None:
     print("Tree OK (native_api,ebpf): has both honk-native-api and honk-ebpf-runtime")
 
 
-def run_check_matrix(features: list[str]) -> None:
+def run_check_matrix(
+    features: list[str],
+    shard_idx: int = 0,
+    shard_total: int = 1,
+) -> None:
     combos: list[tuple[str, list[str]]] = [
         ("empty", ["--no-default-features"]),
         ("default", []),
@@ -190,30 +194,51 @@ def run_check_matrix(features: list[str]) -> None:
         if a in features and b in features:
             combos.append((f"pair:{a}+{b}", ["--no-default-features", "--features", f"{a},{b}"]))
 
+    selected = combos[shard_idx::shard_total]
+    print(
+        f"Running shard {shard_idx}/{shard_total}: {len(selected)}/{len(combos)} combinations",
+        flush=True,
+    )
     failures: list[tuple[str, str]] = []
-    for idx, (label, args) in enumerate(combos, 1):
+    for idx, (label, args) in enumerate(selected, 1):
         started = time.monotonic()
         proc = run(["cargo", "check", "--locked", "-p", "honk-box", "--all-targets", *args])
         elapsed = time.monotonic() - started
         status = "ok" if proc.returncode == 0 else "FAIL"
-        print(f"[{idx}/{len(combos)}] {label}: {status} ({elapsed:.1f}s)", flush=True)
+        print(f"[{idx}/{len(selected)}] {label}: {status} ({elapsed:.1f}s)", flush=True)
         if proc.returncode != 0:
             failures.append((label, proc.stderr[-2500:]))
 
-    print(f"Executed {len(combos)} feature-matrix combinations:")
-    for label, _ in combos:
+    print(f"Executed {len(selected)} feature-matrix combinations:")
+    for label, _ in selected:
         print(f"  - {label}")
     if failures:
         for label, tail in failures:
             print(f"\n=== FAIL: {label} ===\n{tail}", file=sys.stderr)
         sys.exit(1)
-    print(f"Feature matrix OK: {len(combos)}/{len(combos)} combinations compiled")
+    print(
+        f"Feature matrix OK (shard {shard_idx}/{shard_total}): {len(selected)}/{len(selected)} combinations compiled"
+    )
+
+
+def parse_shard(argv: list[str]) -> tuple[int, int]:
+    if not argv:
+        return (0, 1)
+    if len(argv) == 2 and argv[0] == "--shard" and "/" in argv[1]:
+        raw_idx, raw_total = argv[1].split("/", 1)
+        idx, total = int(raw_idx), int(raw_total)
+        if total >= 1 and 0 <= idx < total:
+            return (idx, total)
+    sys.stderr.write("Usage: check-feature-matrix.py [--shard <index>/<total>]\n")
+    sys.exit(2)
 
 
 def main() -> int:
+    shard_idx, shard_total = parse_shard(sys.argv[1:])
     features = check_metadata()
-    check_dependency_trees()
-    run_check_matrix(features)
+    if shard_idx == 0:
+        check_dependency_trees()
+    run_check_matrix(features, shard_idx, shard_total)
     return 0
 
 
