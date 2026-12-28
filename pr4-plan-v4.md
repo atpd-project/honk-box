@@ -276,7 +276,7 @@ PR4 不做一个大 PR，按上文 7 步拆成 6 个可独立合并的小 PR，�
 | 4a 差分装配 | 录两入口旧行为夹具；提取共用参数/源加载，两壳共用启动关闭；Windows 显式源检查先落地；修 dns-smoke `--mock-ebpf`/`--bpf-pin-root` 冲突 | 两路差分、无特权启动、失败清理；旧 TUN 所有权不动 | 无删除，可随时撤 |
 | 4b 合成 TUN | 纯转换表先行（`--tun`→`InboundConfig::Tun`、MTU 9000、auto-route 双位、tun-dns resolver-only、旁路快照只启动算一次），再原子切换所有源入口，删 `tun.rs` | 重载 tag 不同拒 `inbounds.tun`、S 变 E 同不重启、真实设备 TCP/UDP/DNS、路由清理 | ⚠️ 删 `tun.rs` 前肉嘟嘟审旧用例去向表 |
 | 4c 合并入口 | `main` 直调唯一装配，删 `core_entry.rs`/`userspace_entry`/选择逻辑；CLI 全参数统一（store/data-dir/outbound/log/debug/bpf/mock 矩阵 9 行） | 两平台 file/db 实例、后端矩阵逐行、双 API、真实 VM reload、退出重启 | ⚠️ 删入口文件前审；失败恢复两壳、保留新 TUN |
-| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析；编译开关改名对齐 sing-box `with_*`（见末节命名对照记录）；所有开关可自定义打开/关闭（见末节编译开关自定义要求） | 特性图对照、组合矩阵（空集/默认/全开/逐个单开/逐个单关/关键两两）脚本批量 `cargo check` 先照 cfg，CI 矩阵实跑全绿才合 | 无删除 |
+| 4d 解耦 feature | `server/rprx/dns_syslog` 解除 `honk-box/core` 依赖，迁 CI/build/脚本全部调用，旧键暂保留可解析；编译开关改名对齐 sing-box `with_*`（见末节命名对照记录）；所有开关可自定义打开/关闭、系统不支持的开关编译时具名报错不静默降级（见末节编译开关自定义要求） | 特性图对照、组合矩阵（空集/默认/全开/逐个单开/逐个单关/关键两两）脚本批量 `cargo check` 先照 cfg，CI 矩阵实跑全绿才合 | 无删除 |
 | 4e 删旧键 | 删 `core` feature 及遗留 cfg，不留空别名 | `cargo metadata` 无键、`--features core` 负测只报未知、新配方全绿 | ⚠️ 删前核调用清零 |
 | 4f 合包验收 | Windows 单包合一、旧服务迁移/回退演练、三语文档、BUILD_INFO 全包核销、AWS 20G 三对六 run | 两路升级→写入→回退→读回；性能中位数回退 ≤5%；lychee 三语 | 试发布不过恢复两套配方 |
 
@@ -299,10 +299,10 @@ PR4 命名处置：
 
 **要求：所有编译开关都可以由用户自定义打开或者关闭。** 这是 4d/4e 的硬验收项，不是文档愿望；做不到任意组合编译，4d 不合。
 
-1. **任意子集可编译。** 用户面开关（4d 改名后：`server`、`with_ebpf`、`rprx`、`with_clash_api`、`native_api`、`native_api_ebpf`、`with_tailscale`、`mcp`、`with_acme`、`dns_syslog`、`jemalloc`、`server_inbounds`，及届时提升到用户面的 `with_naive_outbound`/`with_quic` 等）任取子集，用 `--no-default-features --features <子集>` 都必须能编译通过（在其支持平台上）。不许出现「关了 A 就编不过」「必须连带开 B 才能编」这类 cfg 长尾；PR3 的教训就是 cfg 尾巴一层一层在 CI 里暴露，4d 要用矩阵一次照全。
+1. **任意子集可编译。** 用户面开关（4d 改名后：`server`、`with_ebpf`、`rprx`、`with_clash_api`、`native_api`、`native_api_ebpf`、`with_tailscale`、`mcp`、`with_acme`、`dns_syslog`、`jemalloc`、`server_inbounds`，及届时提升到用户面的 `with_naive_outbound`/`with_quic` 等）任取子集，用 `--no-default-features --features <子集>` 都必须能编译通过（在其支持平台上；子集含系统不支持的开关时按第 4 条编译期具名报错，那是预期拒绝、不算组合不可编译）。不许出现「关了 A 就编不过」「必须连带开 B 才能编」这类 cfg 长尾；PR3 的教训就是 cfg 尾巴一层一层在 CI 里暴露，4d 要用矩阵一次照全。
 2. **无隐式强制开启。** 开关之间只允许真实依赖边（开了确实需要对方的代码/依赖），且每条边要在 Cargo 清单注释和三语构建文档里写明拉起了什么。复合开关（如 `native_api_ebpf`）要么拆成正交开关，要么明定义为组合别名并列清组成，不许半开状态。关掉某开关后，其代码、依赖、配置入口一并消失；配置引用已关闭能力时具名报错 fail-closed，不静默忽略、不降级成别的实现。
 3. **默认集明确且唯一。** `default` 只在 `crates/honk-box/Cargo.toml` 一处定义（当前为 `jemalloc + server_inbounds`，4d 定版时复核、如改动单列变更说明）；三语构建文档与 `BUILD_INFO` 同步列出默认集全表。发行包配方一律显式写 `--no-default-features --features <全集>`，不依赖 `default` 漂移；默认集变更视同发行行为变更，要在 changelog 写明。
-4. **平台限定写明、不许编译错误。** 平台相关开关（如 `with_ebpf` 仅 Unix/Android）在不支持平台上：要么 cfg 空转可编译、运行时具名拒绝，要么在文档与 CI 矩阵中显式排除并写明理由；不许以 cfg 编译错误的形式「拒绝」。
-5. **CI 矩阵实跑验收。** 4d 起 CI 增加 feature-matrix job，至少覆盖：空集（`--no-default-features`）、默认集、全开、每个开关逐个单开、每个开关逐个单关（全开减一）、关键两两组合（API 类 `with_clash_api`/`native_api`/`mcp` 互组、eBPF 相关组、`server`/`server_inbounds`/`with_tailscale` 组）。矩阵用 `cargo check --all-targets`（含测试代码编译），默认集与全开另跑 nextest；Windows/Android/aarch64 跑平台相关子集。防假绿：job 汇总打印实际执行组合数与清单，组合缺失或被跳过即红，不许 WARN/N/A 藏。本地先用脚本批量 `cargo check` 照 cfg（共用缓存目录），再推 CI，不靠 CI 轮次逐个发现。
+4. **系统不支持的开关，编译时直接明确报错（2026-12-28 おじさん补充）。** 平台相关开关（如 `with_ebpf` 仅 Unix/Android）在不支持的系统/target 上被显式开启时，必须在编译期 fail-closed：用 `compile_error!`（或等效的 build.rs 具名失败）在最早阶段直接报错，错误信息写清开关名、当前 target/系统、支持的平台、以及如何改（去掉该开关或换 target）。**不许静默降级**：不许 cfg 空转假装开着、不许编出一个没有该能力的二进制、不许推迟到运行时才拒绝、不许只打 warning 继续编、也不许以一堆 cfg 未定义符号/类型错误的形式含糊「拒绝」——那是 bug 不是报错。判定以 target 为准（含交叉编译），不以构建机系统为准；默认集与发行配方不得在不支持平台上默认拉起这类开关。
+5. **CI 矩阵实跑验收。** 4d 起 CI 增加 feature-matrix job，至少覆盖：空集（`--no-default-features`）、默认集、全开、每个开关逐个单开、每个开关逐个单关（全开减一）、关键两两组合（API 类 `with_clash_api`/`native_api`/`mcp` 互组、eBPF 相关组、`server`/`server_inbounds`/`with_tailscale` 组）。矩阵用 `cargo check --all-targets`（含测试代码编译），默认集与全开另跑 nextest；Windows/Android/aarch64 跑平台相关子集，并加**不支持平台负测**：在不支持的 target 上显式开启平台限定开关（如 Windows 开 `with_ebpf`），断言编译失败且 stderr 含具名错误（开关名+target+支持平台），编成功、静默降级或只出含糊 cfg 错误都判红。防假绿：job 汇总打印实际执行组合数与清单，组合缺失或被跳过即红，不许 WARN/N/A 藏。本地先用脚本批量 `cargo check` 照 cfg（共用缓存目录），再推 CI，不靠 CI 轮次逐个发现。
 6. **清单防漏。** 矩阵组合清单由脚本从 `cargo metadata` 的用户面开关生成/校验：以后新增开关未登记进矩阵与三语文档表，CI 直接红。4e 删 `core` 键后矩阵重跑一遍，旧键负测（`--features core` 只报未知）与矩阵同批验收。
 7. **文档给全表。** 三语构建文档列每个开关：名称、默认开/关、支持平台、拉起的依赖边、门控的配置键，并给自定义构建示例（最小集、服务端无 API、全开）各一条可直接复制的命令。
