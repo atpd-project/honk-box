@@ -255,8 +255,20 @@ fn update(sources: Vec<SourceSnapshot>) -> SourceUpdate {
 }
 
 fn same_data_dir(config: &Config, data_dir: &Path) -> anyhow::Result<()> {
+    let configured = Path::new(&config.runtime().data_dir);
+    let matches = match (
+        std::fs::canonicalize(configured),
+        std::fs::canonicalize(data_dir),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ if cfg!(windows) => configured
+            .to_string_lossy()
+            .replace('/', "\\")
+            .eq_ignore_ascii_case(&data_dir.to_string_lossy().replace('/', "\\")),
+        _ => configured == data_dir,
+    };
     ensure!(
-        Path::new(&config.runtime().data_dir) == data_dir,
+        matches,
         "global.data_dir {} differs from --data-dir {}",
         config.runtime().data_dir,
         data_dir.display()

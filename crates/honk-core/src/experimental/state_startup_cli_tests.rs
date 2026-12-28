@@ -245,6 +245,7 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
             _config_path: &std::path::Path,
             _commands: tokio::sync::mpsc::Sender<crate::control::ControlCommand>,
             _subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
+            _cli_tun: Option<honk_config::inbound::CliTunOptions>,
         ) -> crate::native_bridge::NativeSighupHandle {
             unreachable!("listener bind fails before configuration starts")
         }

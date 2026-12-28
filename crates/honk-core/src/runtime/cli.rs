@@ -1,19 +1,15 @@
 //! Unix CLI subcommands, argument schema, and Clash/admin/android-check dispatch.
 
-use std::path::PathBuf;
-
-use clap::Parser;
-use honk_config::Config;
-
 #[cfg(all(feature = "ebpf", target_os = "android"))]
 use super::process::raise_memlock_rlimit;
 use super::process::reload_running_instance;
 use crate::VERSION;
+use clap::Parser;
+use honk_config::Config;
 #[cfg(feature = "ebpf")]
-use honk_ebpf_runtime::DEFAULT_BPF_OBJECT;
-#[cfg(feature = "ebpf")]
-use honk_ebpf_runtime::ebpf;
+use honk_ebpf_runtime::{DEFAULT_BPF_OBJECT, ebpf};
 use honk_provider::state;
+use std::path::PathBuf;
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ClashCommand {
@@ -90,75 +86,78 @@ pub struct Cli {
     /// Subcommand (reload, mode, proxy, delay)
     #[command(subcommand)]
     pub command: Option<ClashCommand>,
-
     /// Path to configuration file
     #[arg(short, long, default_value = "/etc/honk/config.json")]
     pub config: PathBuf,
-
     /// Append operational logs to this path, overriding `global.log_file`
     #[arg(long, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
-
-    /// Path to an external eBPF object file (for real eBPF backend).
-    /// If omitted, the built-in object file is used.
+    /// Path to an external eBPF object file (defaults to the built-in object)
     #[arg(short = 'b', long)]
     pub bpf_object: Option<PathBuf>,
-
-    /// BPF pin root directory
-    #[arg(long, default_value = "/sys/fs/bpf")]
-    pub bpf_pin_root: PathBuf,
-
+    /// BPF pin root directory (defaults to `/sys/fs/bpf` when real eBPF is selected)
+    #[arg(long)]
+    pub bpf_pin_root: Option<PathBuf>,
+    /// Override default fallback outbound node name (or `direct`)
+    #[arg(long)]
+    pub outbound: Option<String>,
+    /// Enable the CLI TUN inbound
+    #[arg(long)]
+    pub tun: bool,
+    /// Name for the CLI TUN interface
+    #[arg(long, default_value = "honk")]
+    pub tun_name: String,
+    /// IPv4 address for the CLI TUN interface
+    #[arg(long, default_value = "198.18.0.1")]
+    pub tun_ip: std::net::Ipv4Addr,
+    /// DNS resolver IPv4 address when `--tun` is enabled
+    #[arg(long, default_value = "1.1.1.1")]
+    pub tun_dns: std::net::Ipv4Addr,
+    /// Automatically configure system routes for the CLI TUN interface
+    #[arg(long)]
+    pub auto_route: bool,
     /// Run in debug mode with verbose logging
     #[arg(short, long)]
     pub debug: bool,
-
-    /// Omit timestamps from console log lines, for journald or another
-    /// logger that stamps them itself. The log file keeps its timestamps.
+    /// Omit timestamps from console log lines; the log file keeps timestamps
     #[arg(long)]
     pub disable_timestamp: bool,
-
     /// Use mock eBPF backend (for testing without kernel support)
     #[arg(long)]
     pub mock_ebpf: bool,
-
-    /// Where the administered configuration lives: the `-c` file tree, or the
-    /// revisions in `<data-dir>/state/honk.db`
+    /// Configuration store: the `-c` file tree or `<data-dir>/state/honk.db`
     #[arg(long, value_enum, default_value = "file")]
     pub store: ConfigStore,
-
-    /// Set by [`Cli::select_datapath`]: the configuration has no `ebpf` inbound.
-    #[arg(skip)]
-    pub userspace_only: bool,
-
     /// `config` is a merged copy of the user's files, made once at startup.
     #[arg(skip)]
     pub merged_config: bool,
-
     /// Runtime data directory, instead of the configured one; with `--store db` both must be equal
     #[arg(long, value_name = "PATH", default_value = honk_config::paths::DEFAULT_DATA_DIR, global = true)]
     pub data_dir: PathBuf,
 }
 
 impl Cli {
-    /// Leaves out the kernel datapath if the configuration has no `ebpf` inbound to feed
-    /// it. A file that does not load fails startup, and needs no datapath either.
-    // shortcut: `--store db` always takes the kernel datapath unless `--mock-ebpf` is given;
-    // read the revision here if db instances without an `ebpf` inbound turn up.
-    pub fn select_datapath(&mut self) {
-        // A pipe can be read only once, so startup gets it and keeps the kernel datapath.
-        let is_pipe = std::fs::metadata(&self.config).is_ok_and(|file| !file.is_file());
-        if self.command.is_none() && self.store == ConfigStore::File && !is_pipe {
-            self.userspace_only =
-                load_startup_config(&self.config).is_none_or(|config| !config.has_ebpf_inbound());
-            self.mock_ebpf |= self.userspace_only;
-        }
+    /// Deprecated no-op; deleted with core_entry.rs.
+    pub fn select_datapath(&mut self) {}
+    pub fn cli_tun_options(&self) -> Option<honk_config::inbound::CliTunOptions> {
+        self.tun.then(|| honk_config::inbound::CliTunOptions {
+            name: self.tun_name.clone(),
+            ip: self.tun_ip,
+            auto_route: self.auto_route,
+        })
     }
-
+    pub fn has_explicit_real_ebpf_args(&self) -> bool {
+        self.bpf_object.is_some() || self.bpf_pin_root.is_some()
+    }
+    pub fn bpf_pin_root_or_default(&self) -> &std::path::Path {
+        self.bpf_pin_root
+            .as_deref()
+            .unwrap_or(std::path::Path::new("/sys/fs/bpf"))
+    }
     pub(super) fn explicit_data_dir(&self) -> Option<&std::path::Path> {
-        let default = std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR);
-        (self.data_dir != default).then_some(&self.data_dir)
+        (self.data_dir != std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR))
+            .then_some(&self.data_dir)
     }
-
     pub(crate) fn requested_data_dir(&self, config: &Config) -> PathBuf {
         self.explicit_data_dir().map_or_else(
             || PathBuf::from(&config.runtime().data_dir),
@@ -166,7 +165,6 @@ impl Cli {
         )
     }
 }
-
 /// The configuration as startup loads it, without reporting its diagnostics.
 pub(super) fn load_startup_config(path: &std::path::Path) -> Option<Config> {
     let mut diagnostics = Vec::new();
@@ -177,18 +175,32 @@ pub(super) fn load_startup_config(path: &std::path::Path) -> Option<Config> {
     let config = crate::configuration::load_operator_config(path.to_str()?, &mut diagnostics);
     config.ok()
 }
-
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigStore {
     File,
     Db,
 }
-
-/// Starts kernel BTF parsing and embedded eBPF layout validation before Tokio
-/// worker initialization or configuration parsing runs.
+pub fn validate_outbound_override(config: &Config, outbound: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        outbound.eq_ignore_ascii_case("direct")
+            || outbound.eq_ignore_ascii_case("block")
+            || config.nodes().any(|n| n.name == outbound)
+            || config.groups().any(|g| g.name == outbound)
+            || config.endpoints.iter().any(|e| e.tag() == outbound),
+        "outbound override '{outbound}' does not match direct, block, or any node, group, or endpoint"
+    );
+    Ok(())
+}
+/// Starts kernel BTF parsing and embedded eBPF layout validation when safe.
 pub fn preload_startup_btf(cli: &Cli) {
     #[cfg(feature = "ebpf")]
-    if cli.command.is_none() && !cli.mock_ebpf && cli.bpf_object.is_none() {
+    if cli.command.is_none()
+        && !cli.mock_ebpf
+        && cli.bpf_object.is_none()
+        && cli.store == ConfigStore::File
+        && std::fs::metadata(&cli.config).is_ok_and(|f| f.is_file())
+        && load_startup_config(&cli.config).is_some_and(|c| c.has_ebpf_inbound())
+    {
         ebpf::real::preload_default_btf(DEFAULT_BPF_OBJECT, Some(&cli.data_dir));
     }
     #[cfg(not(feature = "ebpf"))]

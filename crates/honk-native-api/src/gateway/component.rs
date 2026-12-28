@@ -12,8 +12,39 @@ use honk_core::engine::{EngineCore, EnginePhase};
 use honk_core::native_bridge::EngineLevel;
 
 use super::{
-    NativeObservation, NativeServer, NativeState, config::ConfigCoordinator, store::SourceStore,
+    NativeObservation, NativeServer, NativeState,
+    config::ConfigCoordinator,
+    store::{DatabaseStartup, SourceStore},
 };
+
+/// Portable `--store db` startup handle for [`UnifiedNativeApiComponent`].
+pub struct PortableDbStartup(DatabaseStartup);
+
+impl PortableDbStartup {
+    pub fn open(
+        entry: &Path,
+        data_dir: &Path,
+        diagnostics: &mut Vec<honk_config::diagnostic::DetailedDiagnostic>,
+    ) -> anyhow::Result<Self> {
+        DatabaseStartup::open(entry, data_dir, diagnostics).map(Self)
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.0.config
+    }
+
+    pub fn config_mut(&mut self) -> &mut Config {
+        &mut self.0.config
+    }
+
+    pub fn entry_path(&self) -> &Path {
+        self.0.store.entry()
+    }
+
+    pub fn record(&mut self) -> anyhow::Result<()> {
+        self.0.record()
+    }
+}
 
 pub struct UnifiedNativeApiComponent {
     engine: Arc<EngineCore>,
@@ -21,6 +52,7 @@ pub struct UnifiedNativeApiComponent {
     listen: SocketAddr,
     config_path: PathBuf,
     own_config: bool,
+    db_startup: parking_lot::Mutex<Option<DatabaseStartup>>,
     cli_tun: Option<honk_config::inbound::CliTunOptions>,
     datapath_cap: Option<Arc<dyn DatapathCapability>>,
     engine_level: parking_lot::Mutex<Option<EngineLevel>>,
@@ -64,6 +96,7 @@ impl UnifiedNativeApiComponent {
             listen,
             config_path: config_path.to_path_buf(),
             own_config,
+            db_startup: parking_lot::Mutex::new(None),
             cli_tun: None,
             datapath_cap,
             engine_level: parking_lot::Mutex::new(Some(engine_level)),
@@ -77,6 +110,11 @@ impl UnifiedNativeApiComponent {
 
     pub fn with_cli_tun(mut self, cli_tun: Option<honk_config::inbound::CliTunOptions>) -> Self {
         self.cli_tun = cli_tun;
+        self
+    }
+
+    pub fn with_db(mut self, db: PortableDbStartup) -> Self {
+        *self.db_startup.get_mut() = Some(db.0);
         self
     }
 
@@ -130,16 +168,21 @@ impl Lifecycle for UnifiedNativeApiComponent {
             .await?,
         );
         self.engine.set_phase(EnginePhase::Running);
-        let store = SourceStore::File(self.config_path.clone().into());
-        let initial = if self.own_config {
-            honk_core::configuration::load_operator_config_captured(
-                &self.config_path,
-                &mut Vec::new(),
-            )
-            .ok()
-            .and_then(|(_, sources)| sources)
+        let (store, initial) = if let Some(db) = self.db_startup.lock().take() {
+            (SourceStore::Db(db.store), Some(db.sources))
         } else {
-            None
+            let store = SourceStore::File(self.config_path.clone().into());
+            let initial = if self.own_config {
+                honk_core::configuration::load_operator_config_captured(
+                    &self.config_path,
+                    &mut Vec::new(),
+                )
+                .ok()
+                .and_then(|(_, sources)| sources)
+            } else {
+                None
+            };
+            (store, initial)
         };
         let data_dir = self.engine.view().config.runtime().data_dir.clone();
         let subs = self.engine.supervisor_handle();

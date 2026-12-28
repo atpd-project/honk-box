@@ -868,7 +868,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         dns_names,
         mode_controller: p.mode_controller,
         os_resolver: Arc::new(parking_lot::RwLock::new(None)),
-        outbound_override: p.outbound_override,
+        outbound_override: parking_lot::RwLock::new(p.outbound_override),
         system_resolver: FlowDns::default_system_resolver(),
         #[cfg(feature = "native_api")]
         native: parking_lot::RwLock::new(p.native),

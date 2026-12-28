@@ -69,6 +69,7 @@ impl ConfigService {
         diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> ConfigCoordinator {
         self.start_with_activation(
             store,
@@ -80,7 +81,7 @@ impl ConfigService {
             diagnostics,
             Activation::new(commands, subscriptions.clone()),
             Some(subscriptions),
-            None,
+            cli_tun,
         )
         .await
     }

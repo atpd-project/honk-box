@@ -95,6 +95,7 @@ impl NativeRuntime {
     }
 
     /// Attaches the provider view and starts the configuration coordinator.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start_configuration(
         &mut self,
         control_plane: &mut ControlPlane,
@@ -103,6 +104,7 @@ impl NativeRuntime {
         config_path: &Path,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> Arc<ConfigService> {
         let observation = &self.observation;
         observation.providers.attach(subscriptions.clone());
@@ -129,6 +131,7 @@ impl NativeRuntime {
                 control_plane.diagnostics_handle(),
                 commands,
                 subscriptions,
+                cli_tun,
             )
             .await;
         self.stop_configuration = Some(Box::pin(owner.shutdown()));
@@ -283,6 +286,7 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         config_path: &Path,
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> honk_core::native_bridge::NativeSighupHandle {
         let database = self.database.lock().take();
         let mut guard = self.runtime.lock().await;
@@ -296,6 +300,7 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
                         config_path,
                         commands,
                         subscriptions,
+                        cli_tun,
                     )
                     .await,
             )
