@@ -1287,7 +1287,7 @@ def run_singbox_control_group(
                 "tag": "sb-hysteria2",
                 "listen": "127.0.0.1",
                 "listen_port": 22008,
-                "users": [{"password": HY2_PASS}],
+                "users": [{"password": HY2_PASS}], "ignore_client_bandwidth": True,
                 "tls": {
                     "enabled": True,
                     "server_name": "localhost",
@@ -1646,7 +1646,7 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
     if name == "trojan-tls":
         return {"tag": name, "type": "trojan", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "hysteria2":
-        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
+        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "up_mbps": 100, "down_mbps": 100, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "snell-v6":
         return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
     if name == "vmess":
@@ -2389,9 +2389,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(sh, 'single')} "
-                        f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% " if sh.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(sh, 'par4')} "
-                        f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |"
+                        f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |" if sh.get('par4_mbs') else '| - |'
                     )
 
             if tt_official_results:
@@ -2415,9 +2415,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(tt, 'single')} "
-                        f"| {(b['single_mbs'] / tt['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / tt['single_mbs'] - 1.0) * 100:+.1f}% " if tt.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(tt, 'par4')} "
-                        f"| {(b['par4_mbs'] / tt['par4_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['par4_mbs'] / tt['par4_mbs'] - 1.0) * 100:+.1f}% " if tt.get('par4_mbs') else '| - '
                         f"| {b['p50_ms']:.2f} / {tt['p50_ms']:.2f} ms "
                         f"| {b.get('par4_cpu_ms_per_mb_server', 0):.3f} / {tt.get('par4_cpu_ms_per_mb_server', 0):.3f} ms/MB |"
                     )
@@ -2448,9 +2448,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(opp, 'single')} "
-                        f"| {(b['single_mbs'] / opp['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / opp['single_mbs'] - 1.0) * 100:+.1f}% " if opp.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(opp, 'par4')} "
-                        f"| {(b['par4_mbs'] / opp['par4_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['par4_mbs'] / opp['par4_mbs'] - 1.0) * 100:+.1f}% " if opp.get('par4_mbs') else '| - '
                         f"| {b['p50_ms']:.2f} / {opp['p50_ms']:.2f} ms |"
                     )
                 sec_num += 1
