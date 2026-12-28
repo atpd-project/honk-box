@@ -548,8 +548,31 @@ pub(super) fn write_atomic(target: &Path, data: &[u8], replace: bool) -> Result<
         }
         drop(handle);
         if replace {
-            let _ = probe_existing_regular_file(&target)?;
-            // SAFETY: both paths are NUL-terminated; preserves target DACL when replacing.
+            if probe_existing_regular_file(&target)? {
+                match open_handle_nofollow(
+                    &target,
+                    READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    None,
+                ) {
+                    Ok(existing) => {
+                        let existing_info = query_handle_info(&existing)?;
+                        ensure_not_reparse(&existing_info)?;
+                        if existing_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                            return Err(SecureFsError::Unsafe(RefusalRule::NotFile));
+                        }
+                        // Tighten/verify existing target before ReplaceFileW so it can never
+                        // copy an inherited or weak DACL onto the replacement file.
+                        check_or_tighten_dacl(&existing, false, true)?;
+                        drop(existing);
+                    }
+                    Err(SecureFsError::NotFound) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            // SAFETY: both paths are NUL-terminated; target DACL was verified/tightened above.
             let replaced = unsafe {
                 ReplaceFileW(
                     target_w.as_ptr(),
