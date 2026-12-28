@@ -316,12 +316,12 @@ async fn disabled_capture_skips_field_evaluation_and_dynamic_level_is_independen
     let (layer, binding) = tracing_layer();
     let dispatch = tracing::Dispatch::new(
         tracing_subscriber::registry()
-            .with(honk_core::console_log_layer(
-                false,
-                false,
-                io::sink,
-                tracing_subscriber::EnvFilter::new("error"),
-            ))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(io::sink)
+                    .with_filter(tracing_subscriber::EnvFilter::new("error")),
+            )
             .with(layer),
     );
     tracing::dispatcher::set_global_default(dispatch).unwrap();

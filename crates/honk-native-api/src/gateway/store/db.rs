@@ -5,6 +5,7 @@
 //! crash in between restarts from the old `head` that the client never saw replaced.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;

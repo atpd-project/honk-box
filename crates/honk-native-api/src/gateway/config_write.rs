@@ -2,8 +2,10 @@
 
 #[cfg(not(unix))]
 mod portable;
+#[cfg(all(not(unix), test))]
+pub(crate) use portable::remove_stale_temporaries;
 #[cfg(not(unix))]
-pub(crate) use portable::{SourceFile, create_new, remove_stale_temporaries};
+pub(crate) use portable::{SourceFile, create_new};
 
 #[cfg(unix)]
 use std::ffi::OsString;
