@@ -1202,6 +1202,7 @@ pub async fn run_with_apis(
                 config_path.to_str().unwrap_or("/etc/honk/config.json"),
                 &mut diags,
             )
+            .map_err(anyhow::Error::from)
             .and_then(|mut next| {
                 honk_config::inbound::synthesize_cli_tun(&mut next, cli_tun.as_ref())?;
                 Ok(next)
