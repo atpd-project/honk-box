@@ -878,11 +878,23 @@ mod tests {
 
         // `run -- -c a.json` keeps `-c a.json` verbatim in rest (not extracted as global config).
         match dispatch_args(&argv(&["honk-box", "run", "--", "-c", "a.json"])) {
-            Dispatch::Run(out, merged) => {
+            Dispatch::Handled(Err(err)) if cfg!(windows) => {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("-c/--config") && msg.contains("-C/--config-directory"),
+                    "unexpected Windows error: {msg}"
+                );
+            }
+            Dispatch::Run(out, merged) if !cfg!(windows) => {
                 assert!(merged.is_none());
                 assert_eq!(out, argv(&["honk-box", "--", "-c", "a.json"]));
             }
-            Dispatch::Handled(res) => panic!("expected Run for `run -- -c a.json`, got {res:?}"),
+            Dispatch::Handled(res) => {
+                panic!("unexpected Handled result for `run -- -c a.json`: {res:?}")
+            }
+            Dispatch::Run(out, _) => {
+                panic!("unexpected Run result for `run -- -c a.json` on Windows: {out:?}")
+            }
         }
         // `run -c a.json -- -c b.json` extracts only `a.json` and leaves `-- -c b.json` in rest.
         match dispatch_args(&argv(&[
