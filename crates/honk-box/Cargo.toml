@@ -40,6 +40,7 @@ ebpf = [
     "dep:jiff",
     "dep:serde",
     "dep:url",
+    "honk-clash-api?/ebpf",
     "honk-native-api?/ebpf",
 ]
 rprx = ["honk-core/rprx"]

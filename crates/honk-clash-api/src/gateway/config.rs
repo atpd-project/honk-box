@@ -131,7 +131,7 @@ pub(super) async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes)
                 Err(_) => error_response(StatusCode::SERVICE_UNAVAILABLE, "mode transition failed"),
             };
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             if let Some(control) = &s.control {
                 return match control

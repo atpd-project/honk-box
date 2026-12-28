@@ -4,7 +4,7 @@
 //! (no eBPF involved) and exercises auth, proxies, mode persistence,
 //! connections, delay, and cache-flush endpoints over HTTP.
 
-#![cfg(unix)]
+#![cfg(all(unix, feature = "ebpf"))]
 #![allow(clippy::clone_on_ref_ptr)]
 
 use honk_clash_api::gateway::{self as clash_api, ClashState};

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 
 EXPECTED_DEFAULT = [
     "acme",
@@ -190,8 +191,12 @@ def run_check_matrix(features: list[str]) -> None:
             combos.append((f"pair:{a}+{b}", ["--no-default-features", "--features", f"{a},{b}"]))
 
     failures: list[tuple[str, str]] = []
-    for label, args in combos:
+    for idx, (label, args) in enumerate(combos, 1):
+        started = time.monotonic()
         proc = run(["cargo", "check", "--locked", "-p", "honk-box", "--all-targets", *args])
+        elapsed = time.monotonic() - started
+        status = "ok" if proc.returncode == 0 else "FAIL"
+        print(f"[{idx}/{len(combos)}] {label}: {status} ({elapsed:.1f}s)", flush=True)
         if proc.returncode != 0:
             failures.append((label, proc.stderr[-2500:]))
 

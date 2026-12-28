@@ -30,7 +30,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use honk_config::Config;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_core::mode::DatapathFlagsHandle;
 use honk_core::mode::SharedModeState;
 use honk_group::alive::AliveDialerSet;
@@ -65,9 +65,9 @@ pub struct ClashState {
     /// Cross-platform unified engine core for mode, selector, and reload mutations.
     pub engine: Option<Arc<honk_core::engine::EngineCore>>,
     /// Sole writer for mode/global persistence and datapath policy flags on Unix gateway.
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub datapath_flags: Option<DatapathFlagsHandle>,
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub control: Option<honk_core::control::ControlClient>,
     pub reload: honk_core::configuration::ReloadRequester,
     pub ui_download: Arc<tokio::sync::Mutex<Option<ui::UiDownloadTask>>>,
@@ -165,9 +165,9 @@ impl GatewayClashApiComponent {
             runtime_registry: engine.runtime_registry(),
             mode_state: Arc::clone(engine.mode_controller().shared_state()),
             engine: Some(Arc::clone(&engine)),
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             datapath_flags: None,
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "ebpf"))]
             control: None,
             reload,
             ui_download: Arc::new(tokio::sync::Mutex::new(None)),
@@ -195,7 +195,7 @@ impl GatewayClashApiComponent {
         &self.state
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "ebpf"))]
     pub fn from_launch(
         launch: honk_core::ClashApiLaunch,
     ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
@@ -285,7 +285,7 @@ impl honk_adapter::Lifecycle for GatewayClashApiComponent {
 }
 
 /// Construct a managed [`GatewayClashApiComponent`] from `honk-core` launch handles.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ebpf"))]
 pub fn from_launch(
     launch: honk_core::ClashApiLaunch,
 ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {

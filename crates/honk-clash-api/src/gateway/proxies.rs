@@ -163,7 +163,7 @@ pub(super) async fn put_proxy(
                 ),
             };
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         {
             let is_native = s
                 .datapath_flags
@@ -228,7 +228,7 @@ pub(super) async fn put_proxy(
             })
             .await
     } else {
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "ebpf"))]
         if let Some(control) = &s.control {
             control
                 .select(honk_core::engine::SelectionRequest::Name {
@@ -239,7 +239,7 @@ pub(super) async fn put_proxy(
         } else {
             Err(honk_core::engine::ControlError::Unavailable)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(all(unix, feature = "ebpf")))]
         Err(honk_core::engine::ControlError::Unavailable)
     };
     match select_res {
