@@ -280,14 +280,14 @@ impl NativeState {
     }
 
     pub(crate) fn has_runtime_mode(&self) -> bool {
-        if self.engine.is_some() {
-            return true;
-        }
         #[cfg(all(unix, feature = "gateway"))]
-        if self.datapath_flags.is_some() {
-            return true;
+        {
+            self.engine.is_some() || self.datapath_flags.is_some()
         }
-        false
+        #[cfg(not(all(unix, feature = "gateway")))]
+        {
+            self.engine.is_some()
+        }
     }
 
     #[cfg(all(unix, feature = "gateway"))]

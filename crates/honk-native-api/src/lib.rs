@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+#![cfg_attr(not(all(unix, feature = "gateway")), allow(dead_code))]
 
 //! Native control-plane HTTP API and Streamable HTTP MCP endpoint layered
 //! above `honk-core`.

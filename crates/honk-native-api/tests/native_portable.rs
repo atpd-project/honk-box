@@ -295,6 +295,7 @@ async fn userspace_flow_dns_events() {
     let meta = InboundMeta {
         inbound_name: "test-in".into(),
         inbound_type: "mixed",
+        protocol: "tcp",
         src_addr: "127.0.0.1:50000".parse().unwrap(),
         auth_user: None,
     };
@@ -401,6 +402,7 @@ async fn selector_changes_egress() {
     let meta = InboundMeta {
         inbound_name: "test-in".into(),
         inbound_type: "mixed",
+        protocol: "tcp",
         src_addr: "127.0.0.1:50001".parse().unwrap(),
         auth_user: None,
     };
