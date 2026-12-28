@@ -107,6 +107,7 @@ pub(crate) fn create_new(
     secure_fs::write_atomic(&abs, content, false).map_err(map_secure_err)
 }
 
+#[cfg(test)]
 pub(crate) fn remove_stale_temporaries(directory: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(directory) else {
         return Vec::new();
