@@ -242,7 +242,7 @@ jobs:
             if (heavy) featuresInclude.push(
               { lane: "native", name: "Independent feature sets (native API tests)", "cache-key": "features-native", timeout: 15 },
               { lane: "boundaries", name: "Independent feature sets (rprx & dns-syslog)", "cache-key": "features-boundaries", timeout: 15 },
-              { lane: "matrix", name: "Feature matrix & tree assertions", "cache-key": "features-matrix", timeout: 30 });
+              { lane: "matrix", name: "Feature matrix & tree assertions", "cache-key": "features-matrix", timeout: 45 });
             core.setOutput("features_matrix", JSON.stringify({ include: featuresInclude }));
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
@@ -369,8 +369,8 @@ jobs:
           if-no-files-found: error
 
   lint:
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     name: fmt + clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -380,7 +380,34 @@ jobs:
         run: python3 ci/check-arch-limits.py --strict-files
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -445,8 +472,8 @@ jobs:
           if-no-files-found: error
 
   test:
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     name: cargo nextest (workspace)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -458,7 +485,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -615,15 +669,42 @@ jobs:
   # lint/test first added ~12m of wall clock to a full run for no coverage.
   smoke:
     name: DNS smoke (release honk-core)
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -1233,13 +1314,13 @@ jobs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - name: Download shared eBPF object
-        if: ${{ matrix.lane == 'check' && (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true') }}
+        if: ${{ (matrix.lane == 'check' || matrix.lane == 'native' || matrix.lane == 'matrix') && (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-honk-ebpf
           path: crates/honk-ebpf/target/bpfel-unknown-none/release
       - name: Restore cached shared eBPF object
-        if: ${{ matrix.lane == 'check' && needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        if: ${{ (matrix.lane == 'check' || matrix.lane == 'native' || matrix.lane == 'matrix') && needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -1247,7 +1328,7 @@ jobs:
             crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
           key: ${{ needs.changes.outputs.ebpf_object_key }}
           fail-on-cache-miss: true
-      - if: ${{ matrix.lane == 'check' }}
+      - if: ${{ matrix.lane == 'check' || matrix.lane == 'native' || matrix.lane == 'matrix' }}
         name: Verify and stamp eBPF object
         env:
           EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
