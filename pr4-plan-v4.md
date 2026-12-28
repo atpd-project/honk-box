@@ -307,54 +307,50 @@ PR4 命名处置：
 6. **清单防漏。** 矩阵组合清单由脚本从 `cargo metadata` 的用户面开关生成/校验：以后新增开关未登记进矩阵与三语文档表，CI 直接红。4e 删 `core` 键后矩阵重跑一遍，旧键负测（`--features core` 只报未知）与矩阵同批验收。
 7. **文档给全表。** 三语构建文档列每个开关：名称、默认开/关、支持平台、拉起的依赖边、门控的配置键，并给自定义构建示例（最小集、服务端无 API、全开）各一条可直接复制的命令。
 
-## 开关查漏补缺表（2026-12-28，青栀对照 sing-box 本地 fork，拾光整理）
+## 开关查漏补缺表（2026-12-28，青栀对照 sing-box 本地 fork，拾光整理；同日按おじさん要求对齐）
 
-对照基准：honk-box `testing` `bcf59438` 全仓 `Cargo.toml` 实查；sing-box 本地 fork `testing-ebpf` 的 `with_*` build tags 与 `release/DEFAULT_BUILD_TAGS_OTHERS`。结论分四类：**P0 关不掉**（有开关名但实际关不掉、或重能力无开关常开，4d 必须修）、**P1 新增**（对标 sing-box 应补的用户面开关）、**不用做**（sing-box 有但 honk 无此能力/不该硬套）、**默认集**。本表与上节「编译开关自定义要求」同为 4d 硬验收：P0/P1 未处置，4d 不合。
+**对齐原则（2026-12-28 おじさん明确）：sing-box 不是所有协议都有开关，只 gate 重依赖**（quic/naive/wireguard/tailscale/clash_api/acme/cloudflared/grpc 这类拉大依赖栈或平台限定的能力）；ss/trojan/anytls/shadowtls/snell/trusttunnel/vmess 等轻量协议恒开，honk 同理，**逐协议开关是过度设计，不做**。本表只留：已有开关但关不掉的漏（P0）、能力已有且 sing-box 有 tag 的重依赖开关（P1）、不用做、默认集。与上节「编译开关自定义要求」同为 4d 硬验收。
 
 ### P0：关不掉 / 假开关（4d 必须修）
 
-| # | 问题 | 证据（testing `bcf59438`） | 处置 |
+| # | 问题 | 处置 |
+|---|---|---|
+| P0-1 | `tailscale` 关不掉：`honk-endpoint` 无条件挂 honk-core，恒拉 `honk-tailscale`+`honk-proto-masque`+netstack；outbound 侧 `honk-proto-tailscale` 亦无条件 | 改 optional 只经 `with_tailscale` 拉起；关时依赖消失，配置引用具名报错 |
+| P0-2 | `rprx` 关不掉：honk-box 硬编码 `honk-core features=["userspace","rprx"]`，用户面无此开关（VLESS/VMess 恒开） | 去硬编码只由用户面转发；注：rprx 是协议族非重依赖，若 4d 判定恒开更对齐 sing-box，则删假开关并文档标注常开，二选一写清，不许假开关 |
+| P0-3 | `with_quic`/`with_naive_outbound` 未暴露用户面，只在 honk-outbound 内部 default；且 quinn/h3 在 core/inbound/dns/transport/outbound 五 crate 无条件，关 quic 只掉 hy2/tuic proto | 提升用户面；先定语义（只管 hy2/tuic 协议，还是连 DoQ/h3 传输一起掉）并写清，内部消费者 `default-features=false` |
+| P0-4 | `server_inbounds` 是空 feature，只 cfg 模块、quinn/h3/boring 依赖常开；cloudflared 入站未被它 gate、恒开 | 关时重依赖随之消失；cloudflared 单独 `with_cloudflared`（见 P1） |
+| P0-5 | eBPF runtime Unix 常开（honk-core target unix 依赖无 optional），`with_ebpf` 关仍编 | 改 optional 只经 `with_ebpf`；关时只剩 stub，`cargo tree` 无 aya/ebpf-runtime |
+
+### P1：对标 sing-box 新增/提升（仅重依赖）
+
+| 开关 | sing-box | 门控 | 默认 |
 |---|---|---|---|
-| P0-1 | `rprx` 关不掉 | `crates/honk-box/Cargo.toml` 硬编码 `honk-core = { default-features = false, features = ["userspace", "rprx"] }`，用户面 `rprx` 开关形同虚设 | 去掉硬编码，`rprx` 只由用户面开关转发；关掉后 vless/vmess handler 与依赖消失，配置引用具名报错 |
-| P0-2 | `with_quic`/`with_naive_outbound` 无用户面开关且关不掉 | 只在 `honk-outbound` 内部且为其 `default`；`honk-core`/`honk-clash-api`/`honk-group`/`honk-inbound`/`honk-native-api` 均 `honk-outbound.workspace = true` 未关 default，feature unification 使其恒开 | 提升到 honk-box 用户面（名不变）；内部消费者一律 `default-features = false`，只经用户面转发 |
-| P0-3 | 多数出站协议无开关常开 | `honk-outbound` 无条件依赖 anytls/shadowsocks/shadowtls/snell/socks/trojan/trusttunnel/http/direct 及 quinn/h3/hyper/tokio-tungstenite/boring 全家 | 至少重依赖组做开关：`with_quic` 须真正门控 quinn/h3（现只门控 hy2/tuic 两个 proto crate，传输层常开）；其余协议按 P1 分组，轻量协议可常开但要在文档表标注「常开、无开关」及理由 |
-| P0-4 | 入站传输层常开 | `honk-inbound` 无条件依赖 quinn/h2/h3/hyper/tungstenite/boring，`server_inbounds` 关掉也照编 | `server_inbounds` 关时传输重依赖应随之消失，或拆 `with_quic` 同步门控入站侧；矩阵单关 `server_inbounds` 验依赖图 |
-| P0-5 | eBPF runtime 在 Unix 常开 | `honk-core` `[target.'cfg(unix)'.dependencies] honk-ebpf-runtime.workspace = true` 无 optional；`with_ebpf` 关掉仍编 runtime（stub 与否都要核） | 改 optional 只经 `with_ebpf` 拉起；关时只剩 stub 接口，`cargo tree` 验收无 aya/ebpf-runtime |
-| P0-6 | TUN/netstack 常开 | `honk-box`、`honk-inbound` 无条件依赖 `honk-tun`（→`honk-netstack`），无开关 | 新增 `with_tun`（见 P1）；不支持平台显式开启按上节第 4 条编译期具名报错 |
-| P0-7 | WireGuard/MASQUE 绑死 tailscale | `honk-outbound/tailscale` 一并拉 `honk-proto-wireguard`+`honk-proto-masque`，无法单独开关；sing-box `with_wireguard` 独立 | 拆 `with_wireguard` 独立开关，`with_tailscale` 只拉 tailscale 本体；masque 随 wireguard 或单列，文档写明依赖边 |
-| P0-8 | `userspace`/`ssmapi` 恒开无说明 | box 硬编码 `userspace`→`honk-service/ssmapi` | 单引擎后这是唯一底座，可常开，但须在文档表标注「底座、非常开不可关」并说明理由，不许伪装成可关开关；`server` 与 `server_inbounds` 两个近名开关 4d 合并或写清区别 |
+| `with_quic`（提升） | `with_quic` 默认集 | hy2/tuic + quinn/h3（语义见 P0-3） | 开 |
+| `with_naive_outbound`（提升） | 同名 | naive 出站 | 开 |
+| `with_wireguard`（拆分） | `with_wireguard` 默认集 | WG endpoint/出站，与 tailscale 解绑；masque 随 WG 或写明边 | 开 |
+| `with_cloudflared`（新增） | `with_cloudflared` 默认集 | cloudflared 入站（现恒开未 gate） | 开 |
+| `with_grpc`（新增） | `with_grpc`（关时 grpc_lite 降级） | v2ray grpc transport（现恒开） | 开 |
+| `with_reality`（新增，命名待定） | 已并入 `with_utls`，`with_reality_server` 已废弃、用之编译报错 | reality/指纹代码层；boring 是全栈 TLS 底座关不掉，只 gate 代码层，勿照抄 `with_utls` 名 | 开 |
+| `with_v2ray_api`（或 daemon API，待定） | `with_v2ray_api` 非默认 | clash-api 内 sing_api/grpc+prost+zip（现恒开挂 clash_api 下） | 关 |
 
-### P1：对标 sing-box 新增用户面开关
+### 不用做（过度设计/无能力/已废弃）
 
-| 开关（建议名） | 对标 sing-box | 门控能力 | 默认 | 备注 |
-|---|---|---|---|---|
-| `with_quic`（提升） | `with_quic`（默认集） | hy2/tuic 出站 + quinn/h3 传输（出入站两侧） | 开（保现状） | 见 P0-2/P0-3/P0-4 |
-| `with_naive_outbound`（提升） | `with_naive_outbound` | naive 出站 | 开（保现状） | 见 P0-2 |
-| `with_wireguard`（拆分） | `with_wireguard`（默认集） | wireguard endpoint/出站（+masque 处置见 P0-7） | 开（保现状） | 与 `with_tailscale` 解绑 |
-| `with_tun`（新增） | sing-box TUN 为核心入站无 tag；honk 按能力命名 | TUN 入站 + netstack | 开（保现状） | 平台限定，Windows 走 Wintun 不另造开关的旧口径在 4d 复核并写清 |
-| `with_utls`（新增） | `with_utls`（默认集） | uTLS 指纹（boring 侧） | 开（保现状） | 先核 honk 现有 utls 实现范围再定门控面 |
-| `with_reality_server`（新增） | `with_reality_server` | REALITY 服务端 | 随 `server_inbounds` | 客户端 reality 随 rprx/vless，不单独开关 |
-| `with_ech`（新增） | `with_ech` | ECH | 开（保现状） | 先核实现范围；若只是配置字段透传则降为不用做并记录 |
-| `with_grpc`（新增） | `with_grpc` | gRPC 传输（vless grpc 等） | 开（保现状） | 门控 tonic/h2 相关依赖 |
-| `with_dhcp`（新增，待核） | `with_dhcp`（默认集） | DHCP 相关 DNS/入站 | 待核 | honk 有 dhcp 代码痕迹，先核是否用户面能力；无则移入不用做 |
-
-### 不用做（sing-box 有、honk 不硬套）
-
-| sing-box tag | 理由 |
+| 项 | 理由 |
 |---|---|
-| `with_cloudflared` / `with_usbip` / `with_openvpn` / `with_openconnect` / `with_ikev2` / `with_sstp` | honk 无此能力；将来真做该协议时随功能一起加开关，不预埋空开关 |
-| `with_v2ray_api` | honk 无 v2ray_api；API 面是 clash/native/mcp，不预埋 |
-| `with_external_windivert` | honk Windows 驱动嵌入方式不同（Wintun/WinDivert 随包），不照抄外部驱动开关 |
-| `with_log`/`with_configuration`/`with_retry` 等内部 tag | sing-box 内部构建细节，非用户面能力，不对标 |
-| honk 自有开关硬套 `with_` | `server`/`rprx`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds` 保持原名（见命名对照记录）；`core` 4e 删除 |
+| 逐协议开关（ss/trojan/anytls/shadowtls/snell/trusttunnel 等） | sing-box 亦恒开，只 gate 重依赖；过度设计 |
+| `with_tun` | sing-box TUN 核心入站无 tag、恒开；honk 同理常开，不造开关 |
+| `with_utls` / `with_reality_server` | 前者语义与 honk boring 指纹不符，后者 sing-box 已废弃；用 `with_reality`（见 P1） |
+| `with_ech` | sing-box 已废弃（用之编译报错，ECH 标准库恒开）；honk 恒开正确 |
+| `with_dhcp`/`with_usbip`/`with_openvpn`/`with_openconnect`/`with_ikev2`/`with_sstp` | honk 无此能力，是功能缺口非开关缺口；将来做时第一天带 tag，不预埋空开关 |
+| `with_external_windivert`、内部 tag | 驱动嵌入方式不同/内部细节，不对标 |
+| honk 自有开关硬套 `with_` | `server`/`native_api(_ebpf)`/`mcp`/`dns_syslog`/`jemalloc`/`server_inbounds` 保持原名；`core` 4e 删 |
 
 ### 默认集
 
 | 集 | 内容 | 说明 |
 |---|---|---|
-| 现默认（testing） | `jemalloc + server_inbounds` | 与实际发行配方脱节：发行靠显式 `--features`，default 只是开发便利 |
-| sing-box 默认（OTHERS） | `with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_cloudflared,with_usbip,with_openvpn,with_openconnect,with_ikev2,with_sstp`（`with_ebpf` 不在默认集） | 对标口径：常用能力默认开、重/平台限定（ebpf）默认关 |
-| honk 4d 建议默认 | `jemalloc,server_inbounds,with_quic,with_naive_outbound,with_wireguard,with_tun,with_utls,with_clash_api,with_tailscale,with_acme` | 保现状行为（现常开的转默认开）；`with_ebpf`/`native_api`/`mcp`/`rprx`/`dns_syslog` 默认关、发行配方显式写全集；默认集变更单列 changelog |
-| 发行集 | 每包显式 `--no-default-features --features <全集>` | 不依赖 default 漂移（上节第 3 条）；`BUILD_INFO` 打印实际集 |
+| 现默认 | `jemalloc + server_inbounds` | 与发行配方脱节，4d 定版 |
+| sing-box 默认 | quic/dhcp/wireguard/utls/acme/clash_api/tailscale/cloudflared/naive_outbound/usbip/openvpn/openconnect/ikev2/sstp；`with_ebpf` 不在默认 | 常用默认开、平台限定默认关 |
+| honk 4d 建议默认 | `jemalloc,server_inbounds,with_quic,with_naive_outbound,with_wireguard,with_cloudflared,with_grpc,with_reality,with_clash_api,with_tailscale,with_acme` | 保现状（现常开转默认开）；`with_ebpf`/`native_api`/`mcp`/`dns_syslog`/`with_v2ray_api` 默认关；发行显式写全集，变更单列 changelog |
 
-验收补充：feature-matrix 须覆盖 P0 每项的「关掉后依赖消失」断言（`cargo tree -e features` 或等效检查），不只验编译通过；P1 新开关逐个单开/单关进矩阵；默认集与上表不一致即红。
+验收补充：feature-matrix 覆盖 P0「关掉后依赖消失」断言（`cargo tree -e features`），不只验编译；P1 逐个单开/单关进矩阵；关掉的开关被配置引用具名报错「not included in this build, rebuild with --features X」（借 sing-box stub 口径）；默认集与上表不一致即红。
