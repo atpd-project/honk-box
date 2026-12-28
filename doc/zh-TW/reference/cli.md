@@ -261,7 +261,6 @@ honk-box delay <node> [-u|--url HOST:PORT]
 | `HONK_QUIC_BBR` | 省略，`v3` | 選擇 `congestion_control: bbr` 背後的 BBR 實作。見 [`HONK_QUIC_BBR`](#honk_quic_bbr)。 |
 | `TOKIO_WORKER_THREADS` | 省略，核心數 | Tokio worker 數量。見 [`TOKIO_WORKER_THREADS`](#tokio_worker_threads)。 |
 | `HONK_VMLINUX_BTF` | 省略，`/sys/kernel/btf/vmlinux`，其次 `/usr/lib/debug/boot/vmlinux` | 覆寫行程名路由和原生 UDP 接收追蹤共用的原始核心 BTF。見 [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf)。 |
-| `DAE_LOCATION_ASSET` | 省略，未設定 | 最先檢查其中 `geoip.dat` 和 `geosite.dat` 的目錄。 |
 
 ### HONK_UI_DOWNLOAD_URL
 
@@ -339,7 +338,6 @@ UDP NFQUEUE 沒有環境變數開關，由 `global.nfqueue_enable` 控制，預�
 | 核心 BTF | 路由和接收追蹤使用的核心型別資訊。見 [核心 BTF](#核心-btf)。 |
 | Bypass mark | 撥號、探測、DNS 和下載使用的精確 socket mark。見 [Bypass mark](#bypass-mark)。 |
 | TPROXY mark | `TPROXY_MARK = 0x08000000`；`global.tproxy_mark` 必須等於該值。 |
-| Geo 資源 | `geoip.dat` 和 `geosite.dat` 的搜尋順序。見 [Geo 資源](#geo-資源)。 |
 
 ### eBPF 物件檔
 
@@ -360,12 +358,6 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 `global.so_mark_from_dae` 設定撥號、探測、DNS 和下載使用的精確 socket mark。零值表示用預設的 `0x100`。
 
 修改需要重啟，見 [socket mark](./global.md#socket-mark)。
-
-### Geo 資源
-
-honk 依序檢查 `DAE_LOCATION_ASSET`、`global.data_dir`、舊根目錄 `/var/share/honk`、工作目錄、`/usr/local/share/honk`、`/usr/share/honk`、`/usr/local/share/dae`、`/usr/share/dae`、`/etc/dae`；每個候選都必須是普通檔案。
-
-見[全域設定參考](./global.md)。
 
 ## 管理與診斷子命令
 
@@ -398,8 +390,6 @@ honk 依序檢查 `DAE_LOCATION_ASSET`、`global.data_dir`、舊根目錄 `/var/
 | `sub` | 隨 `honk-tool` 一同退役；無現行等價物（見下文）。 |
 | `bpf` | 讀取並解碼執行中引擎已經 pin 的 map。 |
 | `diagnose` | 執行唯讀的引擎、網路設施、map 和 API 健康檢查。 |
-| `geosite` | 列出、檢查和反向搜尋 `geosite.dat`。 |
-| `geoip` | 列出、檢查和最長字首搜尋 `geoip.dat`。 |
 | `tailscale` | 查詢 Native API 狀態、切換或清除 `exit_node`、觸發 `reauth`，或離線檢查 `honk.db` 公鑰。 |
 
 每個命令族和操作都有自己的 `-h`/`--help`。
@@ -508,50 +498,6 @@ API 檢查沒有逾時，對端沒有回應時會讓命令一直等待。需要�
 | 存在失敗檢查 | 標準輸出以 `diagnose: N issue(s) found` 結束，退出狀態為 `1`，錯誤資訊包含問題數量。 |
 
 統計檢查和 `bpf stats` 對 possible CPU 檔案和 pin map 佈局的要求相同。準備失敗時，命令會列印 `[FAIL] map stats read`，計入問題數量，並以非零狀態退出。
-
-### `geosite` 與 `geoip`
-
-```text
-honk-box geosite [--file PATH] list [FILTER]
-honk-box geosite [--file PATH] show <category> [--attr ATTR]
-honk-box geosite [--file PATH] find <domain>
-honk-box geoip [--file PATH] list [FILTER]
-honk-box geoip [--file PATH] show <code>
-honk-box geoip [--file PATH] lookup <ip>
-```
-
-| Key | 行為 |
-| --- | --- |
-| `geosite list [FILTER]` | 列出類目 code 和條目數；過濾條件為選用，是不區分大小寫的子字串。 |
-| `geosite show <category> [--attr ATTR]` | 列印一個類目的條目。`--attr` 按不區分大小寫匹配，保留含該屬性 key 的條目，和路由裡 `category@attr` 謂詞一致。 |
-| `geosite find <domain>` | 按類目列印匹配該網域的 full、suffix、keyword 和 regex 條目。 |
-| `geoip list [FILTER]` | 列出 code 和 CIDR 數；過濾條件為選用，是不區分大小寫的子字串。 |
-| `geoip show <code>` | 列印一個 code 裡的全部 CIDR。 |
-| `geoip lookup <ip>` | 傳回最長匹配字首上並列的全部 code/CIDR。 |
-| `--file PATH` | 為對應 `.dat` 檔案提供命令族層級的覆寫路徑。 |
-
-`show` 指定的類目或 code 不存在時，命令以非零狀態退出。`list`、`find` 或 `lookup` 沒有匹配時不輸出內容，退出狀態為 `0`。
-
-未指定 `--file` 時，工具會依下列順序選出第一個既有的普通檔案：
-
-1. `$DAE_LOCATION_ASSET/<name>.dat`
-2. `/var/lib/honk/<name>.dat`
-3. `/var/share/honk/<name>.dat`，舊根目錄
-4. `./<name>.dat`
-5. `/usr/local/share/honk/<name>.dat`
-6. `/usr/share/honk/<name>.dat`
-7. `/usr/local/share/dae/<name>.dat`
-8. `/usr/share/dae/<name>.dat`
-9. `/etc/dae/<name>.dat`
-
-Geo 工具不載入設定，所以不知道自訂的 `global.data_dir`。每筆記錄輸出一行。下游管道關閉不會導致 panic。
-
-| 命令 | 行格式 |
-| --- | --- |
-| `geosite list` | `CATEGORY ENTRY_COUNT` |
-| `geosite show`、`geosite find` | `CATEGORY KIND VALUE [@ATTR ...]`，`KIND` 為 `domain`、`full`、`keyword` 或 `regexp` |
-| `geoip list` | `CODE CIDR_COUNT` |
-| `geoip show`、`geoip lookup` | `CODE CIDR` |
 
 ### `api tailscale`（原 `tailscale`）
 

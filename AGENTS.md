@@ -51,7 +51,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
 ├── ci/                       # musl-builder.Dockerfile + build-musl.sh (alpine:3.24 static musl builds), CI gates and smoke scripts
 ├── .github/workflows/        # release.yml: tag-triggered test + native x86_64/aarch64 builds + GitHub Release
 └── crates/                   # Workspace crates + crates/protocol/* (16 single-protocol crates) + honk-ebpf (excluded)
-    ├── honk-box              # Unified cross-platform CLI entrypoint binary: run/check/format/merge/schema/rule-set/generate/geoip/geosite/api/tools
+    ├── honk-box              # Unified cross-platform CLI entrypoint binary: run/check/format/merge/schema/rule-set/generate/api/tools
     ├── honk-core             # Gateway/userspace engine library (control plane, orchestration); no standalone binary
     ├── honk-config           # Config schema + canonical/sing-box JSON loaders + share links
     ├── honk-router           # Routing rule compilation and matching
@@ -174,7 +174,6 @@ only the ignored root NFQUEUE test proves real nftables/queue/verdict semantics,
 not the unprivileged suite. Deployment A/B needs real eBPF/netns/upstreams and the
 `bench` lab harness. TLS backends and the HTTP-download exception: Technology stack.
 
-`routing::tests::test_geosite_*` need `geosite.dat`/`geoip.dat`. Both tests call `use_repo_geo_assets()`, which points `DAE_LOCATION_ASSET` at the checkout root, so files at the top of the checkout are the quickest local setup; otherwise the loader falls through the documented geo asset search order, which is how CI's `/etc/dae` install works, and the tests fail for a reason unrelated to the change under test.
 Unset `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` so HTTP clients fetch loopback addresses directly.
 The maintainer's REALITY interop lab: `.agents/rules/maintainer-lab.md` (not required for contributions); it also records the REALITY lab peer's target-record limit.
 

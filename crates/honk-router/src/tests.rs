@@ -253,6 +253,77 @@ fn test_sniffed_domain_miss_falls_through_to_ip_rule() {
 }
 
 #[test]
+fn test_geosite_geoip_srs_pair_replaces_dat_assets() {
+    // Replacement for the retired routing::tests::test_geosite_* .dat
+    // coverage, using real upstream .srs fixtures (not self-generated):
+    // - geosite-baidu.srs from SagerNet/sing-geosite rule-set branch
+    //   commit f6bc1e84dede3f9fad94c25d1de3e841715696c6,
+    //   sha256 4bc3af65f03c13ad33ae7fc40c4bd7b28717e1cc24cc6e7b05337d9b76fa808f
+    // - geoip-cn.srs from SagerNet/sing-geoip rule-set branch
+    //   commit c948ee42f8a031c96bda72b172dc97a9906083d5,
+    //   sha256 d6e50145ad38551756968453daa4477a4b8446870db93d4720fe1a2e5a390592
+    use sha2::{Digest, Sha256};
+    const GEOSITE_BAIDU_SRS: &[u8] = include_bytes!("srs_testdata/geosite-baidu.srs");
+    const GEOIP_CN_SRS: &[u8] = include_bytes!("srs_testdata/geoip-cn.srs");
+    let hex = |bytes: &[u8]| {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        hex(GEOSITE_BAIDU_SRS),
+        "4bc3af65f03c13ad33ae7fc40c4bd7b28717e1cc24cc6e7b05337d9b76fa808f"
+    );
+    assert_eq!(
+        hex(GEOIP_CN_SRS),
+        "d6e50145ad38551756968453daa4477a4b8446870db93d4720fe1a2e5a390592"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let geosite_path = dir.path().join("geosite-baidu.srs");
+    let geoip_path = dir.path().join("geoip-cn.srs");
+    std::fs::write(&geosite_path, GEOSITE_BAIDU_SRS).unwrap();
+    std::fs::write(&geoip_path, GEOIP_CN_SRS).unwrap();
+
+    let routing: honk_config::routing::RoutingConfig =
+        serde_json::from_value(serde_json::json!({
+            "rule_set": [
+                { "tag": "geosite-baidu", "type": "local", "format": "binary", "path": geosite_path.to_str().unwrap() },
+                { "tag": "geoip-cn", "type": "local", "format": "binary", "path": geoip_path.to_str().unwrap() }
+            ],
+            "rules": [
+                { "rule_set": ["geosite-baidu", "geoip-cn"], "outbound": "direct" }
+            ],
+            "final": "proxy"
+        }))
+        .unwrap();
+    let router = Router::from_config(&routing).unwrap();
+    let route = |domain: Option<&str>, dst_ip: &str| {
+        router.route(&ConnectionInfo {
+            domain: domain.map(str::to_owned),
+            dst_ip: dst_ip.parse().unwrap(),
+            dst_port: 443,
+            ..Default::default()
+        })
+    };
+    // Real geosite fixture: baidu.com suffix hit, foreign IP.
+    assert_eq!(route(Some("www.baidu.com"), "1.1.1.1"), "direct");
+    assert_eq!(route(Some("baidu.com"), "1.1.1.1"), "direct");
+    // Suffix must not widen to a lookalike domain.
+    assert_eq!(route(Some("notbaidu.com"), "1.1.1.1"), "proxy");
+    // Real geoip fixture: CN IP hit, foreign domain.
+    assert_eq!(route(Some("example.com"), "114.114.114.114"), "direct");
+    // Neither set matches.
+    assert_eq!(route(Some("github.com"), "140.82.121.4"), "proxy");
+
+    // A corrupted .srs must fail closed at router compile time, not
+    // silently route everything to final.
+    std::fs::write(&geoip_path, b"SRS\x03not-zlib").unwrap();
+    assert!(Router::from_config(&routing).is_err());
+}
+
+#[test]
 fn test_ip_cidr_route() {
     let rules = vec![RoutingRule {
         name: "private-direct".into(),
