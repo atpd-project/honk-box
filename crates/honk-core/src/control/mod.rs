@@ -467,11 +467,6 @@ impl ControlPlane {
         self.router.clone()
     }
 
-    #[cfg(all(feature = "server", feature = "native_api"))]
-    pub(crate) fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
-        self.native.clone()
-    }
-
     pub fn connection_tracker(&self) -> Arc<ConnectionTracker> {
         self.connection_tracker.clone()
     }
@@ -548,14 +543,6 @@ impl ControlPlane {
         subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
     ) {
         self.subscriptions = Some(subscriptions);
-    }
-
-    #[cfg(feature = "tailscale")]
-    pub(crate) fn set_tailscale_manager(
-        &mut self,
-        manager: Arc<crate::tailscale::TailscaleManager>,
-    ) {
-        *self.core.tailscale.write() = Some(manager);
     }
 
     #[cfg(feature = "tailscale")]

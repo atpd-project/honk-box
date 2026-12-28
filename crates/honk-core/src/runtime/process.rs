@@ -290,7 +290,7 @@ pub(crate) fn reload_running_instance(cli: &Cli) -> anyhow::Result<(libc::pid_t,
 pub(crate) fn publish_userspace_instance(data_dir: &Path) -> Option<InstanceLockGuard> {
     platform::secure_fs::acquire_data_dir_instance_lock(data_dir, std::time::Duration::ZERO)
         .map(|lock| InstanceLockGuard {
-            _kind: InstanceLockKind::Secure(lock),
+            _kind: InstanceLockKind::Secure { _lock: lock },
         })
         .inspect_err(|error| {
             warn!(
@@ -317,7 +317,9 @@ enum InstanceLockKind {
         _lock: nix::fcntl::Flock<std::fs::File>,
         _directory: Option<std::fs::File>,
     },
-    Secure(platform::secure_fs::FileLock),
+    Secure {
+        _lock: platform::secure_fs::FileLock,
+    },
 }
 
 #[derive(Debug)]

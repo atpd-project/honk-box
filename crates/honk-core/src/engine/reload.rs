@@ -656,13 +656,12 @@ impl EngineCore {
         self.connection_pool
             .retire_generation(old_runtimes.generation());
         let supervisor_handle = self.supervisor_handle.read().clone();
-        if let Some(handle) = supervisor_handle {
-            if let Err(error) = handle
+        if let Some(handle) = supervisor_handle
+            && let Err(error) = handle
                 .reconcile(self.committed_subscriptions(&next_cfg_arc.subscriptions))
                 .await
-            {
-                warn!(%error, "subscription supervisor reconcile failed after reload");
-            }
+        {
+            warn!(%error, "subscription supervisor reconcile failed after reload");
         }
         Ok(
             if mode_reset_failed || !post_report.degradations.is_empty() {

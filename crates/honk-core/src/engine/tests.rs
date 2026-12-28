@@ -29,8 +29,7 @@ async fn dropping_caller_mid_reload_or_between_reload_and_file_replace_completes
 
     // Part A: drop caller mid-reload while reload_lock is held.
     let held_reload = core.reload_lock.lock().await;
-    let reload_fut = core.reload_config(next.clone(), Vec::new());
-    tokio::pin!(reload_fut);
+    let mut reload_fut = Box::pin(core.reload_config(next.clone(), Vec::new()));
     assert!(futures::poll!(&mut reload_fut).is_pending());
     drop(reload_fut);
     drop(held_reload);
@@ -57,7 +56,7 @@ async fn dropping_caller_mid_reload_or_between_reload_and_file_replace_completes
     let daemon_lock = Arc::clone(&config_lock);
     let daemon_file = file.clone();
     let daemon_next = next2.clone();
-    let caller = core.run_daemon_mutation(async move {
+    let mut caller = Box::pin(core.run_daemon_mutation(async move {
         let _guard = daemon_lock.lock_owned().await;
         let outcome = daemon_core
             .reload_config(daemon_next, Vec::new())
@@ -67,8 +66,7 @@ async fn dropping_caller_mid_reload_or_between_reload_and_file_replace_completes
         reloaded_tx.send(()).unwrap();
         proceed_rx.await.unwrap();
         std::fs::write(&daemon_file, "committed-next2").unwrap();
-    });
-    tokio::pin!(caller);
+    }));
     assert!(futures::poll!(&mut caller).is_pending());
     reloaded_rx.await.unwrap();
     // Simulate HTTP client disconnect strictly between reload and staged file replace.
