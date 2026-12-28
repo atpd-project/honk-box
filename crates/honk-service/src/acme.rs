@@ -163,9 +163,7 @@ pub async fn issue_or_renew(
             if authz.status == AuthorizationStatus::Valid {
                 continue;
             }
-            let domain = match authz.identifier() {
-                Identifier::Dns(d) => d.to_owned(),
-            };
+            let domain = authz.identifier().to_string();
             if let Some(dns01) = &req.dns01_challenge {
                 let mut challenge = authz
                     .challenge(ChallengeType::Dns01)
@@ -256,9 +254,10 @@ async fn cloudflare_find_zone_id(
     for i in 0..labels.len().saturating_sub(1) {
         let candidate = labels[i..].join(".");
         let resp: serde_json::Value = client
-            .get("https://api.cloudflare.com/client/v4/zones")
+            .get(format!(
+                "https://api.cloudflare.com/client/v4/zones?name={candidate}"
+            ))
             .bearer_auth(api_token)
-            .query(&[("name", candidate.as_str())])
             .send()
             .await?
             .json()
