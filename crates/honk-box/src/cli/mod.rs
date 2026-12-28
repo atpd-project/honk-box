@@ -13,7 +13,7 @@
 mod api;
 mod generate;
 mod rule_set;
-#[cfg(all(unix, feature = "core"))]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(super) mod tool;
 
 mod protocol_versions {
@@ -571,20 +571,42 @@ fn cmd_merge(global: &GlobalOpts, args: &[String]) -> Result<()> {
 
 fn cmd_version(args: &[String]) {
     let tags: &[&str] = &[
-        #[cfg(feature = "core")]
-        "core",
         #[cfg(feature = "ebpf")]
         "ebpf",
         #[cfg(feature = "server_inbounds")]
         "server_inbounds",
+        #[cfg(feature = "server")]
+        "server",
+        #[cfg(feature = "rprx")]
+        "rprx",
+        #[cfg(feature = "quic")]
+        "quic",
+        #[cfg(feature = "naive_outbound")]
+        "naive_outbound",
+        #[cfg(feature = "wireguard")]
+        "wireguard",
+        #[cfg(feature = "cloudflared")]
+        "cloudflared",
+        #[cfg(feature = "grpc")]
+        "grpc",
+        #[cfg(feature = "reality")]
+        "reality",
         #[cfg(feature = "clash_api")]
         "clash_api",
+        #[cfg(feature = "v2ray_api")]
+        "v2ray_api",
         #[cfg(feature = "native_api")]
         "native_api",
+        #[cfg(feature = "native_api_ebpf")]
+        "native_api_ebpf",
         #[cfg(feature = "tailscale")]
         "tailscale",
         #[cfg(feature = "mcp")]
         "mcp",
+        #[cfg(feature = "acme")]
+        "acme",
+        #[cfg(feature = "dns_syslog")]
+        "dns_syslog",
         #[cfg(all(unix, feature = "jemalloc"))]
         "jemalloc",
         #[cfg(windows)]

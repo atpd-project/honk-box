@@ -42,13 +42,13 @@ pub fn run(args: &[String]) -> Result<()> {
         "tls-keypair" => cmd_tls_keypair(&args[1..]),
         "warp-wireguard" => cmd_warp_wireguard(&args[1..]),
         "warp-masque" => {
-            #[cfg(all(unix, feature = "core"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             {
                 super::tool::run_warp_masque(&args[1..])
             }
-            #[cfg(not(all(unix, feature = "core")))]
+            #[cfg(not(all(unix, feature = "ebpf")))]
             {
-                bail!("generate warp-masque requires honk-box built with --features core on Unix")
+                bail!("generate warp-masque requires honk-box built with --features ebpf on Unix")
             }
         }
         "short-id" => {

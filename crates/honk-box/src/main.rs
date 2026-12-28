@@ -2,13 +2,22 @@
 
 //! Unified `honk-box` cross-platform CLI entrypoint.
 
+#[cfg(all(feature = "ebpf", not(unix)))]
+compile_error!(
+    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
+);
+#[cfg(all(feature = "native_api_ebpf", not(unix)))]
+compile_error!(
+    "feature 'native_api_ebpf' is not supported on this target (supported: unix/linux/android); remove --features native_api_ebpf or build for a unix target"
+);
+
 mod cli;
-#[cfg(all(not(all(unix, feature = "core")), any(windows, test)))]
+#[cfg(all(not(all(unix, feature = "ebpf")), any(windows, test)))]
 mod dll;
 mod launch;
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 mod process;
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 mod route;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
@@ -77,7 +86,7 @@ fn disable_transparent_huge_pages() -> std::io::Result<()> {
     }
 }
 
-#[cfg(all(unix, feature = "core"))]
+#[cfg(all(unix, feature = "ebpf"))]
 fn block_on_worker<F, T>(runtime: &tokio::runtime::Runtime, future: F) -> anyhow::Result<T>
 where
     F: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
@@ -94,7 +103,7 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
-#[cfg(all(unix, feature = "core"))]
+#[cfg(all(unix, feature = "ebpf"))]
 fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     use clap::Parser as _;
 
@@ -132,14 +141,14 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     })
 }
 
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 enum ConfigStore {
     File,
     Db,
 }
 
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 #[derive(clap::Parser)]
 #[command(
     name = "honk-box",
@@ -194,12 +203,12 @@ struct DaemonCli {
     auto_route: bool,
 }
 
-#[cfg(all(not(all(unix, feature = "core")), feature = "clash_api"))]
+#[cfg(all(not(all(unix, feature = "ebpf")), feature = "clash_api"))]
 type UserspaceLogHandle = honk_core::clash_log::ClashLogHandle;
-#[cfg(all(not(all(unix, feature = "core")), not(feature = "clash_api")))]
+#[cfg(all(not(all(unix, feature = "ebpf")), not(feature = "clash_api")))]
 type UserspaceLogHandle = ();
 
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 fn init_userspace_logging(
     debug: bool,
     disable_timestamp: bool,
@@ -253,7 +262,7 @@ fn init_userspace_logging(
     }
 }
 
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     use clap::Parser as _;
 
@@ -269,7 +278,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     launch::log_fatal_result(result)
 }
 
-#[cfg(not(all(unix, feature = "core")))]
+#[cfg(not(all(unix, feature = "ebpf")))]
 async fn run_userspace_daemon(
     cli: DaemonCli,
     #[cfg_attr(not(feature = "native_api"), allow(unused_variables))] own_config: bool,

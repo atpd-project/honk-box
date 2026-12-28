@@ -82,7 +82,7 @@ pub fn run_api(args: &[String]) -> Result<()> {
         "mode" => run_api_mode(&endpoint, &secret, &positional[1..]),
         "connection" => run_api_connection(&endpoint, &secret, &positional[1..]),
         "ebpf" => {
-            #[cfg(all(unix, feature = "core"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             {
                 let sub = &positional[1..];
                 if sub.is_empty() || (sub.len() == 1 && sub[0] == "--deep") {
@@ -99,19 +99,19 @@ pub fn run_api(args: &[String]) -> Result<()> {
                     super::tool::run_ebpf(sub)
                 }
             }
-            #[cfg(not(all(unix, feature = "core")))]
+            #[cfg(not(all(unix, feature = "ebpf")))]
             {
-                bail!("api ebpf requires honk-box built with --features core on Unix")
+                bail!("api ebpf requires honk-box built with --features ebpf on Unix")
             }
         }
         "tailscale" => {
-            #[cfg(all(unix, feature = "core"))]
+            #[cfg(all(unix, feature = "ebpf"))]
             {
                 super::tool::run_tailscale(&positional[1..])
             }
-            #[cfg(not(all(unix, feature = "core")))]
+            #[cfg(not(all(unix, feature = "ebpf")))]
             {
-                bail!("api tailscale requires honk-box built with --features core on Unix")
+                bail!("api tailscale requires honk-box built with --features ebpf on Unix")
             }
         }
         "reload" => {

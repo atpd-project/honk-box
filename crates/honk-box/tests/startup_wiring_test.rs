@@ -1,6 +1,6 @@
 //! The userspace binary from a cold start: provider nodes have to reach the
 //! group that uses them, and traffic has to leave through one of them.
-#![cfg(not(all(unix, feature = "core")))]
+#![cfg(not(all(unix, feature = "ebpf")))]
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};

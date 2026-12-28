@@ -1,4 +1,4 @@
-#![cfg(all(unix, feature = "core"))]
+#![cfg(all(unix, feature = "ebpf"))]
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};

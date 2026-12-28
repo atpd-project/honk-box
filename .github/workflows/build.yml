@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  LINUX_FEATURES: ebpf,native_api,clash_api,rprx,jemalloc,server,tailscale
+  LINUX_FEATURES: ebpf,native_api,native_api_ebpf,clash_api,rprx,jemalloc,server,server_inbounds,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 
 jobs:
   build-ebpf:
@@ -193,7 +193,7 @@ jobs:
       - name: Build static musl honk-box
         run: |
           set -euo pipefail
-          ci/build-musl.sh honk-box --no-default-features --features "core,${LINUX_FEATURES}"
+          ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
 
       - name: Package Linux musl archive
         run: |

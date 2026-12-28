@@ -40,7 +40,7 @@ build-musl features="ebpf,native_api":
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Unlike build-musl, this passes --no-default-features for an exact set.
 build-musl-native: build-ebpf
-    ci/build-musl.sh honk-box --no-default-features --features "core,ebpf,native_api,rprx,jemalloc"
+    ci/build-musl.sh honk-box --no-default-features --features "ebpf,native_api,native_api_ebpf,rprx,jemalloc"
 
 # Build eBPF object standalone (optional; honk-core build.rs auto-builds it)
 # NOTE: an environment RUSTFLAGS overrides crates/honk-ebpf/.cargo/config.toml
@@ -82,8 +82,8 @@ test:
 
 # Workspace CI gate (requires cargo-nextest).
 test-ci:
-    # Without nextest: cargo test --workspace --features honk-native-api/gateway,honk-core/dns_syslog --no-fail-fast
-    cargo nextest run --workspace --features honk-native-api/gateway,honk-core/dns_syslog --profile ci
+    # Without nextest: cargo test --workspace --features honk-native-api/ebpf,honk-core/ebpf,honk-core/dns_syslog --no-fail-fast
+    cargo nextest run --workspace --features honk-native-api/ebpf,honk-core/ebpf,honk-core/dns_syslog --profile ci
     cargo test -p honk-core --no-default-features --lib audit_feature_tests::
     cargo test -p honk-core --no-default-features --features dns_syslog --lib -- audit:: syslog
 
