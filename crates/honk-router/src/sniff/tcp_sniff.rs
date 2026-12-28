@@ -390,6 +390,6 @@ mod tests {
         };
         assert!(is_conclusive(&limited, &silent));
         assert!(!is_conclusive(&limited, &other));
-        assert!(is_conclusive(&super::SniffPlan::ALL, &other));
+        assert!(is_conclusive(&crate::SniffPlan::ALL, &other));
     }
 }

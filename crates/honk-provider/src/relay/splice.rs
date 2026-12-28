@@ -546,4 +546,5 @@ pub(super) mod test_hook {
 }
 
 #[cfg(test)]
+#[allow(clippy::clone_on_ref_ptr)]
 mod tests;

@@ -21,6 +21,7 @@ mod io;
 #[cfg(unix)]
 pub mod splice;
 #[cfg(all(unix, test))]
+#[allow(clippy::clone_on_ref_ptr)]
 mod tests;
 #[cfg(all(unix, feature = "rprx"))]
 mod vision;
@@ -42,6 +43,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
 #[cfg(all(unix, test))]
+#[allow(clippy::clone_on_ref_ptr)]
 mod progress_tests;
 
 /// Relay a transparent client connection through a dialed proxy stream.
