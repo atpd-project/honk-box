@@ -234,8 +234,8 @@ async fn prepare(config: &mut Config) -> Result<(), Refusal> {
 /// Runs the file as it is on disk now inside a daemon-owned mutation holding `config_lock`.
 async fn reload_file(engine: &Arc<Engine>) -> Reply {
     let engine = Arc::clone(engine);
-    engine
-        .userspace
+    let userspace = Arc::clone(&engine.userspace);
+    userspace
         .run_daemon_mutation(async move {
             let _lock = Arc::clone(&engine.config_lock).lock_owned().await;
             let path = engine.config_path.to_string_lossy().into_owned();
@@ -320,8 +320,8 @@ pub(super) async fn replace_source(
     let SourceBody { content } = body(&raw)?;
     checked_size(&content)?;
     let engine = Arc::clone(&engine);
-    engine
-        .userspace
+    let userspace = Arc::clone(&engine.userspace);
+    userspace
         .run_daemon_mutation(async move {
             let _lock = Arc::clone(&engine.config_lock).lock_owned().await;
             unchanged(&engine, &expected)?;

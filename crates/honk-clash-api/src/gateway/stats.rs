@@ -83,9 +83,10 @@ pub(super) async fn get_outbound_stats(
     let tcp = s.stats.tcp_snapshot();
     let udp = s.stats.udp_snapshot();
     let dns = honk_dns::stats::dns_snapshot();
-    let warm = s
-        .stats
-        .warm_snapshot(&s.runtime_registry.read().clone(), &s.connection_pool);
+    let warm = s.stats.warm_snapshot(
+        &s.runtime_registry.read().clone(),
+        s.connection_pool.as_ref(),
+    );
     let quic = honk_outbound::quic::quic_stats_snapshot();
     Json(serde_json::json!({
         "outbounds": per_outbound,

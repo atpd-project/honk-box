@@ -544,7 +544,7 @@ impl Lifecycle for InboundComponent {
     }
     async fn close(&self) -> anyhow::Result<()> {
         let ops = InboundOps(Arc::clone(&self.router));
-        let entries: Vec<_> = self.live.lock().entries.drain(..).collect();
+        let entries = std::mem::take(&mut self.live.lock().entries);
         for r in entries.into_iter().rev() {
             ops.close_entry(r, true).await;
         }

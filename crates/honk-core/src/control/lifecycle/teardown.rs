@@ -177,13 +177,6 @@ impl ControlPlane {
         error.map_or(Ok(()), Err)
     }
 
-    /// Rolls back a startup that failed before `run`; the original error stays first.
-    pub(crate) async fn abort_startup(&mut self, error: anyhow::Error) -> anyhow::Error {
-        self.shutdown_runtime(None, Some(error))
-            .await
-            .expect_err("a retained startup error fails the rollback")
-    }
-
     /// Drain admitted work, detach hooks, stop watchers/warm tasks/retirement owners
     /// (joining retirement owners without a 10s cap), and disable datapath flags.
     pub(crate) async fn drain_and_retire(

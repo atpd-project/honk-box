@@ -197,13 +197,12 @@ impl AbortState {
             if let Err(err) = comp.drain_and_retire(true).await {
                 warn!(%err, "startup eBPF drain_and_retire was incomplete");
             }
-        } else if let Some(cp) = self.cp.as_mut() {
-            if let Err(err) = cp
+        } else if let Some(cp) = self.cp.as_mut()
+            && let Err(err) = cp
                 .drain_and_retire(None, Some(anyhow::anyhow!("{error:#}")))
                 .await
-            {
-                warn!(%err, "startup ControlPlane drain_and_retire was incomplete");
-            }
+        {
+            warn!(%err, "startup ControlPlane drain_and_retire was incomplete");
         }
         if let Some(c) = &self.core {
             c.retire_generations();

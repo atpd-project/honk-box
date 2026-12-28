@@ -696,7 +696,7 @@ impl ModeController {
                     )));
                 }
                 let target = ModeTarget::from_name(&selection, cfg, &groups)
-                    .ok_or_else(|| ModeMutationError::NotFound(selection))?;
+                    .ok_or(ModeMutationError::NotFound(selection))?;
                 current.source = ModeSource::Runtime;
                 current.selection = Selection::Target(Some(target));
                 return Ok(Persistence::Global);

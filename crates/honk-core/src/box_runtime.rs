@@ -693,9 +693,11 @@ mod tests {
             }
         }
 
+        type StatusList =
+            Arc<parking_lot::Mutex<Vec<(&'static str, String, Option<std::net::SocketAddr>)>>>;
+
         struct StatusRouter {
-            statuses:
-                Arc<parking_lot::Mutex<Vec<(&'static str, String, Option<std::net::SocketAddr>)>>>,
+            statuses: StatusList,
         }
 
         #[async_trait::async_trait]
@@ -755,10 +757,14 @@ mod tests {
         let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(StatusRouter {
             statuses: Arc::clone(&statuses),
         });
-        let mut current = Config::default();
-        current.inbounds = vec![mixed(port1)];
-        let mut next = Config::default();
-        next.inbounds = vec![mixed(port2)];
+        let current = Config {
+            inbounds: vec![mixed(port1)],
+            ..Default::default()
+        };
+        let next = Config {
+            inbounds: vec![mixed(port2)],
+            ..Default::default()
+        };
 
         let rolled_back = Arc::new(AtomicBool::new(false));
         let mut rt = BoxRuntime::new();
@@ -847,11 +853,13 @@ mod tests {
             })
         };
 
-        let mut base = Config::default();
-        base.inbounds = vec![
-            direct("a", "127.0.0.1", port1),
-            direct("b", "127.0.0.1", port2),
-        ];
+        let base = Config {
+            inbounds: vec![
+                direct("a", "127.0.0.1", port1),
+                direct("b", "127.0.0.1", port2),
+            ],
+            ..Default::default()
+        };
         let router: Arc<dyn honk_inbound::InboundRouter> = Arc::new(NoopRouter);
         let mut rt = BoxRuntime::new();
         rt.register_component(Arc::new(InboundComponent::new(
@@ -862,11 +870,13 @@ mod tests {
 
         // Block `0.0.0.0:port2` via `127.0.0.2:port2` while leaving `127.0.0.1:port1` free.
         let blocker = std::net::UdpSocket::bind(("127.0.0.2", port2)).unwrap();
-        let mut swapped = Config::default();
-        swapped.inbounds = vec![
-            direct("a", "0.0.0.0", port2),
-            direct("b", "127.0.0.1", port1),
-        ];
+        let swapped = Config {
+            inbounds: vec![
+                direct("a", "0.0.0.0", port2),
+                direct("b", "127.0.0.1", port1),
+            ],
+            ..Default::default()
+        };
 
         let prep = rt.prepare_reload(&base, &swapped).await.unwrap();
         let report = prep.commit().expect("phase-4 swap task").await;
@@ -1069,11 +1079,16 @@ mod tests {
             }))
         };
 
-        let mut base = Config::default();
-        base.inbounds = vec![mixed_cfg.clone(), direct_cfg("127.0.0.1", 53)];
-        #[cfg(feature = "server")]
-        base.inbounds.push(tuic_cfg("secret-1"));
-        base.endpoints = vec![wg_cfg("127.0.0.1", 1280)];
+        let base = Config {
+            inbounds: vec![
+                mixed_cfg.clone(),
+                direct_cfg("127.0.0.1", 53),
+                #[cfg(feature = "server")]
+                tuic_cfg("secret-1"),
+            ],
+            endpoints: vec![wg_cfg("127.0.0.1", 1280)],
+            ..Default::default()
+        };
 
         let udp_started = Arc::new(tokio::sync::Notify::new());
         let udp_dropped = Arc::new(AtomicBool::new(false));
