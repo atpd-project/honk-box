@@ -22,7 +22,7 @@ pub(crate) fn reclaim_memory() {
 
 pub use cli::{
     AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
-    handle_clash_command_with_native, preload_startup_btf,
+    handle_clash_command_with_native,
 };
 #[cfg(test)]
 pub(crate) use compiled::CompiledFeatures;
