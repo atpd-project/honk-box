@@ -269,7 +269,6 @@ An exhausted [compiled-routing publication counter](../design/routing.md#synchro
 | `HONK_QUIC_BBR` | Omitted; `v3` | Select the BBR implementation behind `congestion_control: bbr`. See [`HONK_QUIC_BBR`](#honk_quic_bbr). |
 | `TOKIO_WORKER_THREADS` | Omitted; core count | Tokio worker count. See [`TOKIO_WORKER_THREADS`](#tokio_worker_threads). |
 | `HONK_VMLINUX_BTF` | Omitted; `/sys/kernel/btf/vmlinux`, then `/usr/lib/debug/boot/vmlinux` | Raw kernel BTF override for process-name routing and native UDP receive tracing. See [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf). |
-| `DAE_LOCATION_ASSET` | Omitted; unset | Directory checked first for `geoip.dat` and `geosite.dat`. |
 
 ### HONK_UI_DOWNLOAD_URL
 
@@ -347,7 +346,6 @@ UDP NFQUEUE has no environment-variable switch. It is enabled by default through
 | Kernel BTF | Kernel type information for routing and receive tracing. See [Kernel BTF](#kernel-btf). |
 | Bypass mark | Exact socket mark for dials, probes, DNS and downloads. See [Bypass mark](#bypass-mark). |
 | TPROXY mark | `TPROXY_MARK = 0x08000000`; `global.tproxy_mark` must equal this value. |
-| Geo assets | `geoip.dat` and `geosite.dat` search order. See [Geo assets](#geo-assets). |
 
 ### eBPF object
 
@@ -369,12 +367,6 @@ Native UDP receive tracing additionally needs the in-kernel BTF and ftrace, and 
 
 Changes require a restart. See [socket marks](./global.md#socket-marks).
 
-### Geo assets
-
-honk searches `DAE_LOCATION_ASSET` first, then `global.data_dir`, legacy `/var/share/honk`, the working directory, `/usr/local/share/honk`, `/usr/share/honk`, `/usr/local/share/dae`, `/usr/share/dae`, and `/etc/dae`. Each candidate must be a regular file.
-
-See the [global configuration reference](./global.md).
-
 ## Management and diagnostic subcommands
 
 The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/src/cli/mod.rs`, `cli/api.rs`, `cli/tool/mod.rs`):
@@ -386,7 +378,7 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 | `merge [PATH]` | Deep-merge JSON fragments to PATH or stdout. |
 | `version` | Print version, environment, and build tags. |
 | `schema` | Print the JSON Schema for the configuration. |
-| `rule-set`, `geoip`, `geosite` | Rule-set and offline Geo asset tools (formerly `honk-tool geoip/geosite`). |
+| `rule-set` | Rule-set tools. |
 | `generate warp-masque` | WARP/MASQUE registration (formerly part of `honk-tool`). |
 | `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash-API client commands. |
 | `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `core` feature only. |
@@ -406,8 +398,6 @@ Diagnostics ship in the same `honk-box` binary and release archives as the engin
 | `sub` | Retired with `honk-tool`; no current equivalent (see below). |
 | `bpf` | Read and decode maps already pinned by the running engine. |
 | `diagnose` | Run a read-only engine, network-plumbing, map, and API health check. |
-| `geosite` | List, inspect, and reverse-search `geosite.dat`. |
-| `geoip` | List, inspect, and longest-prefix search `geoip.dat`. |
 | `tailscale` | Query Native API status, switch/clear `exit_node`, trigger `reauth`, or inspect offline `honk.db` public keys. |
 
 Each command family and action has its own `-h`/`--help`.
@@ -516,50 +506,6 @@ The check is read-only and inspects:
 | A check fails | Standard output ends with `diagnose: N issue(s) found`; exit status `1` and an error message containing the issue count. |
 
 The statistics check has the same possible-CPU file and pinned-map layout prerequisites as `bpf stats`. A preparation failure prints `[FAIL] map stats read`, contributes to the issue count, and causes a nonzero exit.
-
-### `geosite` and `geoip`
-
-```text
-honk-box geosite [--file PATH] list [FILTER]
-honk-box geosite [--file PATH] show <category> [--attr ATTR]
-honk-box geosite [--file PATH] find <domain>
-honk-box geoip [--file PATH] list [FILTER]
-honk-box geoip [--file PATH] show <code>
-honk-box geoip [--file PATH] lookup <ip>
-```
-
-| Key | Behavior |
-| --- | --- |
-| `geosite list [FILTER]` | List category codes and entry counts; optional filter is a case-insensitive substring. |
-| `geosite show <category> [--attr ATTR]` | Print entries in one category. `--attr` keeps entries containing that attribute key, case-insensitively, matching routing's `category@attr` predicate. |
-| `geosite find <domain>` | Print full, suffix, keyword, and regex entries that match the domain, grouped by category. |
-| `geoip list [FILTER]` | List codes and CIDR counts; optional filter is a case-insensitive substring. |
-| `geoip show <code>` | Print every CIDR in one code. |
-| `geoip lookup <ip>` | Return every code/CIDR tie at the longest matching prefix. |
-| `--file PATH` | Global per-family override for the corresponding `.dat` file. |
-
-An unknown `show` category or code exits nonzero. A `list`, `find`, or `lookup` that matches nothing prints nothing and exits `0`.
-
-Without `--file`, the tool selects the first existing regular file in this order:
-
-1. `$DAE_LOCATION_ASSET/<name>.dat`
-2. `/var/lib/honk/<name>.dat`
-3. `/var/share/honk/<name>.dat` (legacy root)
-4. `./<name>.dat`
-5. `/usr/local/share/honk/<name>.dat`
-6. `/usr/share/honk/<name>.dat`
-7. `/usr/local/share/dae/<name>.dat`
-8. `/usr/share/dae/<name>.dat`
-9. `/etc/dae/<name>.dat`
-
-The Geo tools do not load a config to discover a custom `global.data_dir`. Output is one record per line. A closed downstream pipe does not cause a panic.
-
-| Command | Line format |
-| --- | --- |
-| `geosite list` | `CATEGORY ENTRY_COUNT` |
-| `geosite show`, `geosite find` | `CATEGORY KIND VALUE [@ATTR ...]`, where `KIND` is `domain`, `full`, `keyword`, or `regexp` |
-| `geoip list` | `CODE CIDR_COUNT` |
-| `geoip show`, `geoip lookup` | `CODE CIDR` |
 
 ### `api tailscale` (formerly `tailscale`)
 
