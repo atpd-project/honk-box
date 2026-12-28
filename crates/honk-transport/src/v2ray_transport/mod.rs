@@ -47,16 +47,13 @@ pub mod h2_io;
 mod http_transport;
 pub mod relay_upload;
 mod ws;
-#[cfg(feature = "rprx")]
 mod ws_close_wire;
 mod ws_relay;
 pub mod xhttp;
 
 pub use http_transport::{wrap_http, wrap_httpupgrade};
-#[cfg(feature = "rprx")]
 pub use ws::FlatWsEnd;
 pub use ws::{WsCarrier, wrap_ws};
-#[cfg(feature = "rprx")]
 pub use ws_relay::WsPeerEnd;
 pub use ws_relay::{ObservedWs, RelayTask, UploadEnd};
 
@@ -111,7 +108,6 @@ pub async fn wrap_after_tls_with_alpn(
 ) -> anyhow::Result<Box<dyn AsyncReadWrite>> {
     match node.transport().unwrap().transport.as_str() {
         "" | "tcp" | "quic" => Ok(stream), // raw TCP/TLS or QUIC stream already established
-        #[cfg(feature = "rprx")]
         "ws" if node.protocol() == honk_config::types::NodeProtocol::VMess => {
             wrap_ws(
                 node,

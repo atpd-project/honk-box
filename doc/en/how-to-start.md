@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server,tailscale
+cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -720,7 +720,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 | LAN traffic is not intercepted | `lan_interface` is empty or names the wrong interface. honk does not substitute `lo`. If the interface is named correctly, see the next row. |
 | `GET /runtime` shows an `interface_binding` degradation | A configured interface is not bound yet; the logs name it. `pending`: it does not exist or an `auto` entry has no IPv4 default route. `unsupported_type`: the link type is refused (for example `lo`, a VRF device or `dae0`); name a supported interface or a member. `attach_failed`: the TCX link could not be created, updated or verified; see the warning in the logs. See the [native API reference](./reference/api.md#native-api) for interface-state fields. |
 | On a single-arm gateway, clients bypass honk or forwarded traffic is dropped | Set `send_redirects` to `0` for `all` and the LAN interface, and `net.ipv4.conf.all.rp_filter` to `0`. See [Single-arm gateways](#single-arm-gateways); if direct traffic still fails, see [Direct traffic fails](#direct-traffic-fails). |
-| VLESS/VMess reports `No handler for protocol` | The build lacks `rprx`; use the default features or add `rprx` explicitly. |
+| VLESS/VMess reports `No handler for protocol` | Rebuild with a current `honk-box`; the former `rprx` feature has been removed and VLESS/VMess are always compiled. |
 | A rule-set rule fails to load | Check that every `rule_set` tag is declared in `route.rule_set`, that a `local` entry's `path` exists and that a `remote` entry's `url` is reachable. |
 | A GNU binary does not execute on VyOS or a minimal system | Use the musl release for the same architecture. |
 

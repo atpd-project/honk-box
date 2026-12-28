@@ -2,7 +2,6 @@ use super::*;
 use crate::control::tests::support::{addr, bytes_of, dns_query_payload};
 use honk_dns::query::is_exact_dns_query;
 
-#[cfg(feature = "dns_syslog")]
 #[tokio::test]
 async fn transparent_udp_admission_captures_audit_before_dispatch() {
     let mut config = honk_config::Config::default();

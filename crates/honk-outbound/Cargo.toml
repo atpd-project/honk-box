@@ -24,8 +24,8 @@ honk-proto-tailscale = { workspace = true, optional = true }
 honk-proto-trojan.workspace = true
 honk-proto-trusttunnel.workspace = true
 honk-proto-tuic = { workspace = true, optional = true }
-honk-proto-vless = { workspace = true, optional = true }
-honk-proto-vmess = { workspace = true, optional = true }
+honk-proto-vless.workspace = true
+honk-proto-vmess.workspace = true
 honk-proto-wireguard = { workspace = true, optional = true }
 honk-proto-masque = { workspace = true, optional = true }
 tokio.workspace = true
@@ -92,10 +92,6 @@ tailscale = ["dep:honk-proto-tailscale", "honk-proto-tailscale/tailscale"]
 wireguard = ["dep:honk-proto-wireguard", "dep:honk-proto-masque"]
 grpc = ["honk-transport/grpc"]
 reality = ["honk-transport/reality"]
-# VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
-# descriptor facts stay unconditional; normal feature-off builds have neither
-# handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.
-rprx = ["honk-transport/rprx", "dep:honk-proto-vless", "dep:honk-proto-vmess"]
 flow_observation = ["honk-transport/flow_observation"]
 owned_tasks = ["honk-transport/owned_tasks"]
 test_util = ["honk-transport/test_util"]
@@ -106,23 +102,18 @@ harness = false
 
 [[example]]
 name = "vmess_lab59"
-required-features = ["rprx"]
 
 [[example]]
 name = "vless_bench"
-required-features = ["rprx"]
 
 [[example]]
 name = "proto_bench"
-required-features = ["rprx"]
 
 [[example]]
 name = "vless_transports"
-required-features = ["rprx"]
 
 [[bench]]
 name = "vless_vision"
 harness = false
-required-features = ["rprx"]
 
 [lints]

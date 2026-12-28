@@ -14,7 +14,7 @@ async fn echo(
 ) -> anyhow::Result<()> {
     let entry = registry
         .find(runtime.node.protocol())
-        .expect("handler is registered; VLESS needs --features rprx");
+        .expect("handler is registered");
     let stream = entry
         .tcp
         .dial_runtime(runtime, target, None, DEADLINE)

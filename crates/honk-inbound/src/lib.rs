@@ -1,26 +1,21 @@
 //! `honk-inbound`: Multi-protocol proxy server listeners built on the same
 //! BoringSSL 5.2 + `quinn` stack as `honk-outbound`.
 
-#[cfg(feature = "server_inbounds")]
 mod anytls;
 mod auto_redirect;
 #[cfg(feature = "cloudflared")]
 mod cloudflared;
 mod direct;
-#[cfg(feature = "server_inbounds")]
 mod h3_stop;
-#[cfg(all(feature = "server_inbounds", feature = "quic"))]
+#[cfg(feature = "quic")]
 mod hysteria2;
 mod mixed;
-#[cfg(feature = "server_inbounds")]
 mod mux;
-#[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
 mod naive;
-#[cfg(feature = "server_inbounds")]
 mod proxy_protocol;
-#[cfg(all(feature = "server_inbounds", feature = "reality"))]
+#[cfg(feature = "reality")]
 mod reality;
-#[cfg(all(feature = "server_inbounds", not(feature = "reality")))]
+#[cfg(not(feature = "reality"))]
 mod reality {
     use std::io;
     use tokio::net::TcpStream;
@@ -66,42 +61,28 @@ mod reality {
 }
 mod redirect;
 mod relay;
-#[cfg(feature = "server_inbounds")]
 mod shadow_tls;
-#[cfg(feature = "server_inbounds")]
 mod snell;
 mod socks_addr;
 #[cfg(target_os = "linux")]
 mod splice;
-#[cfg(feature = "server_inbounds")]
 mod ss;
-#[cfg(feature = "server_inbounds")]
 mod ss2022;
 pub mod ss_managed;
-#[cfg(feature = "server_inbounds")]
 mod tls;
 mod tproxy;
-#[cfg(feature = "server_inbounds")]
 mod transport;
-#[cfg(feature = "server_inbounds")]
 mod trojan;
-#[cfg(feature = "server_inbounds")]
 mod trusttunnel;
-#[cfg(feature = "server_inbounds")]
 mod trusttunnel_h3;
-#[cfg(all(feature = "server_inbounds", feature = "quic"))]
+#[cfg(feature = "quic")]
 mod tuic;
 pub mod tun;
 mod udp_sessions;
-#[cfg(feature = "server_inbounds")]
 mod uot;
-#[cfg(feature = "server_inbounds")]
 mod vless;
-#[cfg(feature = "server_inbounds")]
 mod vmess;
-#[cfg(feature = "server_inbounds")]
 mod xhttp_h3;
-#[cfg(feature = "server_inbounds")]
 mod xhttp_session;
 
 use std::collections::HashMap;
@@ -118,7 +99,6 @@ use honk_config::inbound::InboundConfig;
 use parking_lot::Mutex;
 pub use relay::relay_bidirectional;
 pub(crate) use relay::send_sniffed;
-#[cfg(feature = "server_inbounds")]
 pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::{AbortHandle, JoinHandle};
@@ -309,7 +289,6 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
         cfg.tag()
     );
     match cfg {
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::Ss(c) => {
             if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse) {
                 ss2022::prevalidate(c, cipher)?;
@@ -317,56 +296,44 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
                 ss::prevalidate(c)?;
             }
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::Vless(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "vless")?;
             let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::Vmess(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "vmess")?;
             let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(all(feature = "server_inbounds", feature = "quic"))]
+        #[cfg(feature = "quic")]
         InboundConfig::Hysteria2(c) => {
             hysteria2::prevalidate(c)?;
         }
-        #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+        #[cfg(not(feature = "quic"))]
         InboundConfig::Hysteria2(_) => {
             anyhow::bail!("quic is not included in this build, rebuild with --features quic");
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::Trojan(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "trojan")?;
             let _ = transport::ServerTransport::from_config(c.transport.as_ref())?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::AnyTls(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "anytls")?;
             let _ = proxy_protocol::ProxyProtocol::new(&c.proxy_protocol_trusted)?;
         }
-        #[cfg(all(feature = "server_inbounds", feature = "quic"))]
+        #[cfg(feature = "quic")]
         InboundConfig::Tuic(c) => {
             tuic::prevalidate(c)?;
         }
-        #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+        #[cfg(not(feature = "quic"))]
         InboundConfig::Tuic(_) => {
             anyhow::bail!("quic is not included in this build, rebuild with --features quic");
         }
-        #[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
         InboundConfig::Naive(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "naive")?;
         }
-        #[cfg(all(feature = "server_inbounds", not(feature = "naive_outbound")))]
-        InboundConfig::Naive(_) => {
-            anyhow::bail!(
-                "naive_outbound is not included in this build, rebuild with --features naive_outbound"
-            );
-        }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::TrustTunnel(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "trusttunnel")?;
             if c.http3 {
@@ -377,30 +344,10 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
                 let _ = tls::build_quic_server_config(h3_tls.as_ref(), "trusttunnel", &[b"h3"])?;
             }
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::Snell(c) => {
             snell::prevalidate(c)?;
         }
-        #[cfg(feature = "server_inbounds")]
         InboundConfig::ShadowTls(_) => {}
-        #[cfg(not(feature = "server_inbounds"))]
-        InboundConfig::Ss(_)
-        | InboundConfig::Vless(_)
-        | InboundConfig::Vmess(_)
-        | InboundConfig::Hysteria2(_)
-        | InboundConfig::Trojan(_)
-        | InboundConfig::AnyTls(_)
-        | InboundConfig::Tuic(_)
-        | InboundConfig::Naive(_)
-        | InboundConfig::TrustTunnel(_)
-        | InboundConfig::Snell(_)
-        | InboundConfig::ShadowTls(_) => {
-            anyhow::bail!(
-                "inbound '{}' (type '{}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)",
-                cfg.tag(),
-                cfg.kind().as_str()
-            );
-        }
         InboundConfig::TProxy(_) => {
             anyhow::ensure!(
                 cfg!(target_os = "linux"),
@@ -544,7 +491,6 @@ impl InboundEntry {
                             .await?,
                     );
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Ss(c) => {
                     if let Some(cipher) = c.method.as_deref().and_then(ss2022::Ss2022Cipher::parse)
                     {
@@ -557,7 +503,6 @@ impl InboundEntry {
                             .extend(ss::spawn(*c, listen, router, tracker, shutdown).await?);
                     }
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vless(c) => {
                     let (tasks, endpoint) =
                         vless::spawn(*c, listen, router, tracker, shutdown).await?;
@@ -566,57 +511,46 @@ impl InboundEntry {
                         entry.endpoints.push(ep);
                     }
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Vmess(c) => {
                     entry.tasks.push(vmess::spawn(*c, listen, router).await?);
                 }
-                #[cfg(all(feature = "server_inbounds", feature = "quic"))]
+                #[cfg(feature = "quic")]
                 InboundConfig::Hysteria2(c) => {
                     let (task, endpoint) =
                         hysteria2::spawn(*c, listen, router, tracker, shutdown).await?;
                     entry.tasks.push(task);
                     entry.endpoints.push(endpoint);
                 }
-                #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+                #[cfg(not(feature = "quic"))]
                 InboundConfig::Hysteria2(_) => {
                     anyhow::bail!(
                         "quic is not included in this build, rebuild with --features quic"
                     );
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Trojan(c) => {
                     entry.tasks.push(trojan::spawn(*c, listen, router).await?);
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::AnyTls(c) => {
                     entry.tasks.push(anytls::spawn(*c, listen, router).await?);
                 }
-                #[cfg(all(feature = "server_inbounds", feature = "quic"))]
+                #[cfg(feature = "quic")]
                 InboundConfig::Tuic(c) => {
                     let (task, endpoint) =
                         tuic::spawn(*c, listen, router, tracker, shutdown).await?;
                     entry.tasks.push(task);
                     entry.endpoints.push(endpoint);
                 }
-                #[cfg(all(feature = "server_inbounds", not(feature = "quic")))]
+                #[cfg(not(feature = "quic"))]
                 InboundConfig::Tuic(_) => {
                     anyhow::bail!(
                         "quic is not included in this build, rebuild with --features quic"
                     );
                 }
-                #[cfg(all(feature = "server_inbounds", feature = "naive_outbound"))]
                 InboundConfig::Naive(c) => {
                     entry
                         .tasks
                         .push(naive::spawn(*c, listen, router, shutdown).await?);
                 }
-                #[cfg(all(feature = "server_inbounds", not(feature = "naive_outbound")))]
-                InboundConfig::Naive(_) => {
-                    anyhow::bail!(
-                        "naive_outbound is not included in this build, rebuild with --features naive_outbound"
-                    );
-                }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::TrustTunnel(c) => {
                     let (tasks, endpoint) =
                         trusttunnel::spawn(*c, listen, router, tracker, shutdown).await?;
@@ -625,31 +559,13 @@ impl InboundEntry {
                         entry.endpoints.push(ep);
                     }
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::Snell(c) => {
                     entry
                         .tasks
                         .push(snell::spawn(*c, listen, router, tracker, shutdown).await?);
                 }
-                #[cfg(feature = "server_inbounds")]
                 InboundConfig::ShadowTls(c) => {
                     entry.tasks.push(shadow_tls::spawn(*c, listen).await?);
-                }
-                #[cfg(not(feature = "server_inbounds"))]
-                InboundConfig::Ss(_)
-                | InboundConfig::Vless(_)
-                | InboundConfig::Vmess(_)
-                | InboundConfig::Hysteria2(_)
-                | InboundConfig::Trojan(_)
-                | InboundConfig::AnyTls(_)
-                | InboundConfig::Tuic(_)
-                | InboundConfig::Naive(_)
-                | InboundConfig::TrustTunnel(_)
-                | InboundConfig::Snell(_)
-                | InboundConfig::ShadowTls(_) => {
-                    anyhow::bail!(
-                        "inbound '{tag}' (type '{kind_str}') requires the 'server-inbounds' Cargo feature (disabled in client-only builds)"
-                    );
                 }
                 InboundConfig::Tun(_) | InboundConfig::Ebpf(_) => {
                     unreachable!("handled before listen_addr")
@@ -832,7 +748,6 @@ pub(crate) async fn bind_tcp_listener(
     tokio::net::TcpListener::from_std(sock.into())
 }
 
-#[cfg(feature = "server_inbounds")]
 pub(crate) struct TtlReplayFilter<K> {
     ttl: Duration,
     max_entries: usize,
@@ -840,7 +755,6 @@ pub(crate) struct TtlReplayFilter<K> {
     order: std::collections::VecDeque<(K, std::time::Instant)>,
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
     pub(crate) fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
@@ -887,7 +801,7 @@ impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
 }
 
 /// A self-signed certificate for `localhost` and its key, as PEM.
-#[cfg(all(test, feature = "server_inbounds"))]
+#[cfg(test)]
 pub(crate) fn test_certificate() -> (String, String) {
     use boring::asn1::Asn1Time;
     use boring::ec::{EcGroup, EcKey};
@@ -985,7 +899,7 @@ mod lifecycle_tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn no_inbound_listens_outside_its_missing_namespace() {
-        #[cfg_attr(not(feature = "server_inbounds"), allow(unused_mut))]
+        #[cfg_attr(not(feature = "quic"), allow(unused_mut))]
         let mut inbounds = vec![
             serde_json::json!({ "type": "mixed" }),
             serde_json::json!({ "type": "redirect" }),
@@ -994,7 +908,7 @@ mod lifecycle_tests {
             serde_json::json!({ "type": "direct", "network": ["tcp"], "override_port": 9 }),
             serde_json::json!({ "type": "direct", "network": ["udp"], "override_port": 9 }),
         ];
-        #[cfg(feature = "server_inbounds")]
+        #[cfg(feature = "quic")]
         {
             let (certificate, key) = test_certificate();
             inbounds.push(serde_json::json!({

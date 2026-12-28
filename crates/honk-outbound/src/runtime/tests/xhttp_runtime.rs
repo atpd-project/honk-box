@@ -205,7 +205,6 @@ async fn h2_preparation_peer(
     (address, task, open_events, close_events)
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn xhttp_session_warming_establishes_the_selected_vless_mux_pool() {
     for h2_mux in [false, true] {
@@ -310,7 +309,6 @@ fn xhttp_node_at(protocol: NodeProtocol, address: std::net::SocketAddr) -> Node 
     node
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn speculative_udp_publishes_only_winner_and_loser_closes_physical_carrier() {
     use crate::proxy::PacketOutbound;
@@ -407,7 +405,6 @@ async fn speculative_udp_publishes_only_winner_and_loser_closes_physical_carrier
     }
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn cancelled_speculative_udp_tls_establishment_releases_socket_and_carrier_permit() {
     use crate::proxy::PacketOutbound;
@@ -665,7 +662,6 @@ async fn losing_xhttp_udp_preparation_preserves_shared_warm_carrier() {
     assert!(peer.await.unwrap_err().is_cancelled());
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn retired_xhttp_runtime_rejects_provisional_winner_without_publishing() {
     use crate::proxy::PacketOutbound;

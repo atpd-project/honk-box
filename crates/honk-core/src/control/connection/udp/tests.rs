@@ -40,7 +40,7 @@ fn source_path_selects_shared_exactly_for_the_registered_slots() {
     for (protocol, shared) in [
         (NodeProtocol::SS, true),
         (NodeProtocol::Trojan, true),
-        (NodeProtocol::VMess, cfg!(feature = "rprx")),
+        (NodeProtocol::VMess, true),
         (NodeProtocol::Socks5, true),
         (NodeProtocol::AnyTLS, true),
         (NodeProtocol::Direct, false),
@@ -85,14 +85,7 @@ async fn vmess_uot_requires_an_enabled_node_even_with_a_shared_slot() {
         .await
         .unwrap_err();
     for error in [direct, shared] {
-        if cfg!(feature = "rprx") {
-            assert!(error.to_string().contains("UDP not supported"), "{error:#}");
-        } else {
-            assert!(
-                error.is::<honk_outbound::proxy::MissingProtocolHandler>(),
-                "{error:#}"
-            );
-        }
+        assert!(error.to_string().contains("UDP not supported"), "{error:#}");
     }
     generation.shutdown().await;
 }
@@ -116,7 +109,6 @@ fn the_registered_slot_alone_selects_the_shared_path() {
     );
 }
 
-#[cfg(feature = "rprx")]
 #[test]
 fn vless_shares_explicit_uot_and_h2_but_keeps_xudp_and_native_apart() {
     use honk_config::node::{
@@ -1379,7 +1371,6 @@ async fn selected_block_after_ready_prevents_the_first_trojan_datagram() {
 }
 
 /// The framing node owns the UDP/443 decision even when the TCP prefix has a different policy.
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn a_route_checks_the_port_policy_of_its_exit() {
     use honk_config::node::{Udp443Policy, VlessConfig, VlessMultiplex};

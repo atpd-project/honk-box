@@ -2,13 +2,9 @@
 
 //! Unified `honk-box` cross-platform CLI entrypoint.
 
-#[cfg(all(feature = "ebpf", not(unix)))]
+#[cfg(all(feature = "ebpf", not(any(target_os = "linux", target_os = "android"))))]
 compile_error!(
-    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
-);
-#[cfg(all(feature = "native_api_ebpf", not(unix)))]
-compile_error!(
-    "feature 'native_api_ebpf' is not supported on this target (supported: unix/linux/android); remove --features native_api_ebpf or build for a unix target"
+    "feature 'ebpf' is not supported on this target (supported: linux, android); remove --features ebpf or build for linux/android"
 );
 
 mod cli;
@@ -602,6 +598,15 @@ async fn run_userspace_daemon(
             .trim()
             .is_empty(),
         "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+    );
+    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+    if let Some(v2ray_api) = honk_clash_api::v2ray_api_component(&cfg, Arc::clone(&core))? {
+        box_rt.register_component(v2ray_api);
+    }
+    #[cfg(not(feature = "v2ray_api"))]
+    anyhow::ensure!(
+        cfg.api_services().next().is_none(),
+        "v2ray_api is not included in this build, rebuild with --features v2ray_api"
     );
     #[cfg(feature = "native_api")]
     if let Some(obs) = native_observation

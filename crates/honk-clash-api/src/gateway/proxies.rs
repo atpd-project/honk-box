@@ -1,7 +1,7 @@
 use super::{ClashState, error_response};
 use crate::proxies::{
-    DelayContext, DelayQuery, GroupDelayView, build_group_proxy_info, build_node_proxy_info,
-    group_delay, health_probe_error, proxy_delay,
+    DelayContext, DelayQuery, GroupDelayView, build_global_proxy_info, build_group_proxy_info,
+    build_node_proxy_info, build_proxies_map, group_delay, health_probe_error, proxy_delay,
 };
 use axum::{
     extract::{FromRef, Path, Query, State},
@@ -11,37 +11,6 @@ use axum::{
 use bytes::Bytes;
 use honk_config::Config;
 use std::sync::Arc;
-
-/// Build the synthetic GLOBAL selector from concrete configured groups and
-/// nodes. Every `all` member resolves to a top-level proxy document.
-fn build_global_proxy_info(config: &Config, global_selection: &str) -> serde_json::Value {
-    let mut all: Vec<String> = Vec::new();
-    let mut push_unique = |name: &str| {
-        if name != "Direct" && name != "Block" && !all.iter().any(|n| n == name) {
-            all.push(name.to_string());
-        }
-    };
-    for group in config.groups() {
-        push_unique(&group.name);
-    }
-    for node in config.nodes() {
-        push_unique(&node.name);
-    }
-    let now = all
-        .iter()
-        .find(|name| name.as_str() == global_selection)
-        .or_else(|| all.first())
-        .map(String::as_str)
-        .unwrap_or("");
-    serde_json::json!({
-        "name": "GLOBAL",
-        "type": "selector",
-        "udp": true,
-        "all": all,
-        "now": now,
-        "history": [],
-    })
-}
 
 /// GET /group — list all configured proxy groups (sing-box/mihomo parity).
 pub(super) async fn get_groups(State(s): State<Arc<ClashState>>) -> Json<serde_json::Value> {
@@ -71,32 +40,15 @@ pub(super) async fn get_proxies(State(s): State<Arc<ClashState>>) -> Json<serde_
     let config = s.config.read().await;
     let global_selection = s.mode_state.read().global_selection().to_owned();
     let group_manager = s.group_manager.read().clone();
-    let mut proxies = serde_json::Map::new();
-
-    // Emit every node as a top-level proxy — including group members. Clash
-    // dashboards resolve group members through these entries to display node
-    // names and per-node delay history (real Clash behaves the same way).
     let registry = s.runtime_registry.read();
-    let nodes = config.nodes_vec();
-    for node in &nodes {
-        proxies.insert(
-            node.name.clone(),
-            build_node_proxy_info(node, &nodes, &s.alive_set, &registry),
-        );
-    }
-    drop(registry);
-
-    for group in config.groups() {
-        proxies.insert(
-            group.name.clone(),
-            build_group_proxy_info(group, &group_manager, &s.alive_set),
-        );
-    }
-
-    proxies.insert(
-        "GLOBAL".to_string(),
-        build_global_proxy_info(&config, &global_selection),
+    let proxies = build_proxies_map(
+        &config,
+        &global_selection,
+        &group_manager,
+        &s.alive_set,
+        &registry,
     );
+    drop(registry);
 
     Json(serde_json::json!({"proxies": proxies}))
 }

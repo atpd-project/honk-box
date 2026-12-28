@@ -26,9 +26,7 @@ mod trusttunnel_h3;
 mod trusttunnel_udp;
 pub mod tuic;
 pub(crate) mod uot;
-#[cfg(any(feature = "rprx", test))]
 pub mod vless;
-#[cfg(feature = "rprx")]
 pub mod vmess;
 pub mod wireguard;
 
@@ -101,15 +99,7 @@ pub use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo, SpliceGuard};
 /// into a raw [`tokio::net::TcpStream`] once its request/response header
 /// exchange completes.
 pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
-    #[cfg(feature = "rprx")]
-    {
-        vless::is_plain_vless_tcp(stream)
-    }
-    #[cfg(not(feature = "rprx"))]
-    {
-        let _ = stream;
-        false
-    }
+    vless::is_plain_vless_tcp(stream)
 }
 
 /// Runtime that should run the relay of `stream`, when it is not the caller's.
@@ -150,14 +140,7 @@ pub fn try_unwrap_plain_tcp(
             Err(observed) => Err(observed),
         };
     }
-    #[cfg(feature = "rprx")]
-    {
-        vless::try_unwrap_plain_vless_tcp(stream)
-    }
-    #[cfg(not(feature = "rprx"))]
-    {
-        Err(stream)
-    }
+    vless::try_unwrap_plain_vless_tcp(stream)
 }
 
 pub use honk_transport::ProxyStream;

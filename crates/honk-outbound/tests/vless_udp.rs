@@ -1,5 +1,3 @@
-#![cfg(feature = "rprx")]
-
 #[path = "vless_udp/chain.rs"]
 mod chain;
 
@@ -547,7 +545,7 @@ async fn udp_size_contract(
 }
 
 /// Run with absolute paths to pinned official executables:
-/// `HONK_XRAY_BIN=/path/to/xray HONK_SING_BOX_BIN=/path/to/sing-box cargo test -p honk-outbound --features rprx --test vless_udp -- --ignored --nocapture`
+/// `HONK_XRAY_BIN=/path/to/xray HONK_SING_BOX_BIN=/path/to/sing-box cargo test -p honk-outbound --test vless_udp -- --ignored --nocapture`
 ///
 /// The host must permit binds to isolated loopback UDP ports 53 and 443, and
 /// those addresses must be free. Every configured listener and relay target is

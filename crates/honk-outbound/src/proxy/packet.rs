@@ -6,7 +6,6 @@ pub use honk_adapter::{
 };
 
 pub(crate) use honk_transport::FramePoison;
-#[cfg(any(feature = "rprx", test))]
 pub(crate) use honk_transport::error::send_with_admission_check;
 pub(crate) use honk_transport::session::MuxSession;
 

@@ -379,9 +379,7 @@ async fn raw_websocket_dials_reject_invalid_headers_before_io() {
     let registry = ProxyRegistry::default_resolver().unwrap();
     for protocol in [
         NodeProtocol::Trojan,
-        #[cfg(feature = "rprx")]
         NodeProtocol::VMess,
-        #[cfg(feature = "rprx")]
         NodeProtocol::VLess,
     ] {
         for headers in [

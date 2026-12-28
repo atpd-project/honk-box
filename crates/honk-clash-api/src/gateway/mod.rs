@@ -95,7 +95,7 @@ impl FromRef<Arc<ClashState>> for StreamContext {
             tracker: Arc::clone(&state.connection_tracker),
             stats: Some(Arc::clone(&state.stats)),
             samplers: Arc::clone(&state.stream_samplers),
-            log_handle: state.log_handle.clone(),
+            log_handle: Some(state.log_handle.clone()),
         }
     }
 }
@@ -302,9 +302,11 @@ fn sing_api_engine(state: &Arc<ClashState>) -> Engine {
         proxy_registry: Arc::clone(&state.proxy_registry),
         runtime_registry: Arc::clone(&state.runtime_registry),
     };
+    let streams = StreamContext::from_ref(state);
     Engine {
-        routes: routes().with_state(Arc::clone(state)),
-        streams: StreamContext::from_ref(state),
+        backend: crate::sing_api::EngineBackend::Routes(routes().with_state(Arc::clone(state))),
+        log_handle: Some(state.log_handle.clone()),
+        streams,
         outbounds: Arc::new(move || outbounds.clone()),
     }
 }

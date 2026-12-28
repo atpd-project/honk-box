@@ -573,12 +573,6 @@ fn cmd_version(args: &[String]) {
     let tags: &[&str] = &[
         #[cfg(feature = "ebpf")]
         "ebpf",
-        #[cfg(feature = "server_inbounds")]
-        "server_inbounds",
-        #[cfg(feature = "server")]
-        "server",
-        #[cfg(feature = "rprx")]
-        "rprx",
         #[cfg(feature = "quic")]
         "quic",
         #[cfg(feature = "naive_outbound")]
@@ -597,16 +591,12 @@ fn cmd_version(args: &[String]) {
         "v2ray_api",
         #[cfg(feature = "native_api")]
         "native_api",
-        #[cfg(feature = "native_api_ebpf")]
-        "native_api_ebpf",
         #[cfg(feature = "tailscale")]
         "tailscale",
         #[cfg(feature = "mcp")]
         "mcp",
         #[cfg(feature = "acme")]
         "acme",
-        #[cfg(feature = "dns_syslog")]
-        "dns_syslog",
         #[cfg(all(unix, feature = "jemalloc"))]
         "jemalloc",
         #[cfg(windows)]

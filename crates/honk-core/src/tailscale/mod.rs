@@ -687,7 +687,7 @@ pub struct TailscaleManager {
 
 impl TailscaleManager {
     /// A manager of one instance whose engine the test drives itself.
-    #[cfg(all(test, feature = "userspace"))]
+    #[cfg(test)]
     pub(crate) fn with_engine_for_test(
         name: &str,
         engine: TailscaleEngine,

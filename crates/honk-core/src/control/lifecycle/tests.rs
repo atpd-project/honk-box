@@ -331,7 +331,7 @@ async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> any
     Ok(())
 }
 
-#[cfg(all(feature = "native_api_ebpf", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
 #[tokio::test]
 async fn a_socket_without_any_receive_trace_is_untraced() {
     use std::os::fd::{FromRawFd, IntoRawFd};
@@ -351,7 +351,7 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
     );
 }
 
-#[cfg(all(feature = "native_api_ebpf", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "native_api", feature = "ebpf", target_os = "linux"))]
 #[test]
 fn udp_trace_is_reported_until_a_listener_generation_traces() {
     let degradations = honk_ebpf_runtime::degradations::Degradations::default();

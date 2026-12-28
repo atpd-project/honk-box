@@ -27,7 +27,7 @@ impl SourcePreparation {
         self
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     pub(in crate::control::udp_endpoint) fn attached_owner(&self) -> Option<Arc<SourceOwner>> {
         match self {
             Self::Reused(attachment) => Some(attachment.owner()),

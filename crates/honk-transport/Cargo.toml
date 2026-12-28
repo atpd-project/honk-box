@@ -67,7 +67,6 @@ tracing-subscriber.workspace = true
 [features]
 grpc = []
 reality = []
-rprx = []
 flow_observation = []
 owned_tasks = []
 test_util = ["dep:rcgen", "dep:tokio-rustls"]

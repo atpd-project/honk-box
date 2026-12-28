@@ -3,7 +3,7 @@ mod reply;
 mod transport;
 mod uplink_stall;
 pub(in crate::control) use preparation::SourcePreparation;
-#[cfg(all(test, feature = "rprx"))]
+#[cfg(test)]
 pub(super) use reply::SourceReplyTarget;
 use reply::{SourceReplyDisposition, deliver_source_reply};
 use transport::SourceTransport;
@@ -12,12 +12,10 @@ pub(in crate::control) use uplink_stall::UplinkStall;
 
 use super::driver::{REPLY_IDLE_TIMEOUT, TRANSPORT_SEND_TIMEOUT};
 use super::*;
-#[cfg(feature = "rprx")]
 use honk_config::node::VlessUdpPath;
 use honk_outbound::PacketTransport;
 use honk_outbound::proxy::hysteria2::{Hy2UdpTransport, Hysteria2Handler};
 use honk_outbound::proxy::tuic::{TuicHandler, TuicUdpTransport};
-#[cfg(feature = "rprx")]
 use honk_outbound::proxy::vless::{VLessHandler, VlessXudpTransport};
 use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
 use honk_outbound::proxy::{
@@ -514,12 +512,12 @@ impl SourceEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     pub(super) fn hold_binding_for_test(&self) -> impl Drop + '_ {
         self.binding.lock()
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     pub(super) fn mark_send_active_for_test(&self) {
         self.owner.state.lock().active_sender = self.view;
     }
@@ -587,7 +585,6 @@ impl SourceEndpoint {
     ) -> io::Result<Option<Instant>> {
         let _send = self.owner.send_gate.lock().await;
         let reusable = match &self.owner.transport {
-            #[cfg(feature = "rprx")]
             SourceTransport::Vless(transport) => transport.source_send_usable().await,
             SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
             SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
@@ -666,7 +663,6 @@ impl SourceEndpoint {
     pub(super) async fn send_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
         let _send = self.owner.send_gate.lock().await;
         let reusable = match &self.owner.transport {
-            #[cfg(feature = "rprx")]
             SourceTransport::Vless(transport) => transport.source_send_usable().await,
             SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
             SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
@@ -907,7 +903,6 @@ impl UdpEndpointPool {
             let prepared = {
                 let operation = std::pin::pin!(async {
                     match path {
-                        #[cfg(feature = "rprx")]
                         SourcePath::Vless(path) => {
                             let global_id =
                                 runtime.vless_source_id(scope.client, path, reply_destination)?;

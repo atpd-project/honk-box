@@ -196,10 +196,7 @@ replay state is committed only after the address decodes. The outer socket stays
 connected to the server, so the server's own NAT behavior decides whether an
 unsolicited peer can reach the client.
 
-`honk-box` enables `rprx` by default. Without it, VMess and VLESS nodes still parse.
-Ordinary UDP group selection skips these leaves. Dialing one directly returns `MissingProtocolHandler`.
-Feature-off builds allocate no VLESS runtime pools or carrier semaphores. `cfg(test)` keeps backend unit coverage.
-The feature-boundary integration test links the normal library.
+VMess and VLESS handlers are always compiled (the former `rprx` feature has been removed).
 
 Unknown transports, invalid pins/REALITY keys, and reserved built-in names/protocols fail closed.
 
@@ -730,7 +727,7 @@ separate child SIDs that may share physical pools.
 Hysteria2 shares one Session ID and TUIC shares one association ID across the
 scope's destinations. Different scopes can share a physical QUIC connection
 without sharing their logical association. These QUIC source paths and their
-shutdown joins remain available without `rprx`. Both VMess and VLESS require it.
+shutdown joins remain available alongside VMess and VLESS.
 
 Hysteria2 and both TUIC receive modes keep concrete reply peers through the
 existing bounded reassembler. Hysteria2 fragment addresses must agree. TUIC
@@ -849,11 +846,10 @@ children is kept independently and cannot displace the idle replacement; idle
 reaping and unpin removal traverse the pool linearly.
 
 The descriptor partition is fixed at process startup and shared across reloads
-and DNS forks. After reserving DNS sockets, `rprx` reserves
+and DNS forks. After reserving DNS sockets, the runtime reserves
 `min(after_dns / 8, 8192)` carrier slots before sizing UDP endpoints, even when
 the initial configuration has no VLESS nodes. Native VLESS UDP, UoT, and Single
-XUDP consume this gate too. Without `rprx`, no carrier slots are reserved, and
-UDP endpoints keep that headroom. Exhaustion returns an immediate typed Capacity
+XUDP consume this gate too. Exhaustion returns an immediate typed Capacity
 refusal, not a wait queue.
 
 | Effective `nofile` | UDP endpoints without carrier reserve | UDP endpoints with carrier reserve | Reduction |

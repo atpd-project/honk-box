@@ -2,9 +2,9 @@
 //! live `shoes` server process across aligned and newly-added protocols.
 //!
 //! Run with:
-//! `SHOES_BIN=/path/to/shoes cargo test -p honk-outbound --features rprx --test shoes_interop -- --ignored --nocapture --test-threads=1`
+//! `SHOES_BIN=/path/to/shoes cargo test -p honk-outbound --test shoes_interop -- --ignored --nocapture --test-threads=1`
 
-#![cfg(all(target_os = "linux", feature = "rprx"))]
+#![cfg(target_os = "linux")]
 
 use std::fs::{self, File};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};

@@ -562,7 +562,6 @@ async fn grpc_read_driver_wakes_a_different_tasks_pending_flush() {
     .expect("read driver failed to wake the flushing task");
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test(start_paused = true)]
 async fn grpc_reader_preserves_the_terminal_flush_through_websocket() {
     use super::super::{AsyncReadWrite, ObservedWs, relay_upload};

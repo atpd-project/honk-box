@@ -11,10 +11,10 @@ if [[ "${HONK_PREBUILT_KERNEL_BINS:-0}" == "1" && -f "$GITHUB_WORKSPACE/target/k
 fi
 
 {
-  cargo test -p honk-core --features ebpf,native_api_ebpf,quic,wireguard,rprx,grpc,reality,naive_outbound,tailscale --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-core --features ebpf,quic,wireguard,grpc,reality,naive_outbound,tailscale --lib --test ebpf_datapath_test --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-ebpf-runtime --features ebpf,native_api --lib --no-run --message-format=json-render-diagnostics || exit $?
   cargo test -p honk-nfqueue --lib --no-run --message-format=json-render-diagnostics || exit $?
-  cargo test -p honk-outbound --features quic,wireguard,rprx,grpc,reality,naive_outbound,tailscale --lib --no-run --message-format=json-render-diagnostics || exit $?
+  cargo test -p honk-outbound --features quic,wireguard,grpc,reality,naive_outbound,tailscale --lib --no-run --message-format=json-render-diagnostics || exit $?
 } | jq -sr '
   def executable($name):
     [.[] | select(.reason == "compiler-artifact" and .target.name == $name and .executable != null) | .executable]

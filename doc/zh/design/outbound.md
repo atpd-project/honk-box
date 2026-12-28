@@ -180,9 +180,7 @@ source 的所有目的地。它只有一个连到服务端的带 mark socket 和
 功后提交。外层 socket 仍连接服务端，所以未经请求的对端能否到达客户端，取决于服务
 端自己的 NAT 行为。
 
-`honk-box` 默认启用 `rprx`。关闭后仍可解析 VMess 和 VLESS 节点。
-普通 UDP 组选路会跳过这些叶子节点，直接拨号会返回 `MissingProtocolHandler`。
-该构建不会分配 VLESS 运行时池或载体信号量。`cfg(test)` 保留后端单元测试，功能边界集成测试链接常规构建的库。
+VMess 和 VLESS handler 始终编译（原 `rprx` feature 已移除）。
 
 ## Runtime 所有权与 reload
 
@@ -603,8 +601,7 @@ Mux.Cool 给各 scope 分配不同的 child SID，这些 SID 可以共享物理 
 
 Hysteria2 在 scope 的不同目的地之间复用一个 Session ID，TUIC 复用一个
 association ID。不同 scope 可以共用物理 QUIC connection，但不共用逻辑
-association。关闭 `rprx` 时，这些 QUIC source 路径以及它们的 shutdown join 仍可
-用。VMess 和 VLESS 都需要 `rprx`。
+association。这些 QUIC source 路径以及它们的 shutdown join 与 VMess、VLESS 一并始终可用。
 
 Hysteria2 和 TUIC 的两种接收模式都用既有的有界重组器保留实际回包来源。Hysteria2
 各分片的来源必须一致。TUIC 的后续分片可以省略地址，等第零片提供来源，即使第零片
@@ -697,11 +694,10 @@ carrier permit，直到实际 I/O task teardown。同步未变化的 retention �
 Draining carrier 独立保留，不能挤掉空闲 replacement；idle 回收和解除保留的删除过
 程都线性遍历 pool。
 
-文件描述符分区在进程启动时固定，并在 reload 和 DNS fork 之间共享。启用 `rprx` 时，
-先扣除 DNS socket 分区，再在划分 UDP endpoint 定额之前预留
+文件描述符分区在进程启动时固定，并在 reload 和 DNS fork 之间共享。先扣除 DNS
+socket 分区，再在划分 UDP endpoint 定额之前预留
 `min(after_dns / 8, 8192)` 个 carrier slot，即使初始配置没有 VLESS 节点。原生
-VLESS UDP、UoT 和 Single XUDP 也使用这个 gate。关闭 `rprx` 时不预留 carrier，相
-关余量留给 UDP endpoint。容量耗尽后立即返回类型化的 Capacity 拒绝，不排队等待。
+VLESS UDP、UoT 和 Single XUDP 也使用这个 gate。容量耗尽后立即返回类型化的 Capacity 拒绝，不排队等待。
 
 | 生效 `nofile` | 不预留 carrier 时的 UDP endpoint 上限 | 预留后的上限 | 减少 |
 | ---: | ---: | ---: | ---: |

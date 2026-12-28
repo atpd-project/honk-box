@@ -207,7 +207,6 @@ impl ObservedTcp {
 
     /// Lends the socket to a relay that bypasses this wrapper's I/O while
     /// keeping its pressure sampler attached to the same carrier.
-    #[cfg(feature = "rprx")]
     pub fn raw_parts(&mut self) -> (&TcpStream, RawObserver<'_>) {
         let Self {
             inner,
@@ -227,14 +226,12 @@ impl ObservedTcp {
 }
 
 /// Pressure sampling for I/O performed directly on a lent [`ObservedTcp`] socket.
-#[cfg(feature = "rprx")]
 pub struct RawObserver<'a> {
     socket: &'a TcpStream,
     pressure: &'a mut TcpPressure,
     active: bool,
 }
 
-#[cfg(feature = "rprx")]
 impl RawObserver<'_> {
     /// Call after the lent socket made progress; sampling keeps its one-second gate.
     pub fn observe(&mut self) {

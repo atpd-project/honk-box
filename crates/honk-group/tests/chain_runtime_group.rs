@@ -16,17 +16,14 @@ fn composed_udp_requires_the_entry_to_support_tunneled_dial() {
             "trojan://secret@127.0.0.1:443?security=tls&sni=entry.example&type=xhttp&path=%2Fx#xhttp",
             false,
         ),
-        #[cfg(feature = "rprx")]
         (
             "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:443?security=tls&flow=xtls-rprx-vision#vision",
             false,
         ),
-        #[cfg(feature = "rprx")]
         (
             "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:443?mux=xray#mux",
             false,
         ),
-        #[cfg(feature = "rprx")]
         (
             "vless://00000000-0000-4000-8000-000000000001@127.0.0.1:443?encryption=mlkem768x25519plus.native.1rtt.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA#encryption",
             false,

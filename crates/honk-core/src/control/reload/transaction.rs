@@ -618,7 +618,7 @@ impl ControlPlane {
                 .get()
                 .saturating_add(1),
         );
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         let prepared_dictionary = self.native.as_ref().and_then(|native| {
             let trace_config = config_with_s1_trace_groups(&new_config, &new_plan);
             honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
@@ -1002,7 +1002,7 @@ impl ControlPlane {
                     }
                     *owners = next_s1_owners;
                 }
-                #[cfg(feature = "native_api_ebpf")]
+                #[cfg(all(feature = "native_api", feature = "ebpf"))]
                 if routing_publication_needed && let Some(dictionary) = prepared_dictionary {
                     ebpf.bind_kernel_trace_dictionary(dictionary);
                 }

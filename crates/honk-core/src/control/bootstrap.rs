@@ -36,8 +36,6 @@ impl PreparedControlPlane {
         dns_upstream_pool: Arc<honk_dns::upstream_pool::UpstreamPool>,
         resource_budget: ResourceBudget,
     ) -> anyhow::Result<Self> {
-        #[cfg(not(feature = "dns_syslog"))]
-        honk_dns::audit::validate_config(&config.log)?;
         config.validate_assembled()?;
         let dns_socket_budget = dns_upstream_pool.socket_budget().clone();
         anyhow::ensure!(
@@ -547,7 +545,7 @@ impl ControlPlane {
         );
         let config = Arc::clone(&*self.config.read().await);
         let provider = self.dns_controller.runtime_provider();
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         {
             let plan = Arc::clone(&self.active_routing_plan.read().plan);
             let trace_config = config_with_s1_trace_groups(&config, &plan);

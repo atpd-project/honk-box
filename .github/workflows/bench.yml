@@ -418,7 +418,7 @@ jobs:
           echo "HONK_CLIENT_EXE=$clientExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           if ($env:TUN_ONLY -ne "true" -and [string]::IsNullOrWhiteSpace($env:SERVER_HOST) -and $env:WINDOWS_BACKEND -ne "sing-box") {
-            cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features --features server_inbounds
+            cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $serverDir = Join-Path $env:RUNNER_TEMP "honk-server"
             New-Item -ItemType Directory -Force -Path $serverDir | Out-Null

@@ -154,9 +154,9 @@ pub(in crate::control) struct HandoffResult {
     pub(super) pid: u32,
     #[cfg(feature = "native_api")]
     pub(super) trace_id: u32,
-    #[cfg(feature = "native_api_ebpf")]
+    #[cfg(all(feature = "native_api", feature = "ebpf"))]
     pub(super) capture: Option<honk_ebpf_runtime::kernel::CapturedKernelRoute>,
-    #[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+    #[cfg(all(feature = "native_api", not(feature = "ebpf")))]
     pub(super) capture: Option<()>,
     #[cfg(feature = "native_api")]
     pub(super) capture_gap: Option<&'static str>,
@@ -192,11 +192,11 @@ impl HandoffResult {
         #[cfg(feature = "native_api")] observation: &ConnectionObservation,
     ) -> Self {
         let handoff = Self::from(entry);
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         if !observation.is_recording() {
             return handoff;
         }
-        #[cfg(feature = "native_api_ebpf")]
+        #[cfg(all(feature = "native_api", feature = "ebpf"))]
         let handoff = {
             let mut handoff = handoff;
             match backend.capture_kernel_route(key, (&entry).into()) {
@@ -227,9 +227,9 @@ impl HandoffResult {
             }
             handoff
         };
-        #[cfg(all(feature = "native_api", not(feature = "native_api_ebpf")))]
+        #[cfg(all(feature = "native_api", not(feature = "ebpf")))]
         let _ = observation;
-        #[cfg(not(feature = "native_api_ebpf"))]
+        #[cfg(not(all(feature = "native_api", feature = "ebpf")))]
         let _ = (backend, key);
         handoff
     }

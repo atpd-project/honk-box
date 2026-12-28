@@ -244,7 +244,7 @@ async fn ws_upgrade_target_and_host(node: &Node) -> (String, String) {
     seen
 }
 
-#[cfg(all(feature = "rprx", feature = "flow_observation"))]
+#[cfg(feature = "flow_observation")]
 #[tokio::test(start_paused = true)]
 async fn websocket_close_waits_for_the_vmess_upload_not_its_response() {
     use crate::proxy::vmess::test_support::UploadPeer;

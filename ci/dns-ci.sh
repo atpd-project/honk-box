@@ -7,7 +7,7 @@
 #   4. all honk-core DNS unit tests
 #   5. dns_runtime integration test (mock eBPF, no Clash API)
 #   6. honk-core control tests (listeners / probers / resolver wiring)
-#   7. DNS audit sender and feature-disabled hooks
+#   7. DNS audit sender
 #   8. honk-outbound full suite (alive/urltest/bootstrap/quic transports)
 #
 # Usage: ci/dns-ci.sh
@@ -21,25 +21,22 @@ step "cargo fmt --check"
 cargo fmt -p honk-config -p honk-core -p honk-outbound -- --check
 
 step "cargo clippy -D warnings"
-cargo clippy -p honk-config -p honk-core -p honk-outbound --all-targets --features honk-core/udp_bench,honk-core/dns_bench,honk-core/dns_syslog -- -D warnings
+cargo clippy -p honk-config -p honk-core -p honk-outbound --all-targets --features honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 step "cargo test -p honk-config"
 cargo test -p honk-config
 
 step "cargo test -p honk-core (all DNS unit tests)"
-cargo test -p honk-core --features dns_syslog --lib dns::
+cargo test -p honk-core --lib dns::
 
-step "cargo test -p honk-core --features ebpf,dns_syslog --test dns_runtime_test"
-cargo test -p honk-core --features ebpf,dns_syslog --test dns_runtime_test
+step "cargo test -p honk-core --features ebpf --test dns_runtime_test"
+cargo test -p honk-core --features ebpf --test dns_runtime_test
 
 step "cargo test -p honk-core (control resolver wiring)"
-cargo test -p honk-core --features ebpf,dns_syslog --lib control
+cargo test -p honk-core --features ebpf --lib control
 
 step "cargo test -p honk-core (DNS audit sender)"
-cargo test -p honk-core --features dns_syslog --lib audit::
-
-step "cargo test -p honk-core (DNS audit feature disabled)"
-cargo test -p honk-core --no-default-features --lib audit_feature_tests::
+cargo test -p honk-core --lib audit::
 
 step "cargo test -p honk-outbound"
 cargo test -p honk-outbound --lib

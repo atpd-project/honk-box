@@ -26,7 +26,7 @@ build-core-perf:
     cargo build --profile release-perf -p honk-core --features "ebpf"
 
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
-# The features argument adds to the crate defaults (clash_api,jemalloc,rprx),
+# The features argument adds to the crate defaults (clash_api,jemalloc),
 # so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native
 # for the exact native-api-only feature set. Requires docker or podman.
 build-musl features="ebpf,native_api":
@@ -40,7 +40,7 @@ build-musl features="ebpf,native_api":
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Unlike build-musl, this passes --no-default-features for an exact set.
 build-musl-native: build-ebpf
-    ci/build-musl.sh honk-box --no-default-features --features "ebpf,native_api,native_api_ebpf,rprx,jemalloc"
+    ci/build-musl.sh honk-box --no-default-features --features "ebpf,native_api,jemalloc"
 
 # Build eBPF object standalone (optional; honk-core build.rs auto-builds it)
 # NOTE: an environment RUSTFLAGS overrides crates/honk-ebpf/.cargo/config.toml
@@ -64,7 +64,7 @@ check:
 
 # Clippy lint all
 lint:
-    cargo clippy --all --all-targets --features honk-box/native_api,honk-core/dns_syslog,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
+    cargo clippy --all --all-targets --features honk-box/native_api,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 # Format all
 fmt:
@@ -82,10 +82,9 @@ test:
 
 # Workspace CI gate (requires cargo-nextest).
 test-ci:
-    # Without nextest: cargo test --workspace --features honk-native-api/ebpf,honk-core/ebpf,honk-core/dns_syslog --no-fail-fast
-    cargo nextest run --workspace --features honk-native-api/ebpf,honk-core/ebpf,honk-core/dns_syslog --profile ci
-    cargo test -p honk-core --no-default-features --lib audit_feature_tests::
-    cargo test -p honk-core --no-default-features --features dns_syslog --lib -- audit:: syslog
+    # Without nextest: cargo test --workspace --features honk-native-api/ebpf,honk-core/ebpf --no-fail-fast
+    cargo nextest run --workspace --features honk-native-api/ebpf,honk-core/ebpf --profile ci
+    cargo test -p honk-core --no-default-features --lib -- syslog
 
 # Run core + outbound tests
 test-core:

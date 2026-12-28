@@ -123,7 +123,7 @@ mod source;
 mod source_quic_tests;
 #[cfg(test)]
 mod source_shared_tests;
-#[cfg(all(test, feature = "rprx"))]
+#[cfg(test)]
 mod source_tests;
 pub(in crate::control) use evidence::UdpTrafficEvidence;
 use foreign_reply::ForeignReplySockets;
@@ -673,7 +673,7 @@ impl UdpEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     fn mark_source_send_active_for_test(&self) {
         let EndpointTransport::Source(source) = &self.transport else {
             panic!("test endpoint is not source-bound");

@@ -1,10 +1,6 @@
 # 用戶端 DNS TCP syslog 稽核
 
-`dns_syslog` 是選用的 feature，可以和原有的 eBPF/API 編譯選項組合，建置時明確開啟：
-
-```sh
-cargo build --release -p honk-box --features dns_syslog
-```
+用戶端 DNS TCP syslog 稽核在 `honk-box` 中一律編譯（原 `dns_syslog` Cargo feature 已移除），每筆被接受的用戶端 DNS 查詢會向 TCP syslog 接收端送出一筆稽核事件。
 
 這個 feature 預設關閉，`native_api` 不會自動帶上它。如果二進位檔
 沒編入這個 feature，又開啟了 DNS 稽核，啟動會報錯；稽核入口是空實作，不建立佇列，
@@ -177,5 +173,4 @@ syslog](https://docs.victoriametrics.com/victorialogs/data-ingestion/syslog/#cee
 
 `syslog_dns_template` 和 `syslog_dns_json` 已經移除。dae 設定和結構化設定只要出
 現舊 key 就拒絕，空字串、false 和 null 也不能保留。如果要保持上一版固定的 CEE 輸
-出，請明確設定 `syslog_cee_enabled: true`；否則預設傳送一般 JSON。開啟稽核之前，還
-要確認二進位檔已經編入 `dns_syslog` feature。
+出，請明確設定 `syslog_cee_enabled: true`；否則預設傳送一般 JSON。

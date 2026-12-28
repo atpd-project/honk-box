@@ -8,17 +8,13 @@
 //!   remote `.srs` rule-set fetching & caching (`rule_set_remote`), sniffing,
 //!   and HTTP/TLS download transport (`marked_http`).
 //! - Unix / Linux gateway datapath (`#[cfg(unix)]` + optional `ebpf`,
-//!   `clash-api`, `native-api`, `tailscale`, `server`, `mcp`, `dns-syslog`):
+//!   `clash-api`, `native-api`, `tailscale`, `mcp`):
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
-#[cfg(all(feature = "ebpf", not(unix)))]
+#[cfg(all(feature = "ebpf", not(any(target_os = "linux", target_os = "android"))))]
 compile_error!(
-    "feature 'ebpf' is not supported on this target (supported: unix/linux/android); remove --features ebpf or build for a unix target"
-);
-#[cfg(all(feature = "native_api_ebpf", not(unix)))]
-compile_error!(
-    "feature 'native_api_ebpf' is not supported on this target (supported: unix/linux/android); remove --features native_api_ebpf or build for a unix target"
+    "feature 'ebpf' is not supported on this target (supported: linux, android); remove --features ebpf or build for linux/android"
 );
 
 pub mod box_runtime;
@@ -64,7 +60,7 @@ pub use honk_provider::ntp;
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;
-#[cfg(all(test, feature = "userspace"))]
+#[cfg(test)]
 mod proxy_sniff_tests;
 pub use honk_provider::relay;
 pub mod reload_policy;
@@ -77,7 +73,6 @@ pub use honk_provider::stats;
 pub use honk_router::sniff::tls_http as sniffing;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
-#[cfg(feature = "userspace")]
 pub mod userspace;
 
 /// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
@@ -85,7 +80,6 @@ pub use honk_provider::QUIET_TARGET;
 
 /// Trust the CA certificates of the `certificate` section from now on. Call it before
 /// the first download.
-#[cfg(any(all(unix, feature = "ebpf"), feature = "userspace"))]
 pub fn install_roots(config: &honk_config::Config) -> anyhow::Result<()> {
     let roots = config.certificate.as_ref();
     honk_transport::tls::install_roots(roots)?;

@@ -172,10 +172,6 @@ pub struct EngineCore {
     mutations_closed: parking_lot::Mutex<bool>,
     inflight_mutations: TaskTracker,
     pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
-    #[cfg_attr(
-        not(any(feature = "userspace", feature = "tailscale")),
-        allow(dead_code)
-    )]
     pub(crate) started_config: Arc<Config>,
     pub(crate) proxy_registry: Arc<ProxyRegistry>,
     pub(crate) connection_pool: Arc<ConnectionPool>,
@@ -186,7 +182,6 @@ pub struct EngineCore {
     pub(crate) dns_provider: Arc<DnsServiceProvider>,
     pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
     pub(crate) dns_pool: parking_lot::RwLock<Arc<UpstreamPool>>,
-    #[cfg_attr(not(feature = "userspace"), allow(dead_code))]
     pub(crate) dns_resolver: Arc<DnsResolver>,
     pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
     pub(crate) diagnostics: SharedDiagnostics,

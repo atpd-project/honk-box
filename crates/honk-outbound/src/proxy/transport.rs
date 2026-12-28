@@ -10,16 +10,12 @@ use tokio::net::TcpStream;
 
 use super::AsyncReadWrite;
 
-#[cfg(any(feature = "rprx", all(test, feature = "flow_observation")))]
 pub(crate) use honk_transport::stream::write_request;
-#[cfg(feature = "rprx")]
 pub(crate) use inner::MaybeFastTls;
 #[cfg(test)]
 pub(crate) use inner::MaybeTls;
 pub(crate) use inner::TransportPreparation;
-#[cfg(feature = "rprx")]
 pub(super) use inner::WsPeerEnd;
-#[cfg(feature = "rprx")]
 pub(super) use inner::{RelayTask, UploadEnd, relay_upload};
 
 fn keep_owned_io_error(error: &io::Error) -> bool {
@@ -113,7 +109,6 @@ pub(crate) async fn prepare_transport_runtime(
     ))
 }
 
-#[cfg(feature = "rprx")]
 pub(crate) async fn wrap_after_tls(
     node: &Node,
     stream: Box<dyn AsyncReadWrite>,
@@ -145,7 +140,6 @@ pub(crate) async fn maybe_tls_wrap_with_alpn(
     inner::maybe_tls_wrap_with_alpn(node, tcp, connect_timeout, RETAINER).await
 }
 
-#[cfg(feature = "rprx")]
 pub(crate) async fn maybe_tls_wrap_fast(
     node: &Node,
     tcp: Option<TcpStream>,

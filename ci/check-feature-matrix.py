@@ -4,7 +4,7 @@
 Verifies:
 1. Zero `with_*` features anywhere in workspace `cargo metadata`.
 2. Zero `gateway` feature in `honk-native-api`.
-3. `honk-box` default set matches the exact 11-item governance list.
+3. `honk-box` default set matches the exact 10-item governance list.
 4. Empty, default, full, every single-on, every single-off (full minus one),
    and key pairwise feature combinations pass `cargo check --all-targets`.
 5. P0 `cargo tree -e features` disappearance assertions (and eBPF/Native separation).
@@ -26,7 +26,6 @@ EXPECTED_DEFAULT = [
     "naive_outbound",
     "quic",
     "reality",
-    "server_inbounds",
     "tailscale",
     "wireguard",
 ]
@@ -38,10 +37,9 @@ KEY_PAIRS = [
     ("native_api", "mcp"),
     ("clash_api", "v2ray_api"),
     ("ebpf", "native_api"),
-    ("ebpf", "server"),
-    ("server", "server_inbounds"),
     ("tailscale", "wireguard"),
     ("quic", "naive_outbound"),
+    ("grpc", "reality"),
 ]
 
 EMPTY_FORBIDDEN_DEPS = [
@@ -54,8 +52,6 @@ EMPTY_FORBIDDEN_DEPS = [
     "honk-proto-naive",
     "honk-proto-hysteria2",
     "honk-proto-tuic",
-    "honk-proto-vless",
-    "honk-proto-vmess",
     "honk-clash-api",
     "honk-native-api",
     "honk-mcp",
@@ -113,7 +109,7 @@ def check_metadata() -> list[str]:
     return honk_box_features
 
 
-def tree_packages(features: str) -> set[str]:
+def tree_lines(features: str, edge_kinds: str = "normal") -> list[str]:
     cmd = [
         "cargo",
         "tree",
@@ -121,7 +117,7 @@ def tree_packages(features: str) -> set[str]:
         "-p",
         "honk-box",
         "-e",
-        "normal",
+        edge_kinds,
         "--no-default-features",
         "--prefix",
         "none",
@@ -132,12 +128,11 @@ def tree_packages(features: str) -> set[str]:
     if proc.returncode != 0:
         sys.stderr.write(proc.stderr)
         sys.exit(proc.returncode)
-    pkgs: set[str] = set()
-    for line in proc.stdout.splitlines():
-        token = line.strip().split(" ", 1)[0]
-        if token:
-            pkgs.add(token)
-    return pkgs
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def tree_packages(features: str) -> set[str]:
+    return {line.split(" ", 1)[0] for line in tree_lines(features, "normal")}
 
 
 def check_dependency_trees() -> None:
@@ -173,6 +168,36 @@ def check_dependency_trees() -> None:
             print(f"ERROR: --features native_api,ebpf missing {dep}", file=sys.stderr)
             sys.exit(1)
     print("Tree OK (native_api,ebpf): has both honk-native-api and honk-ebpf-runtime")
+
+    clash_only = tree_packages("clash_api")
+    if "honk-clash-api" not in clash_only:
+        print("ERROR: --features clash_api missing honk-clash-api", file=sys.stderr)
+        sys.exit(1)
+    if "prost" in clash_only:
+        print("ERROR: --features clash_api unexpectedly pulled prost", file=sys.stderr)
+        sys.exit(1)
+    print("Tree OK (clash_api only): has honk-clash-api, no prost")
+
+    v2ray_lines = set(tree_lines("v2ray_api", "features"))
+    v2ray_pkgs = {line.split(" ", 1)[0] for line in v2ray_lines}
+    for dep in ("honk-clash-api", "prost"):
+        if dep not in v2ray_pkgs:
+            print(f"ERROR: --features v2ray_api missing {dep}", file=sys.stderr)
+            sys.exit(1)
+    if 'honk-clash-api feature "clash_api"' in v2ray_lines:
+        print(
+            'ERROR: --features v2ray_api unexpectedly enabled honk-clash-api feature "clash_api"',
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print('Tree OK (v2ray_api only): has honk-clash-api and prost, no clash_api feature')
+
+    clash_v2ray = tree_packages("clash_api,v2ray_api")
+    for dep in ("honk-clash-api", "prost"):
+        if dep not in clash_v2ray:
+            print(f"ERROR: --features clash_api,v2ray_api missing {dep}", file=sys.stderr)
+            sys.exit(1)
+    print("Tree OK (clash_api,v2ray_api): has both honk-clash-api and prost")
 
 
 def run_check_matrix(

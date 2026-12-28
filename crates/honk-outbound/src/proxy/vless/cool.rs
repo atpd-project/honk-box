@@ -1,5 +1,3 @@
-#![cfg_attr(all(test, not(feature = "rprx")), allow(dead_code))]
-
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
@@ -28,7 +26,6 @@ use honk_proto_vless::cool as codec;
 #[cfg(test)]
 use child::StreamOperation;
 pub use child::VlessXudpTransport;
-#[cfg(any(feature = "rprx", test))]
 pub(crate) use child::connect_single_xudp;
 pub(crate) use child::open_xudp;
 use child::{VlessCoolStream, open_tcp};
@@ -42,7 +39,6 @@ use codec::{
     encode_address, metadata_frame, udp_frame,
 };
 
-#[cfg(feature = "rprx")]
 pub(crate) use codec::VLESS_MUX_COMMAND;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
 

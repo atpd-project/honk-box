@@ -2,28 +2,59 @@
 
 //! Clash/Zashboard-compatible HTTP/WebSocket control-plane API layered above `honk-core`.
 
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 mod archive;
+#[cfg(feature = "clash_api")]
 pub mod gateway;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 mod proxies;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 mod score;
 #[cfg(feature = "v2ray_api")]
 mod sing_api;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 mod streams;
 
+#[cfg(feature = "clash_api")]
 pub use gateway::GatewayClashApiComponent;
 
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use std::sync::Arc;
 
+/// Managed [`honk_adapter::Lifecycle`] component for `services: [{ type: "api" }]`
+/// without requiring the Clash HTTP/WS listener or `ClashLogHandle`.
+#[cfg(feature = "v2ray_api")]
+pub fn v2ray_api_component(
+    cfg: &honk_config::Config,
+    engine: Arc<honk_core::engine::EngineCore>,
+) -> anyhow::Result<Option<Arc<dyn honk_adapter::Lifecycle>>> {
+    sing_api::component(cfg, engine)
+}
+
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+use axum::Json;
+#[cfg(feature = "clash_api")]
+use axum::Router;
+#[cfg(feature = "clash_api")]
 use axum::extract::ws::WebSocketUpgrade;
+#[cfg(feature = "clash_api")]
 use axum::extract::{FromRequestParts, Request, State};
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+use axum::http::StatusCode;
+#[cfg(feature = "clash_api")]
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, header};
+#[cfg(feature = "clash_api")]
 use axum::middleware::Next;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use axum::response::{IntoResponse, Response};
+#[cfg(feature = "clash_api")]
 use axum::routing::get;
-use axum::{Json, Router};
+#[cfg(feature = "clash_api")]
 use honk_adapter::constant_time_eq;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use honk_config::group::GroupPolicy;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use honk_config::types::NodeProtocol;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -149,6 +180,7 @@ fn is_local(value: &HeaderValue) -> bool {
 const FOREIGN_PAGE: &str = "the Clash API without a secret answers only this machine; to use it from another site, set experimental.clash_api.secret or list the site in access_control_allow_origin";
 
 /// Who may use the listener.
+#[cfg(feature = "clash_api")]
 pub(crate) struct Auth {
     /// Bearer secret from `experimental.clash_api.secret`; empty = no auth.
     pub(crate) secret: String,
@@ -158,8 +190,10 @@ pub(crate) struct Auth {
 /// Optional websocket upgrade: `None` when the request has no valid WS
 /// handshake headers (plain GET). Used so endpoints can serve both the
 /// JSON document and the WS stream on the same path.
+#[cfg(feature = "clash_api")]
 pub(crate) struct MaybeWs(pub(crate) Option<WebSocketUpgrade>);
 
+#[cfg(feature = "clash_api")]
 impl<S> FromRequestParts<S> for MaybeWs
 where
     S: Send + Sync,
@@ -182,6 +216,7 @@ where
 /// secrets containing reserved characters (`+`, `=`, `&`, ...) match.
 /// Failures get 401 `{"message":"Unauthorized"}`. A page that
 /// [`AccessControl`] does not admit gets 403.
+#[cfg(feature = "clash_api")]
 pub(crate) async fn auth_middleware(
     State(s): State<Arc<Auth>>,
     req: Request,
@@ -227,6 +262,7 @@ pub(crate) async fn auth_middleware(
     }
 }
 
+#[cfg(feature = "clash_api")]
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
@@ -238,6 +274,7 @@ fn unauthorized() -> Response {
 /// Extract `key` from a raw `a=1&b=2` query string. The value is returned
 /// verbatim (not percent-decoded); callers decode as needed — the WS auth
 /// path percent-decodes the token before comparing it to the secret.
+#[cfg(feature = "clash_api")]
 fn query_param<'q>(query: &'q str, key: &str) -> Option<&'q str> {
     query.split('&').find_map(|pair| {
         pair.split_once('=')
@@ -247,11 +284,13 @@ fn query_param<'q>(query: &'q str, key: &str) -> Option<&'q str> {
 }
 
 /// JSON error body in the clash `{"message": ...}` shape.
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 pub(crate) fn error_response(status: StatusCode, message: &str) -> Response {
     (status, Json(serde_json::json!({"message": message}))).into_response()
 }
 
 /// `GET /`: the hello document, or the dashboard for a browser.
+#[cfg(feature = "clash_api")]
 pub(crate) fn hello(has_ui: bool, headers: &HeaderMap) -> Response {
     let wants_json = [header::ACCEPT, header::CONTENT_TYPE].iter().any(|name| {
         headers
@@ -271,6 +310,7 @@ pub(crate) fn hello(has_ui: bool, headers: &HeaderMap) -> Response {
 }
 
 /// Serves the dashboard in `dir` at `/ui/`, outside authentication like sing-box.
+#[cfg(feature = "clash_api")]
 pub(crate) fn serve_ui<S: Clone + Send + Sync + 'static>(app: Router<S>, dir: &str) -> Router<S> {
     // 301 Moved Permanently, matching sing-box's RedirectHandler.
     let redirect = || async {
@@ -285,6 +325,7 @@ pub(crate) fn serve_ui<S: Clone + Send + Sync + 'static>(app: Router<S>, dir: &s
 }
 
 /// Map a node protocol to a Clash-compatible type name.
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 pub(crate) fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
     match protocol {
         NodeProtocol::SS => "Shadowsocks",
@@ -311,6 +352,7 @@ pub(crate) fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
 }
 
 /// Map a GroupPolicy to a Clash-compatible type name.
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 pub(crate) fn clash_group_type(policy: GroupPolicy) -> &'static str {
     match policy {
         GroupPolicy::Selector => "selector",
@@ -322,6 +364,7 @@ pub(crate) fn clash_group_type(policy: GroupPolicy) -> &'static str {
 }
 
 /// Split a tracked `"ip:port"` endpoint string into `(ip, port)`.
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 pub(crate) fn connection_addr_parts(raw: &str) -> (String, String) {
     if let Ok(addr) = raw.parse::<std::net::SocketAddr>() {
         return (addr.ip().to_string(), addr.port().to_string());

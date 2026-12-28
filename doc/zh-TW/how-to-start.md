@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features core,ebpf,native_api,clash_api,rprx,jemalloc,server,tailscale
+cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -720,7 +720,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 | LAN 流量未被代理 | `lan_interface` 為空或介面名稱錯誤；honk 不會自動改用 `lo`。介面名稱無誤時看下一項。 |
 | `GET /runtime` 出現 `interface_binding` 降級 | 某個已設定的介面還沒繫結，日誌裡有介面名稱。`pending`：介面不存在，或 `auto` 條目沒有 IPv4 預設路由。`unsupported_type`：連結型別遭拒，例如 `lo`、VRF 裝置或 `dae0`，請改成受支援的介面或其成員。`attach_failed`：TCX link 無法建立、更新或驗證，原因見日誌中的 warning。介面狀態欄位見[原生 API 參考](./reference/api.md#原生-api)。 |
 | 單臂閘道器的用戶端繞過 honk，或轉送的流量被丟棄 | 把 `all` 和 LAN 介面的 `send_redirects` 設為 `0`，並把 `net.ipv4.conf.all.rp_filter` 設為 `0`，見[單臂閘道器](#單臂閘道器)；直連流量仍不通時，見[直連流量不通](#直連流量不通)。 |
-| VLESS/VMess 回報 `No handler for protocol` | 建置缺少 `rprx`；使用預設 feature，或明確加上 `rprx`。 |
+| VLESS/VMess 回報 `No handler for protocol` | 請使用最新版本的 `honk-box` 重新建置；原 `rprx` feature 已移除，VLESS/VMess 一律編譯。 |
 | 規則集規則載入失敗 | 檢查每個 `rule_set` tag 都在 `route.rule_set` 中宣告，`local` 項目的 `path` 存在，`remote` 項目的 `url` 可連線。 |
 | GNU 二進位檔在 VyOS/精簡系統無法執行 | 改用同架構的 musl 發行版本。 |
 

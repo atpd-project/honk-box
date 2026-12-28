@@ -316,7 +316,6 @@ async fn relay_on_runtime(
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 pub(crate) async fn copy_one_way_adaptive<R, W>(reader: &mut R, writer: &mut W) -> io::Result<()>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -329,7 +328,6 @@ where
 
 /// Inline stack/future head pre-reader avoiding a `512 B` heap `BufReader` and
 /// `Vec` copy on every accepted VLESS/Trojan connection.
-#[cfg(feature = "server_inbounds")]
 pub(crate) struct HeadBuf<S> {
     inner: S,
     buf: [u8; 512],
@@ -338,7 +336,6 @@ pub(crate) struct HeadBuf<S> {
     bypass: bool,
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S> HeadBuf<S> {
     pub(crate) fn new(inner: S) -> Self {
         Self {
@@ -363,7 +360,6 @@ impl<S> HeadBuf<S> {
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -396,7 +392,6 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for HeadBuf<S> {
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for HeadBuf<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,
@@ -640,14 +635,12 @@ where
 }
 
 /// Replays already-read prefix bytes before delegating reads to `inner`.
-#[cfg(feature = "server_inbounds")]
 pub(crate) struct PrependStream<S> {
     inner: S,
     prefix: Vec<u8>,
     offset: usize,
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S> std::fmt::Debug for PrependStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PrependStream")
@@ -659,7 +652,6 @@ impl<S> std::fmt::Debug for PrependStream<S> {
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S> PrependStream<S> {
     pub(crate) fn new(inner: S, prefix: Vec<u8>) -> Self {
         Self {
@@ -670,7 +662,6 @@ impl<S> PrependStream<S> {
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for PrependStream<S> {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -688,7 +679,6 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for PrependStream<S> 
     }
 }
 
-#[cfg(feature = "server_inbounds")]
 impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for PrependStream<S> {
     fn poll_write(
         mut self: std::pin::Pin<&mut Self>,

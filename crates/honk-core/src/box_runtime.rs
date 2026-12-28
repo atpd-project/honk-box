@@ -135,7 +135,6 @@ impl BoxRuntime {
                         ),
                     ))?;
                 }
-                #[cfg(feature = "userspace")]
                 honk_config::experimental::SystemServiceConfig::SsmApi {
                     tag,
                     listen,
@@ -150,8 +149,6 @@ impl BoxRuntime {
                             servers.clone(),
                         )))?;
                 }
-                #[cfg(not(feature = "userspace"))]
-                honk_config::experimental::SystemServiceConfig::SsmApi { .. } => {}
                 honk_config::experimental::SystemServiceConfig::Derp {
                     tag,
                     listen,
@@ -996,14 +993,14 @@ mod tests {
         let free_tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let free_udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let free_wg = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         let free_tuic = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let mixed_port = free_tcp.local_addr().unwrap().port();
         let udp_port = free_udp.local_addr().unwrap().port();
         let wg_port = free_wg.local_addr().unwrap().port();
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         let tuic_port = free_tuic.local_addr().unwrap().port();
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         drop(free_tuic);
         drop((free_tcp, free_udp, free_wg));
 
@@ -1044,7 +1041,7 @@ mod tests {
             })
         };
 
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         let (tuic_cert, tuic_key) = {
             use boring::asn1::Asn1Time;
             use boring::ec::{EcGroup, EcKey};
@@ -1073,7 +1070,7 @@ mod tests {
                 String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap(),
             )
         };
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         let tuic_cfg = |password: &str| {
             InboundConfig::Tuic(Box::new(honk_config::inbound::TuicInboundConfig {
                 tag: "tuic-fixed".into(),
@@ -1095,7 +1092,7 @@ mod tests {
             inbounds: vec![
                 mixed_cfg.clone(),
                 direct_cfg("127.0.0.1", 53),
-                #[cfg(feature = "server")]
+                #[cfg(feature = "quic")]
                 tuic_cfg("secret-1"),
             ],
             endpoints: vec![wg_cfg("127.0.0.1", 1280)],
@@ -1131,8 +1128,8 @@ mod tests {
             .await
             .expect("direct UDP reply_task should start");
 
-        // On server builds, also hold an active TUIC QUIC session across the overlap reload.
-        #[cfg(feature = "server")]
+        // When QUIC is enabled, also hold an active TUIC QUIC session across the overlap reload.
+        #[cfg(feature = "quic")]
         let (_client_ep, quic_conn) = {
             use honk_transport::quic::boring::{BoringQuicClientConfig, BoringQuicOptions};
             let crypto = BoringQuicClientConfig::new(BoringQuicOptions {
@@ -1157,7 +1154,7 @@ mod tests {
         // 1. Hot-replace overlapping fixed-port entries while live sessions are active.
         let mut rotated = base.clone();
         rotated.inbounds[1] = direct_cfg("127.0.0.1", 5353);
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         {
             rotated.inbounds[2] = tuic_cfg("secret-2");
         }
@@ -1175,7 +1172,7 @@ mod tests {
             udp_dropped.load(Ordering::Acquire),
             "tracked UDP reply_task must drain before overlapping rebind"
         );
-        #[cfg(feature = "server")]
+        #[cfg(feature = "quic")]
         {
             tokio::time::timeout(std::time::Duration::from_secs(2), quic_conn.closed())
                 .await
@@ -1229,7 +1226,6 @@ mod tests {
         rt.close().await.unwrap();
     }
 
-    #[cfg(feature = "userspace")]
     #[tokio::test]
     async fn userspace_loads_a_provider_without_a_detour_and_falls_back_to_its_initial_path() {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

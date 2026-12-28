@@ -1873,7 +1873,7 @@ def main() -> int:
     ap.add_argument(
         "--server-bin",
         default="",
-        help="Optional honk-server.exe (with server_inbounds) used when --server-backend includes honk; defaults to honk_bin",
+        help="Optional honk-server.exe used when --server-backend includes honk; defaults to honk_bin",
     )
     ap.add_argument(
         "--server-host",

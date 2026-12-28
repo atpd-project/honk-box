@@ -44,7 +44,6 @@ tokio-rustls.workspace = true
 tracing-subscriber.workspace = true
 
 [features]
-rprx = ["honk-outbound/rprx"]
 flow_observation = ["honk-outbound/flow_observation"]
 owned_tasks = ["honk-outbound/owned_tasks"]
 

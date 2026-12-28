@@ -364,7 +364,7 @@ fn an_ebpf_inbound_runs_beside_a_tailscale_endpoint() {
 }
 
 /// Without `--mock-ebpf`: the refusal has to come before the real datapath.
-#[cfg(not(any(feature = "server", feature = "server_inbounds")))]
+#[cfg(not(feature = "quic"))]
 #[test]
 fn a_config_this_build_cannot_run_never_reaches_the_datapath() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -381,7 +381,17 @@ fn a_config_this_build_cannot_run_never_reaches_the_datapath() {
         serde_json::json!({
             "inbounds": [
                 { "type": "ebpf", "tag": "ebpf-in" },
-                { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 1080 }
+                {
+                    "type": "hysteria2",
+                    "tag": "hy2-in",
+                    "listen": "127.0.0.1:1080",
+                    "password": "pw",
+                    "tls": {
+                        "enabled": true,
+                        "certificate_path": directory.path().join("cert.pem"),
+                        "key_path": directory.path().join("key.pem")
+                    }
+                }
             ],
             "experimental": { "runtime": {
                 "data_dir": directory.path().join("data").display().to_string()
@@ -402,7 +412,7 @@ fn a_config_this_build_cannot_run_never_reaches_the_datapath() {
     let log = [output.stdout, output.stderr].concat();
     let log = String::from_utf8_lossy(&log);
     assert!(!output.status.success(), "{log}");
-    assert!(log.contains("inbound 'mixed-in' (mixed)"), "{log}");
+    assert!(log.contains("quic"), "{log}");
     assert!(!log.contains("dae0") && !log.contains("BPF hooks"), "{log}");
 }
 

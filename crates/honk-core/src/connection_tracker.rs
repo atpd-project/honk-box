@@ -387,7 +387,6 @@ impl ConnectionTracker {
     }
 
     /// Enable tracking for the Clash/Native API.
-    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn enable(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(API_CONSUMER, Ordering::AcqRel);
@@ -418,7 +417,6 @@ impl ConnectionTracker {
     }
 
     /// Stop API-only tracking after its server terminates.
-    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn disable_api(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
@@ -575,12 +573,6 @@ impl ConnectionTracker {
             .collect()
     }
 
-    #[cfg(any(
-        test,
-        feature = "native_api",
-        feature = "clash_api",
-        feature = "userspace"
-    ))]
     pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
@@ -592,12 +584,6 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(any(
-        test,
-        feature = "native_api",
-        feature = "clash_api",
-        feature = "userspace"
-    ))]
     pub(crate) async fn close_selected(&self, selected: SelectedConnection) -> CloseOutcome {
         self.start_close(selected).wait().await
     }
@@ -740,7 +726,6 @@ impl ConnectionTracker {
     }
 
     /// Return cumulative upload/download bytes of connections removed so far.
-    #[cfg(any(feature = "clash_api", feature = "userspace", test))]
     pub fn closed_totals(&self) -> (u64, u64) {
         (
             self.closed_upload.load(Ordering::Relaxed),

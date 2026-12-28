@@ -3,7 +3,7 @@
 //! self-signed cert, skip verify), 9562 (grpc). Tunnels an HTTP/1.1 GET to
 //! the LAN bench server through each and expects a real HTTP reply.
 //!
-//! Run: cargo run -p honk-outbound --features rprx --release \
+//! Run: cargo run -p honk-outbound --release \
 //!        --example vless_transports [9560|9561|9562|all]
 
 use std::time::Duration;

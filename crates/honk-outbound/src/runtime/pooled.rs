@@ -43,7 +43,6 @@ impl PooledLifecycle for AnyTlsRuntime {
     }
 }
 
-#[cfg(any(feature = "rprx", test))]
 impl PooledLifecycle for super::VlessRuntime {
     fn sync_warm_retention(&self, retention: u8, _: bool) {
         self.sync_warm_retention(retention);
@@ -202,7 +201,6 @@ impl NodeRuntime {
     fn protocol_pool(&self) -> Option<&dyn PooledLifecycle> {
         match &self.runtime {
             ProtocolRuntime::AnyTls(runtime) => Some(runtime),
-            #[cfg(any(feature = "rprx", test))]
             ProtocolRuntime::Vless(runtime) => Some(runtime),
             ProtocolRuntime::Snell(runtime) => Some(runtime),
             ProtocolRuntime::Naive(runtime) => Some(runtime),

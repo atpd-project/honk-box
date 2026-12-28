@@ -94,7 +94,6 @@ fn test_registry_default_handlers() {
     assert!(registry.find(NodeProtocol::SS).is_some());
     assert!(registry.find(NodeProtocol::AnyTLS).is_some());
     assert!(registry.find(NodeProtocol::Hysteria2).is_some());
-    #[cfg(feature = "rprx")]
     assert!(registry.find(NodeProtocol::VMess).is_some());
     assert!(registry.find(NodeProtocol::Tuic).is_some());
 }
@@ -274,31 +273,6 @@ fn failure_provenance_survives_shared_io_context_without_losing_cause() {
     )));
 }
 
-/// Without the `rprx` feature a parsed VLESS/VMess node must hit the
-/// ordinary no-handler refusal, never a panic.
-#[cfg(not(feature = "rprx"))]
-#[tokio::test]
-async fn rprx_off_refuses_vless_vmess_without_handler() {
-    let registry = ProxyRegistry::default_resolver().unwrap();
-    for protocol in [NodeProtocol::VLess, NodeProtocol::VMess] {
-        assert!(registry.find(protocol).is_none());
-        let node = Node {
-            outbound: honk_config::node::OutboundConfig::from_protocol(protocol),
-            ..Default::default()
-        };
-        let err = registry
-            .dial(
-                &node,
-                "93.184.216.34:443".parse().unwrap(),
-                None,
-                Duration::from_secs(1),
-            )
-            .await
-            .expect_err("no handler registered without rprx");
-        assert!(err.to_string().contains("No handler for protocol"));
-    }
-}
-
 #[test]
 #[should_panic(expected = "declares UDP without a packet handler")]
 fn consistency_rejects_missing_packet_implementation() {
@@ -315,7 +289,6 @@ fn consistency_rejects_missing_warm_implementation() {
         .validate_consistency();
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn vless_capability_and_policy_are_distinct_in_every_packet_registry_path() {
     let registry = ProxyRegistry::default_resolver().unwrap();

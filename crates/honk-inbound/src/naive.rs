@@ -10,7 +10,7 @@ use base64::Engine as _;
 use bytes::{Buf, Bytes};
 use honk_adapter::constant_time_eq;
 use honk_config::inbound::NaiveInboundConfig;
-use honk_outbound::proxy::naive::{NaivePaddingStream, PaddingType, generate_padding_header};
+use honk_transport::naive_padding::{NaivePaddingStream, PaddingType, generate_padding_header};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::task::JoinHandle;
 use tracing::debug;
