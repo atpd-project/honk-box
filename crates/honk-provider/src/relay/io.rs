@@ -150,7 +150,7 @@ pub(super) fn relay_io_pair<S1, S2>(
     (
         RelayIo::wrap(
             client,
-            progress.upload.clone(),
+            std::sync::Arc::clone(&progress.upload),
             progress.outbound_upload.clone(),
             None,
             progress.on_transfer.clone(),
@@ -158,7 +158,7 @@ pub(super) fn relay_io_pair<S1, S2>(
         ),
         RelayIo::wrap(
             proxy,
-            progress.download.clone(),
+            std::sync::Arc::clone(&progress.download),
             progress.outbound_download.clone(),
             progress.first_response.clone(),
             progress.on_transfer.clone(),

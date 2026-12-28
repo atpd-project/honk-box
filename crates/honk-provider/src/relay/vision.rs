@@ -122,4 +122,5 @@ fn phase_progress(progress: &RelayProgress) -> RelayProgress {
 }
 
 #[cfg(test)]
+#[allow(clippy::clone_on_ref_ptr)]
 mod tests;

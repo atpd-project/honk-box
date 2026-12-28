@@ -357,7 +357,7 @@ where
         Some(progress) => {
             let cr = RelayIo::wrap(
                 cr,
-                progress.upload.clone(),
+                std::sync::Arc::clone(&progress.upload),
                 progress.outbound_upload.clone(),
                 None,
                 progress.on_transfer.clone(),
@@ -373,7 +373,7 @@ where
             );
             let pr = RelayIo::wrap(
                 pr,
-                progress.download.clone(),
+                std::sync::Arc::clone(&progress.download),
                 progress.outbound_download.clone(),
                 progress.first_response,
                 progress.on_transfer.clone(),

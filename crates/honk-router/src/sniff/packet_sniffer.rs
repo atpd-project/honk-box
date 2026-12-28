@@ -667,7 +667,7 @@ impl PacketSnifferPool {
 
     /// Spawn a background janitor task.
     pub fn spawn_janitor(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
-        let pool = self.clone();
+        let pool = Arc::clone(self);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(JANITOR_INTERVAL).await;
