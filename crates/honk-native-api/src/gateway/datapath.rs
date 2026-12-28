@@ -1159,6 +1159,8 @@ pub(super) fn x_honk_capability() -> Value {
 #[cfg(test)]
 #[cfg(all(unix, feature = "gateway"))]
 mod tests {
+    use super::ebpf_projection::detail;
+    use super::x_honk_projection::build_x_honk_diagnostics;
     use super::*;
     use honk_ebpf_runtime::ebpf::{DatapathAttachment, EbpfBackend, mock::MockEbpfBackend};
 
