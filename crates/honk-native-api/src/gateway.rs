@@ -1664,7 +1664,7 @@ mod tests {
             forwarder,
         )
         .unwrap();
-        control.set_tailscale_manager(Arc::clone(&manager));
+        *control.tailscale_slot().write() = Some(Arc::clone(&manager));
         let state = Arc::new(
             NativeState::new(
                 &mut control,
