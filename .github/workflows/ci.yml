@@ -1493,14 +1493,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-core --no-default-features --features userspace,native_api,rprx,tailscale,wireguard,quic --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           $errEbpf = (cargo check --locked -p honk-box --no-default-features --features ebpf 2>&1 | Out-String)
-          if ($LASTEXITCODE -eq 0 -or $errEbpf -notmatch "feature 'ebpf' is not supported on this target") {
-            Write-Error "Expected named compile_error! for --features ebpf on Windows; exit=$LASTEXITCODE`n$errEbpf"
+          $exitEbpf = $LASTEXITCODE
+          Write-Host "=== Windows --features ebpf check (exit=$exitEbpf) ==="
+          Write-Host $errEbpf
+          if ($exitEbpf -eq 0 -or $errEbpf -notmatch "feature 'ebpf' is not supported on this target") {
+            Write-Host "::error::Expected named compile_error! for --features ebpf on Windows; exit=$exitEbpf"
             exit 1
           }
           $errNativeEbpf = (cargo check --locked -p honk-box --no-default-features --features native_api_ebpf 2>&1 | Out-String)
-          if ($LASTEXITCODE -eq 0 -or $errNativeEbpf -notmatch "feature 'native_api_ebpf' is not supported on this target") {
-            Write-Error "Expected named compile_error! for --features native_api_ebpf on Windows; exit=$LASTEXITCODE`n$errNativeEbpf"
+          $exitNativeEbpf = $LASTEXITCODE
+          Write-Host "=== Windows --features native_api_ebpf check (exit=$exitNativeEbpf) ==="
+          Write-Host $errNativeEbpf
+          if ($exitNativeEbpf -eq 0 -or $errNativeEbpf -notmatch "feature 'native_api_ebpf' is not supported on this target") {
+            Write-Host "::error::Expected named compile_error! for --features native_api_ebpf on Windows; exit=$exitNativeEbpf"
             exit 1
           }
 
