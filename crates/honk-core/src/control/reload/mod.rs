@@ -11,7 +11,7 @@ mod warm;
 pub(in crate::control) use warm::WarmTask;
 
 #[cfg(test)]
-pub(in crate::control) use fingerprint::subscription_nodes_unchanged;
+pub(in crate::control) use crate::engine::reload::subscription_nodes_unchanged;
 pub(in crate::control) use fingerprint::{
     declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
     routing_policy_changed, routing_state_reusable,

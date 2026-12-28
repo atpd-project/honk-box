@@ -312,7 +312,8 @@ impl EngineCore {
         F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        if let Some(tx) = self.datapath_executor.read().clone() {
+        let tx = self.datapath_executor.read().clone();
+        if let Some(tx) = tx {
             let (result, rx) = oneshot::channel();
             if tx.send(make_cmd(result)).await.is_err() {
                 return on_err("datapath executor stopped");
