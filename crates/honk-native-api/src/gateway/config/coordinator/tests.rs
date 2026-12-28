@@ -127,6 +127,7 @@ fn candidate_secret_refusals_precede_listener_settings_changes() {
         log_files: LogFiles::default(),
         startup_downgrades: Default::default(),
         data_dir: directory.path().to_path_buf(),
+        cli_tun: None,
         deferred: vec![],
     };
     for (extra, drift, reason) in [
