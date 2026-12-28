@@ -6,7 +6,7 @@ use super::process::reload_running_instance;
 use crate::VERSION;
 use clap::Parser;
 use honk_config::Config;
-#[cfg(feature = "ebpf")]
+#[cfg(all(feature = "ebpf", target_os = "android"))]
 use honk_ebpf_runtime::{DEFAULT_BPF_OBJECT, ebpf};
 use honk_provider::state;
 use std::path::PathBuf;

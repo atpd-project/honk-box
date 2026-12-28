@@ -473,42 +473,28 @@ async fn preflight_uses_route_methods_but_never_grants_authorization() {
 #[cfg(feature = "clash_api")]
 #[tokio::test]
 async fn native_and_clash_tokens_do_not_cross_authorize() {
-    use honk_clash_api::gateway::{self as clash_api, ClashState};
-    use honk_core::mode::ModeState;
+    use honk_clash_api::gateway as clash_api;
 
-    let mut app = TestApp::new(|config| {
+    let app = TestApp::new(|config| {
+        config.experimental.clash_api.external_controller = "127.0.0.1:0".into();
         config.experimental.clash_api.secret = "clash-test-only-secret".into();
     })
     .await;
-    let mode = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "direct")));
-    app.control.set_mode_state(mode.clone());
-    let mode = app.control.mode_state_handle();
-    app.control.start_datapath_flags_coordinator().unwrap();
-    let state = Arc::new(ClashState {
-        config: app.control.config_handle(),
-        diagnostics: app.control.diagnostics_handle(),
-        stats: app.control.stats_handle(),
-        alive_set: app.control.alive_set(),
-        group_manager: app.control.group_manager(),
-        cache_db: None,
-        connection_tracker: app.control.connection_tracker(),
-        proxy_registry: app.control.proxy_registry(),
-        runtime_registry: app.control.runtime_registry(),
-        mode_state: mode,
-        engine: None,
-        datapath_flags: Some(app.control.datapath_flags_handle().unwrap()),
-        control: Some(app.control.control_client()),
-        reload: honk_core::configuration::ReloadRequester::new(None).0,
-        ui_download: app.control.ui_download_handle(),
-        access: honk_clash_api::AccessControl::default(),
-        secret: "clash-test-only-secret".into(),
-        connection_pool: app.control.connection_pool(),
-        external_ui: String::new(),
-        router: app.control.traffic_router(),
-        log_handle: clash_api::logs::layer::<tracing_subscriber::Registry>().1,
-        dns_service: app.control.dns_service(),
-        stream_samplers: Arc::new(clash_api::StreamSamplers::new()),
-    });
+    let cfg = app.control.config_handle().read().await.clone();
+    let engine =
+        honk_core::engine::EngineCore::build_with_options(&cfg, None, None, None, false, None)
+            .unwrap();
+    let log_handle = clash_api::logs::layer::<tracing_subscriber::Registry>().1;
+    let state = clash_api::GatewayClashApiComponent::from_engine(
+        &cfg,
+        engine,
+        honk_core::configuration::ReloadRequester::new(None).0,
+        log_handle,
+    )
+    .unwrap()
+    .expect("clash api enabled")
+    .state()
+    .clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let clash_url = format!("http://{}/version", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel();
