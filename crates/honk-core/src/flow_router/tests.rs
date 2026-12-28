@@ -1526,3 +1526,316 @@ async fn inbound_udp_crosses_every_hop_of_its_outbound() {
         server.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn prepare_dial_upgrades_stale_literal_ip_and_pre_resolved_for_tcp_and_udp() {
+    let direct_cfg = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let block_cfg = Config::from_json_str(r#"{"route":{"final":"block"}}"#).unwrap();
+    let dns = || flow_dns(None, None, false, FlowDns::default_system_resolver());
+
+    let source = TestSource::new(TestGeneration::build(
+        direct_cfg.clone(),
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    let router = make_router(Arc::clone(&source));
+    let m = meta("socks");
+    let sn = Sniffed::default();
+
+    // Case 1: literal IP (no DNS await between decide_flow and dial_tcp/dial_udp).
+    let target_ip = TargetAddr::Ip("127.0.0.1:9".parse().unwrap());
+    let tcp_req = RouteReq(&m, &target_ip, "tcp", None, &sn);
+    let udp_req = RouteReq(&m, &target_ip, "udp", None, &sn);
+    let tcp_dec = router.decide_flow(tcp_req).await.unwrap();
+    let udp_dec = router.decide_flow(udp_req).await.unwrap();
+
+    // Reload lands strictly between decide_flow and dial_tcp / dial_udp.
+    source.swap(TestGeneration::build(
+        block_cfg.clone(),
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    assert_eq!(
+        router
+            .dial_tcp(tcp_dec, tcp_req, None)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied),
+        "literal-IP TCP flow must upgrade to new generation instead of dialing retired direct"
+    );
+    assert_eq!(
+        router
+            .dial_udp(udp_dec, udp_req, None)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied),
+        "literal-IP UDP flow must upgrade to new generation instead of dialing retired direct"
+    );
+
+    // Case 2: pre-resolved domain (no DNS await in prepare_dial).
+    source.swap(TestGeneration::build(
+        direct_cfg,
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    let target_dom = TargetAddr::Domain("pre.example".into(), 443);
+    let tcp_dom_req = RouteReq(&m, &target_dom, "tcp", None, &sn);
+    let udp_dom_req = RouteReq(&m, &target_dom, "udp", None, &sn);
+    let mut tcp_pre = router.decide_flow(tcp_dom_req).await.unwrap();
+    tcp_pre.pre_resolved = Some(vec!["127.0.0.1".parse().unwrap()]);
+    let mut udp_pre = router.decide_flow(udp_dom_req).await.unwrap();
+    udp_pre.pre_resolved = Some(vec!["127.0.0.1".parse().unwrap()]);
+
+    source.swap(TestGeneration::build(
+        block_cfg,
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    assert_eq!(
+        router
+            .dial_tcp(tcp_pre, tcp_dom_req, None)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied),
+        "pre-resolved TCP flow must upgrade to new generation"
+    );
+    assert_eq!(
+        router
+            .dial_udp(udp_pre, udp_dom_req, None)
+            .await
+            .err()
+            .map(|e| e.kind()),
+        Some(io::ErrorKind::PermissionDenied),
+        "pre-resolved UDP flow must upgrade to new generation"
+    );
+}
+
+#[tokio::test]
+async fn prepare_dial_aborts_explicit_resolve_rule_on_pre_resolved_generation_change() {
+    let dns = || flow_dns(None, None, false, FlowDns::default_system_resolver());
+    let cfg1 = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let cfg2 = Config::from_json_str(r#"{"route":{"final":"block"}}"#).unwrap();
+    let source = TestSource::new(TestGeneration::build(
+        cfg1,
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    let router = make_router(Arc::clone(&source));
+    let m = meta("socks");
+    let sn = Sniffed::default();
+    let target_ip = TargetAddr::Ip("127.0.0.1:443".parse().unwrap());
+    let req = RouteReq(&m, &target_ip, "tcp", None, &sn);
+    let mut dec = router.decide_flow(req).await.unwrap();
+    dec.resolved.push(honk_router::ResolvedName {
+        ips: vec!["127.0.0.1".parse().unwrap()],
+        route_only: false,
+    });
+    source.swap(TestGeneration::build(
+        cfg2,
+        None,
+        dns(),
+        ModeState::new("Rule", ""),
+    ));
+    let err = router
+        .prepare_dial(dec, req, false)
+        .await
+        .err()
+        .expect("explicit resolve rule must abort on generation change");
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+}
+
+#[tokio::test]
+async fn direct_udp_fallback_and_multi_target_destinations() {
+    use honk_adapter::{MultiTargetTransport, PacketTransport};
+
+    let peer1 = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let peer1_addr = peer1.local_addr().unwrap();
+    let peer2 = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let peer2_addr = peer2.local_addr().unwrap();
+
+    // Failing first address falls back to the working second address.
+    let bad_addr: SocketAddr = "198.51.100.1:5353".parse().unwrap();
+    let probed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let probed_ref = Arc::clone(&probed);
+    let transport = super::dial::connect_direct_udp_with(&[bad_addr, peer1_addr], move |addr| {
+        probed_ref.lock().push(addr);
+        async move {
+            if addr == bad_addr {
+                Err(io::Error::new(
+                    io::ErrorKind::NetworkUnreachable,
+                    "simulated unreachable first address",
+                ))
+            } else {
+                honk_transport::util::udp_bind_addr(addr)
+            }
+        }
+    })
+    .await
+    .expect("must fall back to second resolved address");
+    assert_eq!(*probed.lock(), vec![bad_addr, peer1_addr]);
+    assert_eq!(transport.relay_addr(), peer1_addr);
+
+    // Default send_packet reaches peer1.
+    transport.send_packet(b"hello-peer1").await.unwrap();
+    let mut buf = [0u8; 64];
+    let (n1, _) = tokio::time::timeout(Duration::from_secs(2), peer1.recv_from(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf[..n1], b"hello-peer1");
+
+    // Multi-target send_to reaches peer2 (socket is unconnected, never pinned to peer1).
+    transport
+        .send_to(peer2_addr, None, b"hello-peer2", false, None)
+        .await
+        .unwrap();
+    let (n2, _) = tokio::time::timeout(Duration::from_secs(2), peer2.recv_from(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&buf[..n2], b"hello-peer2");
+    assert!(
+        peer1.try_recv_from(&mut buf).is_err(),
+        "peer1 must not receive datagrams addressed to peer2"
+    );
+}
+
+#[tokio::test]
+async fn udp_member_failover_only_before_establishment_without_duplication() {
+    use honk_adapter::PacketTransport;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn spawn_socks5_udp_relay(
+        accept_count: Arc<AtomicUsize>,
+        packet_count: Arc<AtomicUsize>,
+    ) -> SocketAddr {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp_addr = tcp.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = tcp.accept().await {
+                accept_count.fetch_add(1, Ordering::Relaxed);
+                let packets = Arc::clone(&packet_count);
+                tokio::spawn(async move {
+                    let mut h = [0u8; 2];
+                    if s.read_exact(&mut h).await.is_err() {
+                        return;
+                    }
+                    let mut m = vec![0u8; usize::from(h[1])];
+                    if s.read_exact(&mut m).await.is_err() {
+                        return;
+                    }
+                    if s.write_all(&[5, 0]).await.is_err() {
+                        return;
+                    }
+                    let mut req = [0u8; 10];
+                    if s.read_exact(&mut req).await.is_err() || req[1] != 3 {
+                        return;
+                    }
+                    let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+                    let uaddr = udp.local_addr().unwrap();
+                    let std::net::IpAddr::V4(ip) = uaddr.ip() else {
+                        return;
+                    };
+                    let mut rep = vec![5, 0, 0, 1];
+                    rep.extend_from_slice(&ip.octets());
+                    rep.extend_from_slice(&uaddr.port().to_be_bytes());
+                    if s.write_all(&rep).await.is_err() {
+                        return;
+                    }
+                    let mut buf = [0u8; 2048];
+                    loop {
+                        tokio::select! {
+                            res = udp.recv_from(&mut buf) => {
+                                let Ok((n, client)) = res else { break; };
+                                if n > 10 && buf[3] == 1 {
+                                    packets.fetch_add(1, Ordering::Relaxed);
+                                    let _ = udp.send_to(&buf[..n], client).await;
+                                }
+                            }
+                            res = s.read(&mut [0u8; 1]) => {
+                                if !matches!(res, Ok(1..)) { break; }
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        tcp_addr
+    }
+
+    // Closed port causes immediate pre-establishment node fault on `bad`.
+    let closed_tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bad_addr = closed_tcp.local_addr().unwrap();
+    drop(closed_tcp);
+
+    let good_accepts = Arc::new(AtomicUsize::new(0));
+    let good_packets = Arc::new(AtomicUsize::new(0));
+    let good_addr =
+        spawn_socks5_udp_relay(Arc::clone(&good_accepts), Arc::clone(&good_packets)).await;
+
+    let backup_accepts = Arc::new(AtomicUsize::new(0));
+    let backup_packets = Arc::new(AtomicUsize::new(0));
+    let backup_addr =
+        spawn_socks5_udp_relay(Arc::clone(&backup_accepts), Arc::clone(&backup_packets)).await;
+
+    let cfg = Config::from_json_str(&format!(
+        r#"{{
+            "outbounds": [
+                {{"tag":"bad","type":"socks","server":"127.0.0.1","server_port":{}}},
+                {{"tag":"good","type":"socks","server":"127.0.0.1","server_port":{}}},
+                {{"tag":"backup","type":"socks","server":"127.0.0.1","server_port":{}}},
+                {{"tag":"g","type":"fallback","outbounds":["bad","good","backup"]}}
+            ],
+            "route": {{"final":"g"}}
+        }}"#,
+        bad_addr.port(),
+        good_addr.port(),
+        backup_addr.port()
+    ))
+    .unwrap();
+    let source = TestSource::new(TestGeneration::build(
+        cfg,
+        None,
+        flow_dns(None, None, false, FlowDns::default_system_resolver()),
+        ModeState::new("Rule", ""),
+    ));
+    let router = make_router(source);
+    let m = meta("socks");
+    let dst = TargetAddr::Ip("127.0.0.1:5353".parse().unwrap());
+
+    // Pre-establishment failure on `bad` fails over to `good`.
+    let tp = router
+        .open_udp(&m, &dst)
+        .await
+        .expect("UDP must fail over from dead member `bad` to `good` before establishment");
+    assert_eq!(good_accepts.load(Ordering::Relaxed), 1);
+    assert_eq!(backup_accepts.load(Ordering::Relaxed), 0);
+
+    // Deliver one datagram on the established session: no duplication, no fallback to `backup`.
+    tp.send_packet(b"ping").await.unwrap();
+    let mut reply = [0u8; 64];
+    let (n, _) = tokio::time::timeout(Duration::from_secs(2), tp.recv_packet(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&reply[..n], b"ping");
+    assert_eq!(
+        good_packets.load(Ordering::Relaxed),
+        1,
+        "established session must deliver datagram once without duplication"
+    );
+    assert_eq!(
+        backup_accepts.load(Ordering::Relaxed),
+        0,
+        "backup must never be dialed after establishment"
+    );
+    assert_eq!(backup_packets.load(Ordering::Relaxed), 0);
+}

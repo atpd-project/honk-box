@@ -255,7 +255,8 @@ impl FlowRouter {
         } else {
             (latest, r, resolved.to_vec())
         };
-        let next = ns.finalize(nr, rq, res, Some(ips.to_vec()), false)?;
+        let pre = (!ips.is_empty()).then(|| ips.to_vec());
+        let next = ns.finalize(nr, rq, res, pre, false)?;
         let (need, dips) = (
             out_needs_ip(&next.outbound, &next.snapshot, udp)?,
             dial_addrs(&next.resolved),
@@ -263,8 +264,20 @@ impl FlowRouter {
         // After a stale upgrade to a domain-capable outbound (or `route_only`), keep `domain_opt`.
         let addrs = if !need && dips.is_none() {
             Vec::new()
+        } else if let Some(d) = dips {
+            map_ips(d, req.1.port())
+        } else if !ips.is_empty() {
+            map_ips(ips, req.1.port())
+        } else if let TargetAddr::Ip(a) = next.dial_target {
+            vec![a]
         } else {
-            map_ips(dips.unwrap_or(ips), req.1.port())
+            let h = next.dial_target.host_string();
+            let resolved_ips = next
+                .snapshot
+                .dns
+                .resolve_for_source(&h, req.0.src_addr)
+                .await?;
+            map_ips(&resolved_ips, req.1.port())
         };
         Ok(Some((Box::new(next), addrs)))
     }
@@ -275,24 +288,32 @@ impl FlowRouter {
         req: RouteReq<'_>,
         udp: bool,
     ) -> io::Result<(FlowDecision, Vec<SocketAddr>)> {
+        let p = req.1.port();
         if !out_needs_ip(&dec.outbound, &dec.snapshot, udp)? {
+            let known: Vec<IpAddr> = match (&dec.dial_target, &dec.pre_resolved) {
+                (TargetAddr::Ip(a), _) => vec![a.ip()],
+                (_, Some(ips)) => ips.clone(),
+                _ => Vec::new(),
+            };
+            if let Some((next, addrs)) = self
+                .upgrade_stale(&dec.snapshot, &dec.resolved, req, &known, udp)
+                .await?
+            {
+                return Ok((*next, addrs));
+            }
             return Ok((dec, Vec::new()));
         }
-        let p = req.1.port();
-        if let TargetAddr::Ip(a) = dec.dial_target {
-            let addrs = dial_addrs(&dec.resolved).map_or_else(|| vec![a], |i| map_ips(i, p));
-            return Ok((dec, addrs));
-        }
-        if let Some(ips) = &dec.pre_resolved {
-            let addrs = map_ips(ips, p);
-            return Ok((dec, addrs));
-        }
-        let h = dec.dial_target.host_string();
-        let ips = dec
-            .snapshot
-            .dns
-            .resolve_for_source(&h, req.0.src_addr)
-            .await?;
+        let ips = if let TargetAddr::Ip(a) = dec.dial_target {
+            dial_addrs(&dec.resolved).map_or_else(|| vec![a.ip()], |i| i.to_vec())
+        } else if let Some(ips) = &dec.pre_resolved {
+            ips.clone()
+        } else {
+            let h = dec.dial_target.host_string();
+            dec.snapshot
+                .dns
+                .resolve_for_source(&h, req.0.src_addr)
+                .await?
+        };
         if let Some((next, addrs)) = self
             .upgrade_stale(&dec.snapshot, &dec.resolved, req, &ips, udp)
             .await?

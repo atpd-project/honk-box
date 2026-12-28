@@ -424,6 +424,24 @@ impl PacketTransport for UdpSocketTransport {
     }
 }
 
+#[async_trait]
+impl MultiTargetTransport for UdpSocketTransport {
+    async fn send_to(
+        &self,
+        target: SocketAddr,
+        _domain: Option<&str>,
+        data: &[u8],
+        _confirmed: bool,
+        admitted: Option<&AtomicBool>,
+    ) -> io::Result<()> {
+        self.socket.send_to(data, target).await?;
+        if let Some(flag) = admitted {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

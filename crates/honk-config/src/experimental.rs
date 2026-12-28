@@ -902,6 +902,19 @@ impl Default for ExperimentalRuntimeConfig {
 }
 
 impl ExperimentalRuntimeConfig {
+    /// Lower clamp bound (1s) for FlowRouter and health-check connect timeouts.
+    pub const MIN_CONNECT_TIMEOUT_MS: u64 = 1_000;
+    /// Upper clamp bound (10s) for FlowRouter and health-check connect timeouts.
+    pub const MAX_CONNECT_TIMEOUT_MS: u64 = 10_000;
+
+    /// Connect timeout shared by gateway and userspace engines, clamped to 1–10s.
+    pub fn clamped_connect_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.connect_timeout_ms
+                .clamp(Self::MIN_CONNECT_TIMEOUT_MS, Self::MAX_CONNECT_TIMEOUT_MS),
+        )
+    }
+
     /// Returns `true` when all fields match their defaults.
     pub fn is_default(&self) -> bool {
         *self == Self::default()
