@@ -324,8 +324,6 @@ async fn reload_and_persist_holds_reload_lock_across_persist_and_rollback() {
 
 #[tokio::test]
 async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reloads() {
-    use crate::flow_router::FlowSource;
-
     let make_cfg = |ms: u64| {
         let mut c = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
         c.runtime_mut().connect_timeout_ms = ms;
