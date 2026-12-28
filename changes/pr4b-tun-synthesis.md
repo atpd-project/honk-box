@@ -40,6 +40,12 @@ Every item from deleted `crates/honk-box/src/tun.rs` (179 lines) mapped to its e
 | Caller `if cli.tun { ... WindowsTunComponent::new ... }` | `main.rs:409-427` | Replaced | Early `synthesize_cli_tun` before device/route/lock setup + startup-only `collect_bypass_server_ips` -> `set_startup_bypass_ips` right after instance lock and `UserspaceRouter` initialization. |
 | Unit tests in `tun.rs` | (none) | N/A | `crates/honk-box/src/tun.rs` contained zero unit tests. Replacement coverage added in `crates/honk-config/src/inbound/cli_tun.rs`, `crates/honk-inbound/src/tun.rs`, and `crates/honk-box/src/route.rs`. |
 
+## Notable Behavioral Deltas from Deleted `tun.rs`
+
+1. **Inbound name / status tag:** `TunOptions.inbound_name`, `RouterFlowSink`, and `report_started` now use `tun.tag` (`"honk-cli-tun"` when synthesized, or the reused explicit TUN inbound's `tag`) instead of `cli.tun_name`.
+2. **Linux `exclude_mark`:** `build_tun_options` sets `opts.exclude_mark = Some(bypass_mark())` when `auto_route = true` (consumed on Linux only; ignored by `honk-tun` on Windows).
+3. **Lifecycle & shutdown hardening:** `InboundEntry::close` enforces the bounded 8s `TUN_CLOSE_LIMIT` and calls `honk_transport::bootstrap::clear_bootstrap_cache()`; unified `honk_inbound::tun::start` calls `sink.set_device(runner.device_name())` and wraps the device in `keep_running` auto-restart on device loss.
+
 ## Verification Notes
 
 - Deletion gate: held on local branch `refactor/single-engine-phase4b-tun-synthesis` pending independent review of this disposition table before push/PR.

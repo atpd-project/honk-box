@@ -887,9 +887,13 @@ pub fn set_startup_bypass_ips(ips: Vec<std::net::Ipv4Addr>) -> bool {
     STARTUP_BYPASS_IPS.set(ips).is_ok()
 }
 
-/// Appends unique IPv4 `/32` host exclusions to `opts.route_exclude_address`.
+/// Appends unique, non-loopback, non-unspecified IPv4 `/32` host exclusions
+/// to `opts.route_exclude_address`.
 pub fn apply_bypass_ips(opts: &mut TunOptions, bypass_ips: &[std::net::Ipv4Addr]) {
     for &ip in bypass_ips {
+        if ip.is_loopback() || ip.is_unspecified() {
+            continue;
+        }
         let prefix = Prefix::host(std::net::IpAddr::V4(ip));
         if !opts.route_exclude_address.contains(&prefix) {
             opts.route_exclude_address.push(prefix);
@@ -903,7 +907,9 @@ async fn start(
     tracker: &TaskTracker,
 ) -> anyhow::Result<Running> {
     let (mut opts, congestion) = build_tun_options(&tun.tag, tun)?;
-    if let Some(bypass_ips) = STARTUP_BYPASS_IPS.get() {
+    if opts.auto_route
+        && let Some(bypass_ips) = STARTUP_BYPASS_IPS.get()
+    {
         apply_bypass_ips(&mut opts, bypass_ips);
     }
     keep_direct_off_tun(&mut opts);
@@ -1213,11 +1219,20 @@ mod tests {
     }
 
     #[test]
-    fn apply_bypass_ips_appends_unique_host_prefixes() {
+    fn apply_bypass_ips_appends_unique_routable_host_prefixes() {
         let mut opts = TunOptions::default();
         let ip1 = std::net::Ipv4Addr::new(203, 0, 113, 10);
         let ip2 = std::net::Ipv4Addr::new(198, 51, 100, 20);
-        apply_bypass_ips(&mut opts, &[ip1, ip2, ip1]);
+        apply_bypass_ips(
+            &mut opts,
+            &[
+                std::net::Ipv4Addr::LOCALHOST,
+                std::net::Ipv4Addr::UNSPECIFIED,
+                ip1,
+                ip2,
+                ip1,
+            ],
+        );
         assert_eq!(opts.route_exclude_address.len(), 2);
         assert!(
             opts.route_exclude_address
