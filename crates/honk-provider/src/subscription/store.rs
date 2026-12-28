@@ -8,7 +8,9 @@
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Read as _, Write as _};
+#[cfg(unix)]
+use std::io;
+use std::io::{Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
