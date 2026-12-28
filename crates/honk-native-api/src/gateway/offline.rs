@@ -702,10 +702,10 @@ impl Capture {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod ech_tests;
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tls_file_tests;
 
 #[cfg(all(unix, feature = "gateway", test))]
