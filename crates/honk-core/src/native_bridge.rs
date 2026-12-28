@@ -1,19 +1,28 @@
 //! Zero-HTTP-dependency bridge between `honk-core`'s Unix gateway runtime and
 //! the Native API control-plane implementation (`honk-native-api`).
 
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::time::{Instant, SystemTime};
 
+#[cfg(unix)]
 use async_trait::async_trait;
 use honk_config::Config;
+#[cfg(unix)]
 use honk_config::diagnostic::DetailedDiagnostic;
+#[cfg(unix)]
 use tokio::sync::mpsc;
-use tracing_subscriber::{EnvFilter, Layer, Registry, reload};
+use tracing_subscriber::{EnvFilter, reload};
+#[cfg(unix)]
+use tracing_subscriber::{Layer, Registry};
 
 use crate::configuration::{ReloadAnswer, SourceUpdate};
+#[cfg(unix)]
 use crate::control::{ControlCommand, ControlPlane};
+#[cfg(unix)]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 type Reload = Box<dyn Fn(Option<&str>) + Send + Sync>;
@@ -32,7 +41,7 @@ impl EngineLevel {
         self.reloads.push(Box::new(move |level| {
             let filter = level.map_or_else(
                 || startup.clone(),
-                |level| EnvFilter::new(format!("{level},{}", crate::logging::QUIET_LOG_TARGETS)),
+                |level| EnvFilter::new(format!("{level},{}=off", crate::QUIET_TARGET)),
             );
             if let Err(error) = handle.reload(filter)
                 && !warned.swap(true, Ordering::Relaxed)
@@ -87,6 +96,7 @@ impl NativeSighupHandle {
 }
 
 /// Lifecycle and startup bridge for the Unix gateway Native API.
+#[cfg(unix)]
 #[async_trait]
 pub trait NativeApiBridge: Send + Sync {
     /// Open `--store db`, returning the admitted startup configuration and sources.

@@ -14,10 +14,7 @@ impl Worker {
         let deferred = if request.mode == "syntax" {
             Vec::new()
         } else {
-            self.subscriptions
-                .deferred_subscriptions()
-                .await
-                .map_err(|_| unavailable())?
+            self.deferred_subscriptions().await?
         };
         tokio::task::spawn_blocking(move||{
             let entry=store.entry().to_path_buf();
@@ -72,11 +69,7 @@ impl Worker {
             log_files: self.log_files.clone(),
             startup_downgrades: self.startup_downgrades.clone(),
             data_dir: self.data_dir.clone(),
-            deferred: self
-                .subscriptions
-                .deferred_subscriptions()
-                .await
-                .map_err(|_| unavailable())?,
+            deferred: self.deferred_subscriptions().await?,
         })
     }
 }
@@ -261,20 +254,25 @@ pub(super) fn restart_diagnostics(
 ) -> Vec<DetailedDiagnostic> {
     use honk_config::diagnostic::{SafeValue, SettingPath, SettingSegment};
 
-    honk_core::control::restart_required_fields(active, candidate, log_files, startup_downgrades)
-        .into_iter()
-        .map(|field| {
-            let mut diagnostic = DetailedDiagnostic::warning(
-                "restart-required",
-                source.clone(),
-                SettingPath(field.path.split('.').map(SettingSegment::Field).collect()),
-                SafeValue::Empty,
-                field.message,
-            );
-            diagnostic.severity = severity;
-            diagnostic
-        })
-        .collect()
+    honk_core::reload_policy::restart_required_fields_for_api(
+        active,
+        candidate,
+        log_files,
+        startup_downgrades,
+    )
+    .into_iter()
+    .map(|field| {
+        let mut diagnostic = DetailedDiagnostic::warning(
+            "restart-required",
+            source.clone(),
+            SettingPath(field.path.split('.').map(SettingSegment::Field).collect()),
+            SafeValue::Empty,
+            field.message,
+        );
+        diagnostic.severity = severity;
+        diagnostic
+    })
+    .collect()
 }
 
 fn is_limit(error: &honk_config::error::DetailedConfigError) -> bool {

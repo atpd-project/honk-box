@@ -823,5 +823,5 @@ pub(super) fn resolve_source_path(root: &Path, label: &str) -> Result<PathBuf, A
     Ok(resolved)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;

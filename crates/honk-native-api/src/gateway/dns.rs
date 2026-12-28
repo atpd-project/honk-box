@@ -33,7 +33,7 @@ mod cache;
 pub(super) mod log;
 mod records;
 pub(super) mod rules;
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;
 
 pub(crate) use rules::capability as rules_capability;

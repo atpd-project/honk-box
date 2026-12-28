@@ -133,7 +133,10 @@ impl GatewayClashApiComponent {
                     "invalid experimental.clash_api.external_controller '{listen_raw}': {e}"
                 )
             })?;
-            honk_config::experimental::validate_clash_listener(addr, &settings.secret)?;
+            anyhow::ensure!(
+                addr.ip().to_canonical().is_loopback() || !settings.secret.is_empty(),
+                "the Clash API on a non-loopback address requires a secret; set experimental.clash_api.secret, or bind external_controller to 127.0.0.1"
+            );
             Some(addr)
         };
         if listen.is_none() && cfg.api_services().next().is_none() {

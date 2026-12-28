@@ -648,5 +648,5 @@ fn download_route_json(detour: &str, group_id: impl Fn(&str) -> Option<String>) 
     json!({"route": route, "group_id": group})
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;

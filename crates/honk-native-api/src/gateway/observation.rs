@@ -5,6 +5,7 @@ use honk_config::Config;
 use serde_json::json;
 
 use super::{catalog::NodePages, events::EventHub};
+#[cfg(all(unix, feature = "gateway"))]
 use honk_core::control::ControlPlane;
 use honk_core::observe::{Observation, Owner, catalog::Catalog, flows::FlowStore};
 
@@ -21,16 +22,42 @@ pub(crate) struct NativeObservation {
     pub(crate) trace_rate: super::security::RequestRate,
     pub(crate) settings: super::settings::Settings,
     pub(crate) providers: super::providers::ProviderApi,
+    #[cfg(all(unix, feature = "gateway"))]
     pub(crate) degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
 }
 
 impl NativeObservation {
     #[cfg(test)]
     pub(crate) fn new(config: &Config) -> Self {
-        Self::with_degradations(config, Arc::default())
+        #[cfg(all(unix, feature = "gateway"))]
+        {
+            Self::with_degradations(config, Arc::default())
+        }
+        #[cfg(not(all(unix, feature = "gateway")))]
+        {
+            Self::new_portable(config)
+        }
+    }
+
+    /// Build a cross-platform [`NativeObservation`] with a fresh instance ID and live [`EventHub`].
+    pub fn new_portable(config: &Config) -> Self {
+        Self::new_portable_with_id(config, uuid::Uuid::new_v4().to_string())
+    }
+
+    /// Build a cross-platform [`NativeObservation`] bound to an explicit `instance_id`.
+    pub fn new_portable_with_id(config: &Config, instance_id: String) -> Self {
+        #[cfg(all(unix, feature = "gateway"))]
+        {
+            Self::build_inner(config, instance_id, Arc::default())
+        }
+        #[cfg(not(all(unix, feature = "gateway")))]
+        {
+            Self::build_inner(config, instance_id)
+        }
     }
 
     /// Builds the observation for `control` and wires the engine to record into it.
+    #[cfg(all(unix, feature = "gateway"))]
     pub(crate) async fn attach(control: &mut ControlPlane) -> Arc<Self> {
         let config = Arc::clone(&*control.config_handle().read().await);
         let native = Arc::new(Self::with_degradations(
@@ -48,11 +75,21 @@ impl NativeObservation {
 
     /// `degradations` may already hold startup entries; every later change
     /// publishes `runtime.updated`.
+    #[cfg(all(unix, feature = "gateway"))]
     pub(crate) fn with_degradations(
         config: &Config,
         degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     ) -> Self {
-        let instance_id = uuid::Uuid::new_v4().to_string();
+        Self::build_inner(config, uuid::Uuid::new_v4().to_string(), degradations)
+    }
+
+    fn build_inner(
+        config: &Config,
+        instance_id: String,
+        #[cfg(all(unix, feature = "gateway"))] degradations: Arc<
+            honk_ebpf_runtime::degradations::Degradations,
+        >,
+    ) -> Self {
         let events = Arc::new(EventHub::new(instance_id.clone()));
         let flows = Arc::new(FlowStore::new(
             instance_id.clone(),
@@ -81,12 +118,15 @@ impl NativeObservation {
             config.experimental.native_api.record_logs,
             level.as_str(),
         ));
-        let hub = Arc::downgrade(&events);
-        degradations.set_notify(Arc::new(move || {
-            if let Some(hub) = hub.upgrade() {
-                hub.publish("runtime.updated", json!({}), None);
-            }
-        }));
+        #[cfg(all(unix, feature = "gateway"))]
+        {
+            let hub = Arc::downgrade(&events);
+            degradations.set_notify(Arc::new(move || {
+                if let Some(hub) = hub.upgrade() {
+                    hub.publish("runtime.updated", json!({}), None);
+                }
+            }));
+        }
         let core = Arc::new(Observation::new(
             instance_id,
             flows,
@@ -111,6 +151,7 @@ impl NativeObservation {
             trace_rate: super::security::RequestRate::new(),
             settings: super::settings::Settings::new(config),
             providers: super::providers::ProviderApi::new(),
+            #[cfg(all(unix, feature = "gateway"))]
             degradations,
         };
         owner.settings.activate(&owner, config);

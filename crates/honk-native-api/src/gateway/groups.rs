@@ -508,7 +508,7 @@ pub(super) async fn select(
     let networks = body.network.into();
     let selected = apply_selection(
         state,
-        honk_core::control::client::SelectionRequest::Native {
+        honk_core::engine::SelectionRequest::Native {
             group_id: group_id.to_owned(),
             member_id: body.member_id.clone(),
             networks,
@@ -541,7 +541,7 @@ pub(super) async fn clear_override(
     state.require_running()?;
     let cleared = apply_selection(
         state,
-        honk_core::control::client::SelectionRequest::ClearOverride {
+        honk_core::engine::SelectionRequest::ClearOverride {
             group_id: group_id.to_owned(),
             networks: network.into(),
         },
@@ -553,36 +553,47 @@ pub(super) async fn clear_override(
 
 async fn apply_selection(
     state: &NativeState,
-    request: honk_core::control::client::SelectionRequest,
+    request: honk_core::engine::SelectionRequest,
     id: &RequestId,
-) -> Result<honk_core::control::client::SelectionResult, ApiError> {
-    honk_core::control::ControlClient::new(state.control_tx.clone())
-        .select(request)
-        .await
-        .map_err(|reason| {
-            let (status, code) = match reason {
-                honk_core::control::client::ControlError::NotFound => {
-                    (StatusCode::NOT_FOUND, ErrorCode::ResourceNotFound)
-                }
-                honk_core::control::client::ControlError::Unsupported => (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    ErrorCode::UnsupportedValue,
-                ),
-                honk_core::control::client::ControlError::Conflict => {
-                    (StatusCode::CONFLICT, ErrorCode::StateConflict)
-                }
-                _ => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    ErrorCode::TemporarilyUnavailable,
-                ),
-            };
-            super::error(
-                status,
-                code,
-                "Selection transition could not be confirmed",
-                id,
-            )
-        })
+) -> Result<honk_core::engine::SelectionResult, ApiError> {
+    let result = if let Some(engine) = &state.engine {
+        engine.apply_selector(request).await
+    } else {
+        #[cfg(all(unix, feature = "gateway"))]
+        if let Some(control_tx) = &state.control_tx {
+            honk_core::control::ControlClient::new(control_tx.clone())
+                .select(request)
+                .await
+        } else {
+            Err(honk_core::engine::ControlError::Unavailable)
+        }
+        #[cfg(not(all(unix, feature = "gateway")))]
+        Err(honk_core::engine::ControlError::Unavailable)
+    };
+    result.map_err(|reason| {
+        let (status, code) = match reason {
+            honk_core::engine::ControlError::NotFound => {
+                (StatusCode::NOT_FOUND, ErrorCode::ResourceNotFound)
+            }
+            honk_core::engine::ControlError::Unsupported => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::UnsupportedValue,
+            ),
+            honk_core::engine::ControlError::Conflict => {
+                (StatusCode::CONFLICT, ErrorCode::StateConflict)
+            }
+            _ => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::TemporarilyUnavailable,
+            ),
+        };
+        super::error(
+            status,
+            code,
+            "Selection transition could not be confirmed",
+            id,
+        )
+    })
 }
 
 impl From<NetworkChoice> for honk_group::group::SelectorNetworks {

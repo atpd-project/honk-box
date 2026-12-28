@@ -1,6 +1,7 @@
 //! Where the coordinator reads and writes the JSON sources it administers.
 
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -140,9 +141,15 @@ impl SourceStore {
     ) -> Result<Committed, WriteError> {
         match self {
             Self::File(entry) => {
+                #[cfg(unix)]
                 let mode = std::fs::metadata(entry)
                     .map_err(|_| WriteError::Unavailable)?
                     .mode();
+                #[cfg(not(unix))]
+                let mode = {
+                    let _ = entry;
+                    0o600
+                };
                 super::config_write::create_new(path, content.as_bytes(), mode, before)
                     .map(|()| Committed::Written)
             }

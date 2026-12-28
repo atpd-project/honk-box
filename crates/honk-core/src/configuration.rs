@@ -15,8 +15,8 @@ use tokio::sync::{mpsc, oneshot};
 #[cfg(unix)]
 use crate::control::{ControlCommand, ReloadReply};
 use honk_adapter::ReloadOutcome;
-#[cfg(unix)]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
+use std::sync::Arc;
 
 pub struct ActivationRequest {
     pub candidate: Config,
@@ -29,11 +29,16 @@ pub struct ActivationRequest {
     pub deferred_provider: Option<uuid::Uuid>,
 }
 
-#[cfg(unix)]
-pub struct PendingActivation {
-    reply: oneshot::Receiver<ReloadReply>,
-    #[cfg(feature = "native_api")]
-    deferred_provider: Option<uuid::Uuid>,
+pub enum PendingActivation {
+    #[cfg(unix)]
+    ControlPlane {
+        reply: oneshot::Receiver<ReloadReply>,
+        #[cfg(feature = "native_api")]
+        deferred_provider: Option<uuid::Uuid>,
+    },
+    Engine {
+        reply: oneshot::Receiver<Result<ReloadOutcome, honk_config::error::DetailedConfigError>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,23 +85,40 @@ impl ReloadRequester {
     }
 }
 
-#[cfg(unix)]
-pub struct Activation {
-    commands: mpsc::Sender<ControlCommand>,
-    subscriptions: SubscriptionSupervisorHandle,
-    request_id: u64,
+enum ActivationBackend {
+    #[cfg(unix)]
+    ControlPlane {
+        commands: mpsc::Sender<ControlCommand>,
+        subscriptions: SubscriptionSupervisorHandle,
+        request_id: u64,
+    },
+    Engine {
+        core: Arc<crate::engine::EngineCore>,
+    },
 }
 
-#[cfg(unix)]
+pub struct Activation {
+    backend: ActivationBackend,
+}
+
 impl Activation {
+    #[cfg(unix)]
     pub fn new(
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
     ) -> Self {
         Self {
-            commands,
-            subscriptions,
-            request_id: 0,
+            backend: ActivationBackend::ControlPlane {
+                commands,
+                subscriptions,
+                request_id: 0,
+            },
+        }
+    }
+
+    pub fn from_engine(core: Arc<crate::engine::EngineCore>) -> Self {
+        Self {
+            backend: ActivationBackend::Engine { core },
         }
     }
 
@@ -104,58 +126,123 @@ impl Activation {
         &mut self,
         request: ActivationRequest,
     ) -> Result<PendingActivation, ActivationFailure> {
-        self.request_id += 1;
-        let (result, reply) = oneshot::channel();
-        self.commands
-            .send(ControlCommand::ReloadConfig {
-                request_id: self.request_id,
-                config: Box::new(request.candidate),
-                diagnostics: request.diagnostics,
-                result,
-                #[cfg(feature = "native_api")]
-                sources: request.sources.map(std::sync::Arc::new),
-                #[cfg(feature = "native_api")]
-                expected_group_revision: request.expected_group_revision,
-            })
-            .await
-            .map_err(|_| ActivationFailure::EngineUnavailable)?;
-        Ok(PendingActivation {
-            reply,
-            #[cfg(feature = "native_api")]
-            deferred_provider: request.deferred_provider,
-        })
+        match &mut self.backend {
+            #[cfg(unix)]
+            ActivationBackend::ControlPlane {
+                commands,
+                request_id,
+                ..
+            } => {
+                *request_id += 1;
+                let (result, reply) = oneshot::channel();
+                commands
+                    .send(ControlCommand::ReloadConfig {
+                        request_id: *request_id,
+                        config: Box::new(request.candidate),
+                        diagnostics: request.diagnostics,
+                        result,
+                        #[cfg(feature = "native_api")]
+                        sources: request.sources.map(Arc::new),
+                        #[cfg(feature = "native_api")]
+                        expected_group_revision: request.expected_group_revision,
+                    })
+                    .await
+                    .map_err(|_| ActivationFailure::EngineUnavailable)?;
+                Ok(PendingActivation::ControlPlane {
+                    reply,
+                    #[cfg(feature = "native_api")]
+                    deferred_provider: request.deferred_provider,
+                })
+            }
+            ActivationBackend::Engine { core } => {
+                let core = Arc::clone(core);
+                let (tx, rx) = oneshot::channel();
+                tokio::spawn(async move {
+                    #[cfg(feature = "native_api")]
+                    let sources = request.sources;
+                    let res = core
+                        .reload_with_diagnostics(request.candidate, request.diagnostics)
+                        .await;
+                    #[cfg(feature = "native_api")]
+                    if let Ok(outcome) = res
+                        && let Some(generation) = outcome.generation()
+                        && let Some(obs) = core.observation()
+                    {
+                        if let Some(update) = sources {
+                            let prepared = obs.sources.prepare_accept(&update);
+                            obs.sources.accept(prepared, generation);
+                        }
+                        let cfg = core.view().config;
+                        obs.sources.generation_committed(
+                            &crate::observe::catalog::revision_for(&cfg),
+                            generation,
+                        );
+                    }
+                    let _ = tx.send(res);
+                });
+                Ok(PendingActivation::Engine { reply: rx })
+            }
+        }
     }
 
     pub async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
-        let reply = pending
-            .reply
-            .await
-            .map_err(|_| ActivationFailure::Unconfirmed)?;
-        if reply.outcome.accepted() {
-            #[cfg(feature = "native_api")]
-            let reconciliation = match pending.deferred_provider {
-                Some(provider) => {
-                    self.subscriptions
-                        .reconcile_managed(reply.authorized, provider)
-                        .await
+        match (&self.backend, pending) {
+            #[cfg(unix)]
+            (
+                ActivationBackend::ControlPlane {
+                    commands,
+                    subscriptions,
+                    ..
+                },
+                PendingActivation::ControlPlane {
+                    reply,
+                    #[cfg(feature = "native_api")]
+                    deferred_provider,
+                },
+            ) => {
+                let reply = reply.await.map_err(|_| ActivationFailure::Unconfirmed)?;
+                if reply.outcome.accepted() {
+                    #[cfg(feature = "native_api")]
+                    let reconciliation = match deferred_provider {
+                        Some(provider) => {
+                            subscriptions
+                                .reconcile_managed(reply.authorized, provider)
+                                .await
+                        }
+                        None => subscriptions.reconcile(reply.authorized).await,
+                    };
+                    #[cfg(not(feature = "native_api"))]
+                    let reconciliation = subscriptions.reconcile(reply.authorized).await;
+                    if reconciliation.is_err() {
+                        let _ = commands.send(ControlCommand::Shutdown).await;
+                        return Err(ActivationFailure::Reconciliation(
+                            reply.outcome.generation(),
+                        ));
+                    }
                 }
-                None => self.subscriptions.reconcile(reply.authorized).await,
-            };
-            #[cfg(not(feature = "native_api"))]
-            let reconciliation = self.subscriptions.reconcile(reply.authorized).await;
-            if reconciliation.is_err() {
-                let _ = self.commands.send(ControlCommand::Shutdown).await;
-                return Err(ActivationFailure::Reconciliation(
-                    reply.outcome.generation(),
-                ));
+                match reply.outcome {
+                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
+                    ReloadOutcome::CommittedDegraded { generation } => {
+                        Err(ActivationFailure::Degraded(generation))
+                    }
+                    outcome => Ok(outcome),
+                }
             }
-        }
-        match reply.outcome {
-            ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
-            ReloadOutcome::CommittedDegraded { generation } => {
-                Err(ActivationFailure::Degraded(generation))
+            (ActivationBackend::Engine { .. }, PendingActivation::Engine { reply }) => {
+                let outcome = reply
+                    .await
+                    .map_err(|_| ActivationFailure::Unconfirmed)?
+                    .map_err(|_| ActivationFailure::Rejected)?;
+                match outcome {
+                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
+                    ReloadOutcome::CommittedDegraded { generation } => {
+                        Err(ActivationFailure::Degraded(generation))
+                    }
+                    outcome => Ok(outcome),
+                }
             }
-            outcome => Ok(outcome),
+            #[cfg(unix)]
+            _ => Err(ActivationFailure::EngineUnavailable),
         }
     }
 

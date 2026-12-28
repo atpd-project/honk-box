@@ -4,6 +4,7 @@ mod admission;
 
 use std::fs::{self, File};
 use std::io::{self, Read as _};
+#[cfg(unix)]
 use std::os::fd::AsRawFd as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ use honk_config::error::{DetailedConfigError, ErrorCategory};
 use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use honk_core::configuration::{DependencyReader, DependencySnapshot};
+#[cfg(all(unix, feature = "gateway"))]
 use honk_core::control::ControlPlane;
 use honk_dns::forwarder::HostsSourceSet;
 use honk_dns::policy::PolicyId;
@@ -592,17 +594,29 @@ impl Capture {
         if !self.authorized(&canonical) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        let descriptor = nix::fcntl::open(
-            &canonical,
-            nix::fcntl::OFlag::O_RDONLY
-                | nix::fcntl::OFlag::O_NOFOLLOW
-                | nix::fcntl::OFlag::O_NONBLOCK
-                | nix::fcntl::OFlag::O_CLOEXEC,
-            nix::sys::stat::Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-        let file = File::from(descriptor);
-        let path = fs::canonicalize(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+        #[cfg(unix)]
+        let (file, path) = {
+            let descriptor = nix::fcntl::open(
+                &canonical,
+                nix::fcntl::OFlag::O_RDONLY
+                    | nix::fcntl::OFlag::O_NOFOLLOW
+                    | nix::fcntl::OFlag::O_NONBLOCK
+                    | nix::fcntl::OFlag::O_CLOEXEC,
+                nix::sys::stat::Mode::empty(),
+            )
+            .map_err(io::Error::from)?;
+            let file = File::from(descriptor);
+            let path = fs::canonicalize(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+            (file, path)
+        };
+        #[cfg(not(unix))]
+        let (file, path) = {
+            if fs::symlink_metadata(&canonical)?.file_type().is_symlink() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            let file = File::open(&canonical)?;
+            (file, canonical)
+        };
         if !self.authorized(&path) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -694,5 +708,5 @@ mod ech_tests;
 #[cfg(test)]
 mod tls_file_tests;
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "gateway", test))]
 mod tests;

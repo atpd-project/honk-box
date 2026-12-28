@@ -1,0 +1,182 @@
+//! Cross-platform [`honk_adapter::Lifecycle`] component running the unified Native API
+//! directly over an [`EngineCore`].
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use honk_adapter::{DatapathCapability, Lifecycle, StartStage};
+use honk_config::Config;
+use honk_core::engine::{EngineCore, EnginePhase};
+use honk_core::native_bridge::EngineLevel;
+
+use super::{
+    NativeObservation, NativeServer, NativeState, config::ConfigCoordinator, store::SourceStore,
+};
+
+pub struct UnifiedNativeApiComponent {
+    engine: Arc<EngineCore>,
+    observation: Arc<NativeObservation>,
+    listen: SocketAddr,
+    config_path: PathBuf,
+    own_config: bool,
+    datapath_cap: Option<Arc<dyn DatapathCapability>>,
+    engine_level: parking_lot::Mutex<Option<EngineLevel>>,
+    bound_addr: parking_lot::Mutex<Option<SocketAddr>>,
+    state: tokio::sync::Mutex<Option<Arc<NativeState>>>,
+    server: tokio::sync::Mutex<Option<NativeServer>>,
+    mcp_server: tokio::sync::Mutex<Option<NativeServer>>,
+    coordinator: tokio::sync::Mutex<Option<ConfigCoordinator>>,
+}
+
+impl UnifiedNativeApiComponent {
+    pub fn from_engine(
+        cfg: &Config,
+        config_path: &Path,
+        own_config: bool,
+        engine: Arc<EngineCore>,
+        observation: Arc<NativeObservation>,
+        datapath_cap: Option<Arc<dyn DatapathCapability>>,
+        engine_level: EngineLevel,
+    ) -> anyhow::Result<Option<Self>> {
+        let settings = &cfg.experimental.native_api;
+        if !settings.enabled {
+            return Ok(None);
+        }
+        let listen: SocketAddr = settings.listen.trim().parse().map_err(|e| {
+            anyhow::anyhow!(
+                "invalid experimental.native_api.listen '{}': {e}",
+                settings.listen
+            )
+        })?;
+        anyhow::ensure!(
+            settings.credentialed()
+                || settings.allow_anonymous
+                || settings.deny_public
+                || (settings.allow_anonymous_loopback && listen.ip().to_canonical().is_loopback()),
+            "native API requires a secret, password login, or explicitly anonymous access"
+        );
+        Ok(Some(Self {
+            engine,
+            observation,
+            listen,
+            config_path: config_path.to_path_buf(),
+            own_config,
+            datapath_cap,
+            engine_level: parking_lot::Mutex::new(Some(engine_level)),
+            bound_addr: parking_lot::Mutex::new(None),
+            state: tokio::sync::Mutex::new(None),
+            server: tokio::sync::Mutex::new(None),
+            mcp_server: tokio::sync::Mutex::new(None),
+            coordinator: tokio::sync::Mutex::new(None),
+        }))
+    }
+
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        *self.bound_addr.lock()
+    }
+
+    pub async fn state(&self) -> Option<Arc<NativeState>> {
+        self.state.lock().await.clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Lifecycle for UnifiedNativeApiComponent {
+    fn name(&self) -> &str {
+        "native-api"
+    }
+
+    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
+        if stage != StartStage::Start {
+            return Ok(());
+        }
+        let listener = tokio::net::TcpListener::bind(self.listen).await?;
+        let listen = listener.local_addr()?;
+        let mcp = {
+            let cfg = self.engine.view().config;
+            cfg.mcp()
+                .filter(|mcp| mcp.enabled && !mcp.listen.is_empty())
+                .cloned()
+        };
+        let mcp_bound = match mcp {
+            Some(mcp) => {
+                let l = tokio::net::TcpListener::bind(&mcp.listen)
+                    .await
+                    .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
+                Some((l, mcp))
+            }
+            None => None,
+        };
+        let started_at = SystemTime::now();
+        let started = Instant::now();
+        let state = Arc::new(
+            NativeState::from_engine(
+                Arc::clone(&self.engine),
+                Arc::clone(&self.observation),
+                listen,
+                started_at,
+                started,
+                self.datapath_cap.clone(),
+            )
+            .await?,
+        );
+        self.engine.set_phase(EnginePhase::Running);
+        let store = SourceStore::File(self.config_path.clone());
+        let initial = if self.own_config {
+            honk_core::configuration::load_operator_config_captured(&self.config_path)
+                .ok()
+                .map(|(_, sources)| sources)
+        } else {
+            None
+        };
+        let data_dir = self.engine.view().config.runtime().data_dir.clone();
+        let subs = self.engine.supervisor_handle();
+        if let Some(handle) = &subs {
+            self.observation.providers.attach(handle.clone());
+        }
+        let coordinator = self
+            .observation
+            .configuration
+            .start_for_engine(
+                store,
+                initial,
+                PathBuf::from(data_dir),
+                Arc::clone(&self.engine),
+                subs,
+            )
+            .await;
+        let engine_level = self.engine_level.lock().take().unwrap_or_default();
+        self.observation.logs.attach_engine_level(engine_level);
+        let server = NativeServer::start(listener, Arc::clone(&state));
+        let mcp_server = match mcp_bound {
+            Some((mcp_listener, mcp_cfg)) => Some(NativeServer::start_mcp(
+                mcp_listener,
+                Arc::clone(&state),
+                &mcp_cfg,
+            )?),
+            None => None,
+        };
+        *self.bound_addr.lock() = Some(listen);
+        *self.state.lock().await = Some(state);
+        *self.coordinator.lock().await = Some(coordinator);
+        *self.server.lock().await = Some(server);
+        *self.mcp_server.lock().await = mcp_server;
+        Ok(())
+    }
+
+    async fn close(&self) -> anyhow::Result<()> {
+        self.engine.set_phase(EnginePhase::Draining);
+        if let Some(coordinator) = self.coordinator.lock().await.take() {
+            coordinator.shutdown().await;
+        }
+        if let Some(mcp) = self.mcp_server.lock().await.take() {
+            mcp.shutdown().await;
+        }
+        if let Some(server) = self.server.lock().await.take() {
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+}
