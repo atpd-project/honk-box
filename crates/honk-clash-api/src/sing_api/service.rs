@@ -875,66 +875,23 @@ async fn call_core(
                     })?;
                 return Ok(Value::Null);
             }
-            let manager = core.group_manager().read().clone();
-            let selected = manager
-                .selector_member_by_name(group, &name)
-                .map_err(|_| Status::new(Code::InvalidArgument, "selection is unsupported"))?;
-            let config_handle = core.config_handle();
-            let config = config_handle.read().await;
-            let group_cfg = config
-                .groups()
-                .filter(|g| g.name == *group)
-                .last()
-                .ok_or_else(|| Status::new(Code::NotFound, "group not found"))?;
-            let overridden = group_cfg.policy != honk_config::group::GroupPolicy::Selector;
-            let group_id = group_cfg.id.to_string();
-            let interrupt = group_cfg.interrupt_connections;
-            let update = if overridden {
-                manager.publish_override(
-                    group,
-                    &selected,
-                    honk_group::group::SelectorNetworks::Both,
-                )
-            } else {
-                manager.publish_selector_choice(
-                    group,
-                    &selected,
-                    honk_group::group::SelectorNetworks::Both,
-                )
-            }
-            .map_err(|_| Status::new(Code::InvalidArgument, "selection is unsupported"))?;
-            let tracker = core.connection_tracker();
-            let to_close = if interrupt {
-                let mut list = Vec::new();
-                for (network, label) in [
-                    (honk_group::group::SelectionNetwork::Tcp, "tcp"),
-                    (honk_group::group::SelectionNetwork::Udp, "udp"),
-                ] {
-                    if update.changed_networks.contains(network) {
-                        list.extend(tracker.snapshot_group(&group_id, Some(label)));
-                    }
+            core.apply_selector(honk_core::engine::SelectionRequest::Name {
+                group: (*group).to_owned(),
+                member: name,
+            })
+            .await
+            .map_err(|error| match error {
+                honk_core::engine::ControlError::NotFound => {
+                    Status::new(Code::NotFound, "group not found")
                 }
-                list
-            } else {
-                Vec::new()
-            };
-            drop(config);
-            update.run_callbacks_without_interrupt();
-            let mut failed = false;
-            for connection in to_close {
-                if !matches!(
-                    tracker.start_close(connection).wait().await,
-                    CloseOutcome::Closed | CloseOutcome::Gone
-                ) {
-                    failed = true;
+                honk_core::engine::ControlError::Unsupported => {
+                    Status::new(Code::InvalidArgument, "selection is unsupported")
                 }
-            }
-            if failed {
-                return Err(Status::new(
+                _ => Status::new(
                     Code::Unavailable,
                     "selection transition could not be confirmed",
-                ));
-            }
+                ),
+            })?;
             Ok(Value::Null)
         }
         (Method::DELETE, ["connections"]) => {

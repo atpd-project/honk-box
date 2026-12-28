@@ -77,7 +77,7 @@ class PrepareTests(unittest.TestCase):
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(calls, [
             ["test", "-p", "honk-core", "--features",
-             "ebpf,quic,wireguard,grpc,reality,naive_outbound,tailscale",
+             "ebpf,native_api,quic,wireguard,grpc,reality,naive_outbound,tailscale",
              "--lib", "--test", "ebpf_datapath_test", "--no-run", "--message-format=json-render-diagnostics"],
             ["test", "-p", "honk-ebpf-runtime", "--features", "ebpf,native_api", "--lib",
              "--no-run", "--message-format=json-render-diagnostics"],

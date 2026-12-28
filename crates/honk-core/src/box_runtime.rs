@@ -15,6 +15,59 @@ use honk_adapter::{
 pub use honk_adapter::{PostCommitReport, PostCommitTask, PreparedReload, Reloadable};
 use honk_config::Config;
 
+/// Refuses heavy protocol inbounds/outbounds whose Cargo feature is not compiled in.
+/// Naive *inbounds* are always compiled; only naive *outbounds* require `naive_outbound`.
+pub fn admit_protocol_features(config: &Config) -> anyhow::Result<()> {
+    admit_protocol_features_with(
+        config,
+        cfg!(feature = "quic"),
+        cfg!(feature = "naive_outbound"),
+    )
+}
+
+pub(crate) fn admit_protocol_features_with(
+    config: &Config,
+    quic: bool,
+    naive_outbound: bool,
+) -> anyhow::Result<()> {
+    for inbound in &config.inbounds {
+        if matches!(
+            inbound.kind(),
+            honk_config::inbound::InboundType::Hysteria2 | honk_config::inbound::InboundType::Tuic
+        ) {
+            anyhow::ensure!(
+                quic,
+                "inbound '{}' ({}): quic is not included in this build, rebuild with --features quic",
+                inbound.tag(),
+                inbound.kind().as_str()
+            );
+        }
+    }
+    for node in config.nodes() {
+        match node.protocol() {
+            honk_config::types::NodeProtocol::Hysteria2
+            | honk_config::types::NodeProtocol::Tuic => {
+                anyhow::ensure!(
+                    quic,
+                    "outbound '{}' ({}): quic is not included in this build, rebuild with --features quic",
+                    node.name,
+                    node.protocol().as_str()
+                );
+            }
+            honk_config::types::NodeProtocol::Naive => {
+                anyhow::ensure!(
+                    naive_outbound,
+                    "outbound '{}' ({}): naive_outbound is not included in this build, rebuild with --features naive_outbound",
+                    node.name,
+                    node.protocol().as_str()
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Combined Phase-3 / rollback handle across all reloadable components in [`BoxRuntime`].
 pub struct PreparedBoxReload {
     items: Vec<Box<dyn PreparedReload>>,
