@@ -11,6 +11,7 @@ impl Worker {
         let store = self.store.clone();
         let accepted = self.service.sources.accepted.read().clone();
         let data_dir = self.data_dir.clone();
+        let cli_tun = self.cli_tun.clone();
         let deferred = if request.mode == "syntax" {
             Vec::new()
         } else {
@@ -43,7 +44,11 @@ impl Worker {
                             check_json_source(path,content)?;
                         }
                     }
-                    let validated=offline::validate_for_coordinator(loaded,store.dependency_root(),&active,&data_dir,SourceLimits::DEFAULT,&mut diagnostics,&deferred,&documents)?;
+                    let mut validated=offline::validate_for_coordinator(loaded,store.dependency_root(),&active,&data_dir,SourceLimits::DEFAULT,&mut diagnostics,&deferred,&documents)?;
+                    if let Err(conflict)=honk_config::inbound::synthesize_cli_tun(&mut validated.config,cli_tun.as_ref()){
+                        diagnostics.push(tun_synthesis_error(validated.sources[0].source.clone(),&conflict).diagnostic.as_ref().clone());
+                        return Ok(LoadedConfig {config:validated.config,sources:validated.sources});
+                    }
                     // A save of this candidate would be refused; a dry run only warns.
                     diagnostics.extend(restart_diagnostics(&active,&validated.config,&log_files,&startup_downgrades,&validated.sources[0].source,Severity::Warning));
                     Ok(LoadedConfig {config:validated.config,sources:validated.sources})
@@ -69,6 +74,7 @@ impl Worker {
             log_files: self.log_files.clone(),
             startup_downgrades: self.startup_downgrades.clone(),
             data_dir: self.data_dir.clone(),
+            cli_tun: self.cli_tun.clone(),
             deferred: self.deferred_subscriptions().await?,
         })
     }
@@ -83,6 +89,7 @@ pub(super) struct CandidateCheck {
     pub(super) log_files: LogFiles,
     pub(super) startup_downgrades: StartupDowngrades,
     pub(super) data_dir: PathBuf,
+    pub(super) cli_tun: Option<honk_config::inbound::CliTunOptions>,
     pub(super) deferred: Vec<honk_config::subscription::Subscription>,
 }
 
@@ -100,7 +107,7 @@ impl CandidateCheck {
     ) -> Result<offline::ValidatedConfig, ApiError> {
         let active = &self.active;
         let parsed_sources = loaded.sources.clone();
-        let validated = offline::validate_for_coordinator(
+        let mut validated = offline::validate_for_coordinator(
             loaded,
             self.store.dependency_root(),
             active,
@@ -174,6 +181,22 @@ impl CandidateCheck {
         if let Some(reason) = refusal {
             return Err(denied().with_reason(reason));
         }
+        if let Err(conflict) =
+            honk_config::inbound::synthesize_cli_tun(&mut validated.config, self.cli_tun.as_ref())
+        {
+            diagnostics.push(
+                tun_synthesis_error(written.source.clone(), &conflict)
+                    .diagnostic
+                    .as_ref()
+                    .clone(),
+            );
+            return Err(diagnostics_error(
+                diagnostics,
+                &validated.sources,
+                fallback,
+                ids,
+            ));
+        }
         // The reload would reject these, and a rejected reload leaves the written file
         // ahead of the accepted hash; refuse before writing.
         let restart = restart_diagnostics(
@@ -240,6 +263,22 @@ pub(super) fn unchanged(
         return Err(WriteError::Conflict);
     }
     Ok(())
+}
+
+pub(super) fn tun_synthesis_error(
+    source: honk_config::diagnostic::SourceRef,
+    conflict: &honk_config::inbound::CliTunConflict,
+) -> honk_config::error::DetailedConfigError {
+    use honk_config::diagnostic::SettingPath;
+    use honk_config::error::{DetailedConfigError, ErrorCategory};
+
+    DetailedConfigError::new(
+        ErrorCategory::Validation,
+        "tun-synthesis-conflict",
+        source,
+        SettingPath::new("inbounds").field("tun"),
+        conflict.to_string(),
+    )
 }
 
 /// Restart-only settings the candidate changes, as diagnostics on `source`. The reload

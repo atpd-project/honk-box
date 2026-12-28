@@ -15,8 +15,6 @@ mod launch;
 mod process;
 #[cfg(not(all(unix, feature = "core")))]
 mod route;
-#[cfg(not(all(unix, feature = "core")))]
-mod tun;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
 /// packet; route Rust allocations through jemalloc when enabled on Unix.
@@ -81,7 +79,6 @@ mod userspace_entry {
 
     use crate::process::lookup_process_name;
     use crate::route::collect_bypass_server_ips;
-    use crate::tun::{WindowsTunComponent, WindowsTunConfig};
     use anyhow::Context as _;
     use clap::Parser;
     use honk_core::box_runtime::{
@@ -156,20 +153,25 @@ mod userspace_entry {
         #[cfg(feature = "clash_api")] log_handle: honk_core::clash_log::ClashLogHandle,
     ) -> anyhow::Result<()> {
         let cli = Cli::parse_from(args);
+        let cli_tun = cli.tun.then(|| honk_config::inbound::CliTunOptions {
+            name: cli.tun_name.clone(),
+            ip: cli.tun_ip,
+            auto_route: cli.auto_route,
+        });
         let config_path = crate::launch::config_path_str(&cli.config)?;
         let mut cfg = honk_config::Config::from_file(config_path)
             .with_context(|| format!("failed to parse config '{}'", cli.config.display()))?;
+        honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())?;
         honk_core::install_roots(&cfg)?;
         let _namespaces = honk_transport::netns::install(&cfg.network_namespaces)?;
         honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
             .await
             .context("failed to prepare remote rule_sets")?;
 
-        let has_tun = cli.tun
-            || cfg
-                .inbounds
-                .iter()
-                .any(|i| i.kind() == honk_config::inbound::InboundType::Tun);
+        let has_tun = cfg
+            .inbounds
+            .iter()
+            .any(|i| i.kind() == honk_config::inbound::InboundType::Tun);
         #[cfg(windows)]
         if has_tun {
             let dll = crate::dll::resolve_wintun_dll_path()?;
@@ -179,22 +181,8 @@ mod userspace_entry {
             honk_tun::bridge::set_driver(crate::dll::open_windivert);
         }
         let _iface_watch_task = if has_tun {
-            let mut excluded_ifaces = Vec::new();
-            if cli.tun {
-                excluded_ifaces.push(cli.tun_name.clone());
-            }
-            for ib in &cfg.inbounds {
-                let Some(tun) = ib.as_tun() else { continue };
-                match tun.interface_name.as_deref() {
-                    Some(name) if !name.is_empty() => excluded_ifaces.push(name.to_owned()),
-                    // shortcut: an unnamed adapter gets the first free `tunN`; ask the opened
-                    // device for its name if another program's `tun0` ever gets in the way.
-                    // Elsewhere `auto_route` leaves the main table alone, and excluding another
-                    // VPN's `tun0` would bind honk's own sockets outside that VPN.
-                    _ if cfg!(windows) => excluded_ifaces.push("tun0".to_owned()),
-                    _ => {}
-                }
-            }
+            let excluded_ifaces =
+                honk_config::inbound::effective_tun_excluded_ifaces(&cfg, cfg!(windows));
             honk_platform::network::set_default_interface_probe({
                 let excluded = excluded_ifaces.clone();
                 move || honk_platform::detect_default_interface(&excluded)
@@ -335,6 +323,7 @@ mod userspace_entry {
                 box_rt.register_component(Arc::new(clash_api));
                 let reload_core = Arc::clone(&core);
                 let reload_path = cli.config.clone();
+                let reload_cli_tun = cli_tun.clone();
                 Some(tokio::spawn(async move {
                     while let Some(answer) = reload_rx.recv().await {
                         let outcome = async {
@@ -357,6 +346,16 @@ mod userspace_entry {
                                 .map_err(|_| {
                                     honk_core::configuration::ActivationFailure::Rejected
                                 })?;
+                            if let Err(err) = honk_config::inbound::synthesize_cli_tun(
+                                &mut new_cfg,
+                                reload_cli_tun.as_ref(),
+                            ) {
+                                tracing::warn!(
+                                    error = %err,
+                                    "Clash reload rejected: CLI TUN synthesis conflict"
+                                );
+                                return Err(honk_core::configuration::ActivationFailure::Rejected);
+                            }
                             match reload_core.reload_config(new_cfg, Vec::new()).await {
                                 Ok(honk_adapter::ReloadOutcome::CommittedDegraded {
                                     generation,
@@ -399,31 +398,16 @@ mod userspace_entry {
                     honk_core::native_bridge::EngineLevel::default(),
                 )?
         {
-            box_rt.register_component(Arc::new(native_api));
+            box_rt.register_component(Arc::new(native_api.with_cli_tun(cli_tun.clone())));
         }
         #[cfg(not(feature = "native_api"))]
         anyhow::ensure!(
             !cfg.experimental.native_api.enabled,
             "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"
         );
-        if cli.tun {
-            let bypass_ips = if cli.auto_route {
-                collect_bypass_server_ips(&cfg).await
-            } else {
-                Vec::new()
-            };
-            let tun_cfg = WindowsTunConfig {
-                adapter_name: cli.tun_name,
-                ipv4_addr: cli.tun_ip,
-                dns_server: Some(cli.tun_dns),
-                auto_route: cli.auto_route,
-                bypass_ips,
-                ..Default::default()
-            };
-            box_rt.register_component(Arc::new(WindowsTunComponent::new(
-                tun_cfg,
-                Arc::clone(&router),
-            )));
+        if cli.tun && cli.auto_route {
+            let bypass_ips = collect_bypass_server_ips(&cfg).await;
+            honk_inbound::tun::set_startup_bypass_ips(bypass_ips);
         }
         let box_rt = Arc::new(box_rt);
         box_rt.start().await?;
@@ -458,6 +442,13 @@ mod userspace_entry {
                             Ok(mut new_cfg) => {
                                 if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
                                     tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
+                                    continue;
+                                }
+                                if let Err(err) = honk_config::inbound::synthesize_cli_tun(
+                                    &mut new_cfg,
+                                    cli_tun.as_ref(),
+                                ) {
+                                    tracing::warn!(error = %err, "SIGHUP reload rejected: CLI TUN synthesis conflict");
                                     continue;
                                 }
                                 match userspace.reload(&new_cfg).await {

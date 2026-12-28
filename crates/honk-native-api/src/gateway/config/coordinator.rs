@@ -38,6 +38,7 @@ struct Worker {
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     subscriptions: Option<SubscriptionSupervisorHandle>,
     activation: Activation,
+    cli_tun: Option<honk_config::inbound::CliTunOptions>,
 }
 
 impl Worker {
@@ -79,6 +80,7 @@ impl ConfigService {
             diagnostics,
             Activation::new(commands, subscriptions.clone()),
             Some(subscriptions),
+            None,
         )
         .await
     }
@@ -90,6 +92,7 @@ impl ConfigService {
         data_dir: PathBuf,
         engine: Arc<honk_core::engine::EngineCore>,
         subscriptions: Option<SubscriptionSupervisorHandle>,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> ConfigCoordinator {
         let active = engine.config_handle();
         let diagnostics = engine.diagnostics();
@@ -105,6 +108,7 @@ impl ConfigService {
             diagnostics,
             Activation::from_engine(engine),
             subscriptions,
+            cli_tun,
         )
         .await
     }
@@ -121,6 +125,7 @@ impl ConfigService {
         diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
         activation: Activation,
         subscriptions: Option<SubscriptionSupervisorHandle>,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> ConfigCoordinator {
         if let Some(initial) = &initial {
             let config = active.read().await;
@@ -150,6 +155,7 @@ impl ConfigService {
                 diagnostics,
                 activation,
                 subscriptions,
+                cli_tun,
             };
             loop {
                 let work = tokio::select! { biased; _=stopping.changed()=>break, work=receiver.recv()=>match work{Some(work)=>work,None=>break} };
@@ -443,6 +449,7 @@ impl Worker {
     ) -> Result<(Config, Option<SourceUpdate>, Vec<DetailedDiagnostic>), ApiError> {
         let store = self.store.clone();
         let source_managed = self.source_managed;
+        let cli_tun = self.cli_tun.clone();
         // Diagnostics name the accepted source IDs, as a write to the same file would.
         let accepted = self
             .service
@@ -488,6 +495,18 @@ impl Worker {
                 )
                 .map_err(|error| reject(error, &diagnostics, &[]))?;
                 config.ensure_builtin_nodes();
+                if let Err(conflict) =
+                    honk_config::inbound::synthesize_cli_tun(&mut config, cli_tun.as_ref())
+                {
+                    let source =
+                        honk_config::diagnostic::DiagnosticSources::new(Some(
+                            store.entry().to_path_buf(),
+                        ))
+                        .root();
+                    let error = validation::tun_synthesis_error(source, &conflict);
+                    diagnostics.push(error.diagnostic.as_ref().clone());
+                    return Err(reject(error, &diagnostics, &[]));
+                }
                 return Ok((config, None, diagnostics));
             }
             let loaded = store
@@ -517,13 +536,21 @@ impl Worker {
                 }),
                 None => Vec::new(),
             };
+            let source = loaded.sources[0].source.clone();
             let mut config = honk_core::configuration::admit_operator_config(
                 loaded.config,
-                loaded.sources[0].source.clone(),
+                source.clone(),
                 &mut diagnostics,
             )
             .map_err(|error| reject(error, &diagnostics, &loaded.sources))?;
             config.ensure_builtin_nodes();
+            if let Err(conflict) =
+                honk_config::inbound::synthesize_cli_tun(&mut config, cli_tun.as_ref())
+            {
+                let error = validation::tun_synthesis_error(source, &conflict);
+                diagnostics.push(error.diagnostic.as_ref().clone());
+                return Err(reject(error, &diagnostics, &loaded.sources));
+            }
             Ok((
                 config,
                 Some(SourceUpdate {
