@@ -262,6 +262,7 @@ async fn mode_and_selector_roundtrip() {
     let meta = InboundMeta {
         inbound_name: "test-in".into(),
         inbound_type: "mixed",
+        protocol: "tcp",
         src_addr: "127.0.0.1:50002".parse().unwrap(),
         auth_user: None,
     };

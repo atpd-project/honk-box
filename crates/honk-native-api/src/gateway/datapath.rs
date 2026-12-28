@@ -492,7 +492,7 @@ mod x_honk_projection {
     }
 
     #[derive(Serialize)]
-    struct XHonkDatapathDiagnostics {
+    pub(super) struct XHonkDatapathDiagnostics {
         schema_version: u32,
         observed_at: String,
         instance_id: String,
