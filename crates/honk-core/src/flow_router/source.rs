@@ -15,6 +15,7 @@ pub(crate) struct GenerationStamp {
 
 pub(crate) struct FlowSnapshot {
     pub(crate) stamp: GenerationStamp,
+    pub(crate) generation: u64,
     pub(crate) config: Arc<honk_config::Config>,
     pub(crate) router: honk_router::Router,
     pub(crate) groups: Arc<GroupManager>,
@@ -23,6 +24,8 @@ pub(crate) struct FlowSnapshot {
     pub(crate) bridges: Arc<crate::bridged::Bridges>,
     pub(crate) dns: FlowDns,
     pub(crate) mode: crate::mode::ModeState,
+    #[cfg(feature = "native_api")]
+    pub(crate) native: Option<Arc<crate::observe::Observation>>,
     #[cfg(feature = "native_api")]
     pub(crate) native_catalog: Option<Arc<crate::observe::catalog::CatalogIdentity>>,
     pub(crate) os_resolver: Option<IpAddr>,

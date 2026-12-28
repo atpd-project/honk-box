@@ -335,7 +335,7 @@ impl FlowGuard {
             let dscp = dscp.filter(|value| *value <= 63);
             let input = Input {
                 src: record.input.src,
-                dst: record.input.dst,
+                dst: record.input.dst.clone(),
                 domain,
                 domain_source: source,
                 pid,

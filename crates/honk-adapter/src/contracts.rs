@@ -132,6 +132,39 @@ pub trait DatapathDiagnosticsProvider: Send + Sync {
     fn is_healthy(&self) -> bool;
 }
 
+/// Neutral datapath capability contract implemented by Unix eBPF gateway backends
+/// and absent (`None`) on pure userspace / Windows runtimes.
+///
+/// Public signatures carry no kernel/eBPF types so API crates remain cross-platform.
+#[async_trait::async_trait]
+pub trait DatapathCapability: Send + Sync {
+    /// Short datapath identifier (e.g. `"ebpf"`, `"mock"`).
+    fn kind(&self) -> &'static str;
+
+    /// Whether the datapath backend is currently healthy and serving traffic.
+    fn is_healthy(&self) -> bool;
+
+    /// Whether kernel receive/route tracing is supported by this datapath.
+    fn supports_trace(&self) -> bool {
+        false
+    }
+
+    /// Optional datapath status summary JSON for status / datapath endpoints.
+    async fn status_summary(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Optional full datapath diagnostics JSON for `/api/v1/datapath/diagnostics`.
+    async fn diagnostics_json(&self) -> Option<serde_json::Value> {
+        None
+    }
+
+    /// Offline eBPF routing-plan admission check when a config declares an eBPF inbound.
+    fn validate_ebpf_plan(&self, _config_json: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

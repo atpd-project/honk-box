@@ -11,6 +11,7 @@ use tokio::{io::AsyncRead, sync::mpsc::Receiver};
 mod decide;
 mod dial;
 pub(crate) mod dns;
+mod observe;
 pub(crate) mod source;
 use decide::{RouteReq, build_info, rule_desc};
 use source::{FlowSnapshot, FlowStateSource, ResolvedOutbound};
@@ -138,12 +139,22 @@ impl FlowRouter {
         to: Duration,
         sn: &Sniffed,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
+        let initial = self.source.snapshot().await;
+        let mut record = observe::FlowRecord::begin(&initial, false, m.src_addr, t);
+        drop(initial);
         let r = RouteReq(m, t, "tcp", pn.as_deref(), sn);
-        Self::within_limit(to, async {
-            self.dial_tcp(self.decide_flow(r).await?, r, pn.clone())
+        let res = Self::within_limit(to, async {
+            self.dial_tcp(self.decide_flow(r).await?, r, pn.clone(), &record)
                 .await
         })
-        .await
+        .await;
+        match res {
+            Ok(stream) => Ok(record.wrap_stream(stream)),
+            Err(err) => {
+                record.finish_err(&err);
+                Err(err)
+            }
+        }
     }
 
     async fn udp_flow(
@@ -154,6 +165,9 @@ impl FlowRouter {
         more: Option<&mut Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let (pn, to) = self.prepare(m, true).await?;
+        let initial = self.source.snapshot().await;
+        let mut record = observe::FlowRecord::begin(&initial, true, m.src_addr, t);
+        drop(initial);
         let sn = match t {
             TargetAddr::Ip(dst) => {
                 self.sniffer
@@ -169,11 +183,18 @@ impl FlowRouter {
             TargetAddr::Domain(..) => Sniffed::default(),
         };
         let r = RouteReq(m, t, "udp", pn.as_deref(), &sn);
-        Self::within_limit(to, async {
-            self.dial_udp(self.decide_flow(r).await?, r, pn.clone())
+        let res = Self::within_limit(to, async {
+            self.dial_udp(self.decide_flow(r).await?, r, pn.clone(), &record)
                 .await
         })
-        .await
+        .await;
+        match res {
+            Ok(tp) => Ok(record.wrap_packets(tp)),
+            Err(err) => {
+                record.finish_err(&err);
+                Err(err)
+            }
+        }
     }
 }
 

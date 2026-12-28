@@ -12,9 +12,9 @@ pub mod outbound;
 pub mod redact;
 pub mod transport;
 pub use contracts::{
-    AtomicModeProvider, CacheStoreError, DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore,
-    DnsWriteOutcome, ModeProvider, ReloadOutcome, global_mode_provider, publish_mode_id,
-    published_mode_id,
+    AtomicModeProvider, CacheStoreError, DatapathCapability, DatapathDiagnosticsProvider,
+    DnsCacheRow, DnsCacheStore, DnsWriteOutcome, ModeProvider, ReloadOutcome, global_mode_provider,
+    publish_mode_id, published_mode_id,
 };
 pub use outbound::{
     Dialer, DirectMark, FrameInterrupted, MultiTargetTransport, QuicSendAttempt, RuntimeOwnedIo,

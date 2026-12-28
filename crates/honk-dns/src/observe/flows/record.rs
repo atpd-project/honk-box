@@ -86,10 +86,52 @@ impl Summary {
     }
 }
 
+/// Flow destination target: either a concrete socket address or a domain+port pair
+/// (preserving remote-resolution flows without fabricating placeholder IPs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FlowDst {
+    Ip(SocketAddr),
+    Domain { host: String, port: u16 },
+}
+
+impl FlowDst {
+    pub(super) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Ip(_) => 0,
+            Self::Domain { host, .. } => host.capacity(),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        match self {
+            Self::Ip(addr) => addr.port(),
+            Self::Domain { port, .. } => *port,
+        }
+    }
+}
+
+impl From<SocketAddr> for FlowDst {
+    fn from(addr: SocketAddr) -> Self {
+        Self::Ip(addr)
+    }
+}
+
+impl Serialize for FlowDst {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Ip(addr) => addr.serialize(serializer),
+            Self::Domain { host, port } => serializer.serialize_str(&format!("{host}:{port}")),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct Input {
     pub src: SocketAddr,
-    pub dst: SocketAddr,
+    pub dst: FlowDst,
     pub domain: Option<String>,
     pub domain_source: Option<DomainSource>,
     pub pid: Option<u32>,
@@ -103,10 +145,15 @@ pub struct Input {
 
 impl Input {
     pub(super) fn heap_bytes(&self) -> usize {
-        optional_bytes([&self.domain, &self.src_mac])
+        self.dst.heap_bytes() + optional_bytes([&self.domain, &self.src_mac])
     }
 
     fn redact(&mut self, redacted: &mut bool, overflow: &mut bool) {
+        if let FlowDst::Domain { host, .. } = &mut self.dst {
+            let mut opt = Some(std::mem::take(host));
+            redact_display(&mut opt, redacted, overflow);
+            *host = opt.unwrap_or_default();
+        }
         redact_display(&mut self.domain, redacted, overflow);
         redact_display(&mut self.src_mac, redacted, overflow);
     }

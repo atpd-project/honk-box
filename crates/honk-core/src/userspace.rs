@@ -87,6 +87,27 @@ impl UserspaceRouter {
             )?,
         })
     }
+    #[cfg(feature = "native_api")]
+    pub fn from_config_with_observation(
+        cfg: &Config,
+        outbound_override: Option<&str>,
+        process_lookup: Option<ProcessLookupFn>,
+        instance_locked: bool,
+        legacy_config_dir: Option<&std::path::Path>,
+        observation: Option<Arc<crate::observe::Observation>>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            core: EngineCore::build_with_observation(
+                cfg,
+                outbound_override,
+                process_lookup,
+                None,
+                instance_locked,
+                legacy_config_dir,
+                observation,
+            )?,
+        })
+    }
     pub fn engine(&self) -> &Arc<EngineCore> {
         &self.core
     }
