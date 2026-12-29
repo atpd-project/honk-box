@@ -451,3 +451,81 @@ async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyh
     assert!(slot.lock().await.is_none());
     Ok(())
 }
+
+#[tokio::test]
+async fn publish_phase_updates_engine_core_observer() {
+    let plane = crate::control::tests::support::control_plane(Config::default());
+    let phase = plane.core().observe_phase();
+    assert_eq!(*phase.borrow(), EnginePhase::Starting);
+    plane.publish_phase(EnginePhase::Running);
+    assert_eq!(*phase.borrow(), EnginePhase::Running);
+}
+
+#[tokio::test]
+async fn init_cache_db_shares_state_and_cache_handles_with_engine_core() -> anyhow::Result<()> {
+    let mut config = Config::default();
+    config.ensure_builtin_nodes();
+    config.experimental.cache_file.enabled = true;
+    let dir = tempfile::tempdir()?;
+    let state = Arc::new(honk_provider::state::StateDb::open(dir.path())?);
+    let mut plane = crate::control::tests::support::control_plane(config);
+    plane.init_cache_db(Some(Arc::clone(&state)), None).await;
+    let plane_state = plane.state_db().expect("plane state_db");
+    let core_state = plane.core().state_db().expect("core state_db");
+    assert!(Arc::ptr_eq(&plane_state, &core_state));
+    assert!(Arc::ptr_eq(&plane_state, &state));
+    let plane_cache = plane.cache_db().expect("plane cache_db");
+    let core_cache = plane.core().cache_db().expect("core cache_db");
+    assert!(Arc::ptr_eq(&plane_cache, &core_cache));
+    let plane_mode = plane.mode_db().expect("plane mode_db");
+    let core_mode = plane.core().mode_db().expect("core mode_db");
+    assert!(Arc::ptr_eq(&plane_mode, &core_mode));
+    plane.finalize_shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn attach_subscriptions_forwards_handle_to_engine_core() -> anyhow::Result<()> {
+    let mut config = Config::default();
+    config.ensure_builtin_nodes();
+    let supervisor =
+        honk_provider::subscription::SubscriptionSupervisor::prepare(&mut config, None, Vec::new())
+            .await?;
+    let mut plane = crate::control::tests::support::control_plane(config);
+    assert!(plane.core().supervisor_handle().is_none());
+    plane.attach_subscriptions(supervisor.handle());
+    assert!(plane.core().supervisor_handle().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyhow::Result<()> {
+    let mut config = Config::default();
+    config.ensure_builtin_nodes();
+    let plane = crate::control::tests::support::control_plane(config.clone());
+    let mut next = config;
+    let node = canonical_socks5("reload-peer", "127.0.0.1", 1080, None);
+    let node_id = node.id;
+    next.set_nodes(vec![node]);
+    next.ensure_builtin_nodes();
+    next.set_groups(vec![Group {
+        name: "proxy".into(),
+        nodes: vec![node_id],
+        policy: GroupPolicy::Selector,
+        ..Default::default()
+    }]);
+    let outcome = plane
+        .apply_runtime_config(next, Default::default(), &DrainTracker::new())
+        .await;
+    assert!(outcome.accepted());
+    let core = plane.core();
+    assert!(Arc::ptr_eq(&plane.config_handle(), &core.config_handle()));
+    assert!(Arc::ptr_eq(&plane.traffic_router(), &core.router_handle()));
+    assert!(Arc::ptr_eq(&plane.group_manager(), &core.group_manager()));
+    assert!(Arc::ptr_eq(
+        &plane.runtime_registry(),
+        &core.runtime_registry()
+    ));
+    assert!(Arc::ptr_eq(&plane.stats_handle(), &core.stats()));
+    Ok(())
+}

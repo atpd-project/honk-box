@@ -65,7 +65,7 @@ impl NativeObservation {
     /// Builds the observation for `control` and wires the engine to record into it.
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) async fn attach(control: &mut ControlPlane) -> Arc<Self> {
-        let config = Arc::clone(&*control.config_handle().read().await);
+        let config = Arc::clone(&*control.core().config_handle().read().await);
         let native = Arc::new(Self::with_degradations(
             &config,
             control.degradations_handle(),

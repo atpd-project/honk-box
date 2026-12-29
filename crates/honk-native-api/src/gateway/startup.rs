@@ -39,7 +39,7 @@ impl NativeRuntime {
         log_binding: &LogBinding,
     ) -> anyhow::Result<Self> {
         let (listen, mcp) = {
-            let config = control_plane.config_handle();
+            let config = control_plane.core().config_handle();
             let config = config.read().await;
             #[cfg(not(feature = "mcp"))]
             anyhow::ensure!(
@@ -136,10 +136,10 @@ impl NativeRuntime {
                 store,
                 sources,
                 honk_config::paths::data_dir().to_path_buf(),
-                control_plane.config_handle(),
+                control_plane.core().config_handle(),
                 control_plane.log_files(),
                 control_plane.startup_downgrades(),
-                control_plane.diagnostics_handle(),
+                control_plane.core().diagnostics(),
                 commands,
                 subscriptions,
                 cli_tun,
