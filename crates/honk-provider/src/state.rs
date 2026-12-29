@@ -368,7 +368,7 @@ pub fn clear_inactive(state: &StateDb, owners: ActiveOwners) -> Result<(), State
     if !owners.cache || !owners.dns {
         tables.push("dns_answer");
     }
-    if !owners.cache || !owners.clash {
+    if !owners.cache {
         tables.push("clash_state");
     }
     if !owners.subscriptions {

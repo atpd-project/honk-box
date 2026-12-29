@@ -40,13 +40,13 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use super::cli::{Cli, ConfigStore};
-use super::compiled::CompiledFeatures;
 use super::ebpf_component::EbpfInboundComponent;
 #[cfg(all(target_os = "android", feature = "ebpf"))]
 use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
 use super::process::raise_memlock_rlimit;
 use super::process::{instance_lock, lock_data_dir, raise_nofile_rlimit, total_memory_bytes};
+use crate::box_runtime::CompiledFeatures;
 
 /// Returns whether NFQUEUE was requested but disabled because it is unavailable.
 pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> bool {
@@ -993,7 +993,7 @@ pub async fn run_with_apis(
         .next()
         .is_some();
     #[cfg(feature = "clash_api")]
-    if !clash_cfg.external_controller.is_empty() || has_api_services {
+    if !clash_cfg.external_controller.trim().is_empty() || has_api_services {
         let external_ui = if clash_cfg.external_ui.is_empty() {
             String::new()
         } else {
@@ -1001,20 +1001,21 @@ pub async fn run_with_apis(
                 .to_string_lossy()
                 .into_owned()
         };
-        let listen_str = if clash_cfg.external_controller.starts_with(':') {
-            format!("0.0.0.0{}", clash_cfg.external_controller)
+        let controller = clash_cfg.external_controller.trim();
+        let listen_str = if controller.starts_with(':') {
+            format!("0.0.0.0{controller}")
         } else {
-            clash_cfg.external_controller.clone()
+            controller.to_owned()
         };
         let listen = match listen_str.parse::<std::net::SocketAddr>() {
             Ok(listen) => Some(listen),
-            Err(_) if clash_cfg.external_controller.is_empty() => None,
+            Err(_) if controller.is_empty() => None,
             Err(error) => {
-                warn!(
+                fail!(anyhow::anyhow!(
                     "invalid clash_api external_controller '{}': {}",
-                    clash_cfg.external_controller, error
-                );
-                None
+                    clash_cfg.external_controller,
+                    error
+                ));
             }
         };
         if listen.is_some() || has_api_services {

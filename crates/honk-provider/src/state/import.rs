@@ -87,12 +87,21 @@ pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScop
     };
     let source = source_key(&file.path, &legacy.cache_id);
     match copy_cache_db(state, &file, &legacy.cache_id, &source, scope) {
-        Ok(false) => {}
-        Ok(true) if !legacy.cache_id.is_empty() => tracing::info!(
+        Ok(CopyOutcome::AlreadyDone) => {}
+        Ok(CopyOutcome::Partial) => {
+            tracing::info!(
+                path = %file.path.display(),
+                "imported non-Clash rows from the legacy cache.db; the file is kept because Clash rows were skipped"
+            );
+            return;
+        }
+        Ok(CopyOutcome::Complete) if !legacy.cache_id.is_empty() => tracing::info!(
             path = %file.path.display(),
             "imported this instance's cache_id from the legacy cache.db; the file is kept because another instance may use it"
         ),
-        Ok(true) => tracing::info!(path = %file.path.display(), "imported the legacy cache.db"),
+        Ok(CopyOutcome::Complete) => {
+            tracing::info!(path = %file.path.display(), "imported the legacy cache.db")
+        }
         Err(error) => {
             tracing::warn!(%error, path = %file.path.display(), "legacy cache.db not imported; left in place");
             return;
@@ -221,8 +230,19 @@ fn source_key(canonical: &Path, cache_id: &str) -> String {
     )
 }
 
-/// `Ok(true)` when this call copied the file; `Ok(false)` when an earlier
-/// start already had. Any read error rolls the copy back and records nothing.
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CopyOutcome {
+    AlreadyDone,
+    Complete,
+    Partial,
+}
+
+/// `Ok(Complete)` when this call copied all matching rows and recorded
+/// completion; `Ok(Partial)` when `!scope.clash` skipped Clash rows so the
+/// source stays eligible for a later import; `Ok(AlreadyDone)` when an earlier
+/// start already completed the import. Any read error rolls the copy back and
+/// records nothing.
 #[cfg(unix)]
 fn copy_cache_db(
     state: &StateDb,
@@ -230,7 +250,7 @@ fn copy_cache_db(
     cache_id: &str,
     source: &str,
     scope: &ImportScope,
-) -> Result<bool, ImportError> {
+) -> Result<CopyOutcome, ImportError> {
     let mut strict = state.strict();
     let transaction = strict.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if transaction
@@ -242,7 +262,7 @@ fn copy_cache_db(
         .optional()?
         .is_some()
     {
-        return Ok(false);
+        return Ok(CopyOutcome::AlreadyDone);
     }
     let legacy = file.connect()?;
     let check: String = legacy.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
@@ -286,10 +306,15 @@ fn copy_cache_db(
         ranges[2].1,
     ])?;
     let now = now_unix();
+    let mut skipped_clash = false;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         let value: String = row.get(1)?;
         if let Some(key) = key.strip_prefix(&prefix) {
+            if !scope.clash && (key == "clash_mode" || key == "selector:GLOBAL") {
+                skipped_clash = true;
+                continue;
+            }
             import_row(&transaction, key, &value, now, scope)?;
         }
     }
@@ -297,12 +322,18 @@ fn copy_cache_db(
     if super::used_pages(&transaction)? > state.cache_budget_pages() {
         return Err(ImportError::OverBudget);
     }
-    transaction.execute(
-        "INSERT INTO legacy_import (source, done_at) VALUES (?1, ?2)",
-        params![source, done_at()],
-    )?;
+    if !skipped_clash {
+        transaction.execute(
+            "INSERT INTO legacy_import (source, done_at) VALUES (?1, ?2)",
+            params![source, done_at()],
+        )?;
+    }
     transaction.commit()?;
-    Ok(true)
+    Ok(if skipped_clash {
+        CopyOutcome::Partial
+    } else {
+        CopyOutcome::Complete
+    })
 }
 
 #[cfg(unix)]

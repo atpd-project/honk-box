@@ -333,6 +333,7 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     };
     honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())
         .with_context(|| format!("CLI --tun conflict with config '{}'", config_path.display()))?;
+    honk_core::box_runtime::admit_compiled_features(&cfg)?;
     let explicit_real_args = cli.bpf_object.is_some() || cli.bpf_pin_root.is_some();
     let _backend = launch::decide_backend(
         launch::TargetPlatform::current(),
@@ -444,7 +445,6 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
         None
     };
 
-    honk_core::box_runtime::admit_protocol_features(&cfg)?;
     let native_observation = cfg.experimental.native_api.enabled.then(|| {
         Arc::new(honk_native_api::gateway::NativeObservation::new_portable(
             &cfg,
