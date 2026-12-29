@@ -365,7 +365,6 @@ impl ControlPlane {
                 dns_service,
                 dns_cache,
                 dns_pool: dns_upstream_pool,
-                dns_resolver: Arc::clone(&dns_resolver),
                 dns_socket_budget: dns_socket_budget.clone(),
                 resource_budget,
                 diagnostics: Arc::clone(&diagnostics),

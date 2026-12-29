@@ -1,8 +1,8 @@
-//! `resolve` rule tests for [`super::UserspaceRouter`].
+//! `resolve` rule tests for [`super::TestRouter`].
 
 #[cfg(test)]
 mod tests {
-    use super::super::UserspaceRouter;
+    use super::super::TestRouter;
     use honk_config::Config;
     use honk_group::alive::{IpVersion, ProbeDomain};
     use honk_inbound::{InboundMeta, InboundRouter, TargetAddr};
@@ -11,7 +11,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     /// `site.example` is 127.0.0.1 by the DNS rules and 192.0.2.7 at the server `other`.
-    fn router(rules: serde_json::Value, last: &str, proxy_port: u16) -> UserspaceRouter {
+    fn router(rules: serde_json::Value, last: &str, proxy_port: u16) -> TestRouter {
         let config = serde_json::json!({
             "dns": {
                 "servers": [
@@ -30,7 +30,7 @@ mod tests {
             "route": { "rules": rules, "final": last }
         });
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        UserspaceRouter::from_config(&config, None, None).unwrap()
+        TestRouter::from_config(&config, None, None).unwrap()
     }
 
     fn meta() -> InboundMeta {
@@ -176,7 +176,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let router = TestRouter::from_config(&config, None, None).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (meta, target) = (meta(), TargetAddr::Ip(address));

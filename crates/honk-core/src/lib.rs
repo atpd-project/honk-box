@@ -71,7 +71,6 @@ pub use honk_provider::stats;
 pub use honk_router::sniff::tls_http as sniffing;
 #[cfg(feature = "tailscale")]
 pub mod tailscale;
-pub mod userspace;
 
 /// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
 pub use honk_provider::QUIET_TARGET;

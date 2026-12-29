@@ -23,7 +23,7 @@ use honk_config::{
     types::NodeProtocol,
 };
 use honk_dns::{
-    DnsResolver, DnsService,
+    DnsService,
     cache::DnsCache,
     forwarder::{DnsForwarder, HostsSnapshot, HostsSourceSet},
     policy::PolicyId,
@@ -706,7 +706,6 @@ impl EngineCore {
         dns_service
             .reverse
             .set_enabled(active_cfg.dns.reverse_mapping);
-        let dns_resolver = Arc::new(DnsResolver::with_service(dns_service.clone()));
         let (connection_pool, connection_tracker, stats) = (
             Arc::new(ConnectionPool::new()),
             Arc::new(ConnectionTracker::new()),
@@ -777,7 +776,6 @@ impl EngineCore {
             dns_provider,
             dns_cache,
             dns_pool: b.dns_pool,
-            dns_resolver,
             authorizations,
             diagnostics: Arc::new(parking_lot::RwLock::new(startup_diags)),
             generation: 1,
@@ -822,7 +820,6 @@ struct CoreAssembleParts {
     dns_provider: Arc<DnsServiceProvider>,
     dns_cache: Arc<Mutex<DnsCache>>,
     dns_pool: Arc<UpstreamPool>,
-    dns_resolver: Arc<DnsResolver>,
     authorizations: SubscriptionAuthorizations,
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     generation: u64,
@@ -890,7 +887,6 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         dns_provider: p.dns_provider,
         dns_cache: p.dns_cache,
         dns_pool: parking_lot::RwLock::new(p.dns_pool),
-        dns_resolver: p.dns_resolver,
         authorizations: Arc::new(parking_lot::Mutex::new(p.authorizations)),
         diagnostics: p.diagnostics,
         #[cfg(feature = "tailscale")]
@@ -923,7 +919,6 @@ pub(crate) struct GatewayCoreParts {
     pub(crate) dns_service: DnsService,
     pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
     pub(crate) dns_pool: Arc<UpstreamPool>,
-    pub(crate) dns_resolver: Arc<DnsResolver>,
     pub(crate) dns_socket_budget: DnsSocketBudget,
     pub(crate) resource_budget: ResourceBudget,
     pub(crate) diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
@@ -968,7 +963,6 @@ impl EngineCore {
             dns_provider: p.dns_provider,
             dns_cache: p.dns_cache,
             dns_pool: p.dns_pool,
-            dns_resolver: p.dns_resolver,
             authorizations,
             diagnostics: p.diagnostics,
             generation: 0,

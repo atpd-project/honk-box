@@ -1410,12 +1410,15 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        let userspace =
-            Arc::new(crate::userspace::UserspaceRouter::from_config(&config, None, None).unwrap());
-        let added = userspace.refresh_subscription("a").await.unwrap();
+        let core =
+            crate::engine::EngineCore::build_with_options(&config, None, None, None, true, None)
+                .unwrap();
+        let added = core.refresh_subscription("a").await.unwrap();
         server.await.unwrap();
         assert_eq!(added, 1);
-        assert!(userspace.nodes().contains_key("fetched"));
+        let node_by_name =
+            |name: &str| core.view().config.nodes().find(|n| n.name == name).cloned();
+        assert!(node_by_name("fetched").is_some());
 
         let mut overridden = config.clone();
         let front = Config::from_json_str(
@@ -1428,15 +1431,27 @@ mod tests {
                 detour: Some("front".into()),
                 ..Default::default()
             });
-        let fetched = userspace.nodes()["fetched"].clone();
+        let fetched = node_by_name("fetched").unwrap();
         for (config, detour) in [(&overridden, Some("front")), (&config, None)] {
-            userspace.reload(config).await.unwrap();
-            userspace
-                .set_subscription_nodes([("a".to_owned(), vec![fetched.clone()])].into())
-                .await
-                .unwrap();
+            assert!(
+                core.reload_config(config.clone(), Vec::new())
+                    .await
+                    .unwrap()
+                    .accepted()
+            );
+            let (sub, rev) = core.authorized_subscription("a").unwrap().unwrap();
+            let mut nodes = vec![fetched.clone()];
+            if let Some(dialer) = &sub.override_dialer {
+                nodes.retain_mut(|node| dialer.apply_to_node(node));
+            }
+            assert!(
+                core.merge_authorized_subscription(sub.id, rev, nodes, Vec::new())
+                    .await
+                    .outcome
+                    .accepted()
+            );
             assert_eq!(
-                userspace.nodes()["fetched"].dialer.detour.as_deref(),
+                node_by_name("fetched").unwrap().dialer.detour.as_deref(),
                 detour
             );
         }
@@ -1521,11 +1536,10 @@ mod tests {
         #[cfg(feature = "tailscale")]
         cfg.push_tailscale(honk_config::tailscale::TailscaleConfig::default());
 
-        let userspace = Arc::new(
-            crate::userspace::UserspaceRouter::from_config(&base_cfg, None, None).unwrap(),
-        );
-        let core = Arc::clone(userspace.engine());
-        let inbound_router: Arc<dyn honk_inbound::InboundRouter> = Arc::clone(&userspace) as _;
+        let core =
+            crate::engine::EngineCore::build_with_options(&base_cfg, None, None, None, true, None)
+                .unwrap();
+        let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
 
         let with_slot = assemble_box_runtime(
             &cfg,

@@ -21,7 +21,7 @@ use honk_config::{
     subscription::Subscription,
 };
 use honk_dns::{
-    DnsResolver, DnsService, ReverseMapping, cache::DnsCache, runtime::DnsServiceProvider,
+    DnsService, ReverseMapping, cache::DnsCache, runtime::DnsServiceProvider,
     transport::DnsSocketBudget, upstream_pool::UpstreamPool,
 };
 use honk_endpoint::EndpointManager;
@@ -178,7 +178,6 @@ pub struct EngineCore {
     pub(crate) dns_provider: Arc<DnsServiceProvider>,
     pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
     pub(crate) dns_pool: parking_lot::RwLock<Arc<UpstreamPool>>,
-    pub(crate) dns_resolver: Arc<DnsResolver>,
     pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
     pub(crate) diagnostics: SharedDiagnostics,
     #[cfg(feature = "tailscale")]
@@ -641,5 +640,7 @@ pub(crate) fn router_needs_process_lookup(cfg: &Config, router: &Router) -> bool
             .any(|c| uses(&c.predicate))
 }
 
+#[cfg(test)]
+mod router_tests;
 #[cfg(test)]
 mod tests;
