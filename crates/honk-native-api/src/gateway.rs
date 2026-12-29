@@ -2008,6 +2008,8 @@ mod tests {
             "0.0.0.0:9080".parse().unwrap(),
         ));
         let non_loopback_state = Arc::new(non_loopback_state);
+        assert!(!non_loopback_state.security.anonymous());
+        assert!(!non_loopback_state.security.anonymous_loopback());
         let app = router(non_loopback_state)
             .layer(axum::Extension(Peer("192.168.1.50".parse().unwrap())));
 
@@ -2029,8 +2031,8 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(discovery["auth"]["anonymous"], false);
-        assert_eq!(discovery["auth"]["anonymous_loopback"], false);
+        assert_eq!(discovery["auth"]["mode"], "token");
+        assert!(discovery.get("base_path").is_none());
 
         let version_resp = app
             .oneshot(
