@@ -686,6 +686,7 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
     let cp_awaiting = s1_control_plane(awaiting_cfg);
     assert_eq!(
         cp_awaiting
+            .core
             .diagnostics
             .read()
             .buckets
@@ -701,7 +702,7 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
         .merge_subscription_nodes(sub1_id, vec![delivered], Vec::new())
         .await;
     {
-        let buckets = &cp_awaiting.diagnostics.read().buckets;
+        let buckets = &cp_awaiting.core.diagnostics.read().buckets;
         assert!(!buckets.static_diagnostics.iter().any(is_target_warning));
         assert!(
             buckets
