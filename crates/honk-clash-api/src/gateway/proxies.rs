@@ -105,9 +105,10 @@ pub(super) async fn put_proxy(
         if let Some(engine) = &s.engine {
             return match engine.set_clash_global_selection(body.name).await {
                 Ok(_) => StatusCode::NO_CONTENT.into_response(),
-                Err(honk_core::mode::ModeMutationError::Unsupported(_)) => {
-                    error_response(StatusCode::BAD_REQUEST, "unknown proxy name")
-                }
+                Err(
+                    honk_core::mode::ModeMutationError::Unsupported(_)
+                    | honk_core::mode::ModeMutationError::NotFound(_),
+                ) => error_response(StatusCode::BAD_REQUEST, "unknown proxy name"),
                 Err(_) => error_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "GLOBAL selection transition could not be confirmed",
@@ -120,15 +121,6 @@ pub(super) async fn put_proxy(
                 .datapath_flags
                 .as_ref()
                 .is_some_and(|flags| flags.snapshot().is_native());
-            if !is_native {
-                let config = s.config.read().await;
-                let valid = config.groups().any(|g| g.name == body.name)
-                    || config.nodes().any(|n| n.name == body.name);
-                drop(config);
-                if !valid {
-                    return error_response(StatusCode::BAD_REQUEST, "unknown proxy name");
-                }
-            }
             if let Some(control) = &s.control {
                 return match control
                     .mode(honk_core::engine::ModeRequest::ClashSelection(body.name))
@@ -138,6 +130,10 @@ pub(super) async fn put_proxy(
                     Err(honk_core::engine::ControlError::Unsupported) => {
                         error_response(StatusCode::BAD_REQUEST, "unknown proxy name")
                     }
+                    Err(honk_core::engine::ControlError::InterruptionFailed) => error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "transport interruption could not be confirmed",
+                    ),
                     Err(_) => error_response(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "GLOBAL selection transition could not be confirmed",
@@ -201,6 +197,10 @@ pub(super) async fn put_proxy(
         Err(honk_core::engine::ControlError::Unsupported) => {
             error_response(StatusCode::BAD_REQUEST, "selection is unsupported")
         }
+        Err(honk_core::engine::ControlError::InterruptionFailed) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "transport interruption could not be confirmed",
+        ),
         Err(_) => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "selection transition could not be confirmed",

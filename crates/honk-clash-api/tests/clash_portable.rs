@@ -397,3 +397,96 @@ async fn ui_download_cleanup() {
         "corrupt UI download must leave ui directory empty with zero temp leftovers"
     );
 }
+
+#[tokio::test]
+async fn start_fails_when_listener_port_occupied() {
+    let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_addr = occupied.local_addr().unwrap();
+    let cfg_val = json!({
+        "experimental": {
+            "clash_api": {
+                "external_controller": occupied_addr.to_string(),
+                "secret": ""
+            }
+        },
+        "outbounds": [{ "type": "direct", "tag": "direct" }],
+        "route": { "final": "direct" }
+    });
+    let cfg = Config::from_json_str(&cfg_val.to_string()).unwrap();
+    let engine = EngineCore::build_with_options(&cfg, None, None, None, false, None).unwrap();
+    let (reload, _rx) = ReloadRequester::new(None);
+    let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
+    let comp = GatewayClashApiComponent::from_engine(&cfg, engine, reload, log_handle)
+        .unwrap()
+        .expect("clash api enabled");
+    let tracker = Arc::clone(&comp.state().connection_tracker);
+    assert!(
+        honk_adapter::Lifecycle::start(&comp, honk_adapter::StartStage::Start)
+            .await
+            .is_err(),
+        "GatewayClashApiComponent::start must fail when its port is already bound"
+    );
+    assert!(!tracker.is_enabled());
+}
+
+#[tokio::test]
+async fn patch_configs_rejects_non_string_mode() {
+    let cfg_val = json!({
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:0",
+                "secret": ""
+            }
+        },
+        "outbounds": [{ "type": "direct", "tag": "direct" }],
+        "route": { "final": "direct" }
+    });
+    let (addr, _engine, _state, server) = spawn_clash(&cfg_val, None).await;
+    let client = reqwest::Client::new();
+
+    for invalid in [json!(123), json!(null), json!(true), json!({})] {
+        let resp = client
+            .patch(format!("http://{addr}/configs"))
+            .json(&json!({ "mode": invalid }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "non-string mode {invalid} must return 400"
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn put_global_maps_not_found_to_bad_request() {
+    let cfg_val = json!({
+        "experimental": {
+            "clash_api": {
+                "external_controller": "127.0.0.1:0",
+                "secret": ""
+            }
+        },
+        "outbounds": [{ "type": "direct", "tag": "direct" }],
+        "route": { "final": "direct" }
+    });
+    let (addr, _engine, _state, server) = spawn_clash(&cfg_val, None).await;
+    let client = reqwest::Client::new();
+
+    let resp = client
+        .put(format!("http://{addr}/proxies/GLOBAL"))
+        .json(&json!({ "name": "nonexistent-proxy" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "unknown GLOBAL selection must map ModeMutationError::NotFound to 400, not 503"
+    );
+
+    server.abort();
+}

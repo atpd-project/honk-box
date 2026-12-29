@@ -112,7 +112,10 @@ pub(super) async fn patch_configs(State(s): State<Arc<ClashState>>, body: Bytes)
         Ok(v) => v,
         Err(e) => return error_response(StatusCode::BAD_REQUEST, &format!("invalid body: {e}")),
     };
-    if let Some(mode_str) = body.get("mode").and_then(|v| v.as_str()) {
+    if let Some(mode_value) = body.get("mode") {
+        let Some(mode_str) = mode_value.as_str() else {
+            return error_response(StatusCode::BAD_REQUEST, "mode must be a string");
+        };
         let Some((mode, _)) = s.mode_state.read().resolve(mode_str) else {
             return error_response(
                 StatusCode::BAD_REQUEST,

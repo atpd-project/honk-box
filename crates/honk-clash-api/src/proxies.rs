@@ -213,7 +213,10 @@ pub(crate) fn build_global_proxy_info(
 ) -> serde_json::Value {
     let mut all: Vec<String> = Vec::new();
     let mut push_unique = |name: &str| {
-        if name != "Direct" && name != "Block" && !all.iter().any(|n| n == name) {
+        if !name.eq_ignore_ascii_case("direct")
+            && !name.eq_ignore_ascii_case("block")
+            && !all.iter().any(|n| n == name)
+        {
             all.push(name.to_string());
         }
     };
