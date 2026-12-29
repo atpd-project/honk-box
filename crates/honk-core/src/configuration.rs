@@ -237,4 +237,24 @@ impl Activation {
     }
 }
 
+/// Read, validate, synthesize CLI TUN options, check compiled features, and prepare remote rule sets for a file reload.
+pub async fn load_and_prepare_file_reload(
+    path: &std::path::Path,
+    cli_tun: Option<&honk_config::inbound::CliTunOptions>,
+    check_placeholders: bool,
+) -> anyhow::Result<Config> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("config path is not valid UTF-8: {}", path.display()))?;
+    if check_placeholders {
+        let raw = std::fs::read_to_string(path)?;
+        honk_adapter::refuse_placeholder(&raw).map_err(|msg| anyhow::anyhow!(msg))?;
+    }
+    let mut new_cfg = Config::from_file(path_str)?;
+    honk_config::inbound::synthesize_cli_tun(&mut new_cfg, cli_tun)?;
+    crate::box_runtime::admit_compiled_features(&new_cfg)?;
+    honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await?;
+    Ok(new_cfg)
+}
+
 pub use crate::digest::{digest, encode_digest};

@@ -1095,52 +1095,26 @@ pub async fn run_with_apis(
     };
     // Build unified BoxRuntime in exact [0..=5] registration order (N8, N9).
     let cfg_snapshot = core.view().config.clone();
-    let mut rt = match box_runtime::BoxRuntime::from_config(&cfg_snapshot) {
+    let rt = match box_runtime::BoxRuntime::from_config(&cfg_snapshot) {
         Ok(rt) => rt,
         Err(err) => fail!(err),
     };
     let (fatal_tx, mut fatal_rx) = tokio::sync::oneshot::channel();
     let ebpf_comp = Arc::new(EbpfInboundComponent::new(control_plane, fatal_tx));
     let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
-    if let Some(ntp) = cfg_snapshot.ntp.clone() {
-        let outbounds = core.shared_outbounds();
-        rt.register_component(Arc::new(crate::ntp::NtpComponent::new(ntp, move || {
-            outbounds.clone()
-        })));
-    }
-    rt.register_component(Arc::clone(&ebpf_comp) as _);
-    let userspace_inbounds: Vec<_> = cfg_snapshot
-        .inbounds
-        .iter()
-        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-        .cloned()
-        .collect();
-    rt.register_component(Arc::new(
-        box_runtime::InboundComponent::new(userspace_inbounds, Arc::clone(&inbound_router))
-            .with_certificate_providers(cfg_snapshot.certificate_providers.clone()),
-    ));
-    #[cfg(feature = "tailscale")]
-    if cfg_snapshot.has_tailscales() {
-        rt.register_component(Arc::new(box_runtime::TailscaleComponent::new(Arc::clone(
-            &core,
-        ))));
-    }
-    rt.register_component(Arc::new(
-        box_runtime::EndpointComponent::with_shared_manager(
-            Arc::clone(core.endpoints_handle()),
-            Arc::clone(&inbound_router),
-        )
-        .with_update_hook({
-            let core = Arc::clone(&core);
-            Arc::new(move |mgr| core.publish_endpoints_view(mgr))
-        }),
-    ));
-    rt.register_component(Arc::new(
-        box_runtime::EngineBackgroundComponent::with_prepared_supervisor(
-            Arc::clone(&core),
-            subscription_supervisor,
-        ),
-    ));
+    let rt = box_runtime::assemble_box_runtime_into(
+        rt,
+        &cfg_snapshot,
+        box_runtime::RuntimeAssembly {
+            core: Arc::clone(&core),
+            inbound_router,
+            inbound_slot: Some(Arc::clone(&ebpf_comp) as _),
+            background: box_runtime::EngineBackgroundComponent::with_prepared_supervisor(
+                Arc::clone(&core),
+                subscription_supervisor,
+            ),
+        },
+    );
     let box_rt = Arc::new(rt);
     core.attach_box_runtime(&box_rt);
     {
