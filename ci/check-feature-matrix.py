@@ -12,6 +12,7 @@ Verifies:
 
 from __future__ import annotations
 
+import argparse
 import json
 import subprocess
 import sys
@@ -243,25 +244,41 @@ def check_dependency_trees() -> None:
     print("Tree OK (clash_api,v2ray_api): has both honk-clash-api and prost")
 
 
+def build_combos(features: list[str]) -> list[tuple[str, list[str]]]:
+    combos: list[tuple[str, list[str]]] = [("default", [])]
+    for feat in features:
+        combos.append((f"on:{feat}", ["--no-default-features", "--features", feat]))
+    for a, b in KEY_PAIRS:
+        if a in features and b in features:
+            combos.append((f"pair:{a}+{b}", ["--no-default-features", "--features", f"{a},{b}"]))
+    combos.append(("full", ["--no-default-features", "--features", ",".join(features)]))
+    for feat in features:
+        without = [f for f in features if f != feat]
+        combos.append((f"off:{feat}", ["--no-default-features", "--features", ",".join(without)]))
+    return combos
+
+
+def slice_shard(
+    combos: list[tuple[str, list[str]]],
+    shard_idx: int,
+    shard_total: int,
+) -> list[tuple[str, list[str]]]:
+    # Contiguous slices keep heavy `full`/`off:*` combos grouped on dedicated
+    # shards so `default`/`on:*`/`pair:*` shards never compile all 13 features.
+    n = len(combos)
+    base, rem = divmod(n, shard_total)
+    start = shard_idx * base + min(shard_idx, rem)
+    end = start + base + (1 if shard_idx < rem else 0)
+    return combos[start:end]
+
+
 def run_check_matrix(
     features: list[str],
     shard_idx: int = 0,
     shard_total: int = 1,
 ) -> None:
-    combos: list[tuple[str, list[str]]] = [
-        ("default", []),
-        ("full", ["--no-default-features", "--features", ",".join(features)]),
-    ]
-    for feat in features:
-        combos.append((f"on:{feat}", ["--no-default-features", "--features", feat]))
-    for feat in features:
-        without = [f for f in features if f != feat]
-        combos.append((f"off:{feat}", ["--no-default-features", "--features", ",".join(without)]))
-    for a, b in KEY_PAIRS:
-        if a in features and b in features:
-            combos.append((f"pair:{a}+{b}", ["--no-default-features", "--features", f"{a},{b}"]))
-
-    selected = combos[shard_idx::shard_total]
+    combos = build_combos(features)
+    selected = slice_shard(combos, shard_idx, shard_total)
     print(
         f"Running shard {shard_idx}/{shard_total}: {len(selected)}/{len(combos)} combinations",
         flush=True,
@@ -288,20 +305,24 @@ def run_check_matrix(
     )
 
 
-def parse_shard(argv: list[str]) -> tuple[int, int]:
-    if not argv:
-        return (0, 1)
-    if len(argv) == 2 and argv[0] == "--shard" and "/" in argv[1]:
-        raw_idx, raw_total = argv[1].split("/", 1)
+def parse_args(argv: list[str]) -> tuple[int, int]:
+    parser = argparse.ArgumentParser(description="Feature-matrix and dependency-disappearance gate")
+    parser.add_argument("--shard", default="0/1", help="Shard spec <index>/<total>")
+    ns = parser.parse_args(argv)
+    if "/" not in ns.shard:
+        parser.error("--shard must be <index>/<total>")
+    raw_idx, raw_total = ns.shard.split("/", 1)
+    try:
         idx, total = int(raw_idx), int(raw_total)
-        if total >= 1 and 0 <= idx < total:
-            return (idx, total)
-    sys.stderr.write("Usage: check-feature-matrix.py [--shard <index>/<total>]\n")
-    sys.exit(2)
+    except ValueError:
+        parser.error("--shard must contain integers <index>/<total>")
+    if not (total >= 1 and 0 <= idx < total):
+        parser.error("--shard requires total >= 1 and 0 <= index < total")
+    return (idx, total)
 
 
 def main() -> int:
-    shard_idx, shard_total = parse_shard(sys.argv[1:])
+    shard_idx, shard_total = parse_args(sys.argv[1:])
     features = check_metadata()
     if shard_idx == 0:
         check_dependency_trees()
