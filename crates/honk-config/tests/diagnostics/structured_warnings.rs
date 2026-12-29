@@ -182,11 +182,10 @@ fn ignored_sing_box_settings_warn_instead_of_dropping_silently() {
 }
 
 #[test]
-fn ebpf_entry_and_native_api_service_shadowed_by_explicit_sections_warn() {
+fn native_api_service_shadowed_by_explicit_section_warns() {
     let input = r#"{
         "inbounds": [
-            { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] },
-            { "type": "ebpf", "tag": "ebpf-2", "wan_interface": ["eth1"] }
+            { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] }
         ],
         "services": [{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9091 }],
         "experimental": {
@@ -195,12 +194,56 @@ fn ebpf_entry_and_native_api_service_shadowed_by_explicit_sections_warn() {
     }"#;
     let mut diagnostics = Vec::new();
     let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
-        .expect("shadowed entries still parse");
-    assert_eq!(config.ebpf_inbound().wan_interface, ["eth1"]);
+        .expect("shadowed service entry still parses");
+    assert_eq!(config.ebpf_inbound().wan_interface, ["eth0"]);
     assert_eq!(config.experimental.native_api.listen, "127.0.0.1:9080");
     let codes = diagnostics.iter().map(|d| d.code).collect::<Vec<_>>();
-    assert!(codes.contains(&"ignored-ebpf-inbound"), "{codes:?}");
     assert!(codes.contains(&"ignored-api-service"), "{codes:?}");
+}
+
+#[test]
+fn duplicate_ebpf_inbounds_are_rejected() {
+    let input = r#"{
+        "inbounds": [
+            { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] },
+            { "type": "ebpf", "tag": "ebpf-2", "wan_interface": ["eth1"] }
+        ]
+    }"#;
+    let mut diagnostics = Vec::new();
+    let err = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+        .expect_err("duplicate ebpf inbounds must fail validation");
+    assert_eq!(err.diagnostic.code, "duplicate-ebpf-inbound");
+    assert_eq!(err.diagnostic.setting.to_string(), "inbounds[2]");
+    assert!(
+        err.diagnostic
+            .message
+            .contains("only one ebpf inbound is supported"),
+        "{}",
+        err.diagnostic.message
+    );
+}
+
+#[test]
+fn programmatic_duplicate_ebpf_inbounds_fail_validation() {
+    let mut config = Config::default();
+    config
+        .inbounds
+        .push(honk_config::inbound::InboundConfig::from_ebpf(
+            "ebpf-1".to_owned(),
+            honk_config::inbound::EbpfInboundConfig::default(),
+        ));
+    config
+        .inbounds
+        .push(honk_config::inbound::InboundConfig::from_ebpf(
+            "ebpf-2".to_owned(),
+            honk_config::inbound::EbpfInboundConfig::default(),
+        ));
+    assert!(config.validate().is_err());
+    let err = config
+        .validate_detailed()
+        .expect_err("programmatic duplicate ebpf inbounds must fail validate_detailed");
+    assert_eq!(err.diagnostic.code, "duplicate-ebpf-inbound");
+    assert_eq!(err.diagnostic.setting.to_string(), "inbounds[2]");
 }
 
 #[test]

@@ -523,7 +523,7 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
             directory,
             api,
         };
-        instance.wait_for("honk-core is running", 1);
+        instance.wait_for("honk-box unified BoxRuntime started", 1);
         instance
     };
     // Two at once: they share neither a lock nor the TPROXY port.
@@ -542,8 +542,8 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
     let pid = format!("process {}, found through ", first.child.id());
     let printed = String::from_utf8_lossy(&reload.stdout);
     assert!(printed.contains(&pid), "{printed}");
-    first.wait_for("reload request 1 received", 1);
-    assert!(!second.log().contains("reload request"));
+    first.wait_for("SIGHUP configuration reloaded", 1);
+    assert!(!second.log().contains("SIGHUP configuration reloaded"));
 
     // The API listens a moment after the instance reports that it runs.
     let wait_for_api = |instance: &Instance| {
@@ -578,4 +578,345 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
     wait_for_api(&merged);
     let answer = merged.put(&merged.directory.path().join("config.json"));
     assert!(answer.contains("merged configuration sources"), "{answer}");
+}
+
+#[test]
+fn duplicate_ebpf_inbounds_fail_before_creating_data_dir() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json");
+    let data_dir = directory.path().join("data");
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "inbounds": [
+                { "type": "ebpf", "tag": "ebpf-1", "wan_interface": ["eth0"] },
+                { "type": "ebpf", "tag": "ebpf-2", "wan_interface": ["eth1"] }
+            ],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": {
+                "data_dir": data_dir.display().to_string()
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for extra_args in [&[][..], &["--mock-ebpf"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("-c")
+            .arg(&config_path)
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .args(extra_args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("only one ebpf inbound is supported")
+                || stderr.contains("duplicate-ebpf-inbound"),
+            "{stderr}"
+        );
+        assert!(
+            !data_dir.exists(),
+            "duplicate ebpf inbound must fail before creating data_dir"
+        );
+    }
+}
+
+#[test]
+fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json");
+    let data_dir = directory.path().join("data");
+    let log_path = directory.path().join("log");
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "inbounds": [],
+            "route": { "final": "direct" },
+            "experimental": {
+                "runtime": {
+                    "data_dir": data_dir.display().to_string(),
+                    "tcp_check_url": ["http://127.0.0.1:1/"],
+                    "udp_check_dns": ["127.0.0.1:53"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let output = std::fs::File::create(&log_path).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--store")
+        .arg("db")
+        .arg("-c")
+        .arg(&config_path)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .arg("--outbound")
+        .arg("direct")
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let started = loop {
+        if std::fs::read_to_string(&log_path)
+            .unwrap()
+            .contains("honk-box unified BoxRuntime started")
+        {
+            break true;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(started, "{}", std::fs::read_to_string(&log_path).unwrap());
+    assert!(
+        data_dir.join("state/honk.db").is_file(),
+        "portable --store db should initialize state/honk.db"
+    );
+
+    // `--outbound` must still be rejected on configs with an `ebpf` inbound before mutating data_dir.
+    let ebpf_config = directory.path().join("ebpf.json");
+    let ebpf_data_dir = directory.path().join("ebpf-data");
+    std::fs::write(
+        &ebpf_config,
+        serde_json::json!({
+            "inbounds": [{ "type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": ebpf_data_dir.display().to_string() } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("-c")
+        .arg(&ebpf_config)
+        .arg("--mock-ebpf")
+        .arg("--outbound")
+        .arg("direct")
+        .arg("--data-dir")
+        .arg(&ebpf_data_dir)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success(), "{rejected:?}");
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        stderr.contains("--outbound is not supported with ebpf inbounds"),
+        "{stderr}"
+    );
+    assert!(!ebpf_data_dir.exists());
+}
+
+#[test]
+fn tun_config_dispatches_to_userspace_and_rejects_cli_conflicts_before_setup() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json");
+    let data_dir = directory.path().join("data");
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "inbounds": [{
+                "type": "tun",
+                "tag": "tun-in",
+                "interface_name": "honk0",
+                "address": ["198.18.0.1/30"]
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": data_dir.display().to_string() } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // CLI --tun conflicts with an existing tun inbound and fails before device setup or data_dir creation.
+    let conflict = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("-c")
+        .arg(&config_path)
+        .arg("--tun")
+        .arg("--auto-route")
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .output()
+        .unwrap();
+    assert!(!conflict.status.success(), "{conflict:?}");
+    let stderr = String::from_utf8_lossy(&conflict.stderr);
+    assert!(stderr.contains("CLI --tun conflict"), "{stderr}");
+    assert!(!data_dir.exists());
+
+    // Explicit real-eBPF flags on a TUN-only config fail in decide_backend before device setup.
+    let bad_bpf = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("-c")
+        .arg(&config_path)
+        .arg("-b")
+        .arg("missing.o")
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .output()
+        .unwrap();
+    assert!(!bad_bpf.status.success(), "{bad_bpf:?}");
+    let stderr = String::from_utf8_lossy(&bad_bpf.stderr);
+    assert!(stderr.contains("require an ebpf inbound"), "{stderr}");
+    assert!(!data_dir.exists());
+}
+
+#[test]
+fn native_api_reload_works_on_portable_config_in_ebpf_build() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config_path = directory.path().join("config.json");
+    let data_dir = directory.path().join("data");
+    let log_path = directory.path().join("log");
+    let api_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let secret = "stage1-portable-native-secret";
+    let write_cfg = |domain: &str| {
+        std::fs::write(
+            &config_path,
+            serde_json::json!({
+                "inbounds": [],
+                "outbounds": [
+                    { "type": "socks", "tag": "p", "server": "127.0.0.1", "server_port": 1 }
+                ],
+                "route": {
+                    "rules": [{ "domain": [domain], "outbound": "p" }],
+                    "final": "direct"
+                },
+                "experimental": {
+                    "native_api": {
+                        "enabled": true,
+                        "listen": format!("127.0.0.1:{api_port}"),
+                        "secret": secret
+                    },
+                    "runtime": {
+                        "data_dir": data_dir.display().to_string(),
+                        "tcp_check_url": ["http://127.0.0.1:1/"],
+                        "udp_check_dns": ["127.0.0.1:53"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_cfg("one.example");
+
+    let output = std::fs::File::create(&log_path).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("-c")
+        .arg(&config_path)
+        .arg("--data-dir")
+        .arg(&data_dir)
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+
+    let request = |method: &str, path: &str| -> String {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", api_port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let extra = if method == "POST" {
+            "Content-Length: 0\r\n"
+        } else {
+            ""
+        };
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{api_port}\r\n\
+             Authorization: Bearer {secret}\r\n{extra}\
+             Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+
+    let test_result = (|| -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !std::fs::read_to_string(&log_path)
+            .unwrap()
+            .contains("honk-box unified BoxRuntime started")
+        {
+            if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                return Err(format!(
+                    "daemon failed to start: {}",
+                    std::fs::read_to_string(&log_path).unwrap()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Wait for native API listener to accept connections.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::net::TcpStream::connect(("127.0.0.1", api_port)).is_err() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "native API did not listen: {}",
+                    std::fs::read_to_string(&log_path).unwrap()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        write_cfg("two.example");
+        let resp = request("POST", "/api/v1/operations/reload");
+        if !resp.starts_with("HTTP/1.1 202") {
+            return Err(format!("expected 202 Accepted from reload, got: {resp}"));
+        }
+        let body = resp
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .ok_or_else(|| format!("malformed HTTP response: {resp}"))?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(body).map_err(|e| format!("invalid JSON '{body}': {e}"))?;
+        let op_id = parsed["operation_id"]
+            .as_str()
+            .ok_or_else(|| format!("missing operation_id in {parsed}"))?;
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let poll = request("GET", &format!("/api/v1/operations/{op_id}"));
+            let poll_body = poll
+                .split_once("\r\n\r\n")
+                .map(|(_, b)| b)
+                .unwrap_or_default();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(poll_body) {
+                match val["status"].as_str() {
+                    Some("succeeded") => return Ok(()),
+                    Some("failed") => {
+                        return Err(format!("reload operation failed: {val}"));
+                    }
+                    _ => {}
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("timed out waiting for reload operation: {poll}"));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    })();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    if let Err(err) = test_result {
+        panic!("{err}");
+    }
 }
