@@ -80,4 +80,70 @@ impl super::ControlPlane {
         }
         self.core.apply_selector_locked(request).await
     }
+
+    pub fn runtime_control(&self) -> Arc<dyn honk_adapter::RuntimeControlPort> {
+        Arc::new(ControlPlaneRuntimeControl {
+            client: ControlClient::new(self.command_sender()),
+            flags: self.datapath_flags_handle(),
+        })
+    }
+}
+
+struct ControlPlaneRuntimeControl {
+    client: ControlClient,
+    flags: Option<crate::mode::DatapathFlagsHandle>,
+}
+
+fn mode_snapshot(state: &crate::mode::ModeState) -> honk_adapter::RuntimeModeSnapshot {
+    honk_adapter::RuntimeModeSnapshot {
+        mode: state.mode.clone(),
+        mode_list: state.modes().to_vec(),
+    }
+}
+
+#[async_trait::async_trait]
+impl honk_adapter::RuntimeControlPort for ControlPlaneRuntimeControl {
+    fn runtime_mode(&self) -> Option<honk_adapter::RuntimeModeSnapshot> {
+        self.flags
+            .as_ref()
+            .map(|flags| mode_snapshot(&flags.snapshot()))
+    }
+
+    async fn set_runtime_mode(
+        &self,
+        mode: String,
+    ) -> Result<honk_adapter::RuntimeModeSnapshot, honk_adapter::ControlError> {
+        self.client
+            .mode(ModeRequest::ClashMode(mode))
+            .await
+            .map(|state| mode_snapshot(&state))
+    }
+
+    async fn select_native_group(
+        &self,
+        group_id: String,
+        member_id: String,
+        networks: honk_adapter::SelectionNetworkScope,
+    ) -> Result<honk_adapter::SelectionResult, honk_adapter::ControlError> {
+        self.client
+            .select(SelectionRequest::Native {
+                group_id,
+                member_id,
+                networks: crate::engine::selector::selector_networks(networks),
+            })
+            .await
+    }
+
+    async fn clear_group_override(
+        &self,
+        group_id: String,
+        networks: honk_adapter::SelectionNetworkScope,
+    ) -> Result<honk_adapter::SelectionResult, honk_adapter::ControlError> {
+        self.client
+            .select(SelectionRequest::ClearOverride {
+                group_id,
+                networks: crate::engine::selector::selector_networks(networks),
+            })
+            .await
+    }
 }

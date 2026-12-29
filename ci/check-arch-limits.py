@@ -24,7 +24,7 @@ FILE_LIMIT = 1_500
 API_CORE_EDGE_CEILINGS = {
     "honk-adapter": 0,
     "honk-mcp": 0,
-    "honk-native-api": 123,
+    "honk-native-api": 107,
     "honk-clash-api": 50,
 }
 HONK_CORE_REF_RE = re.compile(r"\bhonk_core::")

@@ -165,6 +165,85 @@ pub trait DatapathCapability: Send + Sync {
     }
 }
 
+/// Neutral snapshot of the active runtime mode and configured mode list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeModeSnapshot {
+    pub mode: String,
+    pub mode_list: Vec<String>,
+}
+
+/// Network scope for group selector and override mutations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionNetworkScope {
+    Tcp,
+    Udp,
+    Both,
+}
+
+/// Outcome of a group selector or override mutation.
+#[derive(Debug)]
+pub struct SelectionResult {
+    pub revision: u64,
+    pub interrupted: bool,
+    /// The group is automatic, so the choice is a runtime pin.
+    pub overridden: bool,
+    /// A cleared group's selections, read under the same reload lock as the
+    /// clear so they match `revision`.
+    pub selection: Option<serde_json::Value>,
+}
+
+/// Shared error returned by runtime mode and group selector control mutations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlError {
+    NotFound,
+    Unsupported,
+    Conflict,
+    Unavailable,
+    InterruptionFailed,
+}
+
+impl fmt::Display for ControlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "resource not found",
+            Self::Unsupported => "selection is unsupported",
+            Self::Conflict => "a selector has no override to clear",
+            Self::Unavailable => "control owner is unavailable",
+            Self::InterruptionFailed => "transport interruption could not be confirmed",
+        })
+    }
+}
+
+impl std::error::Error for ControlError {}
+
+/// Cross-platform control-plane port for runtime mode and group selection mutations.
+///
+/// Decouples API layers (`honk-native-api`, future MCP/CLI callers) from direct
+/// `honk_core::{engine, mode, control}` references.
+#[async_trait::async_trait]
+pub trait RuntimeControlPort: Send + Sync {
+    /// Current runtime mode snapshot, or `None` when runtime mode is unavailable.
+    fn runtime_mode(&self) -> Option<RuntimeModeSnapshot>;
+
+    /// Update the active runtime mode.
+    async fn set_runtime_mode(&self, mode: String) -> Result<RuntimeModeSnapshot, ControlError>;
+
+    /// Select a native group member or pin an automatic group over `networks`.
+    async fn select_native_group(
+        &self,
+        group_id: String,
+        member_id: String,
+        networks: SelectionNetworkScope,
+    ) -> Result<SelectionResult, ControlError>;
+
+    /// Clear a runtime override pin on an automatic group over `networks`.
+    async fn clear_group_override(
+        &self,
+        group_id: String,
+        networks: SelectionNetworkScope,
+    ) -> Result<SelectionResult, ControlError>;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +254,32 @@ mod tests {
         assert_eq!(provider.published_mode_id(), 1);
         provider.set(42);
         assert_eq!(provider.published_mode_id(), 42);
+    }
+
+    #[test]
+    fn control_error_display_matches_contract() {
+        assert_eq!(ControlError::NotFound.to_string(), "resource not found");
+        assert_eq!(
+            ControlError::Unsupported.to_string(),
+            "selection is unsupported"
+        );
+        assert_eq!(
+            ControlError::Conflict.to_string(),
+            "a selector has no override to clear"
+        );
+        assert_eq!(
+            ControlError::Unavailable.to_string(),
+            "control owner is unavailable"
+        );
+        assert_eq!(
+            ControlError::InterruptionFailed.to_string(),
+            "transport interruption could not be confirmed"
+        );
+        let snap = RuntimeModeSnapshot {
+            mode: "Rule".to_owned(),
+            mode_list: vec!["Rule".to_owned(), "Global".to_owned(), "Direct".to_owned()],
+        };
+        assert_eq!(snap.mode, "Rule");
+        assert_eq!(snap.mode_list.len(), 3);
     }
 }
