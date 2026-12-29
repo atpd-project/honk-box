@@ -25,7 +25,7 @@ const MAX_IN_FLIGHT: usize = 4;
 
 /// Maximum concurrent TX pipelines across the process so 8-stream workloads do
 /// not oversubscribe cores with extra writer tasks.
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 const MAX_CONCURRENT_PIPELINES: usize = 4;
 
 static ACTIVE_PIPELINES: AtomicUsize = AtomicUsize::new(0);

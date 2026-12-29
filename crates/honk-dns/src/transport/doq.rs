@@ -67,6 +67,7 @@ impl DoqClient {
         }
     }
 
+    #[cfg(any(feature = "quic", all(unix, test)))]
     pub(super) fn with_quic_config(dial: DialContext, quic_config: ClientConfig) -> Arc<Self> {
         Arc::new(Self {
             dial,

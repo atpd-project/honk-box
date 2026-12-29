@@ -106,24 +106,3 @@ pub(crate) fn create_new(
     before_rename()?;
     secure_fs::write_atomic(&abs, content, false).map_err(map_secure_err)
 }
-
-#[cfg(test)]
-pub(crate) fn remove_stale_temporaries(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return Vec::new();
-    };
-    let mut removed = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(text) = name.to_str() else {
-            continue;
-        };
-        if text.starts_with(".honk-config-") && text.ends_with(".tmp") {
-            let path = entry.path();
-            if std::fs::remove_file(&path).is_ok() {
-                removed.push(path);
-            }
-        }
-    }
-    removed
-}
