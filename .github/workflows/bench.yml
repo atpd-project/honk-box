@@ -338,6 +338,11 @@ jobs:
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
       CMAKE_GENERATOR: Ninja
+      # Shipped Windows recipes (build.yml); default = [] since #363, so a
+      # bare --no-default-features build silently loses these capabilities
+      # and fail-closed admission rejects hy2/tuic/naive/reality configs.
+      WINDOWS_CLIENT_FEATURES: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      WINDOWS_SERVER_FEATURES: quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -372,7 +377,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: bench-win-client-only-x86_64
+          key: bench-win-client-x86_64
           save-if: false
 
       - name: Build the baseline honk-box.exe for the TUN benchmark
@@ -388,7 +393,21 @@ jobs:
           git worktree add --detach $src FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Push-Location $src
-          cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          # Baseline refs predate the opt-in switch replan (#362/#363) to
+          # varying degrees: enable whichever client-recipe features that
+          # ref actually defines, and keep the historical bare build for
+          # refs defining none of them. Log the recipe so reports from
+          # different baselines stay comparable.
+          $manifest = Get-Content "crates\honk-box\Cargo.toml" -Raw
+          $baselineFeatures = @($env:WINDOWS_CLIENT_FEATURES -split "," | Where-Object { $manifest -match "(?m)^$_\s*=" })
+          if ($baselineFeatures.Count -gt 0) {
+            $featureArg = $baselineFeatures -join ","
+            Write-Host "Baseline build features: $featureArg"
+            cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features --features $featureArg
+          } else {
+            Write-Host "Baseline build features: (none; legacy bare --no-default-features)"
+            cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
@@ -397,7 +416,7 @@ jobs:
           Copy-Item "$env:HONK_WINTUN_DLL" "$dst\wintun.dll"
           echo "BASELINE_EXE=$dst\honk-box.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build client-only honk-box.exe (--no-default-features) and optional honk-server.exe
+      - name: Build honk-box.exe (Windows client recipe) and optional honk-server.exe (Windows server recipe)
         shell: pwsh
         env:
           WINDOWS_BACKEND: ${{ inputs.windows_backend || 'honk' }}
@@ -405,7 +424,8 @@ jobs:
           TUN_ONLY: ${{ inputs.tun_only }}
         run: |
           $profile = "${{ inputs.build_profile || 'release-perf' }}"
-          cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features
+          Write-Host "Client build features: $env:WINDOWS_CLIENT_FEATURES"
+          cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features --features $env:WINDOWS_CLIENT_FEATURES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $clientDir = Join-Path $env:RUNNER_TEMP "honk-client"
           New-Item -ItemType Directory -Force -Path $clientDir | Out-Null
@@ -418,7 +438,8 @@ jobs:
           echo "HONK_CLIENT_EXE=$clientExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
           if ($env:TUN_ONLY -ne "true" -and [string]::IsNullOrWhiteSpace($env:SERVER_HOST) -and $env:WINDOWS_BACKEND -ne "sing-box") {
-            cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features
+            Write-Host "Server build features: $env:WINDOWS_SERVER_FEATURES"
+            cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features --features $env:WINDOWS_SERVER_FEATURES
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $serverDir = Join-Path $env:RUNNER_TEMP "honk-server"
             New-Item -ItemType Directory -Force -Path $serverDir | Out-Null
