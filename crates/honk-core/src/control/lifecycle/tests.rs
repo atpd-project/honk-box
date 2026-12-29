@@ -465,7 +465,7 @@ async fn publish_phase_updates_engine_core_observer() {
 async fn init_cache_db_shares_state_and_cache_handles_with_engine_core() -> anyhow::Result<()> {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.experimental.cache_file.enabled = true;
+    config.experimental.cache_file.enabled = Some(true);
     let dir = tempfile::tempdir()?;
     let state = Arc::new(honk_provider::state::StateDb::open(dir.path())?);
     let mut plane = crate::control::tests::support::control_plane(config);
