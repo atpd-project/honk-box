@@ -1,0 +1,362 @@
+{
+  "log": {
+    "level": "info",
+    "output": "honk.log"
+  },
+  "global": {
+    "syslog_addr": "",
+    "syslog_dns_enabled": false,
+    "syslog_cee_enabled": false,
+    "syslog_hostname": "",
+    "syslog_app_name": "honk",
+    "wan_interface": ["bond0"],
+    "lan_interface": ["podman0"],
+    "dial_mode": "domain++",
+    "allow_insecure": false,
+    "auto_config_kernel_parameter": true,
+    "data_dir": "/var/lib/honk",
+    "tcp_check_url": ["https://www.gstatic.com/generate_204"],
+    "tcp_check_http_method": "HEAD",
+    "udp_check_dns": ["dns.google.com:53", "8.8.8.8", "2001:4860:4860::8888"],
+    "check_interval_secs": 300,
+    "bootstrap_resolver": "1.1.1.1:53",
+    "store_subscribe": true,
+    "nfqueue_enable": true,
+    "udp_warm_node_count": 0,
+    "preconnect_node_count": 0
+  },
+  "outbounds": [
+    {
+      "tag": "iris-1",
+      "type": "socks",
+      "server": "10.10.10.1",
+      "server_port": 2077
+    },
+    {
+      "tag": "iris",
+      "type": "selector",
+      "filters": ["name('iris-1')"]
+    },
+    {
+      "tag": "hk",
+      "type": "score",
+      "filters": ["name(keyword: '🇭🇰')"],
+      "final": "iris"
+    },
+    {
+      "tag": "jp",
+      "type": "score",
+      "filters": ["name(keyword: '🇯🇵')", "name('tokyo')"],
+      "final": "iris"
+    },
+    {
+      "tag": "kr",
+      "type": "score",
+      "filters": ["name(keyword: '🇰🇷')"],
+      "final": "iris"
+    },
+    {
+      "tag": "tw",
+      "type": "score",
+      "filters": ["name(keyword: '🇹🇼')"],
+      "final": "iris"
+    },
+    {
+      "tag": "sgp",
+      "type": "score",
+      "filters": ["name(keyword: '🇸🇬')"],
+      "final": "iris"
+    },
+    {
+      "tag": "us",
+      "type": "score",
+      "filters": ["name(keyword: '🇺🇸')"],
+      "final": "iris"
+    },
+    {
+      "tag": "omg",
+      "type": "score",
+      "filters": ["name(regex: '.*')"],
+      "final": "iris"
+    },
+    {
+      "tag": "asia",
+      "type": "score",
+      "groups": ["hk", "jp", "kr", "tw", "sgp"],
+      "final": "iris"
+    },
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "subscriptions": [
+    {
+      "name": "sub",
+      "url": "http://sub",
+      "user_agent": "honk/1.0"
+    }
+  ],
+  "dns": {
+    "client_subnet": "auto",
+    "servers": [
+      {
+        "tag": "local",
+        "type": "udp",
+        "server": "127.0.0.1",
+        "server_port": 53
+      },
+      {
+        "tag": "remote",
+        "type": "tcp",
+        "server": "dns.google",
+        "server_port": 53
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [65],
+        "action": "reject"
+      },
+      {
+        "geosite": ["gfw"],
+        "server": "remote"
+      }
+    ],
+    "final": "local",
+    "response": {
+      "rules": [
+        {
+          "conditions": [
+            { "type": "upstream", "names": ["remote"] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "qname", "matchers": [{ "geosite": "private" }] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "ip", "geoip": ["cn"] }
+          ],
+          "action": "accept"
+        }
+      ],
+      "fallback": { "upstream": "remote" }
+    }
+  },
+  "route": {
+    "rules": [
+      {
+        "process_name": ["dnsmasq", "systemd-resolved"],
+        "network": ["udp"],
+        "port": ["53"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["AdGuardHome"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mosdns"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["NetworkManager"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-networkd"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-resolved"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["dhcpcd"],
+        "outbound": "direct"
+      },
+      {
+        "dscp": ["4"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["qbittorrent"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["iris"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["iris-meta"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["sing-box"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mihomo"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["frpc"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["einat"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["qemu-system-x86"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["pacman"],
+        "outbound": "direct"
+      },
+      {
+        "source_ip_cidr": ["10.10.10.24/32"],
+        "outbound": "direct"
+      },
+      {
+        "geoip": ["private"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "geoip": ["cn"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "geosite": ["private"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["apple-cn"],
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": ["apple.com.cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["geolocation-cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-games@cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-ai-cn"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["onedrive"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["steam@cn"],
+        "outbound": "direct"
+      },
+      {
+        "domain_keyword": ["m-team"],
+        "outbound": "direct"
+      },
+      {
+        "geosite": ["category-ai-!cn"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["netflix"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["category-media", "youtube"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["bahamut"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["pixiv"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["nintendo"],
+        "outbound": "hk"
+      },
+      {
+        "domain_keyword": ["paradox"],
+        "outbound": "hk"
+      },
+      {
+        "domain_keyword": ["wemod"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["category-games"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["google"],
+        "outbound": "hk"
+      },
+      {
+        "geosite": ["category-dev"],
+        "outbound": "hk"
+      },
+      {
+        "geoip": ["jp"],
+        "outbound": "jp"
+      },
+      {
+        "geoip": ["telegram"],
+        "outbound": "sgp"
+      },
+      {
+        "geosite": ["google"],
+        "outbound": "hk"
+      },
+      {
+        "port": ["22", "80", "443", "8080", "6443", "9090"],
+        "outbound": "omg"
+      }
+    ],
+    "final": "direct"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "yacd",
+      "secret": "",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true
+    }
+  }
+}
