@@ -483,20 +483,28 @@ impl SwapOps for InboundOps {
     }
 }
 
-/// [`Lifecycle`] and [`Reloadable`] adapter hosting `honk_inbound::InboundEntry` listeners.
+/// [`Lifecycle`] and [`Reloadable`] adapter hosting socket/TUN listeners and the
+/// optional singleton eBPF datapath inbound handle.
 pub struct InboundComponent {
     inbounds: Vec<InboundCfg>,
     certificate_providers: Vec<honk_config::experimental::CertificateProviderConfig>,
     router: Arc<dyn honk_inbound::InboundRouter>,
+    ebpf_factory: Option<Arc<dyn InboundFactory>>,
+    ebpf_configured: Option<honk_config::inbound::EbpfInboundConfig>,
+    ebpf_live: parking_lot::Mutex<Option<Arc<dyn InboundHandle>>>,
     live: Arc<parking_lot::Mutex<LiveSet<RunningInbound>>>,
 }
 
 impl InboundComponent {
     pub fn new(inbounds: Vec<InboundCfg>, router: Arc<dyn honk_inbound::InboundRouter>) -> Self {
+        let ebpf_configured = inbounds.iter().find_map(InboundCfg::as_ebpf).cloned();
         Self {
             inbounds,
             certificate_providers: Vec::new(),
             router,
+            ebpf_factory: None,
+            ebpf_configured,
+            ebpf_live: parking_lot::Mutex::new(None),
             live: Arc::default(),
         }
     }
@@ -507,6 +515,19 @@ impl InboundComponent {
         self.certificate_providers = providers;
         self
     }
+    pub fn with_ebpf_factory(mut self, factory: Option<Arc<dyn InboundFactory>>) -> Self {
+        self.ebpf_factory = factory;
+        self
+    }
+    /// Drain the singleton eBPF inbound handle before reverse `close()`,
+    /// without holding `ebpf_live`'s lock across `.await`.
+    pub async fn pre_close_drain(&self, fatal: bool) -> anyhow::Result<()> {
+        let handle = self.ebpf_live.lock().clone();
+        if let Some(handle) = handle {
+            handle.pre_close_drain(fatal).await?;
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
@@ -515,38 +536,85 @@ impl Lifecycle for InboundComponent {
         "inbounds"
     }
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        if !matches!(stage, StartStage::Initialize | StartStage::Start) {
-            return Ok(());
-        }
         let resolved =
             resolve_inbound_certificate_providers(&self.inbounds, &self.certificate_providers)?;
-        if stage == StartStage::Initialize {
-            for cfg in &resolved {
-                honk_inbound::prevalidate(cfg)?;
-            }
-            return Ok(());
-        }
-        let ops = InboundOps(Arc::clone(&self.router));
-        let mut started = Vec::with_capacity(resolved.len());
-        for cfg in resolved {
-            match ops.start(cfg, false).await {
-                Ok(entry) => started.push(entry),
-                Err(err) => {
-                    for prev in started.into_iter().rev() {
-                        ops.close_entry(prev, true).await;
+        match stage {
+            StartStage::Initialize => {
+                let mut ebpf_count = 0usize;
+                for cfg in &resolved {
+                    if cfg.kind() == honk_config::inbound::InboundType::Ebpf {
+                        ebpf_count += 1;
+                        cfg.validate().map_err(anyhow::Error::msg)?;
+                    } else {
+                        honk_inbound::prevalidate(cfg)?;
                     }
-                    return Err(err);
                 }
+                anyhow::ensure!(
+                    ebpf_count <= 1,
+                    "duplicate-ebpf-inbound: at most one ebpf inbound is allowed"
+                );
+                if ebpf_count == 1 && self.ebpf_factory.is_none() {
+                    anyhow::bail!("eBPF inbound is not included in this build");
+                }
+                Ok(())
+            }
+            StartStage::Start => {
+                // Prepare singleton eBPF inbound first (or userspace_only control fallback on gateway).
+                let ebpf_cfg = resolved
+                    .iter()
+                    .find(|i| i.kind() == honk_config::inbound::InboundType::Ebpf);
+                let prepared_ebpf = if let Some(cfg) = ebpf_cfg {
+                    let factory = self.ebpf_factory.as_ref().ok_or_else(|| {
+                        anyhow::anyhow!("eBPF inbound is not included in this build")
+                    })?;
+                    Some(factory.create_and_prepare(cfg, &self.router).await?)
+                } else if let Some(factory) = self.ebpf_factory.as_ref() {
+                    factory.prepare_control_fallback(&self.router).await?
+                } else {
+                    None
+                };
+                if let Some(handle) = prepared_ebpf {
+                    *self.ebpf_live.lock() = Some(handle);
+                }
+                let ops = InboundOps(Arc::clone(&self.router));
+                let userspace_inbounds: Vec<_> = resolved
+                    .into_iter()
+                    .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+                    .collect();
+                let mut started = Vec::with_capacity(userspace_inbounds.len());
+                for cfg in userspace_inbounds {
+                    match ops.start(cfg, false).await {
+                        Ok(entry) => started.push(entry),
+                        Err(err) => {
+                            for prev in started.into_iter().rev() {
+                                ops.close_entry(prev, true).await;
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+                self.live.lock().entries = started;
+                Ok(())
+            }
+            StartStage::PostStart => Ok(()),
+            StartStage::Started => {
+                let handle = self.ebpf_live.lock().clone();
+                if let Some(handle) = handle {
+                    handle.open(&self.router).await?;
+                }
+                Ok(())
             }
         }
-        self.live.lock().entries = started;
-        Ok(())
     }
     async fn close(&self) -> anyhow::Result<()> {
         let ops = InboundOps(Arc::clone(&self.router));
         let entries = std::mem::take(&mut self.live.lock().entries);
         for r in entries.into_iter().rev() {
             ops.close_entry(r, true).await;
+        }
+        let ebpf = self.ebpf_live.lock().take();
+        if let Some(handle) = ebpf {
+            handle.close().await?;
         }
         Ok(())
     }
@@ -567,7 +635,21 @@ impl Reloadable for InboundComponent {
     ) -> anyhow::Result<Option<Box<dyn PreparedReload>>> {
         let next_inbounds =
             resolve_inbound_certificate_providers(&next.inbounds, &next.certificate_providers)?;
-        let next_tuns: Vec<_> = next_inbounds
+        let next_ebpf = next_inbounds.iter().find_map(InboundCfg::as_ebpf);
+        let ebpf_changed = match (self.ebpf_configured.as_ref(), next_ebpf) {
+            (None, None) => false,
+            (Some(old), Some(new)) => old != new,
+            _ => true,
+        };
+        anyhow::ensure!(
+            !ebpf_changed,
+            "changing inbounds.ebpf requires restarting honk"
+        );
+        let next_userspace: Vec<_> = next_inbounds
+            .into_iter()
+            .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+            .collect();
+        let next_tuns: Vec<_> = next_userspace
             .iter()
             .filter_map(InboundCfg::as_tun)
             .collect();
@@ -583,7 +665,7 @@ impl Reloadable for InboundComponent {
         prepare_swap(
             InboundOps(Arc::clone(&self.router)),
             &self.live,
-            &next_inbounds,
+            &next_userspace,
         )
         .await
     }

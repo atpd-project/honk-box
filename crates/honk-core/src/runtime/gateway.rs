@@ -40,7 +40,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use super::cli::{Cli, ConfigStore};
-use super::ebpf_component::EbpfInboundComponent;
+use super::ebpf_component::GatewayEbpfFactory;
 #[cfg(all(target_os = "android", feature = "ebpf"))]
 use super::process::detect_default_interface;
 #[cfg(feature = "ebpf")]
@@ -161,7 +161,7 @@ impl NativeShutdown {
 /// Cleanup owner before and after `BoxRuntime` owns `[1]`.
 struct AbortState {
     cp: Option<crate::control::ControlPlane>,
-    ebpf: Option<Arc<EbpfInboundComponent>>,
+    ebpf: Option<Arc<GatewayEbpfFactory>>,
     core: Option<Arc<crate::engine::EngineCore>>,
     subscriptions: Option<subscription::SubscriptionSupervisor>,
     #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
@@ -193,8 +193,8 @@ impl AbortState {
             c.close_inflight_mutations();
             c.wait_inflight_mutations().await;
         }
-        if let Some(comp) = &self.ebpf {
-            if let Err(err) = comp.drain_and_retire(true).await {
+        if let Some(factory) = &self.ebpf {
+            if let Err(err) = factory.drain_and_retire(true).await {
                 warn!(%err, "startup eBPF drain_and_retire was incomplete");
             }
         } else if let Some(cp) = self.cp.as_mut()
@@ -207,8 +207,11 @@ impl AbortState {
         if let Some(c) = &self.core {
             c.retire_generations();
         }
-        if self.ebpf.is_none()
-            && let Some(cp) = self.cp.as_mut()
+        if let Some(factory) = &self.ebpf {
+            if let Err(err) = factory.finalize_shutdown().await {
+                warn!(%err, "startup ControlPlane finalize_shutdown failed");
+            }
+        } else if let Some(cp) = self.cp.as_mut()
             && let Err(err) = cp.finalize_shutdown().await
         {
             warn!(%err, "startup ControlPlane finalize_shutdown failed");
@@ -1251,7 +1254,7 @@ pub async fn run_with_apis(
         }
         let drain_res = match tokio::time::timeout(
             EBPF_DRAIN_TIMEOUT,
-            ebpf_comp.drain_and_retire(fatal_err.is_some()),
+            ebpf_factory.drain_and_retire(fatal_err.is_some()),
         )
         .await
         {
