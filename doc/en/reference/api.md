@@ -1559,7 +1559,7 @@ The table follows the router in `crates/honk-clash-api/src/gateway/mod.rs`.
 | GET | `/stats` | Return the userspace outbound, ready-pool, warm-resource, Score selection-reason, and UDP snapshot documented below. |
 | GET | `/logs` | Stream tracing events over WebSocket or chunked JSON lines from one shared 256-slot broadcast queue; `?level=` defaults to `info`. |
 | GET | `/dns/query` | Resolve `?name=` through honk DNS and return DoH-style JSON; `?type=` defaults to `A`. |
-| POST | `/cache/fakeip/flush` | Compatibility no-op returning 204; no FakeIP mappings are persisted to flush. |
+| POST | `/cache/fakeip/flush` | Flushes the DNS cache (same handler as `/cache/dns/flush`) and returns 204; no separate FakeIP store is cleared. |
 | POST | `/cache/dns/flush` | Flush the live DNS cache, its persisted DNS state, and domain-upstream bootstrap caches. |
 | GET | `/providers/proxies` | Expose non-empty groups as Clash proxy providers. Each provider is a group, not a subscription; subscription state is under [Provider observations and refresh](#provider-observations-and-refresh). |
 | GET | `/providers/rules` | Return the current stub document `{"providers":[]}`. |

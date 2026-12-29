@@ -85,7 +85,7 @@
 | `secret` | `""` | 獨立於 Clash 認證資訊的靜態 Bearer token。見 [`native_api.secret`](#native_apisecret)。 |
 | `password_auth` | `false` | 用管理員密碼登入代替 token。見 [`native_api.password_auth`](#native_apipassword_auth)。 |
 | `allow_anonymous_loopback` | `false` | loopback listener 上不帶認證資訊的請求。見 [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback)。 |
-| `allow_anonymous` | `false` | 允許在任意監聽 IP 上不帶認證資訊存取（僅限受信任區域網路/隔離邊界使用）。見 [`native_api.allow_anonymous`](#native_apiallow_anonymous)。 |
+| `allow_anonymous` | `false` | 僅保留用於設定解析；非 loopback 匿名存取已被拒絕。請設定 `secret`、`password_auth` 或 loopback 的 `allow_anonymous_loopback`。 |
 | `allow_origins` | `省略` | 額外放行給瀏覽器頁面的 HTTP(S) Origin。見 [`native_api.allow_origins`](#native_apiallow_origins)。 |
 | `allowed_hosts` | `省略` | 額外放行的 HTTP Host 位址。見 [`native_api.allowed_hosts`](#native_apiallowed_hosts)。 |
 | `record_flows` | `true` | 在流診斷需求或明確的執行時設定下，允許記錄有界的使用者態流。 |
@@ -139,7 +139,7 @@ token 至少 16 位元組，並且不可預測。token 模式下，已啟用的 
 
 ### `native_api.allow_anonymous`
 
-設為 `true` 且 `secret` 為空、`password_auth` 為 `false` 時，允許在任意監聽 IP 上不帶認證資訊存取面板（`config_write` 仍需要認證資訊，且仍會攔截 `Sec-Fetch-Site: cross-site` 跨站請求）。請僅在受信任的區域網路或邊界後啟用，預設 `false`。
+僅保留用於反序列化相容。非 loopback 監聽（萬用位址、私網 LAN、連結本地）必須設定 `secret` 或 `password_auth`；`allow_anonymous: true` 不會繞過驗證。`deny_public` 僅過濾對端 IP，不能替代身分認證。本機無認證唯讀開發請綁定 loopback 並設定 `allow_anonymous_loopback: true`。預設 `false`。
 
 ### `native_api.allow_origins`
 

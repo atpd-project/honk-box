@@ -85,7 +85,7 @@ Boolean keys take JSON `true` or `false`; any other value produces an `invalid-c
 | `secret` | `""` | Static bearer token, independent of the Clash credential. See [`native_api.secret`](#native_apisecret). |
 | `password_auth` | `false` | Administrator password login in place of a token. See [`native_api.password_auth`](#native_apipassword_auth). |
 | `allow_anonymous_loopback` | `false` | Credential-free requests on a loopback listener. See [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback). |
-| `allow_anonymous` | `false` | Explicit credential-free requests on any listening IP (use only behind trusted firewall/LAN boundaries). See [`native_api.allow_anonymous`](#native_apiallow_anonymous). |
+| `allow_anonymous` | `false` | Retained for config parsing only; non-loopback anonymous access is rejected. Configure `secret`, `password_auth`, or loopback `allow_anonymous_loopback`. |
 | `allow_origins` | `Omitted` | Additional HTTP(S) origins allowed for browser pages. See [`native_api.allow_origins`](#native_apiallow_origins). |
 | `allowed_hosts` | `Omitted` | Additional HTTP Host authorities accepted. See [`native_api.allowed_hosts`](#native_apiallowed_hosts). |
 | `record_flows` | `true` | Permit bounded userspace flow recording under flow diagnostic demand or an explicit runtime pin. |
@@ -139,7 +139,7 @@ Use an unpredictable token of at least 16 bytes. In token mode, an enabled non-l
 
 ### `native_api.allow_anonymous`
 
-`true` permits credential-free requests on any listening IP when `secret` is empty and `password_auth` is `false`. `config_write` still requires credentials, and cross-site browser requests (`Sec-Fetch-Site: cross-site`) remain blocked. Only enable on trusted local networks or behind a trusted boundary. The default is `false`.
+Retained for deserialization compatibility only. Non-loopback listeners (wildcard, private LAN, link-local) require `secret` or `password_auth`; setting `allow_anonymous: true` does not bypass authentication. `deny_public` filters peer IPs only and never substitutes for authentication. For local credential-free read-only access, bind to loopback and set `allow_anonymous_loopback: true`. The default is `false`.
 
 ### `native_api.allow_origins`
 
