@@ -120,7 +120,7 @@ flowchart TB
 
 `honk-box` is an adaptive binary: client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
 
-The table lists the 13 user-facing Cargo features of `honk-box` (plus temporary `core = ["ebpf"]`, tracked for removal in 4e). `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. `native_api` is always compiled in `honk-box` and `honk-core` (its HTTP/1.1 listener stays off until configured via `experimental.native_api.enabled`). Bare builds still carry `honk-ebpf-common`/`aya` and `quinn`/`h3`/`h3-quinn` transitively as shared types/primitives and tests. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error. `jemalloc` is Unix-only; explicitly enabling it on Windows/non-Unix produces a compile-time error.
+The table lists the 13 user-facing Cargo features of `honk-box` (temporary `core = ["ebpf"]` was removed in 4e; use `--features ebpf`). `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. `native_api` is always compiled in `honk-box` and `honk-core` (its HTTP/1.1 listener stays off until configured via `experimental.native_api.enabled`). Bare builds still carry `honk-ebpf-common`/`aya` and `quinn`/`h3`/`h3-quinn` transitively as shared types/primitives and tests. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error. `jemalloc` is Unix-only; explicitly enabling it on Windows/non-Unix produces a compile-time error.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
@@ -154,7 +154,7 @@ Intentional deviations from sing-box:
 - `naive_outbound` is included in all release recipes (sing-box `OTHERS` omits `with_naive_outbound`).
 - `grpc` is included in all release recipes with no lite fallback (sing-box omits `with_grpc` in releases and uses `v2raygrpclite`).
 - `jemalloc` and `mcp` are honk-specific; honk does not have `dhcp`, `usbip`, `openvpn`, `openconnect`, `ikev2`, or `sstp`.
-- Temporary `core = ["ebpf"]` is tracked for removal in 4e; Windows dual packaging (client/server) is tracked for 4f.
+- Temporary `core = ["ebpf"]` was removed in 4e (use `--features ebpf`); Windows dual packaging (client/server) is tracked for 4f.
 
 Deleted and changed Cargo features:
 
