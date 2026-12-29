@@ -1179,11 +1179,10 @@ async fn set_runtime_mode(
         ));
     }
     let updated = if let Some(engine) = &state.engine {
-        engine
-            .set_clash_mode(body.mode)
-            .await
-            .map_err(|err| match err {
-                honk_core::mode::ModeMutationError::Unsupported(_) => error(
+        engine.set_clash_mode(body.mode).await.map_err(|err| {
+            use honk_core::mode::ModeMutationError::{InvalidMode, Unsupported};
+            match err {
+                InvalidMode(_) | Unsupported(_) => error(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     ErrorCode::UnsupportedValue,
                     "Unsupported runtime mode",
@@ -1195,7 +1194,8 @@ async fn set_runtime_mode(
                     "Runtime mode transition is unavailable",
                     id,
                 ),
-            })?
+            }
+        })?
     } else {
         #[cfg(all(unix, feature = "ebpf"))]
         if let Some(control_tx) = &state.control_tx {
