@@ -1,6 +1,6 @@
 [Unit]
 Description=honk Service
-Documentation=https://github.com/daeuniverse/honk
+Documentation=https://github.com/atpd-project/honk-box
 After=network-online.target docker.service systemd-sysctl.service
 Wants=network-online.target
 # dae attaches to the same interfaces, so starting one stops the other.
@@ -16,7 +16,7 @@ LimitNOFILE=1048576
 # eBPF maps count against locked memory before Linux 5.11.
 LimitMEMLOCK=infinity
 OOMScoreAdjust=-100
-ExecStart=/usr/bin/honk-core --disable-timestamp -c /etc/honk/config.dae
+ExecStart=/usr/bin/honk-core --disable-timestamp -c /etc/honk/config.json
 ExecReload=/usr/bin/honk-core reload
 Restart=on-abnormal
 RestartSec=5s

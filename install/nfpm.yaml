@@ -14,7 +14,7 @@ description: ${PKG_DESCRIPTION}
 section: net
 priority: optional
 changelog: ./changelog.yml
-homepage: https://github.com/daeuniverse/honk
+homepage: https://github.com/atpd-project/honk-box
 license: GPL-3.0-only
 scripts:
   postinstall: ./package-after-install.sh
@@ -33,7 +33,6 @@ overrides:
   rpm:
     conflicts: [honk]
     replaces: [honk]
-# build-packages.sh appends each embedded doona edition's notices as further entries.
 contents:
   - src: ./honk-core
     dst: /usr/bin/honk-core
@@ -43,8 +42,8 @@ contents:
     dst: /usr/lib/systemd/system/honk-core.service
     file_info:
       mode: 0644
-  - src: ./config.dae
-    dst: /etc/honk/example.dae
+  - src: ./config.json
+    dst: /etc/honk/example.json
     type: config|noreplace
     file_info:
       mode: 0644
