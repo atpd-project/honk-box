@@ -140,7 +140,13 @@ pub(super) async fn run_tcp_admission_scaler(
 
 #[cfg(feature = "ebpf")]
 pub(super) fn disable_nfqueue_for_startup(config: &mut Config, enabled: &mut bool) {
-    config.ebpf_inbound_mut().nfqueue_enable = false;
+    if let Some(ebpf) = config
+        .inbounds
+        .iter_mut()
+        .find_map(honk_config::inbound::InboundConfig::as_ebpf_mut)
+    {
+        ebpf.nfqueue_enable = false;
+    }
     *enabled = false;
 }
 

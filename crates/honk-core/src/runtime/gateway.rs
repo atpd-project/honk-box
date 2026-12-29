@@ -71,7 +71,13 @@ pub(crate) fn prepare_nfqueue_startup(config: &mut Config, mock_mode: bool) -> b
     };
     if let Some(reason) = reason {
         warn!(requested = true, %reason, "NFQUEUE is unavailable at startup; continuing with NFQUEUE staging disabled");
-        config.ebpf_inbound_mut().nfqueue_enable = false;
+        if let Some(ebpf) = config
+            .inbounds
+            .iter_mut()
+            .find_map(honk_config::inbound::InboundConfig::as_ebpf_mut)
+        {
+            ebpf.nfqueue_enable = false;
+        }
         return true;
     }
     false

@@ -64,15 +64,22 @@ pub fn shared_restart_required_fields(current: &Config, candidate: &Config) -> V
 /// datapath policy (`control::reload::restart_required_fields`).
 pub fn restart_required_fields(current: &Config, candidate: &Config) -> Vec<RestartField> {
     let mut changed = shared_restart_required_fields(current, candidate);
-    fn ebpfs(cfg: &Config) -> Vec<&crate::inbound::EbpfInboundConfig> {
-        cfg.inbounds
-            .iter()
-            .filter_map(crate::inbound::InboundConfig::as_ebpf)
-            .collect()
-    }
-    if ebpfs(current) != ebpfs(candidate) {
+    let old_ebpf = current
+        .inbounds
+        .iter()
+        .find_map(crate::inbound::InboundConfig::as_ebpf);
+    let new_ebpf = candidate
+        .inbounds
+        .iter()
+        .find_map(crate::inbound::InboundConfig::as_ebpf);
+    let ebpf_changed = match (old_ebpf, new_ebpf) {
+        (None, None) => false,
+        (Some(a), Some(b)) => !a.structural_eq(b),
+        _ => true,
+    };
+    if ebpf_changed {
         changed.push(RestartField {
-            path: "inbounds",
+            path: "inbounds.ebpf",
             message: "Changing ebpf inbounds requires restarting honk",
         });
     }
@@ -196,7 +203,7 @@ mod tests {
             .into_iter()
             .map(|f| f.path)
             .collect();
-        assert_eq!(paths, vec!["inbounds"]);
+        assert_eq!(paths, vec!["inbounds.ebpf"]);
 
         let mut added = Config::default();
         added.ebpf_inbound_mut().lan_interface = vec!["eth0".into()];
@@ -204,6 +211,6 @@ mod tests {
             .into_iter()
             .map(|f| f.path)
             .collect();
-        assert_eq!(add_paths, vec!["inbounds"]);
+        assert_eq!(add_paths, vec!["inbounds.ebpf"]);
     }
 }

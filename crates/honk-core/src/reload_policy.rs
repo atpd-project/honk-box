@@ -47,8 +47,13 @@ impl StartupDowngrades {
     }
 
     pub fn apply(&self, config: &mut Config) {
-        if self.nfqueue_unavailable() {
-            config.ebpf_inbound_mut().nfqueue_enable = false;
+        if self.nfqueue_unavailable()
+            && let Some(ebpf) = config
+                .inbounds
+                .iter_mut()
+                .find_map(honk_config::inbound::InboundConfig::as_ebpf_mut)
+        {
+            ebpf.nfqueue_enable = false;
         }
     }
 }
