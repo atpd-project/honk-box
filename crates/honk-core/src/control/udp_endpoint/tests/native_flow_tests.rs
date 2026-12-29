@@ -537,7 +537,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         .unwrap();
         plan.enable_trace(true);
         let mut plane = control_plane(config.clone());
-        plane.diagnostics.write().generation = 17;
+        plane.diagnostics_handle().write().generation = 17;
         plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
             2,
             Arc::new(UdpTestReplySocketFactory),
@@ -613,7 +613,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let captured = backend.capture_kernel_route(&tuples, reference).unwrap();
         assert_eq!(captured.gap, None);
         assert_eq!(captured.rules[0].result, "matched");
-        let config_guard = plane.config.write().await;
+        let config_guard = plane.config_handle().write().await;
         ingress
             .dispatch_datagram_at(
                 b"queued-original",

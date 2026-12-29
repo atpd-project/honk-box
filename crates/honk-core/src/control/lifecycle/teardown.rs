@@ -85,6 +85,7 @@ impl ControlPlane {
         }
         // The tracker covers published UUIDs; the epoch also owns pre-ID TCP work.
         if let Ok(summary) = self
+            .core
             .connection_tracker
             .close_matching(Some("tcp"), None, usize::MAX)
             .await
@@ -329,7 +330,7 @@ mod tests {
                 queue: None,
             };
             let guard = ConnectionGuard::new(plane.drain_tracker.clone());
-            let config = plane.config.clone();
+            let config = plane.core.state.config.clone();
             epoch.tcp.spawn(async move {
                 let _guard = guard;
                 tokio::time::sleep(Duration::from_secs(finish_after)).await;

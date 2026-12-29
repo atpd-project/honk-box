@@ -491,12 +491,12 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
         ..Default::default()
     });
     config.set_groups(groups);
-    *cp.config.write().await = Arc::new(config.clone());
+    *cp.core.state.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
     check(generation).await?;
     assert_udp_handoff_generations(&handle, base + 2, "third", &[], &[generation]).await;
     {
-        let manager = cp.group_manager.read();
+        let manager = cp.core.state.group_manager.read();
         assert!(
             handle
                 .staged_udp_outbound(&config, &manager, "third", OutboundConstraint::Group)
@@ -514,10 +514,10 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
     );
     check(generation + 1).await?;
     config.retain_groups(|group| group.name != "north");
-    *cp.config.write().await = Arc::new(config.clone());
+    *cp.core.state.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
     assert_udp_handoff_generations(&handle, base, "north", &[], &[generation + 1]).await;
-    let manager = cp.group_manager.read();
+    let manager = cp.core.state.group_manager.read();
     assert!(
         handle
             .staged_udp_outbound(&config, &manager, "north", OutboundConstraint::Group)
@@ -573,7 +573,7 @@ async fn apply_udp_slot_config(cp: &ControlPlane, config: &Config) {
 }
 
 async fn reload_udp_slot_manager(cp: &ControlPlane, config: &Config) -> anyhow::Result<()> {
-    *cp.config.write().await = Arc::new(config.clone());
+    *cp.core.state.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await
 }
 
@@ -654,7 +654,7 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     let (root, initial) = udp_routing_root(&handle).await;
     let mut chained = flat.clone();
     chained.groups_mut().nth(1).unwrap().nodes[0] = chain;
-    *cp.config.write().await = Arc::new(chained.clone());
+    *cp.core.state.config.write().await = Arc::new(chained.clone());
     apply_udp_slot_config(&cp, &chained).await;
     let (chain_root, chain_floor) = udp_routing_root(&handle).await;
     assert_eq!((chain_root, chain_floor), (root ^ 1, initial + 2));
@@ -1023,7 +1023,7 @@ impl RouteFixture {
         cfg.extend_nodes(nodes.clone());
         cfg.extend_groups(groups);
         let control = crate::control::tests::support::control_plane(cfg);
-        let generation = control.runtime_registry.read().clone();
+        let generation = control.core.state.runtime_registry.read().clone();
         Self {
             control,
             generation,

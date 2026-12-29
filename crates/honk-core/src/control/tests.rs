@@ -5300,6 +5300,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             let _ = control.ebpf.write().await.set_datapath_ready(false);
             nfqueue.begin_pending_drain().await;
             let stats_errors_before_shutdown = control
+                .core
                 .stats
                 .udp_snapshot()
                 .nfqueue
@@ -5321,6 +5322,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             pending_shutdown?;
             anyhow::ensure!(
                 control
+                    .core
                     .stats
                     .udp_snapshot()
                     .nfqueue

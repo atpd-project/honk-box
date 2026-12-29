@@ -410,6 +410,8 @@ mod tests {
         };
         let selected = |plane: &ControlPlane| {
             plane
+                .core
+                .state
                 .group_manager
                 .read()
                 .select_node("proxy")
@@ -418,6 +420,8 @@ mod tests {
 
         let plane = restart(config(&[("a", 9), ("b", 10)])).await;
         plane
+            .core
+            .state
             .group_manager
             .read()
             .set_selector_choice("proxy", "b", honk_group::group::SelectorNetworks::Both)
