@@ -431,7 +431,7 @@ impl UdpPool {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub(crate) fn stop_for_test(&self, error: io::Error) {
         self.stop(error);
     }
@@ -521,22 +521,19 @@ impl UdpPool {
                 }
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 Ok(Received::ErrorQuote(length, queued)) => {
-                    let stop_error = queued.as_ref().and_then(|queued| {
-                        (queued.local_origin && send_invalidated_socket(&queued.error))
-                            .then(|| clone_io_error(&queued.error))
-                    });
-                    if let Some(queued) = queued
-                        && let Some(pending) =
+                    if let Some(queued) = queued {
+                        if queued.local_origin && send_invalidated_socket(&queued.error) {
+                            pool.stop(queued.error);
+                            break;
+                        }
+                        if let Some(pending) =
                             pool.take_pending(&quote[..length], Retirement::Abandoned)
-                    {
-                        let failure = SharedError::new(
-                            anyhow::Error::new(queued.error).context("UDP DNS receive failed"),
-                        );
-                        let _ = pending.reply.send(Err(failure));
-                    }
-                    if let Some(error) = stop_error {
-                        pool.stop(error);
-                        break;
+                        {
+                            let failure = SharedError::new(
+                                anyhow::Error::new(queued.error).context("UDP DNS receive failed"),
+                            );
+                            let _ = pending.reply.send(Err(failure));
+                        }
                     }
                     tokio::task::yield_now().await;
                 }
@@ -1067,7 +1064,7 @@ mod tests {
         .unwrap();
         assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(budget.available_sockets(), 0);
-        // Let receive_loop park before stopping the pool.
+        // Give receive_loop a chance to park before stopping the pool.
         tokio::task::yield_now().await;
         pool.stop(io::Error::from(io::ErrorKind::NetworkUnreachable));
         tokio::time::timeout(Duration::from_secs(1), async {
