@@ -75,6 +75,7 @@ impl HealthUpdates {
             move |node, domain, family| enqueue((Some(node), Some((domain as u32, family as u32))))
         });
         plane
+            .core
             .alive_set
             .set_ebpf_callback(Box::new(move |node, _, domain, family, _| {
                 enqueue((Some(node), Some((domain, family))));
@@ -353,6 +354,8 @@ impl ControlPlane {
             #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             let record_flows = self.core.observation().is_some()
                 && self
+                    .core
+                    .state
                     .config
                     .read()
                     .await
@@ -1055,12 +1058,13 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     config.ensure_builtin_nodes();
     let cp = control_plane(config);
     for family in [IpVersion::V4, IpVersion::V6] {
-        cp.alive_set
+        cp.core
+            .alive_set
             .report_unavailable_forced(spare.id, ProbeDomain::Tcp, family);
     }
     let mut updates = HealthUpdates::start(&cp);
-    let manager = cp.group_manager.read().clone();
-    let generation = cp.runtime_registry.read().clone();
+    let manager = cp.core.state.group_manager.read().clone();
+    let generation = cp.core.state.runtime_registry.read().clone();
     let root = OutboundIndex::UserBase as u8;
     let slot = async |index, domain, family, expected| -> anyhow::Result<()> {
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -1079,7 +1083,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         })
         .await?
     };
-    assert!(!cp.alive_set.is_registered(near.id) && !cp.alive_set.is_registered(far.id));
+    assert!(!cp.core.alive_set.is_registered(near.id) && !cp.core.alive_set.is_registered(far.id));
     slot(root, 0, 0, true).await?;
     slot(root + 6, 0, 0, true).await?;
     slot(root, 2, 0, false).await?;
@@ -1088,9 +1092,13 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         Default::default(),
     );
     let family = IpVersion::V4;
-    cp.alive_set
-        .record_probe_latency(first.id, ProbeDomain::Tcp, family, Duration::from_millis(1));
-    cp.alive_set.record_probe_latency(
+    cp.core.alive_set.record_probe_latency(
+        first.id,
+        ProbeDomain::Tcp,
+        family,
+        Duration::from_millis(1),
+    );
+    cp.core.alive_set.record_probe_latency(
         other.id,
         ProbeDomain::Tcp,
         family,
@@ -1130,6 +1138,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     for _ in 0..10 {
         let stamp = revision.admit();
         let err = cp
+            .core
             .proxy_registry
             .dial_ref(
                 Arc::clone(&generation),
@@ -1163,11 +1172,12 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     assert!(
         [first.id, near.id, far.id]
             .into_iter()
-            .all(|id| cp.alive_set.is_alive_for(id, ProbeDomain::Tcp, family))
+            .all(|id| cp.core.alive_set.is_alive_for(id, ProbeDomain::Tcp, family))
     );
 
     for _ in 0..10 {
-        cp.alive_set
+        cp.core
+            .alive_set
             .report_unavailable_traffic(far.id, ProbeDomain::Tcp, IpVersion::V6);
     }
     let v6_context =
@@ -1178,7 +1188,8 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         assert_eq!(v6.entries[0].node.id, other.id);
     }
     for _ in 0..10 {
-        cp.alive_set
+        cp.core
+            .alive_set
             .report_unavailable_traffic(far.id, ProbeDomain::Tcp, family);
     }
     assert!(entries("root").is_empty() && entries("via-final").is_empty());
@@ -1186,7 +1197,8 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     slot(root, 0, 0, false).await?;
     slot(root, 0, 1, false).await?;
     slot(root + 4, 0, 0, false).await?;
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_available_traffic(far.id, ProbeDomain::Tcp, family);
     slot(root, 0, 1, true).await?;
     manager.set_selector_choice("root", "deny", SelectorNetworks::Both)?;
@@ -1209,7 +1221,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
             .select_node_for_domain("root", ProbeDomain::DataUdp, family)
             .is_none()
     );
-    cp.alive_set.record_probe_latency(
+    cp.core.alive_set.record_probe_latency(
         spare.id,
         ProbeDomain::DnsUdp,
         IpVersion::V6,
@@ -1218,7 +1230,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     slot(root, 2, 0, true).await?;
     let provider = cp.dns_controller.runtime_provider();
     let before = provider.current_generation();
-    let mut successor = (**cp.config.read().await).clone();
+    let mut successor = (**cp.core.state.config.read().await).clone();
     successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();
     assert!(
         cp.reload_runtime_config(successor, Default::default())
@@ -1226,7 +1238,9 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     );
     assert_ne!(provider.current_generation(), before);
     assert!(
-        cp.group_manager
+        cp.core
+            .state
+            .group_manager
             .read()
             .dial_plan_for_target("gated-successor", &context, None)
             .0
@@ -1281,7 +1295,11 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();
     assert_eq!(compiled.group_slots[0].1, "chosen");
-    let baseline = group_connectivity_snapshot(&config, &cp.group_manager.read(), &cp.alive_set);
+    let baseline = group_connectivity_snapshot(
+        &config,
+        &cp.core.state.group_manager.read(),
+        &cp.core.alive_set,
+    );
     publish_group_connectivity(cp.ebpf.write().await.as_mut(), &baseline)?;
     assert!(!cp.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
@@ -1290,11 +1308,11 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     groups[0].nodes[0] = chain_id;
     groups.swap(0, 1);
     config.set_groups(groups);
-    *cp.config.write().await = Arc::new(config);
+    *cp.core.state.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
     assert!(!cp.outbound_id_map.read().contains_key(&land_id));
-    assert!(!cp.alive_set.is_registered(land_id));
+    assert!(!cp.core.alive_set.is_registered(land_id));
 
     let base = OutboundIndex::UserBase as u8;
     let domain = ProbeDomain::DataUdp;
@@ -1324,8 +1342,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         .await?
     };
     wait_slot(true).await?;
-    let manager = cp.group_manager.read().clone();
-    let config = cp.config.read().await.clone();
+    let manager = cp.core.state.group_manager.read().clone();
+    let config = cp.core.state.config.read().await.clone();
     let context = ScoreSelectionContext::aggregate(SelectionNetwork::Udp, domain, family);
     let plan = || {
         resolve_outbound_plan_for_target(
@@ -1376,7 +1394,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         ReloadOutcome::Rejected
     );
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &manager));
+    assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &manager));
     wait_slot(false).await?;
 
     let front_peer = Peer::start(entry, move |stream, _| {
@@ -1393,6 +1411,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         cp.group_manager(),
     );
     let ticket = cp
+        .core
         .alive_set
         .take_route_probe()
         .expect("original chain must retain its recovery ticket");
@@ -1409,7 +1428,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     tokio::time::timeout_at(deadline, async {
         tokio::try_join!(
             prober.probe_route_udp(
-                &cp.alive_set,
+                &cp.core.alive_set,
                 &ticket,
                 deadline,
                 ProbeCancellation::default()

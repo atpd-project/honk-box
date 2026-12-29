@@ -61,7 +61,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
     config.experimental.native_api.record_dns_log = false;
     config.ensure_builtin_nodes();
     let mut plane = crate::control::tests::support::control_plane(config.clone());
-    plane.diagnostics.write().generation = 17;
+    plane.core.diagnostics.write().generation = 17;
     let core = crate::observe::Observation::for_test(&config);
     plane
         .attach_observation(
@@ -84,7 +84,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
             Arc::new(StatsManager::new()),
             Arc::clone(&drain),
             Some(Arc::clone(&core)),
-            plane.diagnostics.clone(),
+            plane.core.diagnostics.clone(),
         )
         .unwrap();
     let response = udp_exchange(address, &query("udp.flow.test", 1)).await;
@@ -115,7 +115,7 @@ async fn native_bound_dns_records_each_udp_query_and_tcp_frame_without_dns_log()
             Arc::new(StatsManager::new()),
             Arc::clone(&drain),
             Some(Arc::clone(&core)),
-            plane.diagnostics.clone(),
+            plane.core.diagnostics.clone(),
         )
         .unwrap();
     let refused = udp_exchange(address, &query("refused.flow.test", 4)).await;

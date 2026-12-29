@@ -2927,6 +2927,8 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
         upstream.read_exact(&mut bytes).await?;
         assert_eq!(&bytes, b"live");
         let alpha = cp
+            .core
+            .state
             .config
             .read()
             .await
@@ -3187,6 +3189,8 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
     let positive = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key("192.0.2.31".parse().unwrap());
     let negative = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key("192.0.2.32".parse().unwrap());
     let bitmap = cp
+        .core
+        .state
         .router
         .read()
         .await
@@ -4548,7 +4552,9 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
             honk_outbound::proxy::ProtocolEntry::new(NodeProtocol::Hysteria2, gate.clone())
                 .with_warmable(gate.clone()),
         );
-        cp.core.proxy_registry = Arc::new(registry);
+        Arc::get_mut(&mut cp.core)
+            .expect("unique EngineCore in test")
+            .proxy_registry = Arc::new(registry);
         let (generation, _) =
             honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
                 std::slice::from_ref(&node),

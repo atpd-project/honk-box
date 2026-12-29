@@ -209,6 +209,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     assert_eq!(initial.groups().next().unwrap().nodes, [id]);
     let old_generation = cp.core.state.runtime_registry.read().clone();
     let mut old = cp
+        .core
         .proxy_registry
         .dial_runtime(Arc::clone(&old_generation), id, target, None, deadline)
         .await?;
@@ -268,6 +269,8 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     );
 
     let selected = cp
+        .core
+        .state
         .group_manager
         .read()
         .select_nodes_in_order_for_domain("pool", ProbeDomain::Tcp, IpVersion::V4)
@@ -278,6 +281,7 @@ async fn chain_reload_preserves_health_on_rename_and_dials_the_replacement() -> 
     assert_eq!(selected, via.id);
     assert!(generation.get(&id).is_none());
     let mut new = cp
+        .core
         .proxy_registry
         .dial_runtime(generation, selected, target, None, deadline)
         .await?;
@@ -647,6 +651,7 @@ async fn public_provider_refresh_dials_rebound_explicit_member() -> anyhow::Resu
     let target = listener.local_addr()?;
     let deadline = Duration::from_secs(5);
     let mut upstream = cp
+        .core
         .proxy_registry
         .dial_runtime(Arc::clone(&generation), selected, target, None, deadline)
         .await?;

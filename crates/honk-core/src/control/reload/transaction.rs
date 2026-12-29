@@ -295,8 +295,7 @@ impl ControlPlane {
                 .needs_udp_publication(&capable);
             prewritten_manager = Some(manager);
         }
-        let prepared_catalog = self
-            .native
+        let prepared_catalog = native
             .as_ref()
             .map(|native| native.catalog.prepare(&new_config));
         let current_dns_forwarder = self.dns_controller.forwarder();
@@ -511,6 +510,7 @@ impl ControlPlane {
         // transfer is recorded on the old generation only at the commit
         // point below, so an aborted build leaves its ownership untouched.
         let dial_limit = self
+            .core
             .resource_budget
             .clamp_dials(new_config.runtime().max_concurrent_dials);
         let (new_runtime_registry, reused_runtime_ids) =
@@ -661,10 +661,7 @@ impl ControlPlane {
                 prepared_box.rollback().await;
                 return Ok(ReloadOutcome::Rejected);
             }
-            let mode_state = self
-                .mode_state
-                .clone()
-                .unwrap_or_else(|| Arc::clone(self.core.state.mode_controller.shared_state()));
+            let mode_state = self.mode_state_handle();
             let handle =
                 crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
             if let Err(error) = handle
@@ -1032,11 +1029,16 @@ impl ControlPlane {
         let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
             super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
         });
-        let closed_inbound = self
-            .connection_tracker
-            .close_after_reload(policy_changed, |key| {
-                super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
-            });
+        let closed_inbound =
+            self.core
+                .connection_tracker
+                .close_after_reload(policy_changed, |key| {
+                    super::super::connection::dial_survives(
+                        key,
+                        &new_runtime_registry,
+                        &old_registry,
+                    )
+                });
         if policy_changed || closed_udp + closed_inbound != 0 {
             info!(
                 policy_changed,

@@ -12,7 +12,7 @@ async fn transparent_udp_admission_captures_audit_before_dispatch() {
     let client = addr("192.0.2.8:53000");
     let work = begin_udp_dns_query(
         &plane.dns_controller,
-        &plane.stats,
+        &plane.core.stats,
         DatagramPayload::Borrowed(&query),
         validate_exact_dns_query(&query).unwrap(),
         client,
@@ -209,7 +209,7 @@ async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
     let query = dns_query_payload();
     let work = begin_udp_dns_query(
         &plane.dns_controller,
-        &plane.stats,
+        &plane.core.stats,
         DatagramPayload::Borrowed(&query),
         validate_exact_dns_query(&query).unwrap(),
         addr("127.0.0.1:40000"),
