@@ -1497,29 +1497,43 @@ jobs:
 
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
       # code, so the Linux `test` lane covers their tests; the clippy leg still builds them.
+      # Every invocation below except the portable one shares one feature
+      # unification (shipped Windows recipe + honk-native-api/mcp), so the
+      # workspace crates compile once instead of once per package/feature
+      # combination. Keep the --features list identical across steps or the
+      # recompilation this removed comes back. honk-core lib tests now run
+      # under the shipped superset instead of a tailscale,wireguard,quic
+      # subset; subset coverage lives in the Linux feature-matrix shards.
       - if: ${{ matrix.lane == 'tests' }}
-        name: Run Windows-dependent unit tests
+        name: Run Windows-dependent unit tests (lib)
         shell: pwsh
         run: |
-          cargo test --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-config -p honk-platform -p honk-netstack -p honk-tun --lib
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # libtest ORs multiple filters: system_dns:: (honk-transport) and srs_mmap:: (honk-router)
-          # run in one invocation. If either filter is renamed away its binary runs zero tests
-          # and still exits 0, so keep the names in sync with the tests.
-          cargo test --locked -p honk-transport -p honk-router --lib -- system_dns:: srs_mmap::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-core --no-default-features --features tailscale,wireguard,quic --lib
+          cargo test --locked -p honk-box -p honk-config -p honk-platform -p honk-netstack -p honk-tun -p honk-core -p honk-native-api -p honk-clash-api --no-default-features --features honk-box/clash_api,honk-box/tailscale,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-native-api/mcp --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Integration tests only for the packages that ran them before; the
+      # same unification reuses the lib step's artifacts. This also builds
+      # target\debug\honk-box.exe (CARGO_BIN_EXE_honk-box) for WinDivert.
       - if: ${{ matrix.lane == 'tests' }}
-        name: Run Windows honk-native-api all-targets tests
+        name: Run Windows integration tests (honk-box, native-api, clash-api)
         shell: pwsh
         run: |
-          cargo test --locked -p honk-native-api --features mcp --all-targets
+          cargo test --locked -p honk-box -p honk-native-api -p honk-clash-api --no-default-features --features honk-box/clash_api,honk-box/tailscale,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-native-api/mcp --bins --tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # libtest ORs multiple filters: system_dns:: (honk-transport) and srs_mmap:: (honk-router)
+      # run in one invocation. If either filter is renamed away its binary runs zero tests
+      # and still exits 0, so keep the names in sync with the tests. The full
+      # package selection keeps the unification identical to the lib step;
+      # only the transport/router test binaries are new here.
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows transport/router filtered unit tests
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-box -p honk-config -p honk-platform -p honk-netstack -p honk-tun -p honk-core -p honk-native-api -p honk-clash-api -p honk-transport -p honk-router --no-default-features --features honk-box/clash_api,honk-box/tailscale,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-native-api/mcp --lib -- system_dns:: srs_mmap::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Deliberately separate unification: the no-features portable surface.
       - if: ${{ matrix.lane == 'tests' }}
         name: Run Windows honk-native-api portable tests (--no-default-features)
         shell: pwsh
@@ -1528,25 +1542,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - if: ${{ matrix.lane == 'tests' }}
-        name: Run Windows honk-clash-api all-targets tests
-        shell: pwsh
-        run: |
-          cargo test --locked -p honk-clash-api --features clash_api --all-targets
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - if: ${{ matrix.lane == 'tests' }}
-        name: Run Windows honk-clash-api portable tests
-        shell: pwsh
-        run: |
-          cargo test --locked -p honk-clash-api --features clash_api --test clash_portable -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - if: ${{ matrix.lane == 'tests' }}
         name: Pass packets of a TUN through the WinDivert driver
         shell: pwsh
         run: |
-          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .\target\debug\honk-box.exe)) { Write-Host "::error::target\debug\honk-box.exe missing; the integration-test step should have built it"; exit 1 }
           python ci/windows-tun-e2e.py .\target\debug\honk-box.exe --only-bridge
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
