@@ -282,7 +282,7 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     use honk_core::box_runtime::{
         EbpfInboundStub, EngineBackgroundComponent, RuntimeAssembly, assemble_box_runtime,
     };
-    use honk_core::userspace::{ProcessLookupFn, UserspaceRouter};
+    use honk_core::flow_router::ProcessLookupFn;
     use honk_inbound::InboundRouter;
     use tracing::info;
 
@@ -432,13 +432,13 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             std::time::Duration::from_secs(2),
         );
         if let Some(iface) = iface_monitor.current() {
-            honk_core::userspace::set_wan_device(Some(&iface.name));
+            honk_transport::util::set_wan_device(Some(&iface.name));
         }
         let mut iface_rx = iface_monitor.subscribe();
         Some(tokio::spawn(async move {
             while iface_rx.changed().await.is_ok() {
                 let name = iface_rx.borrow().as_ref().map(|i| i.name.clone());
-                honk_core::userspace::set_wan_device(name.as_deref());
+                honk_transport::util::set_wan_device(name.as_deref());
             }
         }))
     } else {
@@ -450,23 +450,21 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             &cfg,
         ))
     });
-    let userspace = Arc::new(
-        UserspaceRouter::from_config_with_observation(
-            &cfg,
-            cli.outbound.as_deref(),
-            // Only Windows has a lookup; elsewhere it always returns nothing.
-            cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
-            instance_locked,
-            config_path.parent(),
-            native_observation
-                .as_ref()
-                .map(|obs| obs.core_observation()),
-        )?
-        .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
-    );
-    userspace.publish_mode();
-    let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
-    let core = Arc::clone(userspace.engine());
+    let core = honk_core::engine::EngineCore::build_with_observation(
+        &cfg,
+        cli.outbound.as_deref(),
+        // Only Windows has a lookup; elsewhere it always returns nothing.
+        cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
+        None,
+        instance_locked,
+        config_path.parent(),
+        native_observation
+            .as_ref()
+            .map(|obs| obs.core_observation()),
+    )?;
+    core.set_os_resolver(cli.tun.then_some(cli.tun_dns.into()));
+    core.publish_mode();
+    let router: Arc<dyn InboundRouter> = core.flow_router();
 
     let mut box_rt = assemble_box_runtime(
         &cfg,
@@ -584,10 +582,13 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
                     )
                     .await
                     {
-                        Ok(new_cfg) => match userspace.reload(&new_cfg).await {
-                            Ok(()) => {
+                        Ok(new_cfg) => match core.reload_config(new_cfg, Vec::new()).await {
+                            Ok(outcome) if outcome.accepted() => {
                                 purge_allocator_pages();
                                 info!(config = %config_path.display(), "SIGHUP configuration reloaded");
+                            }
+                            Ok(_) => {
+                                tracing::warn!("SIGHUP reload rejected; keeping active config")
                             }
                             Err(err) => {
                                 tracing::warn!(error = %err, "SIGHUP reload rejected; keeping active config")

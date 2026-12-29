@@ -1,13 +1,13 @@
-//! Bridge routing tests for [`super::UserspaceRouter`].
+//! Bridge routing tests for [`super::TestRouter`].
 
 #[cfg(test)]
 mod tests {
-    use super::super::UserspaceRouter;
+    use super::super::TestRouter;
     use honk_config::Config;
     use honk_inbound::{BridgeGrant, BridgeVia, InboundMeta, InboundRouter, TargetAddr};
     use std::sync::atomic::Ordering;
 
-    fn router(route: serde_json::Value) -> UserspaceRouter {
+    fn router(route: serde_json::Value) -> TestRouter {
         let config = serde_json::json!({
             "outbounds": [
                 { "type": "bridge", "tag": "lan", "interface": "eth7", "bridge_name": "br7",
@@ -22,7 +22,7 @@ mod tests {
             "route": route
         });
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        UserspaceRouter::from_config(&config, None, None).unwrap()
+        TestRouter::from_config(&config, None, None).unwrap()
     }
 
     fn meta() -> InboundMeta {
@@ -35,7 +35,7 @@ mod tests {
         }
     }
 
-    async fn grant(router: &UserspaceRouter, network: &'static str) -> Option<BridgeGrant> {
+    async fn grant(router: &TestRouter, network: &'static str) -> Option<BridgeGrant> {
         let dst = "192.0.2.1:443".parse().unwrap();
         router.bridge_flow(&meta(), network, dst, b"x").await
     }
@@ -70,7 +70,7 @@ mod tests {
             }
         }
         let config = Config::from_json_str(r#"{"outbounds":[{"type":"direct"}]}"#).unwrap();
-        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let router = TestRouter::from_config(&config, None, None).unwrap();
         assert!(router.bridges().is_none());
     }
 
@@ -119,7 +119,7 @@ mod tests {
     async fn a_tun_does_not_reach_the_host_through_a_bridge() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let config = Config::from_json_str(r#"{"outbounds":[{"type":"bridge","tag":"lan"}]}"#);
-        let router = UserspaceRouter::from_config(&config.unwrap(), None, None).unwrap();
+        let router = TestRouter::from_config(&config.unwrap(), None, None).unwrap();
         let target = TargetAddr::Ip(listener.local_addr().unwrap());
         let refused = |error: std::io::Error| error.kind() == std::io::ErrorKind::ConnectionRefused;
         assert!(router.open_tcp(&meta(), &target).await.is_err_and(refused));

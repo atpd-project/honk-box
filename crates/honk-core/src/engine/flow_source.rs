@@ -74,6 +74,7 @@ impl EngineStateHandles {
 
 impl EngineCore {
     /// Builds a synchronous [`FlowSnapshot`] from a published view for control/API callers.
+    #[cfg(test)]
     pub(crate) fn flow_snapshot_sync(&self, view: &PublishedEngineView) -> FlowSnapshot {
         self.state.build_snapshot(
             view,

@@ -1,44 +1,34 @@
-//! Thin cross-platform [`InboundRouter`] facade over [`crate::engine::EngineCore`].
+//! Routed engine tests migrated from the retired `userspace` facade.
+#![cfg(test)]
+
+use super::{EngineCore, PublishedEngineView};
 use crate::{
     connection_tracker::ConnectionTracker,
-    engine::{EngineCore, MutationCancelled, PublishedEngineView},
+    flow_router::{ProcessLookupFn, source::ResolvedOutbound},
     mode::{ModeMutationError, ModeState, SharedModeState},
-    stats::StatsManager,
 };
 use async_trait::async_trait;
 use honk_config::{Config, node::Node};
 use honk_dns::DnsResolver;
-use honk_endpoint::{Endpoint, EndpointManager};
+use honk_endpoint::Endpoint;
 use honk_group::{
     alive::AliveDialerSet,
     group::{GroupManager, OwnedTarget},
 };
 use honk_inbound::{InboundMeta, InboundRouter, InboundStatus, TargetAddr};
-use honk_outbound::{
-    proxy::{AsyncReadWrite, PacketTransport, ProxyRegistry},
-    runtime::OutboundRuntimeRegistry,
-};
-use honk_provider::state::StateDb;
+use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
+use honk_router::ConnectionInfo;
 use std::{
     collections::HashMap,
     io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
 
-mod decide;
-mod inspect;
-
-/// Update the global WAN egress interface used by bypass-marked outbound sockets.
-pub use honk_transport::util::set_wan_device;
-
-/// Optional platform hook resolving a client socket's owning process name.
-pub use crate::flow_router::ProcessLookupFn;
-
-/// Resolved outbound decision from [`UserspaceRouter::decide`].
 #[derive(Clone)]
-pub enum RouteDecision {
+#[allow(dead_code)]
+enum RouteDecision {
     Direct,
     Block,
     Node(Box<OwnedTarget>),
@@ -56,25 +46,15 @@ impl std::fmt::Debug for RouteDecision {
     }
 }
 
-/// Thin facade delegating routing, reload, mode, and subscriptions to [`EngineCore`].
-pub struct UserspaceRouter {
+struct TestRouter {
     core: Arc<EngineCore>,
 }
 
-impl UserspaceRouter {
-    pub fn from_config(
+impl TestRouter {
+    fn from_config(
         cfg: &Config,
         outbound_override: Option<&str>,
         process_lookup: Option<ProcessLookupFn>,
-    ) -> anyhow::Result<Self> {
-        Self::from_config_with_options(cfg, outbound_override, process_lookup, true, None)
-    }
-    pub fn from_config_with_options(
-        cfg: &Config,
-        outbound_override: Option<&str>,
-        process_lookup: Option<ProcessLookupFn>,
-        instance_locked: bool,
-        legacy_config_dir: Option<&std::path::Path>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             core: EngineCore::build_with_options(
@@ -82,99 +62,64 @@ impl UserspaceRouter {
                 outbound_override,
                 process_lookup,
                 None,
-                instance_locked,
-                legacy_config_dir,
-            )?,
-        })
-    }
-    pub fn from_config_with_observation(
-        cfg: &Config,
-        outbound_override: Option<&str>,
-        process_lookup: Option<ProcessLookupFn>,
-        instance_locked: bool,
-        legacy_config_dir: Option<&std::path::Path>,
-        observation: Option<Arc<crate::observe::Observation>>,
-    ) -> anyhow::Result<Self> {
-        Ok(Self {
-            core: EngineCore::build_with_observation(
-                cfg,
-                outbound_override,
-                process_lookup,
+                true,
                 None,
-                instance_locked,
-                legacy_config_dir,
-                observation,
             )?,
         })
     }
-    pub fn engine(&self) -> &Arc<EngineCore> {
-        &self.core
-    }
-    pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
-    where
-        T: Send + 'static,
-        F: std::future::Future<Output = T> + Send + 'static,
-    {
-        self.core.run_daemon_mutation(fut).await
-    }
-    pub fn with_os_resolver(self, server: Option<IpAddr>) -> Self {
+    fn with_os_resolver(self, server: Option<IpAddr>) -> Self {
         self.core.set_os_resolver(server);
         self
     }
     fn view(&self) -> Arc<PublishedEngineView> {
         self.core.view()
     }
-    /// Atomically reload and persist under a single `reload_lock`, rolling back on persist error.
-    pub async fn reload_and_persist<E>(
-        &self,
-        cfg: &Config,
-        persist: impl FnOnce() -> Result<(), E>,
-    ) -> Result<Result<(), E>, anyhow::Error> {
-        match self.core.reload_and_persist(cfg.clone(), persist).await? {
-            Ok(outcome) => {
-                anyhow::ensure!(outcome.accepted(), "configuration reload rejected");
-                Ok(Ok(()))
-            }
-            Err(err) => Ok(Err(err)),
-        }
+    fn generation(&self) -> u64 {
+        self.core.generation()
     }
-    /// Atomically reload routing rules, groups, nodes, runtimes, and DNS via [`EngineCore`].
-    pub async fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
+    fn restart_sections(&self, cfg: &Config) -> Vec<&'static str> {
+        let started = &self.core.started_config;
+        [
+            ("log", started.log != cfg.log),
+            ("inbounds", started.inbounds != cfg.inbounds),
+            ("endpoints", started.endpoints != cfg.endpoints),
+            ("experimental", started.experimental != cfg.experimental),
+            ("http_clients", started.http_clients != cfg.http_clients),
+            ("services", started.services != cfg.services),
+            ("certificate", started.certificate != cfg.certificate),
+            ("ntp", started.ntp != cfg.ntp),
+            (
+                "network_namespaces",
+                started.network_namespaces != cfg.network_namespaces,
+            ),
+            (
+                "certificate_providers",
+                started.certificate_providers != cfg.certificate_providers,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(section, changed)| changed.then_some(section))
+        .collect()
+    }
+    fn inbounds(&self) -> Vec<Arc<InboundStatus>> {
+        self.core.flow_router.inbounds()
+    }
+    fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
+        self.core.shared_outbounds()
+    }
+    async fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
+        self.core.check_config(cfg).await
+    }
+    async fn reload(&self, cfg: &Config) -> anyhow::Result<()> {
         let outcome = self
             .core
             .reload_config(cfg.clone(), Vec::new())
             .await
             .map_err(anyhow::Error::from)?;
         anyhow::ensure!(outcome.accepted(), "configuration reload rejected");
-        let restart = self.restart_sections(cfg);
-        if !restart.is_empty() {
-            tracing::warn!(
-                sections = restart.join(", "),
-                "configuration reloaded, except for sections that only a restart applies"
-            );
-        }
         Ok(())
     }
-    pub fn subscriptions(&self) -> Vec<honk_config::subscription::Subscription> {
-        self.view()
-            .config
-            .subscriptions
-            .iter()
-            .filter(|subscription| subscription.enabled)
-            .cloned()
-            .collect()
-    }
-    pub fn has_subscription_nodes(&self, name: &str) -> bool {
-        let view = self.view();
-        let delivered = self.core.delivered_subscriptions.lock();
-        view.config
-            .subscriptions
-            .iter()
-            .find(|s| s.name == name)
-            .is_some_and(|s| delivered.contains(&s.id))
-    }
-    /// Merges nodes for each named enabled subscription through [`EngineCore`].
-    pub async fn set_subscription_nodes(
+    async fn set_subscription_nodes(
         &self,
         fetched: HashMap<String, Vec<Node>>,
     ) -> anyhow::Result<usize> {
@@ -198,73 +143,33 @@ impl UserspaceRouter {
         }
         Ok(total)
     }
-    pub async fn refresh_subscription(&self, name: &str) -> anyhow::Result<usize> {
-        self.core.refresh_subscription(name).await
-    }
-    pub fn config(&self) -> Arc<Config> {
+    fn config(&self) -> Arc<Config> {
         Arc::clone(&self.view().config)
     }
-    pub fn endpoints(&self) -> Arc<EndpointManager> {
-        Arc::clone(&self.view().endpoints)
-    }
-    pub fn alive_set(&self) -> &Arc<AliveDialerSet> {
+    fn alive_set(&self) -> &Arc<AliveDialerSet> {
         &self.core.alive_set
     }
-    pub fn dns_resolver(&self) -> Arc<DnsResolver> {
-        Arc::clone(&self.core.dns_resolver)
+    fn dns_resolver(&self) -> Arc<DnsResolver> {
+        Arc::new(DnsResolver::with_service(
+            self.core.state.dns_service.clone(),
+        ))
     }
-    pub fn clear_dns_names(&self) {
+    fn clear_dns_names(&self) {
         self.core.state.dns_names.clear();
     }
-    pub fn check_schedule(&self) -> (Duration, Duration) {
-        self.core.check_schedule()
-    }
-    pub fn connection_tracker(&self) -> &Arc<ConnectionTracker> {
+    fn connection_tracker(&self) -> &Arc<ConnectionTracker> {
         &self.core.connection_tracker
     }
-    pub fn stats(&self) -> &Arc<StatsManager> {
-        &self.core.stats
-    }
-    pub fn state_db(&self) -> Option<Arc<StateDb>> {
-        self.core.state_db.clone()
-    }
-    pub fn mode_state(&self) -> &SharedModeState {
+    fn mode_state(&self) -> &SharedModeState {
         self.core.state.mode_controller.shared_state()
     }
-    pub async fn set_mode(&self, mode: &str) -> Result<ModeState, ModeMutationError> {
+    async fn set_mode(&self, mode: &str) -> Result<ModeState, ModeMutationError> {
         self.core.set_clash_mode(mode.to_owned()).await
     }
-    pub async fn set_global_selection(
-        &self,
-        selection: String,
-    ) -> Result<ModeState, ModeMutationError> {
-        self.core.set_clash_global_selection(selection).await
-    }
-    pub fn publish_mode(&self) {
-        self.core.publish_mode();
-    }
-    pub fn groups(&self) -> Arc<GroupManager> {
+    fn groups(&self) -> Arc<GroupManager> {
         Arc::clone(&self.view().groups)
     }
-    pub fn outbound_view(&self) -> (Arc<Config>, Arc<GroupManager>, Arc<OutboundRuntimeRegistry>) {
-        let view = self.view();
-        (
-            Arc::clone(&view.config),
-            Arc::clone(&view.groups),
-            Arc::clone(&view.runtimes),
-        )
-    }
-    pub fn proxy_registry(&self) -> &Arc<ProxyRegistry> {
-        &self.core.proxy_registry
-    }
-    pub fn group_names(&self) -> Vec<String> {
-        self.view()
-            .config
-            .groups()
-            .map(|g| g.name.clone())
-            .collect()
-    }
-    pub fn nodes(&self) -> Arc<HashMap<String, Node>> {
+    fn nodes(&self) -> Arc<HashMap<String, Node>> {
         let view = self.view();
         Arc::new(
             view.config
@@ -273,36 +178,47 @@ impl UserspaceRouter {
                 .collect(),
         )
     }
-    pub fn rule_summaries(&self) -> Vec<(String, String, String)> {
-        self.view()
-            .config
-            .routing
-            .rules
-            .iter()
-            .map(|r| {
-                let c = &r.condition;
-                let (kind, list) = [
-                    ("DOMAIN-SUFFIX", &c.domain_suffix),
-                    ("DOMAIN", &c.domain),
-                    ("IP-CIDR", &c.ip),
-                    ("RULE-SET", &c.rule_set),
-                    ("PROCESS-NAME", &c.process_name),
-                ]
-                .into_iter()
-                .find(|(_, l)| !l.is_empty())
-                .unwrap_or(("RULE", &c.domain));
-                (
-                    kind.to_owned(),
-                    list.first().cloned().unwrap_or_default(),
-                    r.outbound.as_str().to_owned(),
-                )
-            })
-            .collect()
+    fn decide(
+        &self,
+        domain: Option<&str>,
+        dst_ip: Option<IpAddr>,
+        dst_port: u16,
+        src_addr: SocketAddr,
+        protocol: &'static str,
+        process_name: Option<&str>,
+    ) -> RouteDecision {
+        let snap = self.core.flow_snapshot_sync(&self.view());
+        let info = ConnectionInfo {
+            domain: domain.map(str::to_owned),
+            dst_ip: dst_ip.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            dst_port,
+            src_ip: src_addr.ip(),
+            src_port: src_addr.port(),
+            protocol,
+            process_name: process_name.map(|name| name.trim().to_owned()),
+            clash_mode: snap.mode.mode_id,
+            ..Default::default()
+        };
+        let (action, matched) = snap.router.route_action(&info);
+        let sel = snap.mode_override(action, matched.is_some());
+        let host = domain
+            .map(str::to_owned)
+            .or_else(|| dst_ip.map(|ip| ip.to_string()))
+            .unwrap_or_default();
+        match snap
+            .resolve_outbound(sel, domain, &host, dst_ip, dst_port, protocol)
+            .0
+        {
+            ResolvedOutbound::Direct => RouteDecision::Direct,
+            ResolvedOutbound::Block => RouteDecision::Block,
+            ResolvedOutbound::Node(n) => RouteDecision::Node(n),
+            ResolvedOutbound::Endpoint(ep) => RouteDecision::Endpoint(ep),
+        }
     }
 }
 
 #[async_trait]
-impl InboundRouter for UserspaceRouter {
+impl InboundRouter for TestRouter {
     async fn open_tcp(
         &self,
         meta: &InboundMeta,
@@ -377,10 +293,65 @@ impl InboundRouter for UserspaceRouter {
     }
 }
 
+mod bridge_tests;
+mod resolve_tests;
+
 #[cfg(test)]
-mod bridge;
-#[cfg(test)]
-mod resolve;
+mod inspect_tests {
+    use super::*;
+    use honk_inbound::InboundRouter;
+
+    fn config(rules: &str) -> Config {
+        Config::from_json_str(&format!(
+            r#"{{
+                "outbounds": [{{ "tag": "direct", "type": "direct" }}],
+                "route": {{ {rules} "final": "direct" }}
+            }}"#
+        ))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn checking_a_configuration_does_not_apply_it() {
+        let router = TestRouter::from_config(&config(""), None, None).unwrap();
+        let valid = r#""rules": [{ "domain": ["a.test"], "outbound": "direct" }],"#;
+        assert!(router.check(&config(valid)).await.unwrap());
+        let undeclared = r#""rules": [{ "domain": ["a.test"], "outbound": "gone" }],"#;
+        assert!(router.check(&config(undeclared)).await.is_err());
+        let remote = r#""rule_set": [{
+                "tag": "r", "type": "remote", "format": "binary", "url": "https://r.test/r.srs"
+            }],
+            "rules": [{ "rule_set": ["r"], "outbound": "direct" }],"#;
+        assert!(!router.check(&config(remote)).await.unwrap());
+        assert_eq!(router.generation(), 1);
+        assert!(router.config().routing.rules.is_empty());
+
+        router.reload(&config(valid)).await.unwrap();
+        assert_eq!(router.generation(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_inbound_that_starts_again_replaces_its_status() {
+        let router = TestRouter::from_config(&config(""), None, None).unwrap();
+        let status = |kind, port: Option<u16>, running| InboundStatus {
+            tag: "in".to_owned(),
+            kind,
+            listen: port.map(|port| ([127, 0, 0, 1], port).into()),
+            running: Box::new(move || running),
+            tun: None,
+        };
+        router.inbound_started(status("tun", None, false));
+        router.inbound_started(status("mixed", Some(1), true));
+        router.inbound_started(status("mixed", Some(2), true));
+        router.inbound_started(status("tun", None, true));
+        let kinds: Vec<_> = router
+            .inbounds()
+            .iter()
+            .map(|status| (status.kind, (status.running)()))
+            .collect();
+        assert_eq!(kinds, [("mixed", true), ("mixed", true), ("tun", true)]);
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -392,7 +363,7 @@ mod tests {
     use honk_group::group::SelectorNetworks;
     use tokio::net::UdpSocket;
 
-    fn flow_dns_for(router: &UserspaceRouter) -> FlowDns {
+    fn flow_dns_for(router: &TestRouter) -> FlowDns {
         FlowDns {
             service: Some(router.core.state.dns_service.clone()),
             reverse: Some(router.core.state.dns_names.clone()),
@@ -410,12 +381,12 @@ mod tests {
         "127.0.0.1:50000".parse().unwrap()
     }
 
-    fn json_router(config: serde_json::Value) -> anyhow::Result<UserspaceRouter> {
+    fn json_router(config: serde_json::Value) -> anyhow::Result<TestRouter> {
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        UserspaceRouter::from_config(&config, None, None)
+        TestRouter::from_config(&config, None, None)
     }
 
-    fn hysteria2_pair(last: Option<&str>) -> UserspaceRouter {
+    fn hysteria2_pair(last: Option<&str>) -> TestRouter {
         let server = |tag: &str, host: &str| {
             serde_json::json!({
                 "tag": tag, "type": "hysteria2", "server": host, "server_port": 443,
@@ -434,10 +405,10 @@ mod tests {
             config["outbounds"][2]["final"] = last.into();
         }
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        UserspaceRouter::from_config(&config, None, None).unwrap()
+        TestRouter::from_config(&config, None, None).unwrap()
     }
 
-    fn kill_all(router: &UserspaceRouter) {
+    fn kill_all(router: &TestRouter) {
         for node in router.nodes().values() {
             for domain in [ProbeDomain::Tcp, ProbeDomain::DataUdp, ProbeDomain::DnsUdp] {
                 for family in [IpVersion::V4, IpVersion::V6] {
@@ -449,11 +420,7 @@ mod tests {
         }
     }
 
-    fn exit_router(
-        front: SocketAddr,
-        land: serde_json::Value,
-        last: Option<&str>,
-    ) -> UserspaceRouter {
+    fn exit_router(front: SocketAddr, land: serde_json::Value, last: Option<&str>) -> TestRouter {
         let mut config = serde_json::json!({
             "outbounds": [
                 { "tag": "front", "type": "socks", "server": front.ip(), "server_port": front.port() },
@@ -471,7 +438,7 @@ mod tests {
         for tls in config.nodes_mut().filter_map(Node::tls_mut) {
             tls.enabled = false;
         }
-        UserspaceRouter::from_config(&config, None, None).unwrap()
+        TestRouter::from_config(&config, None, None).unwrap()
     }
 
     #[test]
@@ -486,7 +453,7 @@ mod tests {
         }"#,
         )
         .unwrap();
-        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let router = TestRouter::from_config(&config, None, None).unwrap();
         let raw: HashMap<_, _> = router
             .alive_set()
             .registered_nodes()
@@ -580,7 +547,7 @@ mod tests {
     async fn a_provider_override_picks_the_dns_server_of_its_nodes() {
         if crate::test_support::run_exact_in_child(
             "HONK_NODE_RESOLVER_TEST_CHILD",
-            "userspace::tests::a_provider_override_picks_the_dns_server_of_its_nodes",
+            "engine::router_tests::tests::a_provider_override_picks_the_dns_server_of_its_nodes",
         ) {
             return;
         }
@@ -600,13 +567,13 @@ mod tests {
             });
             Config::from_json_str(&config.to_string()).unwrap()
         };
-        let router = UserspaceRouter::from_config(&config("plain".into()), None, None).unwrap();
+        let router = TestRouter::from_config(&config("plain".into()), None, None).unwrap();
         let node = Node::from_share_link(&format!("socks5://node.invalid:{port}#node")).unwrap();
         router
             .set_subscription_nodes(HashMap::from([("P".to_owned(), vec![node.clone()])]))
             .await
             .unwrap();
-        let connect = async |router: &UserspaceRouter| {
+        let connect = async |router: &TestRouter| {
             let node = router.nodes()["node"].clone();
             honk_transport::dialer::OutboundDialer::from_node(&node, Duration::from_secs(5))
                 .connect_proxy_tcp(&format!("{}:{}", node.host(), node.port))
@@ -695,7 +662,7 @@ mod tests {
             srs_path.display().to_string().replace('\\', "\\\\")
         );
         let cfg = Config::from_json_str(&json).expect("parse json");
-        let router = UserspaceRouter::from_config(&cfg, None, None).expect("build router");
+        let router = TestRouter::from_config(&cfg, None, None).expect("build router");
         assert!(matches!(
             router.decide(
                 Some("example.com"),
@@ -749,7 +716,7 @@ mod tests {
             }"#,
         )
         .expect("cfg1");
-        let router = UserspaceRouter::from_config(&cfg1, None, None).expect("router");
+        let router = TestRouter::from_config(&cfg1, None, None).expect("router");
         assert!(matches!(
             router.decide(Some("blocked.example"), None, 443, local_src(), "tcp", None),
             RouteDecision::Block
@@ -792,7 +759,7 @@ mod tests {
             Config::from_json_str(&value.to_string()).unwrap()
         };
         let started = config("own", serde_json::json!({}));
-        let router = UserspaceRouter::from_config(&started, None, None).unwrap();
+        let router = TestRouter::from_config(&started, None, None).unwrap();
         let provider = config(
             "own",
             serde_json::json!({ "outbounds": [
@@ -836,7 +803,7 @@ mod tests {
             }
             Config::from_json_str(&config.to_string()).unwrap()
         };
-        let router = UserspaceRouter::from_config(&config("node", "node", ""), None, None).unwrap();
+        let router = TestRouter::from_config(&config("node", "node", ""), None, None).unwrap();
         for (last, member) in [("typo", "node"), ("node", "typo")] {
             router.reload(&config(last, member, "")).await.unwrap_err();
             assert_eq!(router.config().routing.default_outbound.as_str(), "node");
@@ -1042,7 +1009,7 @@ mod tests {
             });
             let mut cfg = Config::from_json_str(&config.to_string()).unwrap();
             cfg.runtime_mut().data_dir = dir.path().to_string_lossy().into_owned();
-            let router = UserspaceRouter::from_config(&cfg, None, None).unwrap();
+            let router = TestRouter::from_config(&cfg, None, None).unwrap();
             router.reload(&cfg).await.unwrap();
             router.connection_tracker().enable();
             let meta = InboundMeta {
@@ -1108,8 +1075,7 @@ mod tests {
             Some("curl.exe".to_owned())
         });
         let router =
-            UserspaceRouter::from_config(&config(domain.clone(), false), None, Some(lookup))
-                .unwrap();
+            TestRouter::from_config(&config(domain.clone(), false), None, Some(lookup)).unwrap();
         for (rule, find_process, looked_up, blocked) in [
             (domain.clone(), false, false, false),
             (process_path, false, false, false),
@@ -1208,7 +1174,7 @@ mod tests {
             });
             Config::from_json_str(&cfg.to_string()).unwrap()
         };
-        let router = UserspaceRouter::from_config(&config("direct"), None, None).unwrap();
+        let router = TestRouter::from_config(&config("direct"), None, None).unwrap();
         let snapshot = MapSnapshot {
             self_addresses: vec!["100.64.0.1/32".parse().unwrap()],
             peers: vec![PeerInfo {
@@ -1676,7 +1642,7 @@ mod tests {
         }
     }
 
-    fn sniffing_router(rules: serde_json::Value, last: &str) -> UserspaceRouter {
+    fn sniffing_router(rules: serde_json::Value, last: &str) -> TestRouter {
         json_router(serde_json::json!({ "route": { "rules": rules, "final": last } })).unwrap()
     }
 
@@ -1691,7 +1657,7 @@ mod tests {
     }
 
     async fn sniffed_tcp(
-        router: &UserspaceRouter,
+        router: &TestRouter,
         listener: &tokio::net::TcpListener,
         data: &[u8],
     ) -> Option<Vec<u8>> {
@@ -1843,8 +1809,7 @@ mod tests {
     }
 
     crate::proxy_sniff_tests::proxy_sniff_tests!(|config: Config| {
-        Arc::new(UserspaceRouter::from_config(&config, None, None).unwrap())
-            as Arc<dyn InboundRouter>
+        Arc::new(TestRouter::from_config(&config, None, None).unwrap()) as Arc<dyn InboundRouter>
     });
 }
 
@@ -1874,7 +1839,7 @@ mod reload_tests {
 
     impl Flow {
         async fn open(
-            router: &UserspaceRouter,
+            router: &TestRouter,
             target: SocketAddr,
             server: &TcpListener,
             socks: bool,
@@ -1952,7 +1917,7 @@ mod reload_tests {
             Config::from_json_str(&config.to_string()).unwrap()
         };
         let first = config(port(&changed), "direct");
-        let router = UserspaceRouter::from_config(&first, None, None).unwrap();
+        let router = TestRouter::from_config(&first, None, None).unwrap();
         router.connection_tracker().enable();
         let direct_addr = direct.local_addr().unwrap();
         let mut on_kept = Flow::open(&router, "192.0.2.1:1001".parse().unwrap(), &kept, true).await;
@@ -2023,7 +1988,7 @@ mod reload_tests {
             Config::from_json_str(&config.to_string()).unwrap()
         };
         let first = config(&["used", "a"], &["used", "a"], &["used"]);
-        let router = UserspaceRouter::from_config(&first, None, None).unwrap();
+        let router = TestRouter::from_config(&first, None, None).unwrap();
         router.connection_tracker().enable();
         let target = "192.0.2.1:80".parse().unwrap();
         let mut flow = Flow::open(&router, target, &server, true).await;
@@ -2088,7 +2053,7 @@ mod reload_tests {
             .cloned()
             .collect();
 
-        let router = UserspaceRouter::from_config(&parse(), None, None).unwrap();
+        let router = TestRouter::from_config(&parse(), None, None).unwrap();
         router.connection_tracker().enable();
         router
             .set_subscription_nodes(HashMap::from([("sub".to_owned(), fetched)]))
@@ -2197,8 +2162,7 @@ mod health_tests {
                 .into_iter()
                 .collect::<Vec<_>>()
         };
-        let router =
-            UserspaceRouter::from_config(&config("/global", "/group"), None, None).unwrap();
+        let router = TestRouter::from_config(&config("/global", "/group"), None, None).unwrap();
         let alive = router.alive_set();
         let meta = InboundMeta {
             inbound_name: "in".into(),
@@ -2242,7 +2206,7 @@ mod health_tests {
             "experimental": { "runtime": { "tcp_check_url": [format!("http://{origin}/global")] } }
         });
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let router = TestRouter::from_config(&config, None, None).unwrap();
         router.alive_set().run_health_check_cycle(WAIT).await;
         assert!(paths.lock().contains("/global"));
         let probe = tokio::time::timeout(Duration::from_millis(100), land.accept()).await;
@@ -2263,7 +2227,7 @@ mod health_tests {
             "experimental": { "runtime": { "tcp_check_url": [format!("http://{origin}/global")] } }
         });
         let config = Config::from_json_str(&config.to_string()).unwrap();
-        let router = UserspaceRouter::from_config(&config, None, None).unwrap();
+        let router = TestRouter::from_config(&config, None, None).unwrap();
         router.alive_set().run_health_check_cycle(WAIT).await;
         assert!(paths.lock().is_empty());
     }
@@ -2303,11 +2267,11 @@ mod tailscale_tests {
         Config::from_json_str(&config.to_string()).unwrap()
     }
 
-    fn router() -> UserspaceRouter {
-        UserspaceRouter::from_config(&config("direct"), None, None).unwrap()
+    fn router() -> TestRouter {
+        TestRouter::from_config(&config("direct"), None, None).unwrap()
     }
 
-    fn decide(router: &UserspaceRouter, ip: &str) -> RouteDecision {
+    fn decide(router: &TestRouter, ip: &str) -> RouteDecision {
         let source = "127.0.0.1:50000".parse().unwrap();
         router.decide(None, Some(ip.parse().unwrap()), 443, source, "tcp", None)
     }
