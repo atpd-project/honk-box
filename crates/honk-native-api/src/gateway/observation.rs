@@ -166,7 +166,7 @@ impl NativeObservation {
 
     /// Fixtures that read flows directly stand in for an attached client,
     /// pinned so virtual time cannot expire the attachment grace.
-    #[cfg(test)]
+    #[cfg(all(unix, feature = "ebpf", test))]
     pub(crate) fn attach_for_test(&self) {
         self.settings.pin_for_test(self);
         self.settings.renew(self, super::settings::Demand::FLOWS);

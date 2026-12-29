@@ -181,7 +181,7 @@ impl Sessions {
         sessions.len() != before
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, feature = "ebpf", test))]
     pub(crate) fn len(&self) -> usize {
         self.inner.lock().len()
     }
