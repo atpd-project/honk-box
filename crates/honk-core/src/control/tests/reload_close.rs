@@ -174,7 +174,7 @@ async fn reload_closes_only_the_tcp_relays_the_new_configuration_drops() -> anyh
     );
     on_kept.assert_closed().await?;
     // Stats are pruned before flows close, so the removed group keeps the closing flow's bytes.
-    let stats = plane.stats.snapshot();
+    let stats = plane.core.stats.snapshot();
     let main = stats.get("main").expect("main had an open flow");
     assert!(main.tx_bytes > 0 && main.rx_bytes > 0);
     retirement.join(&handle).await

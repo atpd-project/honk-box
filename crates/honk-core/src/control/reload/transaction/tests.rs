@@ -208,7 +208,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
     );
 
     // D3: s1_slot_owners seeded at startup so an identical reload is a true no-op.
-    let initial_cfg = cp.config.read().await.as_ref().clone();
+    let initial_cfg = cp.core.state.config.read().await.as_ref().clone();
     let gen0 = cp.ebpf.read().await.routing_policy_generation();
     assert!(matches!(
         cp.apply_runtime_config(
@@ -364,7 +364,14 @@ async fn restart_with_cached_subscription_body_passes_pre_merge_validation_and_r
         cp.active_routing_plan.read().plan.group_slots,
         vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
     );
-    assert!(cp.diagnostics.read().buckets.static_diagnostics.is_empty());
+    assert!(
+        cp.core
+            .diagnostics
+            .read()
+            .buckets
+            .static_diagnostics
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -391,14 +398,16 @@ async fn restart_after_refresh_removed_subscription_target_starts_fail_closed_to
     let cp = s1_control_plane(assembled);
     assert!(cp.active_routing_plan.read().plan.group_slots.is_empty());
     assert_eq!(
-        cp.router.read().await.compiled_routes()[0].action.outbound,
+        cp.core.state.router.read().await.compiled_routes()[0]
+            .action
+            .outbound,
         "block"
     );
     assert_eq!(
         cp.active_routing_plan.read().plan.rules[0].action.outbound,
         OutboundIndex::Block as u8
     );
-    let static_diags = &cp.diagnostics.read().buckets.static_diagnostics;
+    let static_diags = &cp.core.diagnostics.read().buckets.static_diagnostics;
     assert!(static_diags.iter().any(|d| {
         d.code == "missing-subscription-routing-target"
             && d.value == honk_config::diagnostic::SafeValue::Redacted
@@ -533,11 +542,14 @@ async fn subscription_merge_enforces_250_slot_limit_and_operator_reload_rejects_
         ReloadOutcome::Committed { .. }
     ));
     assert_eq!(
-        cp.router.read().await.compiled_routes()[1].action.outbound,
+        cp.core.state.router.read().await.compiled_routes()[1]
+            .action
+            .outbound,
         "block"
     );
     assert!(
-        cp.diagnostics
+        cp.core
+            .diagnostics
             .read()
             .buckets
             .static_diagnostics
@@ -578,7 +590,8 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
 
     // Plain S1 node: flipping DnsUdp/V4 dead must update DnsUdp/V4 even when publish() is invoked
     // with a different raw_slot (Tcp/V4), while keeping Tcp/V4 open for sole-leaf recovery.
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_unavailable_forced(plain_id, ProbeDomain::DnsUdp, IpVersion::V4);
     Arc::clone(&publisher)
         .publish(
@@ -602,7 +615,8 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
 
     // S1 chain node: a prefix-hop Tcp/V4 failure must close DnsUdp/V4 and DataUdp/V4 (while
     // keeping Tcp/V4 open), and recovery must reopen both — including via raw_slot == None.
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_unavailable_forced(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
     Arc::clone(&publisher)
         .publish(
@@ -629,7 +643,8 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         );
     }
 
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_available_traffic(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
     Arc::clone(&publisher).publish(Some(hop1_id), None).await;
     {
@@ -726,7 +741,8 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
     cfg.routing.rules.push(s1_rule("sub.example", "sub-node"));
     let cp = s1_control_plane(cfg);
     assert_eq!(
-        cp.diagnostics
+        cp.core
+            .diagnostics
             .read()
             .buckets
             .static_diagnostics
@@ -742,7 +758,7 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
     cp.merge_subscription_nodes(sub2_id, vec![other2, other2b], Vec::new())
         .await;
     {
-        let buckets = &cp.diagnostics.read().buckets;
+        let buckets = &cp.core.diagnostics.read().buckets;
         assert_eq!(
             buckets
                 .static_diagnostics
@@ -765,7 +781,7 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
     cp.merge_subscription_nodes(sub1_id, vec![other1, restored], Vec::new())
         .await;
     {
-        let buckets = &cp.diagnostics.read().buckets;
+        let buckets = &cp.core.diagnostics.read().buckets;
         assert!(!buckets.static_diagnostics.iter().any(is_target_warning));
         assert!(
             buckets
@@ -775,7 +791,9 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
         );
     }
     assert_eq!(
-        cp.router.read().await.compiled_routes()[0].action.outbound,
+        cp.core.state.router.read().await.compiled_routes()[0]
+            .action
+            .outbound,
         "sub-node"
     );
 }

@@ -8,7 +8,7 @@ impl ControlPlane {
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        let config_guard = self.config.read().await;
+        let config_guard = self.core.state.config.read().await;
         let current = Arc::clone(&config_guard);
         let nodes =
             crate::engine::reload::prepare_subscription_nodes(&current, subscription_id, nodes)?;
@@ -30,14 +30,18 @@ impl ControlPlane {
             )?;
         if unchanged && !self.core.has_reload_degradation() {
             drop(config_guard);
-            let _config = self.config.write().await;
-            self.diagnostics.write().buckets.apply(diagnostic_update);
+            let _config = self.core.state.config.write().await;
+            self.core
+                .diagnostics
+                .write()
+                .buckets
+                .apply(diagnostic_update);
             debug!(
                 subscription_id = %subscription_id,
                 "subscription unchanged; skipping runtime rebuild"
             );
             return Ok(ReloadOutcome::Noop {
-                generation: self.diagnostics.read().generation,
+                generation: self.core.diagnostics.read().generation,
             });
         }
         drop(config_guard);
@@ -263,7 +267,7 @@ mod tests {
                     .map(|node| node.name.as_str())
                     .collect();
                 assert_eq!(active_sub_nodes, ["healthy"]);
-                let retained = cp.diagnostics.read();
+                let retained = cp.core.diagnostics.read();
                 let provider_diags = retained
                     .buckets
                     .providers

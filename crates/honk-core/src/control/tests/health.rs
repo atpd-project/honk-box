@@ -1144,14 +1144,14 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
     let plane = Arc::new(plane);
     let next = build_config(&[&n_sel1], &[&n_auto1, &n_new], Some(0));
     let warm_guard = plane.udp_warm_task.lock().await;
-    let generation = plane.runtime_registry.read().generation();
+    let generation = plane.core.state.runtime_registry.read().generation();
     let reload_plane = Arc::clone(&plane);
     let reload = tokio::spawn(async move {
         reload_plane
             .reload_runtime_config(next, Default::default())
             .await
     });
-    while plane.runtime_registry.read().generation() == generation {
+    while plane.core.state.runtime_registry.read().generation() == generation {
         assert!(!reload.is_finished(), "reload exited before publication");
         tokio::task::yield_now().await;
     }
@@ -1449,13 +1449,13 @@ async fn control_plane_noop_reload_clears_override_and_runs_callbacks_after_conf
             unlocked_cb.store(config_handle.try_read().is_ok(), Ordering::Release);
         })));
 
-    let gen_before = plane.runtime_registry.read().generation();
+    let gen_before = plane.core.state.runtime_registry.read().generation();
     let reloaded = plane
         .reload_runtime_config(config, Default::default())
         .await;
     assert!(reloaded, "NOOP reload must succeed");
     assert_eq!(
-        plane.runtime_registry.read().generation(),
+        plane.core.state.runtime_registry.read().generation(),
         gen_before,
         "identical config must take the NOOP reload path without advancing generation"
     );

@@ -1835,7 +1835,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
             4,
             Arc::new(support::UdpTestReplySocketFactory),
         ));
-        let cfg = plane.config.read().await.as_ref().clone();
+        let cfg = plane.core.state.config.read().await.as_ref().clone();
         let obs = crate::observe::Observation::for_test(&cfg);
         plane
             .attach_observation(
@@ -3247,7 +3247,7 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
 
     let state = super::UdpLoopState {
         udp_pool: Arc::clone(&plane.udp_pool),
-        stats: Arc::clone(&plane.stats),
+        stats: Arc::clone(&plane.core.stats),
         udp_concurrency_limit: Arc::clone(&plane.udp_concurrency_limit),
         dns_controller: Arc::clone(&plane.dns_controller),
         drain: Arc::clone(&drain),
@@ -4557,7 +4557,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
             generation: 2,
         }
     );
-    assert_eq!(control.stats.udp_snapshot().nfqueue.token_rollovers, 1);
+    assert_eq!(control.core.stats.udp_snapshot().nfqueue.token_rollovers, 1);
 }
 
 /// Reload and subscription merge share `apply_runtime_config`, which only
@@ -4608,7 +4608,7 @@ async fn shutdown_detaches_hooks_and_stays_bounded_with_stuck_flow() {
     let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let detach = backend.detach_calls.clone();
     let mut cp = link_lifecycle_cp(backend);
-    Arc::make_mut(&mut *cp.config.write().await)
+    Arc::make_mut(&mut *cp.core.state.config.write().await)
         .runtime_mut()
         .shutdown_wait_connections = true;
 
@@ -5109,7 +5109,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 udp_test_forwarder(),
             )?;
             let native_obs = {
-                let cfg = control.config.read().await.as_ref().clone();
+                let cfg = control.core.state.config.read().await.as_ref().clone();
                 let obs = crate::observe::Observation::for_test(&cfg);
                 obs.flows.set_recording(true);
                 control
@@ -5148,7 +5148,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             let removal_task = spawn_retirement_worker(
                 Arc::clone(&control.udp_pool),
                 Arc::clone(&control.ebpf),
-                Arc::clone(&control.connection_tracker),
+                Arc::clone(&control.core.connection_tracker),
                 removal_fatal_tx,
                 Arc::clone(&control.tcp_flow_pins),
                 Arc::clone(&control.retirement),
@@ -5177,7 +5177,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                     .is_err(),
                     "direct original arrived more than once"
                 );
-                let direct_stats = control.stats.udp_snapshot().nfqueue;
+                let direct_stats = control.core.stats.udp_snapshot().nfqueue;
                 anyhow::ensure!(direct_stats.direct_accepted == 1);
                 anyhow::ensure!(direct_stats.proxy_copied == 0);
                 // Run the sentinel strictly after honk's priority-1 clsact/TCX hook.
@@ -5246,7 +5246,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                     .is_err(),
                     "proxy reply arrived more than once"
                 );
-                let proxy_stats = control.stats.udp_snapshot().nfqueue;
+                let proxy_stats = control.core.stats.udp_snapshot().nfqueue;
                 anyhow::ensure!(proxy_stats.proxy_copied == 1);
                 anyhow::ensure!(proxy_stats.proxy_dropped == 1);
                 anyhow::ensure!(removal_fatal_rx.try_recv().is_err());

@@ -449,7 +449,7 @@ impl ControlPlane {
         for offset in 1..=UDP_DECISION_GENERATION_MASK + 1 {
             let generation = (status.generation + offset) & UDP_DECISION_GENERATION_MASK;
             if backend.reset_udp_decision_sequence(generation)? {
-                self.stats.record_udp_nfqueue_token_rollover();
+                self.core.stats.record_udp_nfqueue_token_rollover();
                 info!(
                     generation,
                     "rotated exhausted UDP decision token generation"
@@ -515,14 +515,14 @@ impl ControlPlane {
         }
 
         if !sequence_ready {
-            self.stats.record_udp_nfqueue_token_exhaustion();
+            self.core.stats.record_udp_nfqueue_token_exhaustion();
             warn!("all UDP decision token generations are live; starting with NFQUEUE fenced");
         }
 
         let (pending, pending_fatal) = nfqueue::PendingUdpVerdicts::new(
             Arc::clone(&self.ebpf),
             Arc::clone(&self.udp_pool),
-            Arc::clone(&self.stats),
+            Arc::clone(&self.core.stats),
         );
         let pending = Arc::new(pending);
         self.pending_udp_verdicts = Some(Arc::clone(&pending));
@@ -534,7 +534,10 @@ impl ControlPlane {
         );
         let (ingest_tx, mut ingest_rx) = mpsc::channel::<IngestRequest>(NFQUEUE_INGEST_QUEUE_LEN);
         let slow_limit = Arc::clone(&self.udp_concurrency_limit);
-        let actor_queue = Arc::new(NfqueueActorQueue::new(Arc::clone(&self.stats), slow_limit));
+        let actor_queue = Arc::new(NfqueueActorQueue::new(
+            Arc::clone(&self.core.stats),
+            slow_limit,
+        ));
         let callback_pending = Arc::clone(&pending);
         let callback_queue = Arc::clone(&actor_queue);
         let callback: honk_nfqueue::PacketCallback = Arc::new(move |event, guard| {
@@ -627,7 +630,7 @@ impl ControlPlane {
         let (stop, stop_receiver) = tokio::sync::watch::channel(false);
         let watchdog = tokio::spawn(Arc::clone(&pending).run_watchdog(stop_receiver));
         let stats_reader = service.stats_reader();
-        let sampler_stats = Arc::clone(&self.stats);
+        let sampler_stats = Arc::clone(&self.core.stats);
         let sampler_queue = Arc::clone(&actor_queue);
         let mut sampler_stop = stop.subscribe();
         let stats_sampler = tokio::spawn(async move {
@@ -694,7 +697,7 @@ impl ControlPlane {
             service: Some(service),
             listener_fatal,
             pending_fatal,
-            stats: Arc::clone(&self.stats),
+            stats: Arc::clone(&self.core.stats),
             pending,
             stop,
             watchdog: Some(watchdog),

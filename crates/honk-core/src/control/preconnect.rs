@@ -51,7 +51,7 @@ pub(crate) fn preconnect_candidates(
 
 impl ControlPlane {
     pub(super) async fn start_preconnect(&self) {
-        let config = self.config.read().await;
+        let config = self.core.state.config.read().await;
         let count = config.runtime().preconnect_node_count;
         let connect_timeout = std::time::Duration::from_millis(config.runtime().connect_timeout_ms);
         let max_concurrent = if count == honk_config::config::PRECONNECT_NODE_COUNT_AUTO {
@@ -60,16 +60,16 @@ impl ControlPlane {
             count.min(8)
         };
         let (nodes, manager) = {
-            let manager = self.group_manager.read().clone();
+            let manager = self.core.state.group_manager.read().clone();
             (preconnect_candidates(&config, &manager, count), manager)
         };
         drop(config);
 
         if !nodes.is_empty() {
             let node_count = nodes.len();
-            let pool = self.connection_pool.clone();
-            let stats = self.stats.clone();
-            let generation = self.runtime_registry.read().clone();
+            let pool = self.core.connection_pool.clone();
+            let stats = self.core.stats.clone();
+            let generation = self.core.state.runtime_registry.read().clone();
             let semaphore = Arc::new(tokio::sync::Semaphore::new(max_concurrent));
             for node in nodes {
                 let feedback = manager.feedback_for_node(

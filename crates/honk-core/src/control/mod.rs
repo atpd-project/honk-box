@@ -152,19 +152,10 @@ pub use crate::engine::EnginePhase;
 pub struct ControlPlane {
     pub(crate) core: Arc<crate::engine::EngineCore>,
     dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
-    config: Arc<RwLock<Arc<Config>>>,
-    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
     ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
-    router: Arc<RwLock<Router>>,
-    proxy_registry: Arc<ProxyRegistry>,
-    dns_resolver: Arc<DnsResolver>,
     dns_controller: Arc<crate::control::dns_control::DnsController>,
-    group_manager: SharedGroupManager,
-    /// Traffic runtimes; DNS generations own separate session registries.
-    runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
-    stats: Arc<StatsManager>,
     drain_tracker: Arc<DrainTracker>,
     udp_pool: Arc<UdpEndpointPool>,
     sniffer_pool: Arc<PacketSnifferPool>,
@@ -175,9 +166,6 @@ pub struct ControlPlane {
     /// iface watcher consumes each change once, so a transient rejection
     /// would otherwise leave ECS on stale network-derived state.
     network_refresh_retry: Option<tokio::task::JoinHandle<()>>,
-    alive_set: Arc<honk_group::alive::AliveDialerSet>,
-    connection_pool: Arc<ConnectionPool>,
-    connection_tracker: Arc<ConnectionTracker>,
     tcp_flow_pins: Arc<TcpFlowPins>,
     janitor_telemetry: Arc<janitor::JanitorTelemetry>,
     retirement: Arc<retirement_worker::RetirementPort>,
@@ -185,8 +173,6 @@ pub struct ControlPlane {
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     /// First group slot for raw health callbacks, extended with routed dependencies.
     outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
-    resource_budget: ResourceBudget,
-    dns_socket_budget: honk_dns::transport::DnsSocketBudget,
     concurrency_limit: Arc<tokio::sync::Semaphore>,
     tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
     /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
@@ -263,7 +249,7 @@ impl ControlPlane {
         if let Some(native) = &native
             && phase == EnginePhase::Running
         {
-            native.started(self.diagnostics.read().generation);
+            native.started(self.core.diagnostics.read().generation);
         }
         self.core.phase.send_replace(phase);
         if let Some(native) = &native {
@@ -348,6 +334,8 @@ impl ControlPlane {
         nfqueue_ready: bool,
     ) -> anyhow::Result<()> {
         let vpn_gate = self
+            .core
+            .state
             .config
             .read()
             .await
@@ -362,10 +350,10 @@ impl ControlPlane {
     }
 
     pub fn diagnostics_handle(&self) -> honk_provider::config_diagnostics::SharedDiagnostics {
-        self.diagnostics.clone()
+        self.core.diagnostics()
     }
     pub fn config_handle(&self) -> Arc<RwLock<Arc<Config>>> {
-        self.config.clone()
+        self.core.config_handle()
     }
     pub fn log_files(&self) -> LogFiles {
         self.log_files.clone()
@@ -378,9 +366,9 @@ impl ControlPlane {
         &self,
         mut buckets: honk_provider::config_diagnostics::DiagnosticBuckets,
     ) {
-        let config = self.config.write().await;
+        let config = self.core.state.config.write().await;
         sync_active_routing_target_warnings(&config, &mut buckets);
-        self.diagnostics.write().buckets = buckets;
+        self.core.diagnostics.write().buckets = buckets;
     }
 
     #[cfg(feature = "reload_bench_counters")]
@@ -405,40 +393,40 @@ impl ControlPlane {
     }
 
     pub fn stats_handle(&self) -> Arc<StatsManager> {
-        self.stats.clone()
+        self.core.stats()
     }
 
     /// Shared connection pool (bare TCP + ready streams) for the clash
     /// API's pool metrics.
     pub fn connection_pool(&self) -> Arc<ConnectionPool> {
-        self.connection_pool.clone()
+        self.core.connection_pool()
     }
 
     pub fn alive_set(&self) -> Arc<honk_group::alive::AliveDialerSet> {
-        self.alive_set.clone()
+        self.core.alive_set()
     }
 
     pub fn group_manager(&self) -> SharedGroupManager {
-        self.group_manager.clone()
+        self.core.group_manager()
     }
 
     /// Shared traffic router cell (same handle DNS dial uses for dae-style
     /// "route the DNS server IP" selection).
     pub fn traffic_router(&self) -> Arc<RwLock<Router>> {
-        self.router.clone()
+        self.core.router_handle()
     }
 
     pub fn connection_tracker(&self) -> Arc<ConnectionTracker> {
-        self.connection_tracker.clone()
+        self.core.connection_tracker()
     }
 
     pub fn proxy_registry(&self) -> Arc<ProxyRegistry> {
-        self.proxy_registry.clone()
+        self.core.proxy_registry()
     }
 
     /// Shared per-node runtime registry (session-layer ownership).
     pub fn runtime_registry(&self) -> honk_outbound::runtime::SharedRuntimeRegistry {
-        self.runtime_registry.clone()
+        self.core.runtime_registry()
     }
 
     pub fn dns_service(&self) -> honk_dns::DnsService {

@@ -66,7 +66,14 @@ impl ControlPlane {
     ) -> ReloadOutcome {
         let _reload = self.core.reload_lock.lock().await;
         // The previous subnet only lets ECS log a change rather than every re-resolution.
-        new_config.dns.resolved_client_subnet = self.config.read().await.dns.resolved_client_subnet;
+        new_config.dns.resolved_client_subnet = self
+            .core
+            .state
+            .config
+            .read()
+            .await
+            .dns
+            .resolved_client_subnet;
         honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         let update = DiagnosticUpdate::Replace(diagnostics);
         match Box::pin(
@@ -104,7 +111,7 @@ impl ControlPlane {
         {
             return Ok(ReloadOutcome::Rejected);
         }
-        let current_guard = self.config.read().await;
+        let current_guard = self.core.state.config.read().await;
         let current = Arc::clone(&current_guard);
         let retained_providers = rebase_subscription_nodes(&current, &mut new_config);
         drop(current_guard);
@@ -163,7 +170,7 @@ impl ControlPlane {
         // A candidate equal to the admitted active configuration has already
         // passed exactly these checks; re-deriving 512 node identities on an
         // identical SIGHUP is the cost the reload benchmark guards against.
-        let unchanged = *self.config.read().await.as_ref() == new_config;
+        let unchanged = *self.core.state.config.read().await.as_ref() == new_config;
         if !unchanged && let Err(error) = new_config.validate_detailed() {
             crate::report_runtime_admission_error(&error);
             return false;
@@ -215,9 +222,9 @@ impl ControlPlane {
             return Ok(ReloadOutcome::Rejected);
         }
         self.startup_downgrades.apply(&mut new_config);
-        let current_router = self.router.read().await.clone();
-        let current_config = self.config.read().await.clone();
-        let admitted_udp_check_dns = self.alive_set.admitted_udp_check_dns();
+        let current_router = self.core.state.router.read().await.clone();
+        let current_config = self.core.state.config.read().await.clone();
+        let admitted_udp_check_dns = self.core.alive_set.admitted_udp_check_dns();
         let admitted_udp_check_dns = admitted_udp_check_dns.as_deref();
         let udp_recovery_unchanged =
             admitted_udp_check_dns == new_config.runtime().udp_check_dns.as_deref();
@@ -268,11 +275,11 @@ impl ControlPlane {
         let new_config_groups = new_config.groups_vec();
         let group_slots_reusable = plan_matches_effective_slots(&old_plan, &new_config);
         let prepare_manager = |config: &Config| {
-            let score = self.group_manager.read().score_state();
+            let score = self.core.state.group_manager.read().score_state();
             Arc::new(GroupManager::with_alive_set_and_score_state(
                 &config.groups_vec(),
                 &config.nodes_vec(),
-                Some(Arc::clone(&self.alive_set)),
+                Some(Arc::clone(&self.core.alive_set)),
                 score,
             ))
         };
@@ -321,7 +328,7 @@ impl ControlPlane {
                         return Ok(ReloadOutcome::Rejected);
                     }
                 };
-            let mut config = self.config.write().await;
+            let mut config = self.core.state.config.write().await;
             if Arc::ptr_eq(&config, &current_config)
                 && current_router.rule_set_fingerprint() == rule_set_fingerprint
                 && current_dns_forwarder
@@ -345,9 +352,9 @@ impl ControlPlane {
                         return Ok(ReloadOutcome::Rejected);
                     }
                 }
-                let generation = self.diagnostics.read().generation;
+                let generation = self.core.diagnostics.read().generation;
                 if !matches!(&diagnostic_update, DiagnosticUpdate::Preserve) {
-                    let mut active_diagnostics = self.diagnostics.write();
+                    let mut active_diagnostics = self.core.diagnostics.write();
                     active_diagnostics.buckets.apply(diagnostic_update);
                     sync_active_routing_target_warnings(&config, &mut active_diagnostics.buckets);
                     if let Some(native) = &native {
@@ -378,9 +385,9 @@ impl ControlPlane {
                         .write()
                         .note_manager_config(&config);
                 }
-                let group_manager = self.group_manager.read().clone();
+                let group_manager = self.core.state.group_manager.read().clone();
                 if sources_replaced || !manager_matches_config {
-                    let runtime_guard = self.runtime_registry.read();
+                    let runtime_guard = self.core.state.runtime_registry.read();
                     let endpoints_guard = self.core.state.endpoints.read();
                     let mut published_guard = self.core.state.published_view.write();
                     self.core.publish_sync_view(
@@ -494,7 +501,7 @@ impl ControlPlane {
             }
         };
         let pinned_router = Arc::new(new_router.clone());
-        let old_group_manager = self.group_manager.read().clone();
+        let old_group_manager = self.core.state.group_manager.read().clone();
         let new_group_manager = prewritten_manager.unwrap_or_else(|| prepare_manager(&new_config));
         new_group_manager.migrate_selector_choices_from(&old_group_manager);
         // Build the outbound generation before DNS so every new runtime
@@ -510,10 +517,10 @@ impl ControlPlane {
             match honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
                 &new_config.nodes_vec(),
                 dial_limit,
-                self.resource_budget.transient_dials,
-                self.resource_budget.vless_carriers,
+                self.core.resource_budget.transient_dials,
+                self.core.resource_budget.vless_carriers,
                 new_config.experimental.native_api.enabled,
-                Some(&self.runtime_registry.read()),
+                Some(&self.core.state.runtime_registry.read()),
             ) {
                 Ok((registry, reused)) => (Arc::new(registry), reused),
                 Err(e) => {
@@ -587,7 +594,7 @@ impl ControlPlane {
         let direct_target = super::direct_check_addr(&bootstrap);
         let bootstrap_resolver = honk_transport::bootstrap::BootstrapResolver::parse(&bootstrap);
         let policy_changed = !rule_sets_unchanged || {
-            let previous = self.runtime_registry.read().clone();
+            let previous = self.core.state.runtime_registry.read().clone();
             routing_policy_changed(&current_config, &new_config, |id| {
                 new_runtime_registry.retains_dial_path(&previous, id)
             })
@@ -721,8 +728,8 @@ impl ControlPlane {
         let old_registry_result = {
             #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();
-            let mut router_guard = self.router.write().await;
-            let mut config_guard = self.config.write().await;
+            let mut router_guard = self.core.state.router.write().await;
+            let mut config_guard = self.core.state.config.write().await;
             let mut mode_publication = if replaces_sources {
                 Some(datapath_flags.publication().await)
             } else {
@@ -730,10 +737,10 @@ impl ControlPlane {
             };
             let mut ebpf = self.ebpf.write().await;
             let projection_publication = self.dns_controller.prepare_projection_publication();
-            let mut group_guard = self.group_manager.write();
+            let mut group_guard = self.core.state.group_manager.write();
             let mut outbound_guard = self.outbound_id_map.write();
             let mut plan_guard = self.active_routing_plan.write();
-            let mut runtime_guard = self.runtime_registry.write();
+            let mut runtime_guard = self.core.state.runtime_registry.write();
             let endpoints_guard = self.core.state.endpoints.write();
             let mut published_guard = self.core.state.published_view.write();
             'publication: {
@@ -834,13 +841,13 @@ impl ControlPlane {
                 // Publish its idle/probe state and registration under the same fence as
                 // the runtime swap so newly registered idle nodes are suspended at once.
                 let probe_wake = publish_group_probe_state(
-                    &self.alive_set,
+                    &self.core.alive_set,
                     &new_group_manager,
                     &new_config,
                     &idle_groups,
                     &check_urls,
                 );
-                self.alive_set.sync_registrations_retaining_routes(
+                self.core.alive_set.sync_registrations_retaining_routes(
                     health_targets,
                     |id| reused_runtime_ids.contains(id),
                     |id| {
@@ -855,15 +862,15 @@ impl ControlPlane {
                 install_interrupt_callback(
                     &new_group_manager,
                     &new_config_groups,
-                    &self.connection_tracker,
-                    &self.diagnostics,
+                    &self.core.connection_tracker,
+                    &self.core.diagnostics,
                     generation.get(),
                     native.as_ref(),
                 );
                 install_selector_warm_callback(
                     &new_group_manager,
                     &self.selector_warm_notify,
-                    &self.alive_set,
+                    &self.core.alive_set,
                 );
                 if let Some(db) = self.core.cache_db() {
                     new_group_manager.set_persist_callback(Some(Arc::new(
@@ -879,7 +886,7 @@ impl ControlPlane {
                     &new_config,
                     &new_plan,
                     &new_group_manager,
-                    &self.alive_set,
+                    &self.core.alive_set,
                 );
                 if let Err(error) = publish_group_connectivity(ebpf.as_mut(), &new_connectivity) {
                     warn!(
@@ -921,7 +928,7 @@ impl ControlPlane {
                     ),
                 }
                 {
-                    let mut active_diagnostics = self.diagnostics.write();
+                    let mut active_diagnostics = self.core.diagnostics.write();
                     let previous_generation = active_diagnostics.generation;
                     active_diagnostics.generation = generation.get();
                     if let Some(configuration) = &self.configuration {
@@ -937,7 +944,7 @@ impl ControlPlane {
                         &mut active_diagnostics.buckets,
                     );
                     if let Some(native) = &native {
-                        self.alive_set.invalidate_group_health_observations();
+                        self.core.alive_set.invalidate_group_health_observations();
                         if replaces_sources && let Some(owner) = &self.native_owner {
                             owner.activate(&config_guard);
                         }
@@ -989,7 +996,8 @@ impl ControlPlane {
                     config_guard.nodes().map(|n| n.name.as_str()).collect();
                 let live_groups: std::collections::HashSet<&str> =
                     config_guard.groups().map(|g| g.name.as_str()).collect();
-                self.stats
+                self.core
+                    .stats
                     .prune_inactive_outbounds(&live_nodes, &live_groups);
                 self.core
                     .generation
@@ -1039,12 +1047,13 @@ impl ControlPlane {
         }
 
         honk_transport::bootstrap::set_global(bootstrap_resolver);
-        self.alive_set.set_direct_check_addr(direct_target);
+        self.core.alive_set.set_direct_check_addr(direct_target);
         // No new generation-owned work may start on the old snapshot. Its
         // DNS runtime still owns it until old leases and transports retire;
         // only then do the pools enter graceful session drain.
         old_registry.begin_retirement();
-        self.connection_pool
+        self.core
+            .connection_pool
             .retire_generation(old_registry.generation());
         self.stop_udp_warm_coordinator().await;
         self.stop_selector_warm_coordinator().await;
