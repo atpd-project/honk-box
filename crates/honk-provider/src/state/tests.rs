@@ -535,7 +535,7 @@ fn tables_of_disabled_owners_are_cleared_and_strict_tables_kept() {
         },
     )
     .unwrap();
-    assert_eq!(tables.map(count), [1, 1, 0, 0, 1, 1]);
+    assert_eq!(tables.map(count), [1, 1, 0, 1, 1, 1]);
 
     seed();
     clear_inactive(

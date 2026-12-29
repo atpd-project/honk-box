@@ -120,7 +120,10 @@ pub(crate) fn open_state_cache_sync(
     if restored > 0 {
         info!("state db: restored {restored} persisted delay sample(s)");
     }
-    (Some(Arc::clone(&db)), cache_cfg.stores_mode().then_some(db))
+    (
+        Some(Arc::clone(&db)),
+        honk_provider::state::startup::clash_owner_active(cfg).then_some(db),
+    )
 }
 
 pub(crate) async fn restore_dns_cache_and_prune(
@@ -479,6 +482,7 @@ mod tests {
             let mut config = Config::default();
             config.ensure_builtin_nodes();
             config.experimental.cache_file.enabled = enabled;
+            config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
             let mut plane = control_plane(config);
             plane.init_cache_db(Some(Arc::clone(&state)), None).await;
             assert!(plane.cache_db().is_some());
@@ -504,6 +508,7 @@ mod tests {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
         config.experimental.cache_file.enabled = Some(true);
+        config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
         let mut plane = control_plane(config);
         plane.init_cache_db(Some(Arc::clone(&state)), None).await;
         let db = plane.mode_db();

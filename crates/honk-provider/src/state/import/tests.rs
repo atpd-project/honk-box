@@ -154,7 +154,10 @@ fn a_copied_file_left_behind_is_removed_without_new_rows() {
     drop(seed(&path));
     let state = StateDb::open(directory.path()).unwrap();
     let file = LegacyFile::open(&path).unwrap();
-    assert!(copy_cache_db(&state, &file, "", &source_key(&file.path, ""), &scope()).unwrap());
+    assert_eq!(
+        copy_cache_db(&state, &file, "", &source_key(&file.path, ""), &scope()).unwrap(),
+        CopyOutcome::Complete
+    );
     state.strict().execute("DELETE FROM selector", []).unwrap();
     import_cache_db(
         &state,
@@ -280,6 +283,7 @@ fn clash_mode_and_global_are_not_imported_for_a_disabled_owner() {
         },
     );
     assert!(rows(&state, "SELECT key FROM clash_state").is_empty());
+    assert!(rows(&state, "SELECT source FROM legacy_import").is_empty());
     assert_eq!(
         rows(
             &state,
@@ -288,6 +292,72 @@ fn clash_mode_and_global_are_not_imported_for_a_disabled_owner() {
         ["proxy/tcp", "proxy/udp"]
     );
     drop(legacy);
+}
+
+#[test]
+fn skipped_clash_rows_keep_cache_db_and_defer_legacy_import_completion() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cache.db");
+    drop(seed(&path));
+    let state = StateDb::open(directory.path()).unwrap();
+    let cache = LegacyCache {
+        path: path.clone(),
+        cache_id: String::new(),
+    };
+    import_cache_db(
+        &state,
+        &cache,
+        &ImportScope {
+            clash: false,
+            ..scope()
+        },
+    );
+    assert!(rows(&state, "SELECT key FROM clash_state").is_empty());
+    assert_eq!(
+        rows(
+            &state,
+            "SELECT grp || '/' || network FROM selector ORDER BY 1"
+        ),
+        ["proxy/tcp"]
+    );
+    assert!(rows(&state, "SELECT source FROM legacy_import").is_empty());
+    assert!(path.exists(), "cache.db must stay for skipped Clash rows");
+
+    import_cache_db(&state, &cache, &scope());
+    assert_eq!(
+        rows(&state, "SELECT key || '=' || value FROM clash_state"),
+        ["mode=Direct"]
+    );
+    assert_eq!(rows(&state, "SELECT source FROM legacy_import").len(), 1);
+    assert!(!path.exists(), "cache.db is removed once fully imported");
+
+    let no_clash_dir = tempfile::tempdir().unwrap();
+    let no_clash_path = no_clash_dir.path().join("cache.db");
+    let no_clash_legacy = Connection::open(&no_clash_path).unwrap();
+    no_clash_legacy
+        .execute_batch(
+            "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+             INSERT INTO kv VALUES ('selector:tcp:proxy', '\"p\"');",
+        )
+        .unwrap();
+    drop(no_clash_legacy);
+    let no_clash_state = StateDb::open(no_clash_dir.path()).unwrap();
+    import_cache_db(
+        &no_clash_state,
+        &LegacyCache {
+            path: no_clash_path.clone(),
+            cache_id: String::new(),
+        },
+        &ImportScope {
+            clash: false,
+            ..scope()
+        },
+    );
+    assert_eq!(
+        rows(&no_clash_state, "SELECT source FROM legacy_import").len(),
+        1
+    );
+    assert!(!no_clash_path.exists());
 }
 
 #[test]

@@ -1155,6 +1155,123 @@ mod controller_tests {
         assert_eq!(reopened.load_clash_mode().as_deref(), Some("Direct"));
         assert_eq!(reopened.load_clash_global().as_deref(), Some("legacy-node"));
     }
+
+    #[cfg(feature = "clash_api")]
+    #[tokio::test]
+    async fn clash_mode_and_endpoint_survive_native_api_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut base = honk_config::Config::default();
+        base.experimental.cache_file.enabled = Some(true);
+        base.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
+        base.experimental.clash_api.mode_list = vec!["MyMode".into()];
+        base.endpoints
+            .push(honk_config::endpoint::EndpointConfig::WireGuard(
+                honk_config::endpoint::WireGuardEndpointConfig {
+                    tag: "wg-ep".into(),
+                    listen: Some("127.0.0.1:0".into()),
+                    ..Default::default()
+                },
+            ));
+        base.push_node(honk_config::node::Node {
+            id: uuid::Uuid::from_u128(42),
+            name: "n1".into(),
+            ..Default::default()
+        });
+        base.ensure_builtin_nodes();
+        let endpoints = honk_endpoint::EndpointManager::new();
+
+        // 1. Legacy run: save custom mode and valid Endpoint tag.
+        let mut legacy_cfg = base.clone();
+        legacy_cfg.experimental.native_api.enabled = false;
+        assert!(honk_provider::state::startup::clash_owner_active(
+            &legacy_cfg
+        ));
+        {
+            let state = Arc::new(honk_provider::state::StateDb::open(dir.path()).unwrap());
+            let claimed = honk_provider::state::startup::claim_state_with_reporter(
+                Some(state),
+                false,
+                &legacy_cfg,
+                dir.path(),
+                std::iter::empty(),
+                None,
+            );
+            let db = Arc::new(
+                honk_provider::state::cache::CacheDb::open(claimed.state_db.unwrap()).unwrap(),
+            );
+            let controller = ModeController::new(&legacy_cfg, Some(Arc::clone(&db)));
+            controller
+                .apply_clash_mode("MyMode", &legacy_cfg, &endpoints)
+                .await
+                .unwrap();
+            controller
+                .apply_global_selection("wg-ep".into(), &legacy_cfg, &endpoints)
+                .await
+                .unwrap();
+            db.flush_pending().unwrap();
+        }
+
+        // 2. Native API enabled: claim_state preserves clash_state, controller ignores it,
+        //    and writes never alter the persisted rows.
+        let mut native_cfg = base;
+        native_cfg.experimental.native_api.enabled = true;
+        assert!(!honk_provider::state::startup::clash_owner_active(
+            &native_cfg
+        ));
+        {
+            let state = Arc::new(honk_provider::state::StateDb::open(dir.path()).unwrap());
+            let claimed = honk_provider::state::startup::claim_state_with_reporter(
+                Some(state),
+                false,
+                &native_cfg,
+                dir.path(),
+                std::iter::empty(),
+                None,
+            );
+            let db = Arc::new(
+                honk_provider::state::cache::CacheDb::open(claimed.state_db.unwrap()).unwrap(),
+            );
+            assert_eq!(db.load_clash_mode().as_deref(), Some("MyMode"));
+            assert_eq!(db.load_clash_global().as_deref(), Some("wg-ep"));
+
+            let obs = crate::observe::Observation::for_test(&native_cfg);
+            let controller = ModeController::new(&native_cfg, None).with_observation(obs);
+            assert!(controller.is_native());
+            assert_eq!(controller.snapshot().mode, "Rule");
+            assert_eq!(controller.snapshot().selection, Selection::Target(None));
+            controller
+                .apply_global_selection("n1".into(), &native_cfg, &endpoints)
+                .await
+                .unwrap();
+            controller
+                .apply_clash_mode("Global", &native_cfg, &endpoints)
+                .await
+                .unwrap();
+            db.flush_pending().unwrap();
+            assert_eq!(db.load_clash_mode().as_deref(), Some("MyMode"));
+            assert_eq!(db.load_clash_global().as_deref(), Some("wg-ep"));
+        }
+
+        // 3. Native API disabled again: custom mode and Endpoint tag are restored.
+        {
+            let state = Arc::new(honk_provider::state::StateDb::open(dir.path()).unwrap());
+            let claimed = honk_provider::state::startup::claim_state_with_reporter(
+                Some(state),
+                false,
+                &legacy_cfg,
+                dir.path(),
+                std::iter::empty(),
+                None,
+            );
+            let db = Arc::new(
+                honk_provider::state::cache::CacheDb::open(claimed.state_db.unwrap()).unwrap(),
+            );
+            let controller = ModeController::new(&legacy_cfg, Some(Arc::clone(&db)));
+            assert!(!controller.is_native());
+            assert_eq!(controller.snapshot().mode, "MyMode");
+            assert_eq!(controller.snapshot().global_selection(), "wg-ep");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -241,8 +241,8 @@ pub fn clash_owner_active(config: &Config) -> bool {
     let experimental = &config.experimental;
     experimental.cache_file.stores_mode()
         && cfg!(feature = "clash_api")
-        && !(cfg!(feature = "native_api") && experimental.native_api.enabled)
-        && !experimental.clash_api.external_controller.is_empty()
+        && !experimental.native_api.enabled
+        && !experimental.clash_api.external_controller.trim().is_empty()
 }
 
 /// Startup changes to the state db, made with the instance lock held: the

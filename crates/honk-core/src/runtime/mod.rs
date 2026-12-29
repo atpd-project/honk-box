@@ -1,5 +1,4 @@
 mod cli;
-mod compiled;
 mod ebpf_component;
 mod gateway;
 mod process;
@@ -20,12 +19,12 @@ pub(crate) fn reclaim_memory() {
     }
 }
 
+#[cfg(test)]
+pub(crate) use crate::box_runtime::CompiledFeatures;
 pub use cli::{
     AdminCommand, ClashCommand, Cli, ConfigCommand, ConfigStore, handle_clash_command,
     handle_clash_command_with_native,
 };
-#[cfg(test)]
-pub(crate) use compiled::CompiledFeatures;
 pub(crate) use gateway::report_runtime_admission_error;
 pub use gateway::*;
 #[cfg(test)]

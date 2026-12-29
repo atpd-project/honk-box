@@ -15,6 +15,15 @@ use honk_adapter::{
 pub use honk_adapter::{PostCommitReport, PostCommitTask, PreparedReload, Reloadable};
 use honk_config::Config;
 
+#[path = "runtime/compiled.rs"]
+mod compiled;
+pub(crate) use compiled::CompiledFeatures;
+
+/// Refuses a configuration that needs a Cargo feature this build lacks.
+pub fn admit_compiled_features(config: &Config) -> anyhow::Result<()> {
+    CompiledFeatures::THIS_BUILD.admit(config)
+}
+
 /// Refuses heavy protocol inbounds/outbounds whose Cargo feature is not compiled in.
 /// Naive *inbounds* are always compiled; only naive *outbounds* require `naive_outbound`.
 pub fn admit_protocol_features(config: &Config) -> anyhow::Result<()> {
