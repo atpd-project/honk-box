@@ -1240,17 +1240,50 @@ pub async fn run_with_apis(
     let _ = libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Stopping]);
     sighup_handle.abort();
     let _ = sighup_handle.await;
-    if let Some(n) = &native_shutdown {
-        n.shutdown(fatal_err.is_some()).await;
-    }
-    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-    if let Some(component) = clash_api_slot.lock().await.take() {
-        let _ = component.close().await;
-    }
-    let drain_res = ebpf_comp.drain_and_retire(fatal_err.is_some()).await;
-    core.retire_generations();
-    let close_res = box_rt.close().await;
-    core.finalize_persistence().await;
+    const EBPF_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+    let shutdown_fut = async {
+        if let Some(n) = &native_shutdown {
+            n.shutdown(fatal_err.is_some()).await;
+        }
+        #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+        if let Some(component) = clash_api_slot.lock().await.take() {
+            let _ = component.close().await;
+        }
+        let drain_res = match tokio::time::timeout(
+            EBPF_DRAIN_TIMEOUT,
+            ebpf_comp.drain_and_retire(fatal_err.is_some()),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => {
+                error!(
+                    timeout_secs = EBPF_DRAIN_TIMEOUT.as_secs(),
+                    "eBPF drain exceeded deadline; proceeding to close and finalize persistence"
+                );
+                Err(anyhow::anyhow!(
+                    "eBPF drain exceeded {}s deadline",
+                    EBPF_DRAIN_TIMEOUT.as_secs()
+                ))
+            }
+        };
+        core.retire_generations();
+        let close_res = box_rt.close().await;
+        core.finalize_persistence().await;
+        (drain_res, close_res)
+    };
+    let (drain_res, close_res) = tokio::select! {
+        biased;
+        _ = sigint.recv() => {
+            warn!("received second termination signal during shutdown; forcing immediate exit");
+            std::process::exit(130);
+        }
+        _ = sigterm.recv() => {
+            warn!("received second termination signal during shutdown; forcing immediate exit");
+            std::process::exit(143);
+        }
+        out = shutdown_fut => out,
+    };
     info!("honk-core stopped");
     if let Some(err) = fatal_err {
         return Err(err);
