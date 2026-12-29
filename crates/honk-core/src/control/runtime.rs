@@ -687,7 +687,7 @@ impl ControlPlane {
             router: self.core.state.router.clone(),
             proxy_registry: self.core.proxy_registry.clone(),
             runtime_registry: self.core.state.runtime_registry.clone(),
-            dns_resolver: Arc::new(DnsResolver::with_service(self.core.dns_service())),
+            dns_resolver: Arc::clone(&self.dns_resolver),
             group_manager: self.core.state.group_manager.clone(),
             stats: self.core.stats.clone(),
             ebpf: self.ebpf.clone(),

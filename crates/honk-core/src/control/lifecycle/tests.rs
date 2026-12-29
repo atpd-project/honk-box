@@ -512,19 +512,48 @@ async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyho
     plane.initialize_datapath_flags(false, false).await?;
     let mut next = config;
     next.runtime_mut().check_tolerance_ms = expected_tolerance;
+    let added_node = canonical_socks5("added-peer", "127.0.0.1", 1080, None);
+    let added_node_id = added_node.id;
+    next.push_node(added_node);
+    next.set_groups(vec![Group {
+        name: "added-selector".into(),
+        nodes: vec![added_node_id],
+        policy: honk_config::node::GroupPolicy::Selector,
+        ..Default::default()
+    }]);
     let outcome = plane
         .apply_runtime_config(next, Default::default(), &DrainTracker::new())
         .await;
     assert!(outcome.accepted(), "{outcome:?}");
     let core = plane.core();
-    assert_eq!(
-        core.config_handle()
-            .read()
-            .await
-            .runtime()
-            .check_tolerance_ms,
-        expected_tolerance
-    );
+    {
+        let cfg = core.config_handle().read().await;
+        assert_eq!(cfg.runtime().check_tolerance_ms, expected_tolerance);
+        assert!(
+            cfg.nodes_vec()
+                .iter()
+                .any(|node| node.id == added_node_id && node.name == "added-peer")
+        );
+        assert!(cfg.groups_vec().iter().any(|group| {
+            group.name == "added-selector"
+                && group.policy == honk_config::node::GroupPolicy::Selector
+        }));
+    }
+    {
+        let gm = core.group_manager().read().clone();
+        assert_eq!(
+            gm.get_group_policy("added-selector"),
+            Some(honk_config::node::GroupPolicy::Selector)
+        );
+        assert_eq!(
+            gm.node(&added_node_id).map(|node| node.name.as_str()),
+            Some("added-peer")
+        );
+        assert_eq!(
+            gm.select_node("added-selector").map(|node| node.id),
+            Some(added_node_id)
+        );
+    }
     assert!(Arc::ptr_eq(&plane.config_handle(), &core.config_handle()));
     assert!(Arc::ptr_eq(&plane.traffic_router(), &core.router_handle()));
     assert!(Arc::ptr_eq(&plane.group_manager(), &core.group_manager()));
