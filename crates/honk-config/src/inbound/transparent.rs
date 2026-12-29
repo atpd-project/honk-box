@@ -861,6 +861,37 @@ impl EbpfInboundConfig {
         }
     }
 
+    /// Structural equality across all 11 restart-required fields, ignoring hot-reloaded `dial_mode`.
+    /// Uses exhaustive destructuring so any new field added to `EbpfInboundConfig` must be
+    /// explicitly classified as structural (restart-required) or hot-reloadable.
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        let Self {
+            tag: _,
+            tproxy_port,
+            tproxy_mark,
+            routing_mark,
+            bypass_mark,
+            disable_waiting_network,
+            lan_interface,
+            wan_interface,
+            auto_config_kernel_parameter,
+            nfqueue_enable,
+            dial_mode: _,
+            vpn_server_bypass,
+        } = self;
+        self.effective_tag() == other.effective_tag()
+            && *tproxy_port == other.tproxy_port
+            && *tproxy_mark == other.tproxy_mark
+            && *routing_mark == other.routing_mark
+            && *bypass_mark == other.bypass_mark
+            && *disable_waiting_network == other.disable_waiting_network
+            && *lan_interface == other.lan_interface
+            && *wan_interface == other.wan_interface
+            && *auto_config_kernel_parameter == other.auto_config_kernel_parameter
+            && *nfqueue_enable == other.nfqueue_enable
+            && *vpn_server_bypass == other.vpn_server_bypass
+    }
+
     /// Process socket mark; zero retains the historical bypass mark
     /// (`0x1000_0000` on Android to clear netd's low-16-bit rule 31000 mask).
     pub fn effective_so_mark(&self) -> u32 {

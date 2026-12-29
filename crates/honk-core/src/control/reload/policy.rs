@@ -51,8 +51,14 @@ pub(super) fn restart_required_fields_with_udp_dns(
     }
     if downgrades.userspace_only() && candidate.has_ebpf_inbound() {
         changed.push(RestartField {
-            path: "inbounds",
+            path: "inbounds.ebpf",
             message: "Adding an ebpf inbound requires restarting honk",
+        });
+    }
+    if current.has_ebpf_inbound() && !candidate.has_ebpf_inbound() {
+        changed.push(RestartField {
+            path: "inbounds.ebpf",
+            message: "Removing an ebpf inbound requires restarting honk",
         });
     }
     changed
@@ -79,6 +85,11 @@ pub fn restart_required_changes(
     let new_ebpf = candidate.ebpf_inbound();
     let old_runtime = current.runtime();
     let new_runtime = candidate.runtime();
+    if old_ebpf.effective_tag() != new_ebpf.effective_tag()
+        || old_ebpf.disable_waiting_network != new_ebpf.disable_waiting_network
+    {
+        changed.push(field!("inbounds.ebpf"));
+    }
     if old_runtime.check_interval_secs != new_runtime.check_interval_secs {
         changed.push(field!("global.check_interval"));
     }

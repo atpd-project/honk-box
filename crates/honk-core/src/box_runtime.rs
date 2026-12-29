@@ -591,11 +591,11 @@ impl Lifecycle for EngineBackgroundComponent {
 pub struct RuntimeAssembly {
     pub core: Arc<crate::engine::EngineCore>,
     pub inbound_router: Arc<dyn honk_inbound::InboundRouter>,
-    pub inbound_slot: Option<Arc<dyn Lifecycle>>,
+    pub ebpf_factory: Option<Arc<dyn InboundFactory>>,
     pub background: EngineBackgroundComponent,
 }
 
-/// Assemble a [`BoxRuntime`] with components registered in exact `[0..=5]` order (N8, N9).
+/// Assemble a [`BoxRuntime`] with components registered in exact `[0..=4]` order (N8, N9).
 pub fn assemble_box_runtime(
     config: &Config,
     assembly: RuntimeAssembly,
@@ -619,29 +619,34 @@ pub(crate) fn assemble_box_runtime_into(
             outbounds.clone()
         })));
     }
-    // [1] Platform datapath inbound (eBPF component on gateway, stub when explicit on non-eBPF builds).
-    if let Some(inbound_slot) = assembly.inbound_slot {
-        rt.register_component(inbound_slot);
+    // [1] Inbounds (registered unconditionally so reloads can add listeners; singleton eBPF via factory).
+    let inbounds_comp = Arc::new(
+        InboundComponent::new(
+            config.inbounds.clone(),
+            Arc::clone(&assembly.inbound_router),
+        )
+        .with_certificate_providers(config.certificate_providers.clone())
+        .with_ebpf_factory(assembly.ebpf_factory),
+    );
+    {
+        let inbounds_drain = Arc::clone(&inbounds_comp);
+        rt.set_pre_close_drain(move || {
+            Box::pin(async move {
+                if let Err(err) = inbounds_drain.pre_close_drain(true).await {
+                    tracing::warn!(%err, "startup inbound pre_close_drain was incomplete");
+                }
+            })
+        });
     }
-    // [2] Inbounds (registered unconditionally so reloads can add listeners).
-    let userspace_inbounds: Vec<_> = config
-        .inbounds
-        .iter()
-        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-        .cloned()
-        .collect();
-    rt.register_component(Arc::new(
-        InboundComponent::new(userspace_inbounds, Arc::clone(&assembly.inbound_router))
-            .with_certificate_providers(config.certificate_providers.clone()),
-    ));
-    // [3] Tailscale stays at PostStart (N8).
+    rt.register_component(inbounds_comp);
+    // [2] Tailscale stays at PostStart (N8).
     #[cfg(feature = "tailscale")]
     if config.has_tailscales() {
         rt.register_component(Arc::new(TailscaleComponent::new(Arc::clone(
             &assembly.core,
         ))));
     }
-    // [4] Endpoints sharing EngineCore's live manager slot.
+    // [3] Endpoints sharing EngineCore's live manager slot.
     rt.register_component(Arc::new(
         EndpointComponent::with_shared_manager(
             Arc::clone(assembly.core.endpoints_handle()),
@@ -652,7 +657,7 @@ pub(crate) fn assemble_box_runtime_into(
             Arc::new(move |mgr| core.publish_endpoints_view(mgr))
         }),
     ));
-    // [5] Cache init, health checks, and subscription supervisor.
+    // [4] Cache init, health checks, and subscription supervisor.
     rt.register_component(Arc::new(assembly.background));
     rt
 }

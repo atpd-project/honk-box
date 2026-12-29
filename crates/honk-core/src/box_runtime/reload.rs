@@ -638,7 +638,7 @@ impl Reloadable for InboundComponent {
         let next_ebpf = next_inbounds.iter().find_map(InboundCfg::as_ebpf);
         let ebpf_changed = match (self.ebpf_configured.as_ref(), next_ebpf) {
             (None, None) => false,
-            (Some(old), Some(new)) => old != new,
+            (Some(old), Some(new)) => !old.structural_eq(new),
             _ => true,
         };
         anyhow::ensure!(
