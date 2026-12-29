@@ -20,7 +20,7 @@
 
 ## 用户态引擎（Windows）
 
-Windows 以及所有不含 `core` 功能的构建也提供该端点，支持 43 个工具中的 30 个，以及全部资源和提示词：
+Windows 以及所有未在 Unix 上启用 `ebpf` feature 的构建也提供该端点，支持 43 个工具中的 30 个，以及全部资源和提示词：
 
 - **只读：** `get_status`、`get_config`、`validate_config`、`trace_route`、`list_rules`、`list_rule_sets`、`list_dns_rules`、`list_dns_cache`、`query_dns`、`list_groups`、`get_group`、`list_nodes`、`get_node`、`list_providers`、`list_connections`、`get_memory`、`get_outbounds`、`get_tailscale_status`、`get_datapath_diagnostics` 和 `run_diagnostics`。
 - **修改：** `set_mode`、`select_group_node`、`probe_delay`（仅 `http`）、`close_connection`、`close_all_connections`、`flush_dns_cache`、`reload_config`、`refresh_provider`、`update_config_source` 和 `patch_config_source`。

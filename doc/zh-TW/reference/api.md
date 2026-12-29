@@ -10,8 +10,7 @@
 | --- | --- | --- |
 | `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 有 |
 | `honk-box-server-linux-*` | 有 | 有 |
-| `honk-box-windows-x86_64`（用戶端） | [部分](#使用者態引擎) | [部分](#使用者態引擎) |
-| `honk-box-server-windows-x86_64` | [部分](#使用者態引擎) | 無 |
+| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | [部分](#使用者態引擎) |
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
@@ -1382,7 +1381,7 @@ Global 繫結的是穩定身分：目標消失後，新流量依 fail-closed 處
 
 ## 使用者態引擎
 
-Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
+Windows 以及所有未在 Unix 上啟用 `ebpf` feature 的建置使用使用者態引擎。它提供兩套 API 的一部分。
 
 - **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 與 `PUT /providers/rules/{name}` 除外。`PUT /configs` 帶 `path` 時載入該檔案。檔案未通過驗證，或參照了未定義的 outbound 時回傳 400，並保留執行中的設定。可能由訂閱提供的名稱只寫入日誌；`/api/v1/reload` 也是如此。在 Windows 上，`/memory` 與 `memory` 欄位為 0。`external_ui` 只提供既有目錄，此引擎不會下載面板。
 - **原生 API：** 下表中的路由，以及 MCP 路徑。如需完整 Web 面板請改用 Clash API 面板。
@@ -1405,7 +1404,7 @@ Windows 以及所有未啟用 `core` feature 的建置使用使用者態引擎�
 
 錯誤格式為 `{"error": "..."}`，不是閘道引擎的錯誤物件。沒有憑證的呼叫者只能使用 `GET` 路由，且結果中不含憑證。
 
-對應的 Cargo feature 是 `clash_api` 與 `native_api`。
+`clash_api` 按需啟用（`--features clash_api`）；`native_api` 一律編譯。
 
 ## 啟用與認證
 

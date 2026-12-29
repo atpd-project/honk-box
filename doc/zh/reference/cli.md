@@ -16,7 +16,7 @@ honk-box [GLOBAL OPTIONS] [run] [OPTIONS] [COMMAND]
 
 | Key | 含义 |
 | --- | --- |
-| `-D`, `--directory DIR` | 不存在时创建，并切换工作目录。 |
+| `-D`, `--directory DIR` | 不存在时创建，并切换工作目录。在 Windows 上（以及所有平台的 `--store db` 模式下），仅传 `-D` 不会选择配置文件；见 [`--config`](#--config)。 |
 | `-c`, `--config PATH` | JSON 配置文件（可重复；片段深度合并）。 |
 | `-C`, `--config-directory DIR` | `*.json` 片段所在目录（可重复）。 |
 | `--disable-color` | 关闭 ANSI 颜色输出（设置 `NO_COLOR`）。 |
@@ -25,7 +25,7 @@ honk-box [GLOBAL OPTIONS] [run] [OPTIONS] [COMMAND]
 
 | Key | 默认值 | 含义 |
 | --- | --- | --- |
-| `-c`, `--config PATH` | 省略，`/etc/honk/config.json` | 配置入口文件。见 [`--config`](#--config)。 |
+| `-c`, `--config PATH` | Unix 文件模式：`/etc/honk/config.json`；Windows / `--store db`：必填 | 配置入口文件。见 [`--config`](#--config)。 |
 | `--log-file PATH` | 省略，未设置 | 覆盖本次引擎进程的 `global.log_file`。见 [`--log-file`](#--log-file)。 |
 | `-b`, `--bpf-object PATH` | 省略，内嵌目标文件 | 替换 `ebpf` 构建内嵌的目标文件；只有真实后端读取它。 |
 | `--bpf-pin-root PATH` | 省略，`/sys/fs/bpf` | eBPF map 的 pin 根目录，传给真实后端。 |
@@ -45,7 +45,9 @@ honk-box --config /etc/honk/config.json
 
 配置入口文件。
 
-用 `--store db` 时，只在数据库为空或由 API 导入配置时读取。文件模式下，`mode`、`proxy` 和 `delay` 也读这个路径。
+Unix 文件模式下，省略 `-c`/`-C` 时默认读取 `/etc/honk/config.json`。Windows 文件模式必须显式传递 `-c`/`--config` 或 `-C`/`--config-directory`（没有 `%ProgramData%\honk\config.json` 默认路径）；仅传 `-D`/`--directory` 会报错 `"on Windows, -D/--directory alone does not select a config file; pass explicit -c/--config or -C/--config-directory"`，同时省略 `-c` 与 `-C` 会报错 `"on Windows, an explicit -c/--config or -C/--config-directory is required"`。
+
+所有平台的 `--store db` 模式都必须传递单个显式 `-c`/`--config <file>` 路径（拒绝 `-C`/`--config-directory`、仅传 `-D`/`--directory`、多个 `-c` 路径以及 `stdin`）。该文件只在数据库为空或由 API 导入配置时读取。文件模式下，`mode`、`proxy` 和 `delay` 也读这个路径。
 
 `reload` 只用它来查找运行中的实例；该实例按启动时用的路径执行 reload。
 
@@ -86,10 +88,10 @@ honk-box --mock-ebpf
 ### --store
 
 ```text
-honk-box --store db --data-dir /var/lib/honk
+honk-box --store db -c /etc/honk/config.json --data-dir /var/lib/honk
 ```
 
-`db` 从 `<data-dir>/state/honk.db` 里的修订版本加载配置，数据库为空时导入 `-c`。见[配置数据库](./api.md#配置数据库--store-db)。
+`db` 从 `<data-dir>/state/honk.db` 里的修订版本加载配置，并要求单个显式 `-c`/`--config <file>` 路径（数据库为空时导入；拒绝 `-C`、仅传 `-D`、多个 `-c` 路径以及 `stdin`）。见[配置数据库](./api.md#配置数据库--store-db)。
 
 ### --data-dir
 
@@ -373,15 +375,15 @@ honk 在 probe/loading 之前就拒绝对象声明的 `ByName` pinning：要用�
 | `rule-set`、`geoip`、`geosite` | 规则集与离线 Geo 资源工具（原 `honk-tool geoip/geosite`）。 |
 | `generate warp-masque` | WARP/MASQUE 注册（原为 `honk-tool` 的一部分）。 |
 | `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API 客户端命令。 |
-| `api ebpf [diagnose\|--deep\|<map-cmd>]` | 已固定 map 检查与健康检查（原 `honk-tool bpf` / `honk-tool diagnose`）；仅限 Unix + `core` feature。 |
-| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale 检查/控制（原 `honk-tool tailscale`）；仅限 Unix + `core` feature。 |
+| `api ebpf [diagnose\|--deep\|<map-cmd>]` | 已固定 map 检查与健康检查（原 `honk-tool bpf` / `honk-tool diagnose`）；仅限 Unix + `ebpf` feature。 |
+| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale 检查/控制（原 `honk-tool tailscale`）；仅限 Unix + `ebpf` feature。 |
 | `tools <connect\|dns\|fetch\|stun>` | 小型网络探测工具。 |
 
 原先以 `honk-tool sub` 提供的订阅探测已随 `honk-tool` 一同退役，没有现行子命令等价物；见下文。
 
 ### 构建与部署
 
-诊断功能与引擎位于同一个 `honk-box` 二进制文件和发布压缩包中；没有单独的工具需要构建或复制。`api ebpf` / `api tailscale` 需要带 `core` feature 的 Unix 构建。
+诊断功能与引擎位于同一个 `honk-box` 二进制文件和发布压缩包中；没有单独的工具需要构建或复制。`api ebpf` / `api tailscale` 需要带 `ebpf` feature 的 Unix 构建。
 
 ### 命令族（原 honk-tool 名称）
 

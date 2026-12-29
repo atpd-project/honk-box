@@ -161,15 +161,14 @@ flowchart TB
 | Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
 | Linux server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 10 |
 | Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 10 |
-| Windows client (`build-windows` client) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
-| Windows server | `quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 7 |
+| Windows (`build-windows`) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
 
 与 sing-box 的有意差异：
 - Linux/Android 发布配方包含 `ebpf`（sing-box 发布版本不包含 `with_ebpf`）。
 - 所有发布配方均包含 `naive_outbound`（sing-box 的 `OTHERS` 省略 `with_naive_outbound`）。
 - 所有发布配方均包含 `grpc` 且无轻量回退（sing-box 发布版本省略 `with_grpc` 并使用 `v2raygrpclite`）。
 - `jemalloc` 和 `mcp` 为 honk 特有；honk 不提供 `dhcp`、`usbip`、`openvpn`、`openconnect`、`ikev2`、`sstp`。
-- 临时 `core = ["ebpf"]` 已在 4e 移除（请使用 `--features ebpf`）；Windows 双包（client/server）计划在 4f 处理。
+- 临时 `core = ["ebpf"]` 已在 4e 移除（请使用 `--features ebpf`）；Windows 双包（client/server）已在 4f 退役，统一为单个 `honk-box-windows-x86_64.zip`。
 
 已删除与变更的 Cargo feature：
 
