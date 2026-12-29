@@ -32,7 +32,7 @@ impl UiDownloadTask {
         Ok(())
     }
 
-    #[cfg(all(test, feature = "clash_api"))]
+    #[cfg(all(test, unix, feature = "ebpf", feature = "clash_api"))]
     pub(crate) fn from_handle(handle: JoinHandle<()>) -> Self {
         Self {
             stop: watch::channel(false).0,

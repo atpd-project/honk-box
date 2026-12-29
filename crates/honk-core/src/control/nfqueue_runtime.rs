@@ -138,7 +138,6 @@ pub(super) enum NfqueueRuntimeFatal {
     StatsSampler(String),
 }
 
-#[cfg_attr(not(feature = "ebpf"), allow(dead_code))]
 pub(super) enum NfqueueRuntimeEvent {
     Fatal(anyhow::Error),
     TokenExhausted,

@@ -532,6 +532,7 @@ impl EngineCore {
     pub async fn shutdown(&self) {
         self.finalize_persistence().await;
     }
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn retire_generations(&self) {
         let rt = self.state.runtime_registry.read().clone();
         rt.begin_retirement();
