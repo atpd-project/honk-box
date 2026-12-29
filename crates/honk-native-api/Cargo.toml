@@ -1,0 +1,90 @@
+[package]
+name = "honk-native-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Native control-plane HTTP API and Streamable HTTP MCP endpoint layered above honk-core"
+
+[lib]
+name = "honk_native_api"
+path = "src/lib.rs"
+
+[features]
+default = []
+tailscale = ["honk-core/tailscale"]
+clash_api = ["honk-core/clash_api"]
+ebpf = ["honk-core/ebpf", "dep:honk-ebpf-common", "dep:honk-ebpf-runtime"]
+mcp = []
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-core = { workspace = true, default-features = false }
+honk-dns = { workspace = true, features = ["inspect"] }
+honk-group.workspace = true
+honk-outbound = { workspace = true, default-features = false }
+honk-provider.workspace = true
+honk-platform.workspace = true
+honk-router = { workspace = true, features = ["native_api"] }
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-common = { workspace = true, optional = true }
+honk-ebpf-runtime = { workspace = true, optional = true }
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+honk-clash-api = { workspace = true, features = ["clash_api"] }
+honk-core = { workspace = true, default-features = false }
+honk-mcp.workspace = true
+h2.workspace = true
+jsonschema = { version = "0.64", default-features = false }
+regex.workspace = true
+reqwest.workspace = true
+serde_yaml.workspace = true
+socket2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+honk-core = { workspace = true, default-features = false, features = ["test_support"] }
+rcgen.workspace = true
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true
+
+[[test]]
+name = "mcp_unified"
+required-features = ["mcp"]

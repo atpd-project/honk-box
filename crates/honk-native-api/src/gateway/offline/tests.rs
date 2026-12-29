@@ -1,0 +1,768 @@
+use super::*;
+use std::collections::HashMap;
+
+pub(super) fn fixture(directory: &Path, extra: serde_json::Value) -> LoadedConfig {
+    let path = directory.join("config.json");
+    let mut root = serde_json::json!({
+        "inbounds": [{
+            "type": "ebpf",
+            "tag": "ebpf-in",
+            "nfqueue_enable": false,
+            "dial_mode": "ip"
+        }],
+        "route": {
+            "final": "direct"
+        },
+        "experimental": {
+            "runtime": {
+                "data_dir": directory.join("state").display().to_string()
+            }
+        }
+    });
+    merge_json_patch(&mut root, extra);
+    fs::write(&path, serde_json::to_string_pretty(&root).unwrap()).unwrap();
+    Config::from_json_file_with_sources(
+        &path,
+        &HashMap::new(),
+        SourceLimits::default(),
+        &mut Vec::new(),
+    )
+    .unwrap()
+}
+
+fn merge_json_patch(base: &mut serde_json::Value, patch: serde_json::Value) {
+    match (base, patch) {
+        (serde_json::Value::Object(base_map), serde_json::Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                merge_json_patch(base_map.entry(k).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
+pub(super) fn admit(
+    loaded: LoadedConfig,
+    active: &Config,
+) -> Result<ValidatedConfig, DetailedConfigError> {
+    admit_with_limits(loaded, active, SourceLimits::default())
+}
+
+fn admit_with_limits(
+    loaded: LoadedConfig,
+    active: &Config,
+    limits: SourceLimits,
+) -> Result<ValidatedConfig, DetailedConfigError> {
+    validate_with_data_dir(
+        loaded,
+        active,
+        Path::new(&active.runtime().data_dir),
+        limits,
+        &mut Vec::new(),
+    )
+}
+
+#[test]
+fn effective_root_overrides_requested_data_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let effective = tempfile::tempdir().unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({"dns": {"use_host": "hosts.rules"}}),
+    );
+    let active = loaded.config.clone();
+    let requested = Path::new(&active.runtime().data_dir);
+    fs::create_dir(requested).unwrap();
+    fs::write(
+        requested.join("hosts.rules"),
+        "full:requested.test 192.0.2.1\n",
+    )
+    .unwrap();
+    let selected = effective.path().join("hosts.rules");
+    fs::write(&selected, "full:effective.test 192.0.2.2\n").unwrap();
+    let result = validate_with_data_dir(
+        loaded,
+        &active,
+        effective.path(),
+        SourceLimits::default(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        result.dependencies[0].path,
+        fs::canonicalize(selected).unwrap()
+    );
+}
+
+#[test]
+fn offline_admission_does_not_create_runtime_state_or_connect() {
+    let temp = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
+    let active = loaded.config.clone();
+    let sources = loaded.sources.clone();
+    let admitted = admit(loaded.clone(), &active).unwrap();
+    assert!(admitted.config.nodes().any(|node| node.name == "direct"));
+    assert!(admitted.dependencies.is_empty());
+    assert!(!temp.path().join("state").exists());
+    loaded
+        .config
+        .subscriptions
+        .push(honk_config::subscription::Subscription {
+            name: "offline".into(),
+            url: format!(
+                "http://{}/private-credential",
+                listener.local_addr().unwrap()
+            ),
+            ..Default::default()
+        });
+    // A subscription that was never fetched is admitted without its nodes, as
+    // the runtime would start it; the notice names neither the URL nor a path.
+    let mut notices = Vec::new();
+    let admitted = validate_with_data_dir(
+        loaded,
+        &active,
+        Path::new(&active.runtime().data_dir),
+        SourceLimits::default(),
+        &mut notices,
+    )
+    .unwrap();
+    assert!(admitted.dependencies.is_empty());
+    let notice = notices
+        .iter()
+        .find(|notice| notice.code == "subscription-not-fetched")
+        .unwrap();
+    assert_eq!(notice.severity, honk_config::diagnostic::Severity::Warning);
+    assert!(!format!("{notice:?}").contains("private-credential"));
+    assert!(!temp.path().join("state").exists());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        fs::read_to_string(&sources[0].path).unwrap(),
+        sources[0].content.as_ref()
+    );
+}
+
+#[test]
+fn hosts_admission_charges_each_materialized_reference() {
+    let temp = tempfile::tempdir().unwrap();
+    let hosts = temp.path().join("hosts.rules");
+    let body = "full:exact.test 192.0.2.1\n";
+    fs::write(&hosts, body).unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    hosts.display().to_string(),
+                    format!("{}/./hosts.rules", temp.path().display()),
+                ]
+            }
+        }),
+    );
+    let active = loaded.config.clone();
+    let size = loaded
+        .sources
+        .iter()
+        .map(|source| source.content.len())
+        .sum::<usize>()
+        + 2 * body.len();
+    let exact = SourceLimits {
+        max_bytes: size,
+        max_sources: 3,
+    };
+    let admitted = admit_with_limits(loaded.clone(), &active, exact).unwrap();
+    assert_eq!(
+        admitted.dependencies,
+        admitted
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[],)
+            .unwrap()
+    );
+    let short = SourceLimits {
+        max_bytes: size - 1,
+        ..exact
+    };
+    assert_eq!(
+        admit_with_limits(loaded.clone(), &active, short)
+            .err()
+            .unwrap()
+            .diagnostic
+            .code,
+        "config-byte-limit"
+    );
+    let short = SourceLimits {
+        max_sources: 2,
+        ..exact
+    };
+    assert_eq!(
+        admit_with_limits(loaded.clone(), &active, short)
+            .err()
+            .unwrap()
+            .diagnostic
+            .code,
+        "config-source-limit"
+    );
+    fs::write(&hosts, "regexp:[ 192.0.2.1\n").unwrap();
+    let error = admit(loaded.clone(), &active).err().unwrap();
+    assert_eq!(error.diagnostic.code, "invalid-offline-dependency");
+    fs::remove_file(&hosts).unwrap();
+    assert_eq!(
+        admit(loaded, &active).err().unwrap().diagnostic.code,
+        "missing-offline-dependency"
+    );
+}
+
+#[test]
+fn unused_submissions_share_exact_materialization_byte_and_count_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let body = "full:exact.test 192.0.2.1\n";
+    fs::write(temp.path().join("hosts.rules"), body).unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    format!("{}/hosts.rules", temp.path().display()),
+                    format!("{}/./hosts.rules", temp.path().display()),
+                ]
+            }
+        }),
+    );
+    let active = loaded.config.clone();
+    let unused = "{\"global\":{\"log_level\":\"info\"}}\n";
+    let submitted = [
+        (
+            loaded.sources[0].path.clone(),
+            Arc::clone(&loaded.sources[0].content),
+        ),
+        (temp.path().join("unused.json"), Arc::from(unused)),
+    ];
+    let exact = SourceLimits {
+        max_bytes: loaded.sources[0].content.len() + unused.len() + 2 * body.len(),
+        max_sources: 4,
+    };
+    let validate = |limits| {
+        validate_for_coordinator(
+            loaded.clone(),
+            loaded.sources[0].path.parent(),
+            &active,
+            Path::new(&active.runtime().data_dir),
+            limits,
+            &mut Vec::new(),
+            &[],
+            &submitted,
+        )
+    };
+    let admitted = validate(exact).unwrap();
+    assert_eq!(
+        admitted.dependencies,
+        admitted
+            .recapture_dependencies(&active, Path::new(&active.runtime().data_dir), exact, &[])
+            .unwrap()
+    );
+    for (limits, code) in [
+        (
+            SourceLimits {
+                max_bytes: exact.max_bytes - 1,
+                ..exact
+            },
+            "config-byte-limit",
+        ),
+        (
+            SourceLimits {
+                max_sources: exact.max_sources - 1,
+                ..exact
+            },
+            "config-source-limit",
+        ),
+    ] {
+        assert_eq!(validate(limits).err().unwrap().diagnostic.code, code);
+    }
+}
+
+#[test]
+fn revalidation_binds_ordered_host_aliases_to_their_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first.rules");
+    let last = temp.path().join("last.rules");
+    fs::write(&first, "full:shared.test 192.0.2.1\n").unwrap();
+    fs::write(&last, "full:shared.test 192.0.2.2\n").unwrap();
+    let first_reader = temp.path().join("first-reader");
+    let last_reader = temp.path().join("last-reader");
+    std::os::unix::fs::symlink(&first, &first_reader).unwrap();
+    std::os::unix::fs::symlink(&last, &last_reader).unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "dns": {
+                "use_host": [
+                    first_reader.display().to_string(),
+                    last_reader.display().to_string(),
+                ]
+            }
+        }),
+    );
+    let active = loaded.config.clone();
+    let data_dir = Path::new(&active.runtime().data_dir);
+    let admitted = admit(loaded, &active).unwrap();
+    assert_eq!(
+        admitted.dependencies,
+        admitted
+            .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
+            .unwrap()
+    );
+    fs::remove_file(&first_reader).unwrap();
+    fs::remove_file(&last_reader).unwrap();
+    std::os::unix::fs::symlink(&last, &first_reader).unwrap();
+    std::os::unix::fs::symlink(&first, &last_reader).unwrap();
+    assert_ne!(
+        admitted.dependencies,
+        admitted
+            .recapture_dependencies(&active, data_dir, SourceLimits::default(), &[])
+            .unwrap()
+    );
+}
+
+#[test]
+fn repeated_aliases_cannot_retain_bodies_beyond_byte_or_source_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let body = "full:alias.test 192.0.2.1\n";
+    fs::write(temp.path().join("hosts.rules"), body).unwrap();
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
+    loaded.config.dns.hosts = (0..200)
+        .map(|index| {
+            format!(
+                "{}/{}hosts.rules",
+                temp.path().display(),
+                "./".repeat(index)
+            )
+        })
+        .collect();
+    let source_bytes = loaded
+        .sources
+        .iter()
+        .map(|source| source.content.len())
+        .sum::<usize>();
+    for (limits, expected_kind, retained_count) in [
+        (
+            SourceLimits {
+                max_bytes: source_bytes + 3 * body.len(),
+                max_sources: 32,
+            },
+            io::ErrorKind::FileTooLarge,
+            3,
+        ),
+        (
+            SourceLimits {
+                max_bytes: source_bytes + 200 * body.len(),
+                max_sources: 3,
+            },
+            io::ErrorKind::QuotaExceeded,
+            2,
+        ),
+    ] {
+        let mut capture = Capture::new(
+            &loaded.sources,
+            loaded.sources[0].path.parent(),
+            &loaded.config,
+            Path::new(&loaded.config.runtime().data_dir),
+            limits,
+            &[],
+        )
+        .unwrap();
+        let mut retained_bytes = 0;
+        let mut index = 0;
+        let result = HostsSourceSet::load_captured(&loaded.config.dns, |path| {
+            let reader = DependencyReader::Hosts(index, path.to_owned());
+            index += 1;
+            let text = capture.text(path, reader)?;
+            retained_bytes += text.len();
+            Ok::<_, io::Error>(text)
+        });
+        assert_eq!(result.err().unwrap().kind(), expected_kind);
+        assert_eq!(retained_bytes, retained_count * body.len());
+        assert!(retained_bytes <= limits.max_bytes - source_bytes);
+    }
+}
+
+#[test]
+fn external_hosts_require_active_authorization_including_symlink_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let external = outside.path().join("private.rules");
+    fs::write(&external, "full:private.test 192.0.2.2\n").unwrap();
+    let alias = temp.path().join("inside.rules");
+    std::os::unix::fs::symlink(&external, &alias).unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({ "dns": { "use_host": alias.display().to_string() } }),
+    );
+    let mut active = loaded.config.clone();
+    active.dns.hosts.clear();
+    let error = admit(loaded.clone(), &active).err().unwrap();
+    assert_eq!(error.diagnostic.code, "offline-dependency-denied");
+    assert!(!error.to_string().contains("private.rules"));
+    assert!(error.diagnostic.span.is_none());
+    active
+        .dns
+        .hosts
+        .push(external.to_string_lossy().into_owned());
+    let admitted = admit(loaded, &active).unwrap();
+    assert_eq!(
+        admitted.dependencies[0].path,
+        fs::canonicalize(external).unwrap()
+    );
+}
+
+fn cache_body(
+    data_dir: &Path,
+    subscription: &honk_config::subscription::Subscription,
+    body: &str,
+) -> honk_provider::subscription::SubscriptionStore {
+    fs::create_dir_all(data_dir).unwrap();
+    let store = honk_provider::subscription::SubscriptionStore::in_dir(data_dir);
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(store.store_content(subscription, body.into()))
+        .unwrap();
+    store
+}
+
+#[test]
+fn cached_subscriptions_remain_inside_source_budgets() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
+    let subscription = honk_config::subscription::Subscription {
+        name: "bounded".into(),
+        url: "https://example.invalid/nodes".into(),
+        ..Default::default()
+    };
+    let body = "socks5://127.0.0.1:1080#cached";
+    cache_body(
+        Path::new(&loaded.config.runtime().data_dir),
+        &subscription,
+        body,
+    );
+    loaded.config.subscriptions.push(subscription);
+    let exact = SourceLimits {
+        max_sources: 2,
+        max_bytes: loaded.sources[0].content.len() + body.len(),
+    };
+    let admitted = admit_with_limits(loaded.clone(), &loaded.config, exact).unwrap();
+    assert!(admitted.config.nodes().any(|node| node.name == "cached"));
+    assert_eq!(
+        admitted.dependencies,
+        admitted
+            .recapture_dependencies(
+                &loaded.config,
+                Path::new(&loaded.config.runtime().data_dir),
+                exact,
+                &[],
+            )
+            .unwrap()
+    );
+    for (limits, code) in [
+        (
+            SourceLimits {
+                max_sources: 1,
+                ..exact
+            },
+            "config-source-limit",
+        ),
+        (
+            SourceLimits {
+                max_bytes: exact.max_bytes - 1,
+                ..exact
+            },
+            "config-byte-limit",
+        ),
+    ] {
+        assert_eq!(
+            admit_with_limits(loaded.clone(), &loaded.config, limits)
+                .err()
+                .unwrap()
+                .diagnostic
+                .code,
+            code,
+        );
+    }
+}
+
+#[test]
+fn subscription_notices_name_the_file_that_declares_the_subscription() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("config.d")).unwrap();
+    fs::write(
+        temp.path().join("config.d/providers.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "providers": [{ "type": "remote", "tag": "included", "url": "https://example.invalid/included" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "include": ["config.d/providers.json"],
+            "providers": [{ "type": "remote", "tag": "entry", "url": "https://example.invalid/entry" }]
+        }),
+    );
+    for sub in &mut loaded.config.subscriptions {
+        let source = if sub.name == "included" {
+            loaded.sources[1].source.clone()
+        } else {
+            loaded.sources[0].source.clone()
+        };
+        sub.source = Some(honk_config::subscription::DeclaringSource(source));
+    }
+    let included = loaded
+        .config
+        .subscriptions
+        .iter()
+        .find(|subscription| subscription.name == "included")
+        .unwrap();
+    cache_body(
+        Path::new(&loaded.config.runtime().data_dir),
+        included,
+        "socks5://127.0.0.1:1080#first\nsocks5://127.0.0.1:1080#duplicate\n",
+    );
+    let path_of = |notice: &DetailedDiagnostic| {
+        notice.source.sources().metadata()[notice.source.index()]
+            .path
+            .clone()
+    };
+    let mut notices = Vec::new();
+    validate_with_data_dir(
+        loaded.clone(),
+        &loaded.config,
+        Path::new(&loaded.config.runtime().data_dir),
+        SourceLimits::default(),
+        &mut notices,
+    )
+    .unwrap();
+    let duplicate = notices
+        .iter()
+        .find(|notice| notice.code == "duplicate-subscription-entry")
+        .unwrap();
+    assert_eq!(path_of(duplicate), Some(loaded.sources[1].path.clone()));
+    assert_eq!((duplicate.line, duplicate.byte_column), (None, None));
+    let unfetched = notices
+        .iter()
+        .find(|notice| notice.code == "subscription-not-fetched")
+        .unwrap();
+    assert_eq!(path_of(unfetched), Some(loaded.sources[0].path.clone()));
+}
+
+#[test]
+fn an_invalid_included_subscription_names_its_file() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir(temp.path().join("config.d")).unwrap();
+    fs::write(
+        temp.path().join("config.d/providers.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "providers": [{ "type": "remote", "tag": "included", "url": "ftp://example.invalid/nodes" }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut loaded = fixture(
+        temp.path(),
+        serde_json::json!({ "include": ["config.d/providers.json"] }),
+    );
+    loaded.config.subscriptions[0].source = Some(honk_config::subscription::DeclaringSource(
+        loaded.sources[1].source.clone(),
+    ));
+    let error = admit(loaded.clone(), &loaded.config).err().unwrap();
+    assert_eq!(error.diagnostic.code, "invalid-config-value");
+    let source = &error.diagnostic.source;
+    assert_eq!(
+        source.sources().metadata()[source.index()].path,
+        Some(loaded.sources[1].path.clone())
+    );
+}
+
+#[test]
+fn cached_presence_and_rebased_active_semantics_are_both_required() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
+    let subscription = honk_config::subscription::Subscription {
+        name: "provider".into(),
+        url: "https://example.invalid/private-token".into(),
+        ..Default::default()
+    };
+    loaded.config.subscriptions.push(subscription.clone());
+    let mut active = loaded.config.clone();
+    active.set_nodes(
+        parse_subscription_content_with_diagnostics(
+            &subscription,
+            "trojan://password@127.0.0.1:443#active",
+            &mut Vec::new(),
+        )
+        .unwrap(),
+    );
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = Some("invalid-pin".into());
+        node.id = node.derive_id();
+    }
+    loaded.config.subscriptions[0].id = uuid::Uuid::new_v4();
+    let cache = cache_body(
+        Path::new(&active.runtime().data_dir),
+        &subscription,
+        "socks5://127.0.0.1:1080#cached",
+    );
+    let cached_only = admit(loaded.clone(), &loaded.config).unwrap();
+    assert!(cached_only.config.nodes().any(|node| node.name == "cached"));
+    assert_eq!(
+        admit(loaded.clone(), &active)
+            .err()
+            .unwrap()
+            .diagnostic
+            .code,
+        "invalid-tls-config"
+    );
+    {
+        let node = active.nodes_mut().next().unwrap();
+        node.tls_mut().unwrap().pin_sha256 = None;
+        node.id = node.derive_id();
+    }
+    let admitted = admit(loaded.clone(), &active).unwrap();
+    assert!(admitted.config.nodes().any(|node| node.name == "active"));
+    assert!(!admitted.config.nodes().any(|node| node.name == "cached"));
+    assert_eq!(
+        admitted.dependencies[0].path,
+        Path::new(&active.runtime().data_dir).join(format!(
+            "state/honk.db#subscription/{}",
+            honk_provider::subscription::SubscriptionStore::key(&subscription)
+        ))
+    );
+    assert_eq!(
+        admitted
+            .recapture_dependencies(
+                &active,
+                Path::new(&active.runtime().data_dir),
+                SourceLimits::default(),
+                &[],
+            )
+            .unwrap(),
+        admitted.dependencies,
+        "unchanged cached input must survive subscription identity rebasing",
+    );
+    // Without the cache the subscription contributes no cached node; the
+    // configuration is still admitted and the runtime's same-fetch node still
+    // rebases onto it.
+    cache.remove_body(&subscription);
+    let admitted = admit(loaded, &active).unwrap();
+    assert!(admitted.dependencies.is_empty());
+    let names: Vec<_> = admitted
+        .config
+        .nodes()
+        .map(|node| node.name.as_str())
+        .collect();
+    assert!(names.contains(&"active"));
+    assert!(!names.contains(&"cached"));
+}
+
+#[test]
+fn offline_chain_admission_binds_the_effective_provider_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let loaded = fixture(
+        temp.path(),
+        serde_json::json!({
+            "providers": [{ "type": "remote", "tag": "provider", "url": "https://example.invalid/feed" }],
+            "outbounds": [
+                { "tag": "via", "type": "chain", "hops": ["front", "land"] },
+                { "tag": "front", "type": "socks", "server": "127.0.0.1", "server_port": 1080 },
+                { "tag": "pool", "type": "selector", "outbounds": ["via"] }
+            ]
+        }),
+    );
+    let mut active = loaded.config.clone();
+    let sub = loaded.config.subscriptions[0].clone();
+    let error = admit(loaded.clone(), &active).err().unwrap();
+    assert_eq!(error.diagnostic.code, "invalid-chain-hop-reference");
+
+    const CACHED: &str = "socks5://127.0.0.1:1081#land";
+    const LIVE: &str = "socks5://127.0.0.1:1082#land";
+    let _cache = cache_body(Path::new(&active.runtime().data_dir), &sub, CACHED);
+    let cached = admit(loaded.clone(), &active).unwrap().config;
+    active.extend_nodes(
+        parse_subscription_content_with_diagnostics(&sub, LIVE, &mut Vec::new()).unwrap(),
+    );
+    let live = admit(loaded, &active).unwrap().config;
+
+    let cached_id = cached.groups().next().unwrap().nodes[0];
+    let live_id = live.groups().next().unwrap().nodes[0];
+    assert_ne!(cached_id, live_id);
+    for (config, via, body) in [(cached, cached_id, CACHED), (live, live_id, LIVE)] {
+        let expected_land = honk_config::node::Node::from_share_link(body).unwrap().id;
+        let via = config.nodes().find(|node| node.id == via).unwrap();
+        assert_eq!(via.name, "via");
+        assert_eq!(via.resolved_chain_hops().unwrap()[1], expected_land);
+        config.validate_assembled().unwrap();
+    }
+}
+
+#[test]
+fn revalidation_detects_a_new_higher_priority_dependency() {
+    let working = std::env::current_dir().unwrap();
+    let temp = tempfile::tempdir_in(&working).unwrap();
+    let mut loaded = fixture(temp.path(), serde_json::json!({}));
+    let data_dir = PathBuf::from(&loaded.config.runtime().data_dir);
+    fs::create_dir(&data_dir).unwrap();
+    let lower = temp.path().join("hosts.rules");
+    fs::write(&lower, "full:old.test 192.0.2.1\n").unwrap();
+    let relative = lower.strip_prefix(&working).unwrap();
+    let higher = data_dir.join(relative);
+    loaded
+        .config
+        .dns
+        .hosts
+        .push(relative.to_string_lossy().into_owned());
+    let active = loaded.config.clone();
+    let old = admit(loaded, &active).unwrap();
+    fs::create_dir_all(higher.parent().unwrap()).unwrap();
+    fs::write(&higher, "full:new.test 192.0.2.2\n").unwrap();
+    let dependencies = old
+        .recapture_dependencies(&active, &data_dir, SourceLimits::default(), &[])
+        .unwrap();
+    assert_ne!(old.dependencies, dependencies);
+    assert_eq!(dependencies[0].path, fs::canonicalize(higher).unwrap());
+}
+
+#[test]
+fn a_stored_body_over_the_budget_is_refused_before_it_is_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let loaded = fixture(temp.path(), serde_json::json!({}));
+    let mut capture = Capture::new(
+        &loaded.sources,
+        loaded.sources[0].path.parent(),
+        &loaded.config,
+        Path::new(&loaded.config.runtime().data_dir),
+        SourceLimits::default(),
+        &[],
+    )
+    .unwrap();
+    let error = capture
+        .stored(
+            temp.path().join("state/honk.db#subscription/large"),
+            9 * 1024 * 1024,
+            DependencyReader::Subscription(0),
+            || panic!("the body was read before the budget check"),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+}
+
+#[test]
+fn a_sized_read_keeps_whatever_the_file_holds_when_its_length_changed() {
+    let bytes = b"binary asset bytes";
+    assert_eq!(&*read_sized(&bytes[..], bytes.len()).unwrap(), bytes);
+    assert_eq!(&*read_sized(&bytes[..], 4).unwrap(), bytes);
+    assert_eq!(&*read_sized(&bytes[..], 64).unwrap(), bytes);
+    assert!(read_sized(&[][..], 0).unwrap().is_empty());
+}

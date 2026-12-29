@@ -24,6 +24,7 @@ members = [
     "crates/honk-provider",
     "crates/honk-core",
     "crates/honk-clash-api",
+    "crates/honk-native-api",
 ]
 exclude = [
     "crates/honk-ebpf",
