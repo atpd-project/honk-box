@@ -102,6 +102,27 @@ A human author who is already a domain expert in the affected area may use an LL
 
 The exception concerns only who originates the code. All conditions in §3, disclosure under §5, human maintainer approval under §4, and adversarial deep review under §6 still apply. The author retains responsibility for the design and its invariants; passing tests, LLM review, or relying on a maintainer to supply the missing understanding does not satisfy the exception.
 
+## Commit and PR Standards
+
+To keep history bisectable, reviewable, and free of trial-and-error noise, every pull request and direct push to `main`, `stable`, or `testing` must satisfy these rules (enforced automatically by `.github/ci/check-commits.py` in CI):
+
+1. **Strictly linear history:** No merge commits (`Merge branch` / `Merge pull request`). Replay branches with `git rebase` or merge PRs with **Rebase and merge** / **Squash and merge**.
+2. **Conventional Commit subjects (`<= 72` chars, no trailing period):**
+   `<type>(<scope>): <imperative summary>`
+   - Allowed `type`: `feat`, `fix`, `perf`, `refactor`, `build`, `ci`, `test`, `docs`, `chore`, `style`, `bench`, `revert`.
+   - `scope` names the owning crate or subsystem (e.g. `core`, `config`, `inbound`, `proto-vless`, `dns`, `tun`, `native-api`, `box`, `ci`). Use at most two comma-separated scopes; larger changes should be split by dependency layer.
+   - Draft markers (`wip`, `tmp`, `temp`, `fixup`, `squash`, `backup`) are forbidden on shared branches — squash with `git rebase -i` before pushing.
+3. **Every commit must compile:** Do not split a change so commit 1 breaks the build and commit 2 fixes it.
+4. **One PR, one logical concern:** Keep refactors, bug fixes, performance tuning, and CI workflow changes in separate PRs.
+   - `docs(...)` commits must not modify `crates/**/*.rs` (enforced by CI).
+   - `perf(...)` commits must include before/after benchmark or measurement data and a reproduction command or CI run URL.
+   - Do not debug CI workflows directly on `testing`; iterate on a topic branch and squash to one clean `ci(...)` commit before merging.
+   - Never commit transient runtime files (`state/`, root `*.log`, credentials, or unredacted configs).
+5. **Local pre-commit enforcement:** Enable the repository hook once per clone so bad messages are caught locally before pushing:
+   ```bash
+   git config core.hooksPath .githooks
+   ```
+
 ## Changelog
 
 A PR that changes `crates/`, `Cargo.toml`, `Cargo.lock` or `.github/ci/pins.env` adds a fragment at `changes/<branch-slug>.md`. [changes/README.md](changes/README.md) gives the format, the exemptions and how fragments become `CHANGELOG.md`. CI fails without a fragment unless a maintainer applies the `no-changelog` label.

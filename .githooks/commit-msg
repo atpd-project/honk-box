@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+# Local commit-msg hook. Enable once per clone with:
+#   git config core.hooksPath .githooks
+set -eu
+
+exec python3 .github/ci/check-commits.py --message-file "$1"

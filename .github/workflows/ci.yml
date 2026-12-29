@@ -62,6 +62,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check commit hygiene
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha || '' }}
+          PUSH_BEFORE: ${{ github.event.before || '' }}
+          PUSH_HEAD: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          else
+            range="${PUSH_BEFORE}..${PUSH_HEAD}"
+          fi
+          python3 .github/ci/check-commits.py --range "$range"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
         id: filter
@@ -89,6 +105,7 @@ jobs:
               - 'ci/**'
               - '.github/ci/**'
               - '.github/workflows/**'
+              - '.githooks/**'
               - 'tools/**'
             docs:
               - '*.md'
@@ -332,13 +349,14 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/check-shipped-recipes.py
+          python3 .github/ci/test-check-commits.py
           python3 .github/ci/test-prepare-kernel-test-bins.py
           python3 ci/test-android-ebpf-object-report.py
           python3 ci/test-compare-reload-benchmark.py
       - name: Run Python compileall
         run: python3 -m compileall -q ci .github/ci
       - name: Run shellcheck (warnings)
-        run: shellcheck -S warning ci/*.sh .github/ci/*.sh
+        run: shellcheck -S warning ci/*.sh .github/ci/*.sh .githooks/commit-msg
       - name: Run actionlint
         run: |
           set -euo pipefail
