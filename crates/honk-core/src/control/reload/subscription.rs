@@ -55,7 +55,7 @@ impl ControlPlane {
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        let _reload = self.reload_lock.lock().await;
+        let _reload = self.core.reload_lock.lock().await;
         if !authorizations.authorizes(subscription_id, revision) {
             debug!(
                 %subscription_id,
@@ -77,7 +77,7 @@ impl ControlPlane {
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
     ) {
         let drain = Arc::clone(&self.drain_tracker);
-        let _reload = self.reload_lock.lock().await;
+        let _reload = self.core.reload_lock.lock().await;
         if let Err(error) = self
             .merge_subscription_nodes_locked(subscription_id, nodes, diagnostics, &drain)
             .await

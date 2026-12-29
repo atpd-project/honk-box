@@ -398,7 +398,7 @@ impl ControlPlane {
     ) -> bool {
         match command {
             ControlCommand::SetRuntimeMode { request, reply } => {
-                let _reload = self.reload_lock.lock().await;
+                let _reload = self.core.reload_lock.lock().await;
                 let result = if self.datapath_flags.is_none() {
                     Err(super::client::ControlError::Unavailable)
                 } else {
@@ -505,7 +505,7 @@ impl ControlPlane {
                 let _ = result.send(reply);
             }
             ControlCommand::NetworkChanged => {
-                let _reload = self.reload_lock.lock().await;
+                let _reload = self.core.reload_lock.lock().await;
                 let current = self.config.read().await.clone();
                 let client_subnet_auto = matches!(
                     current.dns.client_subnet_mode(),
@@ -650,7 +650,7 @@ impl ControlPlane {
                 let _ = result.send(reply);
             }
             Cmd::SetClashMode { mode, result } => {
-                let _reload = self.reload_lock.lock().await;
+                let _reload = self.core.reload_lock.lock().await;
                 let (view, config) = (self.core.view(), self.config.read().await);
                 let _ = result.send(
                     self.core
@@ -661,7 +661,7 @@ impl ControlPlane {
                 );
             }
             Cmd::SetClashGlobalSelection { selection, result } => {
-                let _reload = self.reload_lock.lock().await;
+                let _reload = self.core.reload_lock.lock().await;
                 let (view, config) = (self.core.view(), self.config.read().await);
                 let _ = result.send(
                     self.core
@@ -683,7 +683,7 @@ impl ControlPlane {
         ControlPlaneHandle {
             config: self.config.clone(),
             diagnostics: self.diagnostics.clone(),
-            native: self.native.clone(),
+            native: self.core.observation(),
             router: self.router.clone(),
             proxy_registry: self.proxy_registry.clone(),
             runtime_registry: self.runtime_registry.clone(),
@@ -704,7 +704,9 @@ impl ControlPlane {
             connection_tracker: self.connection_tracker.clone(),
             tcp_flow_pins: self.tcp_flow_pins.clone(),
             retirement: Arc::clone(&self.retirement),
-            mode_state: self.mode_state.clone(),
+            mode_state: self
+                .mode_state_initialized
+                .then(|| self.mode_state_handle()),
         }
     }
 }

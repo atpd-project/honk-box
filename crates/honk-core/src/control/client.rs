@@ -71,10 +71,10 @@ impl super::ControlPlane {
         &self,
         request: SelectionRequest,
     ) -> Result<SelectionResult, ControlError> {
-        let _reload = self.reload_lock.lock().await;
-        if self.native.is_some() {
-            match self.phase.as_ref().map(|phase| *phase.borrow()) {
-                Some(super::EnginePhase::Running) if self.is_datapath_healthy() => {}
+        let _reload = self.core.reload_lock.lock().await;
+        if self.core.observation().is_some() {
+            match *self.core.phase.borrow() {
+                super::EnginePhase::Running if self.is_datapath_healthy() => {}
                 _ => return Err(ControlError::Unavailable),
             }
         }
