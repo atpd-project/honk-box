@@ -52,7 +52,7 @@ SELECTION_JOBS = {
     "parser": "dae-config parser (conformance + fuzz replay)",
     "smoke": "DNS smoke (release honk-core)",
     "ebpf-check": "eBPF feature compile guard",
-    "ebpf": "eBPF object + real VM kernel tests",
+    "ebpf": "eBPF real VM tests (floor kernel)",
     "ebpf-recent": "eBPF real VM tests (recent kernel)",
     "aarch64": "cargo nextest (aarch64)",
     "features": "Independent feature sets",

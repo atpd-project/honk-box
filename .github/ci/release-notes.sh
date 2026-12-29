@@ -17,10 +17,6 @@ changelog = subprocess.check_output(['git', 'show', f'{tag}:CHANGELOG.md'], text
 section = re.search(rf'^## \[{re.escape(version)}\] - [^\n]+\n(.*?)(?=^## \[|^\[Unreleased\]:|\Z)', changelog, re.M | re.S)
 if not section:
     sys.exit(f'CHANGELOG.md has no release section for {tag}')
-pins = subprocess.check_output(['git', 'show', f'{tag}:.github/ci/pins.env'], text=True)
-pin = re.search(r'^DOONA_VERSION=(\S+)$', pins, re.M)
-if not pin:
-    sys.exit(f'.github/ci/pins.env has no DOONA_VERSION at {tag}')
 print('## Changes')
 for group in re.finditer(r'^### ([^\n]+)\n(.*?)(?=^### |\Z)', section[1], re.M | re.S):
     body = group[2].strip()
@@ -28,7 +24,6 @@ for group in re.finditer(r'^### ([^\n]+)\n(.*?)(?=^### |\Z)', section[1], re.M |
         continue
     count = len(re.findall(r'^- ', body, re.M))
     print(f'\n<details>\n<summary>{group[1]} ({count})</summary>\n\n{body}\n\n</details>')
-print(f'\n## Pairing with doona\n\nThe full builds embed [doona {pin[1]}](https://github.com/Zakkaus/doona/releases/tag/v{pin[1]}), pinned in `.github/ci/pins.env` at this tag.')
 PY
 )
 stage=' This is a stable release.'
@@ -38,6 +33,6 @@ if [[ -n $assets ]]; then
   downloads=$(<"$assets")
   printf '\n%s\n' "$downloads"
 fi
-links="[Documentation](https://github.com/$repo/blob/$tag/doc/README.md) | [doona](https://github.com/Zakkaus/doona) | [OpenWrt feed](https://openwrt.daeuniverse.org/)"
+links="[Documentation](https://github.com/$repo/blob/$tag/doc/README.md) | [OpenWrt feed](https://openwrt.daeuniverse.org/)"
 [[ -z $prev ]] || links="[Full changelog](https://github.com/$repo/compare/$prev...$tag) | $links"
 printf '\n%s\n' "$links"

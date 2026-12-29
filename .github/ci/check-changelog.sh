@@ -20,7 +20,7 @@ while IFS= read -r -d '' status; do
   for changed in "${paths[@]}"; do
     case $changed in
       crates/*/tests/*|*.md) ;;
-      crates/*|Cargo.toml|Cargo.lock|ci/fetch-doona.sh|.github/ci/pins.env) required=true ;;
+      crates/*|Cargo.toml|Cargo.lock|.github/ci/pins.env) required=true ;;
     esac
   done
   if [[ $status != D && $path =~ ^changes/[^/]+\.md$ && $path != changes/README.md ]]; then
