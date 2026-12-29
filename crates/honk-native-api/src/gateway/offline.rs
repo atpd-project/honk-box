@@ -93,7 +93,7 @@ pub(crate) fn validate_for_coordinator(
     finish_attempt(result, diagnostics)
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 pub(crate) fn validate_with_data_dir(
     loaded: LoadedConfig,
     active: &Config,
