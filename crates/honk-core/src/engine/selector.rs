@@ -33,29 +33,14 @@ pub enum SelectionRequest {
     },
 }
 
-#[derive(Debug)]
-pub struct SelectionResult {
-    pub revision: u64,
-    pub interrupted: bool,
-    /// The group is automatic, so the choice is a runtime pin.
-    pub overridden: bool,
-    /// A cleared group's selections, read under the same reload lock as the
-    /// clear so they match `revision`.
-    pub selection: Option<serde_json::Value>,
-}
+pub use honk_adapter::{ControlError, SelectionResult};
 
-#[derive(Clone, Copy, Debug, thiserror::Error)]
-pub enum ControlError {
-    #[error("resource not found")]
-    NotFound,
-    #[error("selection is unsupported")]
-    Unsupported,
-    #[error("a selector has no override to clear")]
-    Conflict,
-    #[error("control owner is unavailable")]
-    Unavailable,
-    #[error("transport interruption could not be confirmed")]
-    InterruptionFailed,
+pub(crate) fn selector_networks(scope: honk_adapter::SelectionNetworkScope) -> SelectorNetworks {
+    match scope {
+        honk_adapter::SelectionNetworkScope::Tcp => SelectorNetworks::Tcp,
+        honk_adapter::SelectionNetworkScope::Udp => SelectorNetworks::Udp,
+        honk_adapter::SelectionNetworkScope::Both => SelectorNetworks::Both,
+    }
 }
 
 fn native_group_name(
@@ -242,5 +227,68 @@ impl super::EngineCore {
         })
         .await
         .unwrap_or(Err(ControlError::Unavailable))
+    }
+
+    /// Cross-platform L0 control port for API layers (`honk-native-api`).
+    pub fn runtime_control(
+        self: &std::sync::Arc<Self>,
+    ) -> std::sync::Arc<dyn honk_adapter::RuntimeControlPort> {
+        std::sync::Arc::new(EngineRuntimeControl(std::sync::Arc::clone(self)))
+    }
+}
+
+struct EngineRuntimeControl(std::sync::Arc<super::EngineCore>);
+
+#[async_trait::async_trait]
+impl honk_adapter::RuntimeControlPort for EngineRuntimeControl {
+    fn runtime_mode(&self) -> Option<honk_adapter::RuntimeModeSnapshot> {
+        let snapshot = self.0.mode_controller().snapshot();
+        Some(honk_adapter::RuntimeModeSnapshot {
+            mode: snapshot.mode.clone(),
+            mode_list: snapshot.modes().to_vec(),
+        })
+    }
+
+    async fn set_runtime_mode(
+        &self,
+        mode: String,
+    ) -> Result<honk_adapter::RuntimeModeSnapshot, ControlError> {
+        use crate::mode::ModeMutationError::{InvalidMode, Unsupported};
+        let updated = self.0.set_clash_mode(mode).await.map_err(|err| match err {
+            InvalidMode(_) | Unsupported(_) => ControlError::Unsupported,
+            _ => ControlError::Unavailable,
+        })?;
+        Ok(honk_adapter::RuntimeModeSnapshot {
+            mode: updated.mode.clone(),
+            mode_list: updated.modes().to_vec(),
+        })
+    }
+
+    async fn select_native_group(
+        &self,
+        group_id: String,
+        member_id: String,
+        networks: honk_adapter::SelectionNetworkScope,
+    ) -> Result<SelectionResult, ControlError> {
+        self.0
+            .apply_selector(SelectionRequest::Native {
+                group_id,
+                member_id,
+                networks: selector_networks(networks),
+            })
+            .await
+    }
+
+    async fn clear_group_override(
+        &self,
+        group_id: String,
+        networks: honk_adapter::SelectionNetworkScope,
+    ) -> Result<SelectionResult, ControlError> {
+        self.0
+            .apply_selector(SelectionRequest::ClearOverride {
+                group_id,
+                networks: selector_networks(networks),
+            })
+            .await
     }
 }

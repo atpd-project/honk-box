@@ -90,8 +90,7 @@ pub struct NativeState {
     janitor_telemetry: Option<Arc<honk_core::control::janitor::JanitorTelemetry>>,
     #[cfg(all(unix, feature = "ebpf"))]
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
-    #[cfg(all(unix, feature = "ebpf"))]
-    control_tx: Option<tokio::sync::mpsc::Sender<honk_core::control::ControlCommand>>,
+    runtime_control: Option<Arc<dyn honk_adapter::RuntimeControlPort>>,
     runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
     proxy_registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     #[cfg(feature = "tailscale")]
@@ -261,6 +260,7 @@ impl NativeState {
             diagnostics: engine.diagnostics(),
             stats: engine.stats(),
             tracker: engine.connection_tracker(),
+            runtime_control: Some(engine.runtime_control()),
             engine: Some(engine),
             datapath_cap,
             #[cfg(all(unix, feature = "ebpf"))]
@@ -269,8 +269,6 @@ impl NativeState {
             janitor_telemetry: None,
             #[cfg(all(unix, feature = "ebpf"))]
             datapath_flags: None,
-            #[cfg(all(unix, feature = "ebpf"))]
-            control_tx: None,
             started_at,
             started,
             config,
@@ -289,14 +287,9 @@ impl NativeState {
     }
 
     pub(crate) fn has_runtime_mode(&self) -> bool {
-        #[cfg(all(unix, feature = "ebpf"))]
-        {
-            self.engine.is_some() || self.datapath_flags.is_some()
-        }
-        #[cfg(not(all(unix, feature = "ebpf")))]
-        {
-            self.engine.is_some()
-        }
+        self.runtime_control
+            .as_ref()
+            .is_some_and(|port| port.runtime_mode().is_some())
     }
 
     #[cfg(all(unix, feature = "ebpf"))]
@@ -414,12 +407,12 @@ impl NativeState {
             group_manager: core.group_manager(),
             dns: core.dns_service(),
             traffic_router: core.router_handle(),
+            runtime_control: Some(control.runtime_control()),
             engine: None,
             datapath_cap: None,
             backend: Some(control.ebpf_handle()),
             janitor_telemetry: Some(control.janitor_telemetry_handle()),
             datapath_flags: control.datapath_flags_handle(),
-            control_tx: Some(control.command_sender()),
             runtime_registry: core.runtime_registry(),
             proxy_registry: core.proxy_registry(),
             #[cfg(feature = "tailscale")]
@@ -1126,23 +1119,21 @@ struct RuntimeModePutBody {
     mode: String,
 }
 
-fn runtime_mode_response(snapshot: &honk_core::mode::ModeState) -> serde_json::Value {
+fn runtime_mode_response(snapshot: &honk_adapter::RuntimeModeSnapshot) -> serde_json::Value {
     serde_json::json!({
         "observed_at": timestamp(SystemTime::now()),
         "mode": snapshot.mode,
-        "mode_list": snapshot.modes(),
+        "mode_list": snapshot.mode_list,
     })
 }
 
 fn runtime_mode(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
     parse_query(uri, &[], id)?;
-    if let Some(engine) = &state.engine {
-        let snapshot = engine.mode_controller().snapshot();
-        return Ok(Json(runtime_mode_response(&snapshot)).into_response());
-    }
-    #[cfg(all(unix, feature = "ebpf"))]
-    if let Some(flags) = state.datapath_flags.as_ref() {
-        let snapshot = flags.snapshot();
+    if let Some(snapshot) = state
+        .runtime_control
+        .as_ref()
+        .and_then(|port| port.runtime_mode())
+    {
         return Ok(Json(runtime_mode_response(&snapshot)).into_response());
     }
     Err(error(
@@ -1178,53 +1169,7 @@ async fn set_runtime_mode(
             id,
         ));
     }
-    let updated = if let Some(engine) = &state.engine {
-        engine.set_clash_mode(body.mode).await.map_err(|err| {
-            use honk_core::mode::ModeMutationError::{InvalidMode, Unsupported};
-            match err {
-                InvalidMode(_) | Unsupported(_) => error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    ErrorCode::UnsupportedValue,
-                    "Unsupported runtime mode",
-                    id,
-                ),
-                _ => error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    ErrorCode::TemporarilyUnavailable,
-                    "Runtime mode transition is unavailable",
-                    id,
-                ),
-            }
-        })?
-    } else {
-        #[cfg(all(unix, feature = "ebpf"))]
-        if let Some(control_tx) = &state.control_tx {
-            honk_core::control::client::ControlClient::new(control_tx.clone())
-                .mode(honk_core::engine::ModeRequest::ClashMode(body.mode))
-                .await
-                .map_err(|err| match err {
-                    honk_core::engine::ControlError::Unsupported => error(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        ErrorCode::UnsupportedValue,
-                        "Unsupported runtime mode",
-                        id,
-                    ),
-                    _ => error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        ErrorCode::TemporarilyUnavailable,
-                        "Runtime mode transition is unavailable",
-                        id,
-                    ),
-                })?
-        } else {
-            return Err(error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ErrorCode::TemporarilyUnavailable,
-                "Runtime mode transition is unavailable",
-                id,
-            ));
-        }
-        #[cfg(not(all(unix, feature = "ebpf")))]
+    let Some(port) = state.runtime_control.as_deref() else {
         return Err(error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::TemporarilyUnavailable,
@@ -1232,6 +1177,23 @@ async fn set_runtime_mode(
             id,
         ));
     };
+    let updated = port
+        .set_runtime_mode(body.mode)
+        .await
+        .map_err(|err| match err {
+            honk_adapter::ControlError::Unsupported => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::UnsupportedValue,
+                "Unsupported runtime mode",
+                id,
+            ),
+            _ => error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::TemporarilyUnavailable,
+                "Runtime mode transition is unavailable",
+                id,
+            ),
+        })?;
     tracing::info!(
         mode = updated.mode.as_str(),
         message = "Runtime mode updated"
