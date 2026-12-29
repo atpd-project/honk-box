@@ -218,6 +218,8 @@ impl QueueSocket {
     }
 }
 
+const MAX_CONSECUTIVE_ENOBUFS: u32 = 64;
+
 pub(crate) fn listen(
     socket: Arc<QueueSocket>,
     stop: Arc<AtomicBool>,
@@ -229,6 +231,7 @@ pub(crate) fn listen(
         events: libc::POLLIN,
         revents: 0,
     };
+    let mut consecutive_enobufs = 0u32;
     while !stop.load(Ordering::Acquire) {
         poll_fd.revents = 0;
         let ready = unsafe { libc::poll(&mut poll_fd, 1, POLL_TIMEOUT_MS) };
@@ -247,10 +250,20 @@ pub(crate) fn listen(
         loop {
             match receive_exact(socket.fd.as_raw_fd()) {
                 Ok(Some(datagram)) => {
+                    consecutive_enobufs = 0;
                     received_any = true;
                     dispatch_datagram(datagram, Instant::now(), &socket, &callback, &tracker)?;
                 }
                 Ok(None) => break,
+                Err(FatalError::Enobufs) => {
+                    consecutive_enobufs = consecutive_enobufs.saturating_add(1);
+                    if consecutive_enobufs >= MAX_CONSECUTIVE_ENOBUFS {
+                        return Err(FatalError::Enobufs);
+                    }
+                    // Transient kernel buffer overrun: keep draining the queue.
+                    received_any = true;
+                    break;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -290,14 +303,28 @@ fn dispatch_datagram(
         if queue != QUEUE_NUM {
             return Err(FatalError::UnexpectedQueue { queue });
         }
-        let parsed = packet::parse_packet_message(message.body, received_at).map_err(|error| {
-            FatalError::MalformedMessage {
-                error: format!("cannot safely identify queued UDP packet: {error}"),
+        let parsed =
+            packet::parse_packet_for_dispatch(message.body, received_at).map_err(|error| {
+                FatalError::MalformedMessage {
+                    error: format!("cannot safely identify queued UDP packet: {error}"),
+                }
+            })?;
+        match parsed {
+            packet::ParsedMessage::Event(parsed) => {
+                let guard =
+                    VerdictGuard::new(Arc::clone(socket), parsed.packet_id, Arc::clone(tracker));
+                if catch_unwind(AssertUnwindSafe(|| (callback)(parsed.event, guard))).is_err() {
+                    return Err(FatalError::CallbackPanicked);
+                }
             }
-        })?;
-        let guard = VerdictGuard::new(Arc::clone(socket), parsed.packet_id, Arc::clone(tracker));
-        if catch_unwind(AssertUnwindSafe(|| (callback)(parsed.event, guard))).is_err() {
-            return Err(FatalError::CallbackPanicked);
+            packet::ParsedMessage::DropUnidentifiable {
+                packet_id,
+                error: _,
+            } => {
+                // Send an immediate NF_DROP verdict without killing the listener.
+                let guard = VerdictGuard::new(Arc::clone(socket), packet_id, Arc::clone(tracker));
+                drop(guard);
+            }
         }
     }
     if message_count == 0 {
@@ -701,5 +728,55 @@ mod tests {
         )
         .expect_err("malformed netlink length must stop the listener");
         assert!(matches!(error, FatalError::MalformedMessage { .. }));
+    }
+
+    #[test]
+    fn malformed_l3_payload_sends_nf_drop_without_fatal() {
+        let (socket, peer, mut fatal) = QueueSocket::for_test();
+        let tracker = GuardTracker::new();
+        let callback: PacketCallback =
+            Arc::new(|_, _| panic!("unidentifiable malformed packet must not invoke callback"));
+
+        // Build a valid NFQA_MSG_PACKET envelope whose L3 payload is an IPv6 jumbogram (payload_len=0).
+        let mut msg = Vec::new();
+        let start = netlink::put_message_header(
+            &mut msg,
+            (netlink::NFNL_SUBSYS_QUEUE << 8) | NFQA_MSG_PACKET,
+            0,
+            1,
+            libc::AF_INET6 as u8,
+            QUEUE_NUM,
+        );
+        let mut pkt_hdr = [0u8; 7];
+        pkt_hdr[..4].copy_from_slice(&77u32.to_be_bytes());
+        netlink::put_attribute(&mut msg, 1, &pkt_hdr); // NFQA_PACKET_HDR
+        netlink::put_attribute(&mut msg, 3, &1u32.to_be_bytes()); // NFQA_MARK
+        let mut jumbogram = [0u8; 40];
+        jumbogram[0] = 0x60;
+        jumbogram[6] = 17; // UDP
+        netlink::put_attribute(&mut msg, 10, &jumbogram); // NFQA_PAYLOAD
+        netlink::seal_message(&mut msg, start);
+
+        dispatch_datagram(
+            Bytes::from(msg),
+            Instant::now(),
+            &socket,
+            &callback,
+            &tracker,
+        )
+        .expect("malformed L3 payload must be dropped, not fatal");
+        assert_eq!(tracker.count(), 0);
+        assert!(fatal.try_recv().is_err());
+
+        let response = receive_exact(peer.as_raw_fd())
+            .unwrap()
+            .expect("NF_DROP verdict must be sent for malformed packet");
+        let response = netlink::messages(response).next().unwrap().unwrap();
+        let attributes = netlink::attributes(response.body.slice(netlink::NFGENMSG_LEN..))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(attributes[0].kind, 2);
+        assert_eq!(&attributes[0].payload[..4], &crate::NF_DROP.to_be_bytes());
+        assert_eq!(&attributes[0].payload[4..], &77u32.to_be_bytes());
     }
 }

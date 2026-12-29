@@ -96,6 +96,20 @@ pub enum PacketError {
 }
 
 #[derive(Debug)]
+pub(crate) enum ParsedMessage {
+    Event(ParsedPacket),
+    /// Valid netlink envelope and packet header, but L3/L4 payload could not be
+    /// parsed into a UDP tuple (e.g., IPv6 jumbogram, ESP extension header,
+    /// truncated IP/UDP). Must be dropped with `NF_DROP` rather than killing
+    /// the NFQUEUE listener.
+    DropUnidentifiable {
+        packet_id: u32,
+        #[cfg_attr(not(test), allow(dead_code))]
+        error: PacketError,
+    },
+}
+
+#[derive(Debug)]
 pub(crate) struct ParsedPacket {
     pub(crate) packet_id: u32,
     pub(crate) event: PacketEvent,
@@ -106,12 +120,14 @@ struct ParsedUdp {
     payload_range: Result<std::ops::Range<usize>, PacketError>,
 }
 
-// Invalid queue metadata or an unidentifiable UDP header cannot safely reach
-// token cleanup. Payload failures after identification are packet-local events.
-pub(crate) fn parse_packet_message(
+// Invalid netlink queue metadata is a protocol-level error. Once `packet_id`,
+// `mark`, and `payload` are decoded from a valid netlink envelope, L3/L4 packet
+// parse failures are packet-local drops (NF_DROP) so a single malformed LAN
+// datagram cannot kill the NFQUEUE listener.
+pub(crate) fn parse_packet_for_dispatch(
     body: Bytes,
     received_at: Instant,
-) -> Result<ParsedPacket, PacketError> {
+) -> Result<ParsedMessage, PacketError> {
     if body.len() < netlink::NFGENMSG_LEN {
         return Err(PacketError::TruncatedNfgenmsg);
     }
@@ -184,20 +200,31 @@ pub(crate) fn parse_packet_message(
         });
     }
 
-    let family_from_packet = layer_three
-        .first()
-        .map(|first| first >> 4)
-        .ok_or(PacketError::NotIpDatagram)?;
+    let Some(family_from_packet) = layer_three.first().map(|first| first >> 4) else {
+        return Ok(ParsedMessage::DropUnidentifiable {
+            packet_id,
+            error: PacketError::NotIpDatagram,
+        });
+    };
     if (family == libc::AF_INET as u8 && family_from_packet != 4)
         || (family == libc::AF_INET6 as u8 && family_from_packet != 6)
     {
-        return Err(PacketError::UnexpectedFamily(family));
+        return Ok(ParsedMessage::DropUnidentifiable {
+            packet_id,
+            error: PacketError::UnexpectedFamily(family),
+        });
     }
     let checksum_not_ready = skb_info.unwrap_or(0) & NFQA_SKB_CSUMNOTREADY != 0;
     let parsed = match family_from_packet {
-        4 => parse_ipv4_udp(&layer_three, checksum_not_ready)?,
-        6 => parse_ipv6_udp(&layer_three, checksum_not_ready)?,
-        _ => return Err(PacketError::NotIpDatagram),
+        4 => parse_ipv4_udp(&layer_three, checksum_not_ready),
+        6 => parse_ipv6_udp(&layer_three, checksum_not_ready),
+        _ => Err(PacketError::NotIpDatagram),
+    };
+    let parsed = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Ok(ParsedMessage::DropUnidentifiable { packet_id, error });
+        }
     };
     let payload_range = match capture_length {
         Some(captured) if captured > layer_three.len() => Err(PacketError::CaptureLengthMismatch {
@@ -221,7 +248,18 @@ pub(crate) fn parse_packet_message(
             error,
         },
     };
-    Ok(ParsedPacket { packet_id, event })
+    Ok(ParsedMessage::Event(ParsedPacket { packet_id, event }))
+}
+
+#[cfg(test)]
+pub(crate) fn parse_packet_message(
+    body: Bytes,
+    received_at: Instant,
+) -> Result<ParsedPacket, PacketError> {
+    match parse_packet_for_dispatch(body, received_at)? {
+        ParsedMessage::Event(parsed) => Ok(parsed),
+        ParsedMessage::DropUnidentifiable { error, .. } => Err(error),
+    }
 }
 
 fn set_once<T>(slot: &mut Option<T>, kind: u16) -> Result<(), PacketError> {

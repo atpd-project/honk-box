@@ -30,7 +30,7 @@ const NFT_META_L4PROTO: u32 = 16;
 const NFTA_CMP_SREG: u16 = 1;
 const NFTA_CMP_OP: u16 = 2;
 const NFTA_CMP_DATA: u16 = 3;
-const NFT_CMP_EQ: u32 = 0;
+pub(crate) const NFT_CMP_EQ: u32 = 0;
 const NFTA_DATA_VALUE: u16 = 1;
 const NFTA_BITWISE_SREG: u16 = 1;
 const NFTA_BITWISE_DREG: u16 = 2;
@@ -41,7 +41,7 @@ const NFTA_CT_DREG: u16 = 1;
 const NFTA_CT_KEY: u16 = 2;
 const NFT_CT_STATE: u32 = 0;
 const NFTA_QUEUE_NUM: u16 = 1;
-const NFT_REG_1: u32 = 1;
+pub(crate) const NFT_REG_1: u32 = 1;
 const NF_INET_PRE_ROUTING: u32 = 0;
 const NF_ACCEPT: u32 = 1;
 const IPPROTO_UDP: u8 = 17;
@@ -64,6 +64,10 @@ pub(crate) struct NftRuleset {
 impl NftRuleset {
     pub(crate) fn install() -> Result<Self, RulesError> {
         let socket = netlink::open_socket(false)?;
+        Self::install_on_socket(socket)
+    }
+
+    fn install_on_socket(socket: OwnedFd) -> Result<Self, RulesError> {
         let mut ruleset = Self {
             socket,
             sequence: 1,
@@ -74,7 +78,7 @@ impl NftRuleset {
         ruleset.remove_owned_table()?;
         let sequence = ruleset.next_sequence();
         let request = build_install_batch(sequence);
-        netlink::send_and_acks(ruleset.socket.as_raw_fd(), &request, sequence, 4)?;
+        netlink::send_and_acks(ruleset.socket.as_raw_fd(), &request, sequence, 3)?;
         ruleset.installed = true;
         Ok(ruleset)
     }
@@ -92,8 +96,8 @@ impl NftRuleset {
 
     fn remove_owned_table(&mut self) -> Result<(), RulesError> {
         let sequence = self.next_sequence();
-        let request = build_delete_batch(sequence);
-        match netlink::send_and_acks(self.socket.as_raw_fd(), &request, sequence, 2) {
+        let request = build_delete_batch(sequence, TABLE_NAME);
+        match netlink::send_and_acks(self.socket.as_raw_fd(), &request, sequence, 1) {
             Ok(()) => Ok(()),
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Ok(()),
             Err(error) => Err(error.into()),
@@ -110,61 +114,84 @@ impl NftRuleset {
 fn build_install_batch(sequence: u32) -> Vec<u8> {
     let mut buffer = Vec::with_capacity(1024);
     put_batch_begin(&mut buffer, sequence);
-
-    let table = put_nft_header(
+    put_table(&mut buffer, sequence, TABLE_NAME);
+    put_chain(
         &mut buffer,
-        NFT_MSG_NEWTABLE,
-        netlink::NLM_F_CREATE,
         sequence,
+        TABLE_NAME,
+        &Chain {
+            name: CHAIN_NAME,
+            kind: "filter",
+            hook: NF_INET_PRE_ROUTING,
+            priority: CHAIN_PRIORITY,
+        },
     );
-    netlink::put_attribute_string(&mut buffer, NFTA_TABLE_NAME, TABLE_NAME);
-    netlink::put_attribute_be32(&mut buffer, NFTA_TABLE_FLAGS, 0);
-    netlink::seal_message(&mut buffer, table);
-
-    let chain = put_nft_header(
+    put_rule(
         &mut buffer,
-        NFT_MSG_NEWCHAIN,
-        netlink::NLM_F_CREATE,
         sequence,
+        TABLE_NAME,
+        CHAIN_NAME,
+        put_queue_rule_expressions,
     );
-    netlink::put_attribute_string(&mut buffer, NFTA_CHAIN_TABLE, TABLE_NAME);
-    netlink::put_attribute_string(&mut buffer, NFTA_CHAIN_NAME, CHAIN_NAME);
-    let hook = netlink::begin_nested(&mut buffer, NFTA_CHAIN_HOOK);
-    netlink::put_attribute_be32(&mut buffer, NFTA_HOOK_HNUM, NF_INET_PRE_ROUTING);
-    netlink::put_attribute_be32(&mut buffer, NFTA_HOOK_PRIORITY, CHAIN_PRIORITY as u32);
-    netlink::seal_nested(&mut buffer, hook);
-    netlink::put_attribute_string(&mut buffer, NFTA_CHAIN_TYPE, "filter");
-    netlink::put_attribute_be32(&mut buffer, NFTA_CHAIN_POLICY, NF_ACCEPT);
-    netlink::seal_message(&mut buffer, chain);
-
-    let rule = put_nft_header(
-        &mut buffer,
-        NFT_MSG_NEWRULE,
-        netlink::NLM_F_CREATE,
-        sequence,
-    );
-    netlink::put_attribute_string(&mut buffer, NFTA_RULE_TABLE, TABLE_NAME);
-    netlink::put_attribute_string(&mut buffer, NFTA_RULE_CHAIN, CHAIN_NAME);
-    let expressions = netlink::begin_nested(&mut buffer, NFTA_RULE_EXPRESSIONS);
-    put_queue_rule_expressions(&mut buffer);
-    netlink::seal_nested(&mut buffer, expressions);
-    netlink::seal_message(&mut buffer, rule);
-
     put_batch_end(&mut buffer, sequence);
     buffer
 }
 
-fn build_delete_batch(sequence: u32) -> Vec<u8> {
+pub(crate) struct Chain<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) kind: &'a str,
+    pub(crate) hook: u32,
+    pub(crate) priority: i32,
+}
+
+pub(crate) fn put_table(buffer: &mut Vec<u8>, sequence: u32, name: &str) {
+    let table = put_nft_header(buffer, NFT_MSG_NEWTABLE, netlink::NLM_F_CREATE, sequence);
+    netlink::put_attribute_string(buffer, NFTA_TABLE_NAME, name);
+    netlink::put_attribute_be32(buffer, NFTA_TABLE_FLAGS, 0);
+    netlink::seal_message(buffer, table);
+}
+
+/// A base chain that accepts what no rule of it judges.
+pub(crate) fn put_chain(buffer: &mut Vec<u8>, sequence: u32, table: &str, chain: &Chain<'_>) {
+    let message = put_nft_header(buffer, NFT_MSG_NEWCHAIN, netlink::NLM_F_CREATE, sequence);
+    netlink::put_attribute_string(buffer, NFTA_CHAIN_TABLE, table);
+    netlink::put_attribute_string(buffer, NFTA_CHAIN_NAME, chain.name);
+    let hook = netlink::begin_nested(buffer, NFTA_CHAIN_HOOK);
+    netlink::put_attribute_be32(buffer, NFTA_HOOK_HNUM, chain.hook);
+    netlink::put_attribute_be32(buffer, NFTA_HOOK_PRIORITY, chain.priority as u32);
+    netlink::seal_nested(buffer, hook);
+    netlink::put_attribute_string(buffer, NFTA_CHAIN_TYPE, chain.kind);
+    netlink::put_attribute_be32(buffer, NFTA_CHAIN_POLICY, NF_ACCEPT);
+    netlink::seal_message(buffer, message);
+}
+
+pub(crate) fn put_rule(
+    buffer: &mut Vec<u8>,
+    sequence: u32,
+    table: &str,
+    chain: &str,
+    put_expressions: impl FnOnce(&mut Vec<u8>),
+) {
+    let rule = put_nft_header(buffer, NFT_MSG_NEWRULE, netlink::NLM_F_CREATE, sequence);
+    netlink::put_attribute_string(buffer, NFTA_RULE_TABLE, table);
+    netlink::put_attribute_string(buffer, NFTA_RULE_CHAIN, chain);
+    let expressions = netlink::begin_nested(buffer, NFTA_RULE_EXPRESSIONS);
+    put_expressions(buffer);
+    netlink::seal_nested(buffer, expressions);
+    netlink::seal_message(buffer, rule);
+}
+
+pub(crate) fn build_delete_batch(sequence: u32, name: &str) -> Vec<u8> {
     let mut buffer = Vec::with_capacity(128);
     put_batch_begin(&mut buffer, sequence);
     let table = put_nft_header(&mut buffer, NFT_MSG_DELTABLE, 0, sequence);
-    netlink::put_attribute_string(&mut buffer, NFTA_TABLE_NAME, TABLE_NAME);
+    netlink::put_attribute_string(&mut buffer, NFTA_TABLE_NAME, name);
     netlink::seal_message(&mut buffer, table);
     put_batch_end(&mut buffer, sequence);
     buffer
 }
 
-fn put_batch_begin(buffer: &mut Vec<u8>, sequence: u32) {
+pub(crate) fn put_batch_begin(buffer: &mut Vec<u8>, sequence: u32) {
     let start = netlink::put_message_header(
         buffer,
         netlink::NFNL_MSG_BATCH_BEGIN,
@@ -176,11 +203,12 @@ fn put_batch_begin(buffer: &mut Vec<u8>, sequence: u32) {
     netlink::seal_message(buffer, start);
 }
 
-fn put_batch_end(buffer: &mut Vec<u8>, sequence: u32) {
+pub(crate) fn put_batch_end(buffer: &mut Vec<u8>, sequence: u32) {
+    // Linux 6.6 acknowledges operations after commit, but not BATCH_END.
     let start = netlink::put_message_header(
         buffer,
         netlink::NFNL_MSG_BATCH_END,
-        netlink::NLM_F_REQUEST | netlink::NLM_F_ACK,
+        netlink::NLM_F_REQUEST,
         sequence,
         0,
         netlink::NFNL_BATCH_RES_ID,
@@ -203,7 +231,7 @@ fn put_queue_rule_expressions(buffer: &mut Vec<u8>) {
     put_meta_load(buffer, NFT_META_L4PROTO);
     put_compare_u8(buffer, NFT_CMP_EQ, IPPROTO_UDP);
     put_meta_load(buffer, NFT_META_MARK);
-    put_bitwise_signature_mark(buffer);
+    put_bitwise_and(buffer, NFQUEUE_SIGNATURE_MARK);
     put_compare_u32(buffer, NFT_CMP_EQ, NFQUEUE_SIGNATURE_MARK);
     // The value is intentionally unused: this expression keeps inet
     // conntrack/defrag registered while the chain itself stays pre-conntrack.
@@ -211,7 +239,7 @@ fn put_queue_rule_expressions(buffer: &mut Vec<u8>) {
     put_queue(buffer);
 }
 
-fn put_expression(buffer: &mut Vec<u8>, name: &str, data: impl FnOnce(&mut Vec<u8>)) {
+pub(crate) fn put_expression(buffer: &mut Vec<u8>, name: &str, data: impl FnOnce(&mut Vec<u8>)) {
     let element = netlink::begin_nested(buffer, NFTA_LIST_ELEM);
     netlink::put_attribute_string(buffer, NFTA_EXPR_NAME, name);
     let expression_data = netlink::begin_nested(buffer, NFTA_EXPR_DATA);
@@ -220,7 +248,7 @@ fn put_expression(buffer: &mut Vec<u8>, name: &str, data: impl FnOnce(&mut Vec<u
     netlink::seal_nested(buffer, element);
 }
 
-fn put_meta_load(buffer: &mut Vec<u8>, key: u32) {
+pub(crate) fn put_meta_load(buffer: &mut Vec<u8>, key: u32) {
     put_expression(buffer, "meta", |buffer| {
         netlink::put_attribute_be32(buffer, NFTA_META_DREG, NFT_REG_1);
         netlink::put_attribute_be32(buffer, NFTA_META_KEY, key);
@@ -228,36 +256,30 @@ fn put_meta_load(buffer: &mut Vec<u8>, key: u32) {
 }
 
 fn put_compare_u8(buffer: &mut Vec<u8>, operation: u32, value: u8) {
-    put_expression(buffer, "cmp", |buffer| {
-        netlink::put_attribute_be32(buffer, NFTA_CMP_SREG, NFT_REG_1);
-        netlink::put_attribute_be32(buffer, NFTA_CMP_OP, operation);
-        let data = netlink::begin_nested(buffer, NFTA_CMP_DATA);
-        netlink::put_attribute(buffer, NFTA_DATA_VALUE, &[value]);
-        netlink::seal_nested(buffer, data);
-    });
+    put_compare(buffer, operation, &[value]);
 }
 
 fn put_compare_u32(buffer: &mut Vec<u8>, operation: u32, value: u32) {
+    put_compare(buffer, operation, &value.to_ne_bytes());
+}
+
+pub(crate) fn put_compare(buffer: &mut Vec<u8>, operation: u32, value: &[u8]) {
     put_expression(buffer, "cmp", |buffer| {
         netlink::put_attribute_be32(buffer, NFTA_CMP_SREG, NFT_REG_1);
         netlink::put_attribute_be32(buffer, NFTA_CMP_OP, operation);
         let data = netlink::begin_nested(buffer, NFTA_CMP_DATA);
-        netlink::put_attribute(buffer, NFTA_DATA_VALUE, &value.to_ne_bytes());
+        netlink::put_attribute(buffer, NFTA_DATA_VALUE, value);
         netlink::seal_nested(buffer, data);
     });
 }
 
-fn put_bitwise_signature_mark(buffer: &mut Vec<u8>) {
+pub(crate) fn put_bitwise_and(buffer: &mut Vec<u8>, bits: u32) {
     put_expression(buffer, "bitwise", |buffer| {
         netlink::put_attribute_be32(buffer, NFTA_BITWISE_SREG, NFT_REG_1);
         netlink::put_attribute_be32(buffer, NFTA_BITWISE_DREG, NFT_REG_1);
         netlink::put_attribute_be32(buffer, NFTA_BITWISE_LEN, 4);
         let mask = netlink::begin_nested(buffer, NFTA_BITWISE_MASK);
-        netlink::put_attribute(
-            buffer,
-            NFTA_DATA_VALUE,
-            &NFQUEUE_SIGNATURE_MARK.to_ne_bytes(),
-        );
+        netlink::put_attribute(buffer, NFTA_DATA_VALUE, &bits.to_ne_bytes());
         netlink::seal_nested(buffer, mask);
         let xor = netlink::begin_nested(buffer, NFTA_BITWISE_XOR);
         netlink::put_attribute(buffer, NFTA_DATA_VALUE, &0u32.to_ne_bytes());
@@ -265,7 +287,7 @@ fn put_bitwise_signature_mark(buffer: &mut Vec<u8>) {
     });
 }
 
-fn put_ct_state_load(buffer: &mut Vec<u8>) {
+pub(crate) fn put_ct_state_load(buffer: &mut Vec<u8>) {
     put_expression(buffer, "ct", |buffer| {
         netlink::put_attribute_be32(buffer, NFTA_CT_DREG, NFT_REG_1);
         netlink::put_attribute_be32(buffer, NFTA_CT_KEY, NFT_CT_STATE);
@@ -280,6 +302,9 @@ fn put_queue(buffer: &mut Vec<u8>) {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::net::UnixDatagram;
+    use std::time::Duration;
+
     use bytes::Bytes;
 
     use super::*;
@@ -288,6 +313,89 @@ mod tests {
     struct Expression {
         name: String,
         data: Bytes,
+    }
+
+    fn transaction_sockets() -> (OwnedFd, UnixDatagram) {
+        let (client, kernel) = UnixDatagram::pair().unwrap();
+        for socket in [&client, &kernel] {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+        }
+        (client.into(), kernel)
+    }
+
+    fn receive_transaction(kernel: &UnixDatagram, operations: &[u16]) -> Vec<netlink::Message> {
+        let mut buffer = [0; 4096];
+        let size = kernel.recv(&mut buffer).unwrap();
+        let messages = netlink::messages(Bytes::copy_from_slice(&buffer[..size]))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let mut expected = vec![16];
+        expected.extend_from_slice(operations);
+        expected.push(17);
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.message_type)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        for (index, message) in messages.iter().enumerate() {
+            let delimiter = index == 0 || index == messages.len() - 1;
+            assert_eq!(message.flags & 4, if delimiter { 0 } else { 4 });
+            assert_eq!(message.sequence, messages[0].sequence);
+        }
+        messages
+    }
+
+    fn acknowledge(kernel: &UnixDatagram, sequence: u32, errors: &[i32]) {
+        let mut ack = Vec::new();
+        for error in errors {
+            ack.extend_from_slice(&20u32.to_ne_bytes());
+            ack.extend_from_slice(&2u16.to_ne_bytes());
+            ack.extend_from_slice(&0u16.to_ne_bytes());
+            ack.extend_from_slice(&sequence.to_ne_bytes());
+            ack.extend_from_slice(&0u32.to_ne_bytes());
+            ack.extend_from_slice(&(-error).to_ne_bytes());
+        }
+        assert_eq!(kernel.send(&ack).unwrap(), ack.len());
+    }
+
+    #[test]
+    fn transactions_complete_without_batch_end_acknowledgements() {
+        let (socket, kernel) = transaction_sockets();
+        let peer = std::thread::spawn(move || {
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[0].sequence, &[libc::ENOENT]);
+            let install = receive_transaction(&kernel, &[0x0a00, 0x0a03, 0x0a06]);
+            acknowledge(&kernel, install[0].sequence, &[0, 0, 0]);
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[1].sequence, &[0]);
+        });
+        let mut ruleset =
+            NftRuleset::install_on_socket(socket).expect("install with operation ACKs");
+        assert!(ruleset.installed);
+        ruleset.uninstall().expect("delete with one operation ACK");
+        assert!(!ruleset.installed);
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn commit_failure_is_not_hidden_by_successful_operation_acknowledgements() {
+        let (socket, kernel) = transaction_sockets();
+        let peer = std::thread::spawn(move || {
+            let delete = receive_transaction(&kernel, &[0x0a02]);
+            acknowledge(&kernel, delete[0].sequence, &[libc::ENOENT]);
+            let install = receive_transaction(&kernel, &[0x0a00, 0x0a03, 0x0a06]);
+            acknowledge(&kernel, install[0].sequence, &[libc::EPERM, 0, 0, 0]);
+        });
+        let result = NftRuleset::install_on_socket(socket);
+        peer.join().unwrap();
+        let Err(RulesError::Io(error)) = result else {
+            panic!("failed commit was accepted");
+        };
+        assert_eq!(error.raw_os_error(), Some(libc::EPERM));
     }
 
     fn decoded_expressions() -> Vec<Expression> {
@@ -301,8 +409,8 @@ mod tests {
                 .skip(1)
                 .filter(|message| message.flags & netlink::NLM_F_ACK != 0)
                 .count(),
-            4,
-            "every transactional operation and the batch end requests an ACK"
+            3,
+            "only transactional operations request an ACK"
         );
         let rule = messages
             .iter()
@@ -401,7 +509,7 @@ mod tests {
                 ],
             ),
             (
-                build_delete_batch(32),
+                build_delete_batch(32, TABLE_NAME),
                 vec![
                     netlink::NFNL_MSG_BATCH_BEGIN,
                     (netlink::NFNL_SUBSYS_NFTABLES << 8) | NFT_MSG_DELTABLE,
@@ -420,11 +528,16 @@ mod tests {
                 expected_types
             );
             assert_eq!(messages[0].flags & netlink::NLM_F_ACK, 0);
+            assert_eq!(
+                messages.last().unwrap().flags & netlink::NLM_F_ACK,
+                0,
+                "batch delimiters cannot request ACKs"
+            );
             assert!(
-                messages[1..]
+                messages[1..messages.len() - 1]
                     .iter()
                     .all(|message| message.flags & netlink::NLM_F_ACK != 0),
-                "every transactional operation and batch end must request an ACK"
+                "every transactional operation must request an ACK"
             );
         }
     }

@@ -3,6 +3,7 @@
 resolver = "2"
 members = [
     "crates/honk-ebpf-common",
+    "crates/honk-nfqueue",
 ]
 exclude = [
     "crates/honk-ebpf",

@@ -1,5 +1,6 @@
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 
@@ -19,6 +20,8 @@ pub(crate) const NFGENMSG_LEN: usize = 4;
 const NLA_HDRLEN: usize = 4;
 pub(crate) const NFPROTO_INET: u8 = 1;
 pub(crate) const NFNL_BATCH_RES_ID: u16 = NFNL_SUBSYS_NFTABLES;
+/// The kernel queues its ACK before `send` returns, so only a lost ACK waits this long.
+const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum DecodeError {
@@ -231,6 +234,7 @@ pub(crate) fn open_socket(nonblocking: bool) -> io::Result<OwnedFd> {
         return Err(io::Error::last_os_error());
     }
     let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    socket2::SockRef::from(&fd).set_read_timeout(Some(ACK_TIMEOUT))?;
     let mut address: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
     address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
     let result = unsafe {
@@ -294,7 +298,18 @@ pub(crate) fn send_and_acks(
     send(fd, request)?;
     let mut received = 0usize;
     loop {
-        let datagram = recv_datagram(fd, 64 * 1024)?;
+        let datagram = match recv_datagram(fd, 64 * 1024) {
+            Ok(datagram) => datagram,
+            // A socket with a receive timeout is not restarted by SA_RESTART.
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "no netlink acknowledgement",
+                ));
+            }
+            Err(error) => return Err(error),
+        };
         for message in messages(datagram) {
             let message = message.map_err(invalid_data)?;
             if message.message_type != NLMSG_ERROR || message.sequence != sequence {
@@ -368,6 +383,18 @@ mod tests {
             attributes(Bytes::from(missing_padding)).next().unwrap(),
             Err(DecodeError::TruncatedAttributePadding)
         );
+    }
+
+    #[test]
+    fn a_missing_acknowledgement_times_out() {
+        use std::os::fd::AsRawFd as _;
+
+        let (socket, _peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let error = send_and_ack(socket.as_raw_fd(), b"request", 1).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 
     #[test]

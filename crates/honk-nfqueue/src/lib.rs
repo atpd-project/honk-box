@@ -1,3 +1,4 @@
+mod masquerade;
 mod netlink;
 mod packet;
 mod queue;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::AsyncReadExt;
 
+pub use masquerade::MasqueradeTable;
 pub use packet::{PacketError, PacketEvent, QueuedPacket, UdpTuple};
 pub use rules::{CHAIN_NAME, CHAIN_PRIORITY, TABLE_NAME};
 pub use verdict::{NF_ACCEPT, NF_DROP, VerdictError, VerdictGuard};
@@ -251,14 +253,64 @@ fn spawn_listener(
         })
 }
 
+pub struct PreparedNfqueue {
+    socket: Option<Arc<queue::QueueSocket>>,
+    rules: Option<rules::NftRuleset>,
+    fatal: Arc<FatalNotifier>,
+    fatal_receiver: Option<FatalReceiver>,
+}
+
+impl Drop for PreparedNfqueue {
+    fn drop(&mut self) {
+        if let Some(socket) = self.socket.take() {
+            socket.mark_closed();
+            drop(socket);
+        }
+        if let Some(mut rules) = self.rules.take() {
+            let _ = rules.uninstall();
+        }
+    }
+}
+
 impl NfqueueService {
-    /// Binds the fixed queue before publishing the atomic nftables transaction.
-    pub fn start(callback: PacketCallback) -> Result<(Self, FatalReceiver), StartError> {
+    /// Bind queue 320 and install the owned nftables table before starting the listener loop.
+    pub fn prepare() -> Result<PreparedNfqueue, StartError> {
         let (fatal, fatal_receiver) = fatal_channel();
         let socket = queue::QueueSocket::bind(Arc::clone(&fatal))
             .map_err(|error| StartError::Queue(error.to_string()))?;
-        let mut rules =
-            rules::NftRuleset::install().map_err(|error| StartError::Rules(error.to_string()))?;
+        let rules = match rules::NftRuleset::install() {
+            Ok(rules) => rules,
+            Err(error) => {
+                socket.mark_closed();
+                return Err(StartError::Rules(error.to_string()));
+            }
+        };
+        Ok(PreparedNfqueue {
+            socket: Some(socket),
+            rules: Some(rules),
+            fatal,
+            fatal_receiver: Some(fatal_receiver),
+        })
+    }
+
+    /// Attach the packet callback listener thread to an already-prepared NFQUEUE runtime.
+    pub fn start_prepared(
+        mut prepared: PreparedNfqueue,
+        callback: PacketCallback,
+    ) -> Result<(Self, FatalReceiver), StartError> {
+        let socket = prepared
+            .socket
+            .take()
+            .expect("prepared NFQUEUE missing socket");
+        let mut rules = prepared
+            .rules
+            .take()
+            .expect("prepared NFQUEUE missing ruleset");
+        let fatal = Arc::clone(&prepared.fatal);
+        let fatal_receiver = prepared
+            .fatal_receiver
+            .take()
+            .expect("prepared NFQUEUE missing fatal receiver");
         let stop = Arc::new(AtomicBool::new(false));
         let guards = verdict::GuardTracker::new();
         let socket_receive_buffer_bytes = Arc::new(AtomicUsize::new(socket.receive_buffer_bytes()));
@@ -269,7 +321,7 @@ impl NfqueueService {
             Arc::clone(&stop),
             Arc::clone(&callback),
             Arc::clone(&guards),
-            Arc::clone(&fatal),
+            fatal,
         ) {
             Ok(listener) => listener,
             Err(error) => {
@@ -295,6 +347,11 @@ impl NfqueueService {
         ))
     }
 
+    /// Binds the fixed queue before publishing the atomic nftables transaction.
+    pub fn start(callback: PacketCallback) -> Result<(Self, FatalReceiver), StartError> {
+        Self::start_prepared(Self::prepare()?, callback)
+    }
+
     pub fn stats_reader(&self) -> QueueStatsReader {
         QueueStatsReader {
             guards: Arc::clone(&self.guards),
@@ -305,7 +362,9 @@ impl NfqueueService {
 
     /// Drop every skb owned by the old queue before rebinding it. Producers
     /// must already be fenced, and callers must drain their callback state.
-    pub fn rebind(mut self) -> Result<(Self, FatalReceiver), StartError> {
+    /// After an error no queue is bound and the rules stay fail-closed; the
+    /// caller still owns the service and must `shutdown` it to remove them.
+    pub fn rebind(&mut self) -> Result<FatalReceiver, StartError> {
         self.stop_listener();
         drop(self.socket.take());
         self.guards.wait_until_drained();
@@ -333,7 +392,7 @@ impl NfqueueService {
         self.stop = stop;
         self.listener = Some(listener);
         self.socket = Some(socket);
-        Ok((self, fatal_receiver))
+        Ok(fatal_receiver)
     }
 
     /// The caller must fence packet producers first; this waits for every
