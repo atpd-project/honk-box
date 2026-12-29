@@ -504,7 +504,12 @@ async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyho
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     let expected_tolerance = config.runtime().check_tolerance_ms + 1;
-    let plane = crate::control::tests::support::control_plane(config.clone());
+    let mut plane = crate::control::tests::support::control_plane(config.clone());
+    plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
+        crate::mode::ModeState::new("Rule", "Proxy"),
+    )));
+    plane.start_datapath_flags_coordinator()?;
+    plane.initialize_datapath_flags(false, false).await?;
     let mut next = config;
     next.runtime_mut().check_tolerance_ms = expected_tolerance;
     let outcome = plane
