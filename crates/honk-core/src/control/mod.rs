@@ -204,6 +204,7 @@ pub struct ControlPlane {
     startup_downgrades: StartupDowngrades,
     ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
     dns_controller: Arc<crate::control::dns_control::DnsController>,
+    dns_resolver: Arc<DnsResolver>,
     drain_tracker: Arc<DrainTracker>,
     udp_pool: Arc<UdpEndpointPool>,
     sniffer_pool: Arc<PacketSnifferPool>,

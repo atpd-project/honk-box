@@ -371,6 +371,7 @@ impl ControlPlane {
                 subscription_store,
             },
         )?;
+        let dns_resolver = Arc::new(DnsResolver::with_service(core.dns_service()));
         let cp = Self {
             core,
             dns_audit: dns_audit_worker,
@@ -381,6 +382,7 @@ impl ControlPlane {
             startup_downgrades: StartupDowngrades::default(),
             ebpf: ebpf_arc,
             dns_controller,
+            dns_resolver,
             drain_tracker: Arc::new(DrainTracker::new()),
             udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
                 resource_budget.udp_endpoints,
