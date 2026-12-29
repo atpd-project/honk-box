@@ -9,6 +9,7 @@ async fn overflow_accounting_clears_on_lifecycle_exits() {
         .lock()
         .unwrap()
         .insert(31, StreamSink::Tcp(end_tx));
+    session.overflow_active.store(true, Ordering::Release);
     session
         .overflow
         .lock()
@@ -29,6 +30,7 @@ async fn overflow_accounting_clears_on_lifecycle_exits() {
         committed: false,
         permit: Some(session.try_reserve().unwrap()),
     };
+    session.overflow_active.store(true, Ordering::Release);
     session
         .overflow
         .lock()
@@ -66,6 +68,7 @@ async fn parked_stream_survives_long_pause_without_pressure() {
         .lock()
         .unwrap()
         .insert(sid, StreamSink::Tcp(tx));
+    session.overflow_active.store(true, Ordering::Release);
     session.overflow.lock().push_back(
         sid,
         StreamEvent::Data(InboundPayload::for_test(vec![0; TEST_STREAM_BURST_BYTES])),
@@ -433,6 +436,7 @@ async fn concurrent_overflow_flush_preserves_stream_order() {
         .lock()
         .unwrap()
         .insert(sid, StreamSink::Tcp(tx));
+    session.overflow_active.store(true, Ordering::Release);
     for index in 0..EVENTS {
         session.overflow.lock().push_back(
             sid,

@@ -1,5 +1,3 @@
-#![cfg_attr(all(test, not(feature = "rprx")), allow(dead_code))]
-
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -14,15 +12,13 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::time::Instant;
 
+use crate::proxy::mux::padding::{H2MUX_BACKEND, PaddingStream, mux_preface};
 use crate::proxy::uot::{AddrDecoder, AddrFraming};
 use crate::proxy::{AsyncReadWrite, MultiTargetTransport, MuxSession, PacketTransport};
-use crate::session::{
+use honk_transport::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
 };
-use padding::{PaddingStream, mux_preface};
-
-mod padding;
 
 pub(crate) const MAX_SESSIONS: usize = 2;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
@@ -34,9 +30,7 @@ const H2_STREAM_RECV_WINDOW: u32 = 2 * 1024 * 1024;
 const MAX_RESPONSE_FRAME: usize =
     1 + crate::proxy::uot::MAX_ADDR_LEN + 2 + crate::proxy::uot::MAX_PACKET_SIZE;
 const H2_CONNECTION_RECV_WINDOW: u32 = (MAX_RESPONSE_FRAME * MAX_STREAMS_PER_SESSION) as u32;
-#[cfg(feature = "rprx")]
 const MUX_MAGIC_ADDRESS: &str = "sp.mux.sing-box.arpa";
-#[cfg(feature = "rprx")]
 const MUX_MAGIC_PORT: u16 = 444;
 const FLAG_UDP: u16 = 1;
 /// sing-mux `flagAddr`: every datagram carries its own SOCKS address.
@@ -54,7 +48,6 @@ pub(crate) fn session_pool_config() -> SessionPoolConfig {
     }
 }
 
-#[cfg(feature = "rprx")]
 pub(crate) fn physical_target() -> (std::net::SocketAddr, &'static str) {
     (
         std::net::SocketAddr::from(([0, 0, 0, 0], MUX_MAGIC_PORT)),
@@ -214,7 +207,9 @@ pub(crate) async fn connect(
     mut stream: Box<dyn AsyncReadWrite>,
     padded: bool,
 ) -> anyhow::Result<Arc<VlessMuxSession>> {
-    stream.write_all(&mux_preface(padded)).await?;
+    stream
+        .write_all(&mux_preface(H2MUX_BACKEND, padded))
+        .await?;
     stream.flush().await?;
     let carrier = PaddingStream::new(stream, padded);
     let mut builder = h2::client::Builder::new();
@@ -638,7 +633,7 @@ impl MuxResponse {
     }
 }
 
-pub(crate) struct VlessMuxStream {
+pub struct VlessMuxStream {
     send: MuxSendStream,
     response: MuxResponse,
     _permit: SessionPermit<VlessMuxSession>,
@@ -694,7 +689,7 @@ struct MuxUdpReader {
 /// so one stream serves all destinations of a client source and replies keep
 /// their real source. The open-time target is the default for ordinary sends
 /// and the only domain a reply source may project back to.
-pub(crate) struct VlessMuxUdpTransport {
+pub struct VlessMuxUdpTransport {
     writer: tokio::sync::Mutex<MuxUdpWriter>,
     poison: crate::proxy::FramePoison,
     reader: tokio::sync::Mutex<MuxUdpReader>,

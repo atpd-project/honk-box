@@ -1,6 +1,13 @@
 use super::*;
+use base64::Engine as _;
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use honk_transport::v2ray_transport::{wrap_http, wrap_httpupgrade, wrap_ws};
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message;
 
 mod grpc_headers;
 mod grpc_io;
@@ -149,14 +156,17 @@ async fn ws_transport_roundtrip(path: &str, expected: &str, with_headers: bool) 
     assert_eq!(host.as_deref(), Some("cdn.example.com"));
     assert_eq!(
         user_agent.as_deref(),
-        with_headers.then_some("Mozilla/5.0 (X11; Linux x86_64)")
+        Some(if with_headers {
+            "Mozilla/5.0 (X11; Linux x86_64)"
+        } else {
+            "Go-http-client/1.1"
+        })
     );
     assert_eq!(x_test.as_deref(), with_headers.then_some("ws-header"));
 
     server.await.unwrap();
 }
 
-#[allow(clippy::result_large_err)]
 #[tokio::test]
 async fn vmess_json_empty_ws_host_uses_endpoint_in_handshake() {
     use base64::Engine as _;
@@ -174,26 +184,67 @@ async fn vmess_json_empty_ws_host_uses_endpoint_in_handshake() {
         base64::engine::general_purpose::STANDARD.encode(payload),
     );
     let node = Node::from_share_link(&link).unwrap();
+    assert_eq!(ws_upgrade_target_and_host(&node).await.1, "example.invalid");
+}
+
+#[tokio::test]
+async fn ws_ipv6_upgrade_preserves_host_and_request_target() {
+    for (endpoint, ws_host, path, expected_target, expected_host) in [
+        ("2001:db8::1", None, "/ws", "/ws", "[2001:db8::1]"),
+        ("[::1]", Some(""), "", "/", "[::1]"),
+        (
+            "edge.example",
+            Some("2001:0DB8::1"),
+            "/",
+            "/",
+            "[2001:0DB8::1]",
+        ),
+        ("[::1]", Some("[::1]:8443"), "/ws", "/ws", "[::1]:8443"),
+        (
+            "edge.example",
+            Some("cdn.example:8443"),
+            "a%2Fb?ed=1&x=a b",
+            "/a%2Fb?ed=1&x=a%20b",
+            "cdn.example:8443",
+        ),
+    ] {
+        let mut node = transport_node(443);
+        node.host = endpoint.into();
+        let transport = node.transport_mut().unwrap();
+        transport.transport = "ws".into();
+        transport.ws_host = ws_host.map(str::to_owned);
+        transport.ws_path = Some(path.into());
+        let (target, host) = ws_upgrade_target_and_host(&node).await;
+        assert_eq!(
+            (target.as_str(), host.as_str()),
+            (expected_target, expected_host)
+        );
+    }
+}
+
+#[allow(clippy::result_large_err)]
+async fn ws_upgrade_target_and_host(node: &Node) -> (String, String) {
     let (client, server) = tokio::io::duplex(4096);
     let receive = async {
-        let mut host = None;
+        let mut seen = None;
         let callback =
             |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
              response: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                host = request.headers().get("host").cloned();
+                seen = Some((
+                    request.uri().path_and_query().unwrap().as_str().to_owned(),
+                    request.headers()["host"].to_str().unwrap().to_owned(),
+                ));
                 Ok(response)
             };
-        let _connection = tokio_tungstenite::accept_hdr_async(server, callback)
-            .await
-            .unwrap();
-        host.unwrap()
+        tokio_tungstenite::accept_hdr_async(server, callback).await?;
+        Ok::<_, anyhow::Error>(seen.unwrap())
     };
-    let (stream, host) = tokio::join!(wrap_ws(&node, Box::new(client), false), receive);
-    let _stream = stream.unwrap();
-    assert_eq!(host, "example.invalid");
+    let (_stream, seen) =
+        tokio::try_join!(wrap_ws(node, Box::new(client), false, RETAINER), receive).unwrap();
+    seen
 }
 
-#[cfg(all(feature = "rprx", feature = "flow-observation"))]
+#[cfg(feature = "flow_observation")]
 #[tokio::test(start_paused = true)]
 async fn websocket_close_waits_for_the_vmess_upload_not_its_response() {
     use crate::proxy::vmess::test_support::UploadPeer;
@@ -456,7 +507,7 @@ async fn nested_websocket_shutdown_drains_the_last_binary_and_close() {
     }).await.unwrap();
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn websocket_request_event_waits_for_real_frame_flush() {
     use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
@@ -524,7 +575,7 @@ async fn websocket_request_event_waits_for_real_frame_flush() {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod ws_lifetime {
     use super::*;
     use crate::proxy::{ProxyStream, TcpOutbound, TunnelDialOptions};
@@ -865,4 +916,314 @@ fn ws_tls_server_name_prefers_the_host_header() {
     node.transport_mut().unwrap().transport = "grpc".into();
     node.transport_mut().unwrap().ws_host = Some("cdn.example".into());
     assert_eq!(node.tls_server_name(), "127.0.0.1");
+
+    node.transport_mut().unwrap().transport = "httpupgrade".into();
+    assert_eq!(node.tls_server_name(), "cdn.example");
+}
+
+#[tokio::test]
+async fn ws_early_data_sends_prefix_in_header_and_remainder_in_frames() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+    for (header_name, early_limit, payload) in [
+        (
+            Some("sec-websocket-protocol"),
+            64u32,
+            b"hello-early-data".as_slice(),
+        ),
+        (Some("x-early-data"), 8u32, b"0123456789abcdef".as_slice()),
+        (None, 32u32, b"path-mode-early".as_slice()),
+    ] {
+        let (client, server) = tokio::io::duplex(16 * 1024);
+        let mut node = transport_node(443);
+        let t = node.transport_mut().unwrap();
+        t.transport = "ws".into();
+        t.ws_path = Some("/ws".into());
+        t.ws_max_early_data = early_limit;
+        t.ws_early_data_header = header_name.map(str::to_owned);
+
+        let split = (early_limit as usize).min(payload.len());
+        let expected_ed = &payload[..split];
+        let expected_rest = &payload[split..];
+
+        let peer = async move {
+            let mut reader = BufReader::new(server);
+            let mut lines = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                lines.push(line);
+            }
+            let req_line = lines[0].clone();
+            let ws_key = lines
+                .iter()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("sec-websocket-key")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap();
+            let accept =
+                tokio_tungstenite::tungstenite::handshake::derive_accept_key(ws_key.as_bytes());
+            let decoded_ed;
+            let mut subproto_echo = None;
+            if let Some(hdr) = header_name {
+                let val = lines
+                    .iter()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case(hdr).then(|| v.trim().to_string())
+                    })
+                    .unwrap();
+                if hdr.eq_ignore_ascii_case("sec-websocket-protocol") {
+                    subproto_echo = Some(val.clone());
+                }
+                decoded_ed = Some(
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(val)
+                        .unwrap(),
+                );
+            } else {
+                let target = req_line.split_whitespace().nth(1).unwrap();
+                let suffix = target.strip_prefix("/ws").unwrap();
+                decoded_ed = Some(
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .decode(suffix)
+                        .unwrap(),
+                );
+            }
+            assert_eq!(decoded_ed.unwrap(), expected_ed);
+
+            let mut server_stream = reader.into_inner();
+            let mut resp = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
+            );
+            if let Some(echo) = subproto_echo {
+                resp.push_str(&format!("Sec-WebSocket-Protocol: {echo}\r\n"));
+            }
+            resp.push_str("\r\n");
+            server_stream.write_all(resp.as_bytes()).await.unwrap();
+            server_stream.flush().await.unwrap();
+
+            let mut ws = WebSocketStream::from_raw_socket(server_stream, Role::Server, None).await;
+            if !expected_rest.is_empty() {
+                let Message::Binary(frame) = ws.next().await.unwrap().unwrap() else {
+                    panic!("expected remainder in binary frame");
+                };
+                assert_eq!(&frame[..], expected_rest);
+            }
+            ws.send(Message::Binary(b"pong".to_vec().into()))
+                .await
+                .unwrap();
+            let _ = ws.close(None).await;
+        };
+
+        let client_fut = async move {
+            let mut ws = wrap_ws(&node, Box::new(client), false, RETAINER)
+                .await
+                .unwrap();
+            ws.write_all(payload).await.unwrap();
+            ws.flush().await.unwrap();
+            let mut reply = [0u8; 4];
+            ws.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"pong");
+        };
+        tokio::join!(client_fut, peer);
+    }
+}
+
+#[tokio::test]
+async fn httpupgrade_performs_101_upgrade_and_preserves_trailing_bytes() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let (client, server) = tokio::io::duplex(4096);
+    let mut node = transport_node(443);
+    let t = node.transport_mut().unwrap();
+    t.transport = "httpupgrade".into();
+    t.ws_path = Some("/upgrade".into());
+    t.ws_host = Some("edge.example".into());
+    t.ws_headers.insert("x-custom".into(), "ok".into());
+
+    let peer = async move {
+        let mut reader = BufReader::new(server);
+        let mut head = Vec::new();
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            if line == "\r\n" {
+                break;
+            }
+            head.push(line);
+        }
+        assert!(head[0].starts_with("GET /upgrade HTTP/1.1"));
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("host: edge.example\r\n"))
+        );
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("upgrade: websocket\r\n"))
+        );
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("x-custom: ok\r\n"))
+        );
+
+        let mut raw = reader.into_inner();
+        raw.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nEARLY",
+        )
+        .await
+        .unwrap();
+        let mut buf = [0u8; 4];
+        raw.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+        raw.write_all(b"pong").await.unwrap();
+    };
+
+    let client_fut = async move {
+        let mut stream = wrap_httpupgrade(&node, Box::new(client)).await.unwrap();
+        let mut trailing = [0u8; 5];
+        stream.read_exact(&mut trailing).await.unwrap();
+        assert_eq!(&trailing, b"EARLY");
+        stream.write_all(b"ping").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut reply = [0u8; 4];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+    };
+    tokio::join!(client_fut, peer);
+
+    // Non-101 response must fail.
+    let (client_bad, mut server_bad) = tokio::io::duplex(1024);
+    let mut bad_node = transport_node(443);
+    bad_node.transport_mut().unwrap().transport = "httpupgrade".into();
+    let bad_peer = async move {
+        let mut buf = [0u8; 512];
+        let _ = server_bad.read(&mut buf).await;
+        let _ = server_bad
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            .await;
+    };
+    let bad_client = async move {
+        assert!(
+            wrap_httpupgrade(&bad_node, Box::new(client_bad))
+                .await
+                .is_err()
+        );
+    };
+    tokio::join!(bad_client, bad_peer);
+}
+
+#[tokio::test]
+async fn http_transport_h1_and_h2_roundtrip() {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    // HTTP/1.1 transport
+    let (client_h1, server_h1) = tokio::io::duplex(4096);
+    let mut node_h1 = transport_node(443);
+    let t_h1 = node_h1.transport_mut().unwrap();
+    t_h1.transport = "http".into();
+    t_h1.http_method = Some("POST".into());
+    t_h1.ws_path = Some("/rpc".into());
+    t_h1.ws_host = Some("cdn.example".into());
+    t_h1.ws_headers.insert("x-test".into(), "h1".into());
+
+    let peer_h1 = async move {
+        let mut reader = BufReader::new(server_h1);
+        let mut head = Vec::new();
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.unwrap();
+            assert!(n > 0);
+            let done = line == "\r\n";
+            head.push(line);
+            if done {
+                break;
+            }
+        }
+        assert!(head[0].starts_with("POST /rpc HTTP/1.1"));
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("host: cdn.example\r\n"))
+        );
+        assert!(
+            head.iter()
+                .any(|l| l.eq_ignore_ascii_case("x-test: h1\r\n"))
+        );
+
+        let mut raw = reader.into_inner();
+        raw.write_all(b"HTTP/1.1 200 OK\r\n\r\nHEAD1")
+            .await
+            .unwrap();
+        let mut req_body = [0u8; 4];
+        raw.read_exact(&mut req_body).await.unwrap();
+        assert_eq!(&req_body, b"ping");
+        raw.write_all(b"pong").await.unwrap();
+        raw.shutdown().await.unwrap();
+    };
+    let client_h1_fut = async move {
+        let mut stream = wrap_http(&node_h1, Box::new(client_h1), None)
+            .await
+            .unwrap();
+        let mut trailing = [0u8; 5];
+        stream.read_exact(&mut trailing).await.unwrap();
+        assert_eq!(&trailing, b"HEAD1");
+        stream.write_all(b"ping").await.unwrap();
+        stream.flush().await.unwrap();
+        let mut reply = [0u8; 4];
+        stream.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+    };
+    tokio::join!(client_h1_fut, peer_h1);
+
+    // HTTP/2 transport
+    let (client_h2, server_h2) = tokio::io::duplex(4096);
+    let mut node_h2 = transport_node(443);
+    if let Some(tls) = node_h2.tls_mut() {
+        tls.enabled = true;
+    }
+    let t_h2 = node_h2.transport_mut().unwrap();
+    t_h2.transport = "http".into();
+    t_h2.http_method = Some("PUT".into());
+    t_h2.ws_path = Some("/h2rpc".into());
+    t_h2.ws_host = Some("h2.example".into());
+    t_h2.ws_headers.insert("x-test".into(), "h2".into());
+
+    let peer_h2 = tokio::spawn(async move {
+        let mut h2_conn = h2::server::handshake(server_h2).await.unwrap();
+        let (req, mut respond) = h2_conn.accept().await.unwrap().unwrap();
+        assert_eq!(req.method(), http::Method::PUT);
+        assert_eq!(req.uri().path(), "/h2rpc");
+        assert_eq!(req.uri().authority().unwrap().as_str(), "h2.example");
+        assert_eq!(req.headers()["x-test"], "h2");
+        let mut recv = req.into_body();
+        let mut send = respond
+            .send_response(http::Response::new(()), false)
+            .unwrap();
+        let stream_task = tokio::spawn(async move {
+            let chunk = recv.data().await.unwrap().unwrap();
+            assert_eq!(&chunk[..], b"h2-in");
+            let _ = recv.flow_control().release_capacity(chunk.len());
+            send.send_data(Bytes::from_static(b"h2-out"), true).unwrap();
+        });
+        while let Some(res) = h2_conn.accept().await {
+            let _ = res;
+        }
+        stream_task.await.unwrap();
+    });
+    let mut stream = wrap_http(&node_h2, Box::new(client_h2), Some(b"h2"))
+        .await
+        .unwrap();
+    stream.write_all(b"h2-in").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut out = [0u8; 6];
+    stream.read_exact(&mut out).await.unwrap();
+    assert_eq!(&out, b"h2-out");
+    drop(stream);
+    peer_h2.await.unwrap();
 }

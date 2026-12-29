@@ -2,7 +2,6 @@
 //! hop runs its handshake over the stream the hops before it opened.
 
 use async_trait::async_trait;
-#[cfg(feature = "rprx")]
 use futures_util::future::Either;
 use honk_config::node::{MAX_CHAIN_HOPS, Node};
 use honk_config::types::NodeProtocol;
@@ -81,7 +80,6 @@ tokio::task_local! {
     pub(super) static UDP_EXIT_HOP: UdpExit;
 }
 
-#[cfg(feature = "rprx")]
 pub(super) fn locate_udp_exit_stream(stream: Box<dyn AsyncReadWrite>) -> Box<dyn AsyncReadWrite> {
     match UDP_EXIT_HOP.try_with(|exit| exit.index) {
         Ok(index) => hop_carrier(index, stream, true, false),
@@ -196,18 +194,13 @@ fn dial_tcp_over<'a>(
     options: TunnelDialOptions,
     located: bool,
 ) -> impl Future<Output = anyhow::Result<ProxyStream>> + 'a {
-    #[cfg(feature = "rprx")]
     let is_routed_vmess = located && hop.node.protocol() == NodeProtocol::VMess;
-    #[cfg(not(feature = "rprx"))]
-    let _ = located;
     let dial = handler.dial_over(hop, carrier, target, target_domain, options);
-    #[cfg(feature = "rprx")]
-    let dial = if is_routed_vmess {
+    if is_routed_vmess {
         Either::Left(super::vmess::ROUTED_CARRIER.scope((), dial))
     } else {
         Either::Right(dial)
-    };
-    dial
+    }
 }
 
 /// Each hop owns its tasks and transport evidence, leaving the chain's
@@ -260,8 +253,7 @@ fn hop_carrier(
     }
     // Stock tunneled handlers do not return Vision. A custom handler can
     // nevertheless return a native spliceable stream instead of a new codec.
-    #[cfg(feature = "rprx")]
-    if !targets_next_hop && ProxyStream::is_vision_splice_stream(concrete) {
+    if !targets_next_hop && crate::proxy::vless::VisionSplice::is_vision_splice_stream(concrete) {
         return stream;
     }
     Box::new(HopCarrier {
@@ -343,7 +335,7 @@ impl AsyncWrite for HopCarrier {
 fn reality_mask_certificate(error: &anyhow::Error) -> bool {
     error
         .chain()
-        .any(|cause| cause.is::<crate::reality::RealityMaskCertificate>())
+        .any(|cause| cause.is::<honk_transport::reality::RealityMaskCertificate>())
 }
 
 #[async_trait]
@@ -411,7 +403,7 @@ impl ChainHandler {
         let quic_entry = hops.first().is_some_and(|hop| {
             matches!(
                 hop.node.protocol(),
-                NodeProtocol::Hysteria2 | NodeProtocol::Tuic | NodeProtocol::Juicity
+                NodeProtocol::Hysteria2 | NodeProtocol::Tuic
             )
         });
         let mut result = self

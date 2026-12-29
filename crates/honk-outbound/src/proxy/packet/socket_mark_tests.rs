@@ -1,9 +1,10 @@
 use super::*;
 use crate::proxy::direct::DirectHandler;
 use crate::proxy::{DirectMark, ProxyStream, TcpOutbound};
-use crate::util::{bypass_mark, connect_outbound, init_bypass_mark, marked_udp_socket};
 use honk_config::node::Node;
 use honk_ebpf_common::DAE_BYPASS_MARK;
+use honk_transport::util::{bypass_mark, connect_outbound, init_bypass_mark, marked_udp_socket};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -68,10 +69,29 @@ fn socket_marks_preserve_global_and_direct_flow_isolation() {
                 for ip in ["127.0.0.1", "::1"] {
                     exercise_marks(ip.parse().unwrap(), mark).await;
                 }
+                for expected in [0, mark] {
+                    assert_eq!(direct_marks().await, [expected; 2]);
+                    honk_transport::util::mark_direct_sockets();
+                }
             })
             .await
             .expect("marked loopback traffic must complete");
         });
+}
+
+/// The marks of a direct TCP and a direct UDP socket.
+async fn direct_marks() -> [u32; 2] {
+    use honk_transport::util::{connect_direct, mark_direct_udp};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tcp = connect_direct(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    mark_direct_udp(&udp).unwrap();
+    [
+        socket2::SockRef::from(&tcp).mark().unwrap(),
+        socket2::SockRef::from(&udp).mark().unwrap(),
+    ]
 }
 
 async fn exercise_marks(ip: std::net::IpAddr, global: u32) {
@@ -118,9 +138,11 @@ async fn exercise_marks(ip: std::net::IpAddr, global: u32) {
 
     let server = UdpSocket::bind(SocketAddr::new(ip, 0)).await.unwrap();
     let target = server.local_addr().unwrap();
-    let first = DirectHandler::dial_udp_marked(target, DirectMark::new(0x321)).unwrap();
-    let second = DirectHandler::dial_udp_marked(target, DirectMark::new(0x456)).unwrap();
-    let ordinary = DirectHandler::dial_udp_marked(target, None).unwrap();
+    let first =
+        DirectHandler::dial_udp_marked(&Node::default(), target, DirectMark::new(0x321)).unwrap();
+    let second =
+        DirectHandler::dial_udp_marked(&Node::default(), target, DirectMark::new(0x456)).unwrap();
+    let ordinary = DirectHandler::dial_udp_marked(&Node::default(), target, None).unwrap();
     assert_eq!(
         socket2::SockRef::from(first.socket.as_ref())
             .mark()

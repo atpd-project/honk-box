@@ -22,7 +22,8 @@ pub struct ProtocolDescriptor {
 
 impl ProtocolDescriptor {
     pub fn supports_warm(&self, node: &Node, requirement: WarmRequirement) -> bool {
-        (self.supports_warm)(node, requirement)
+        // Warming dials the node's own server, which a detour must never do.
+        no_detour(node) && (self.supports_warm)(node, requirement)
     }
 }
 
@@ -45,14 +46,33 @@ fn always(_: &Node) -> bool {
     true
 }
 
+/// An idle stream inside another proxy has no socket whose liveness we can probe.
+fn no_detour(node: &Node) -> bool {
+    node.dialer.detour.is_none()
+}
+
+fn dialer_allows_bare_tcp(node: &Node) -> bool {
+    node.dialer.uses_plain_socket()
+}
+
 fn stream_pool_bare_tcp(node: &Node) -> bool {
-    !node.is_xhttp()
+    dialer_allows_bare_tcp(node)
+        && !node.is_xhttp()
+        && !node.multiplex().is_some_and(|mux| mux.enabled)
+        && !node
+            .transport()
+            .is_some_and(|transport| transport.transport == "quic")
 }
 
 fn stream_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
-    node.is_xhttp()
+    (node.is_xhttp() || node.multiplex().is_some_and(|mux| mux.enabled))
         && (requirement == WarmRequirement::Session
             || (descriptor(node.protocol()).supports_udp)(node))
+}
+
+fn ss_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
+    node.multiplex().is_some_and(|mux| mux.enabled)
+        && (requirement == WarmRequirement::Session || network_allows_udp(node))
 }
 
 fn pooled_supports_warm(node: &Node, requirement: WarmRequirement) -> bool {
@@ -87,6 +107,14 @@ fn vless_pool_bare_tcp(node: &Node) -> bool {
     stream_pool_bare_tcp(node) && node.vless().unwrap().tcp_path() == VlessTcpPath::Direct
 }
 
+fn snell_pool_bare_tcp(node: &Node) -> bool {
+    dialer_allows_bare_tcp(node) && node.snell().and_then(|config| config.reuse) != Some(true)
+}
+
+fn socks_supports_udp(node: &Node) -> bool {
+    node.socks5().is_none_or(|config| config.version.is_v5())
+}
+
 /// Poolable only on the plain TCP transport: `dial()` completes the TLS
 /// handshake (if enabled) and writes the one-shot request header; Trojan
 /// defines no server handshake reply, so the stream is then a target-bound
@@ -94,16 +122,18 @@ fn vless_pool_bare_tcp(node: &Node) -> bool {
 /// framing state whose idle liveness cannot be probed at the fd level, so
 /// they stay on bare-TCP pooling. XHTTP instead owns its physical session pool.
 fn trojan_pool_ready_streams(node: &Node) -> bool {
-    matches!(node.transport().unwrap().transport.as_str(), "" | "tcp")
+    no_detour(node)
+        && matches!(node.transport().unwrap().transport.as_str(), "" | "tcp")
+        && !node.multiplex().is_some_and(|mux| mux.enabled)
 }
 
 static DESCRIPTORS: &[ProtocolDescriptor] = &[
     ProtocolDescriptor {
         protocol: NodeProtocol::SS,
-        supports_udp: always,
+        supports_udp: network_allows_udp,
         pool_ready_streams: never,
-        pool_bare_tcp: always,
-        supports_warm: no_warm,
+        pool_bare_tcp: stream_pool_bare_tcp,
+        supports_warm: ss_supports_warm,
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &["ss"],
     },
@@ -118,7 +148,7 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     },
     ProtocolDescriptor {
         protocol: NodeProtocol::VMess,
-        supports_udp: never,
+        supports_udp: |node| node.vmess().unwrap().udp_enabled(),
         pool_ready_streams: never,
         pool_bare_tcp: stream_pool_bare_tcp,
         supports_warm: stream_supports_warm,
@@ -140,14 +170,14 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     // stream is safe to pool and reuse directly.
     ProtocolDescriptor {
         protocol: NodeProtocol::Socks5,
-        supports_udp: always,
-        pool_ready_streams: always,
-        pool_bare_tcp: always,
+        supports_udp: socks_supports_udp,
+        pool_ready_streams: no_detour,
+        pool_bare_tcp: dialer_allows_bare_tcp,
         supports_warm: no_warm,
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &["socks5", "socks4", "socks4a"],
     },
-    // QUIC-based (hy2/tuic/juicity): a pooled bare TCP is unusable — their
+    // QUIC-based (hy2/tuic): a pooled bare TCP is unusable — their
     // `dial_with_tcp` fails — so preconnect warmup must not deposit one (it
     // would poison the first flow).
     ProtocolDescriptor {
@@ -168,15 +198,6 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::Quic,
         share_link_schemes: &["tuic"],
     },
-    ProtocolDescriptor {
-        protocol: NodeProtocol::Juicity,
-        supports_udp: always,
-        pool_ready_streams: never,
-        pool_bare_tcp: never,
-        supports_warm: pooled_supports_warm,
-        generation_runtime: GenerationRuntime::Quic,
-        share_link_schemes: &["juicity"],
-    },
     // Multiplexed: the node-owned session pool already keeps reusable
     // connections. Bare-TCP or ready-stream pooling would bypass that owner,
     // creating an untracked TLS/auth session outside its lifecycle.
@@ -188,6 +209,69 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         supports_warm: pooled_supports_warm,
         generation_runtime: GenerationRuntime::AnyTls,
         share_link_schemes: &["anytls"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Snell,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: snell_pool_bare_tcp,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::Snell,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Http,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: dialer_allows_bare_tcp,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &["http", "https"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Naive,
+        supports_udp: |node| node.naive().unwrap().udp_over_tcp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: pooled_supports_warm,
+        generation_runtime: GenerationRuntime::Naive,
+        share_link_schemes: &["naive", "naive+https"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::TrustTunnel,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &["tt", "trusttunnel"],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::ShadowTls,
+        supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: dialer_allows_bare_tcp,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::WireGuard,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: pooled_supports_warm,
+        generation_runtime: GenerationRuntime::WireGuard,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Masque,
+        supports_udp: network_allows_udp,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: pooled_supports_warm,
+        generation_runtime: GenerationRuntime::Masque,
+        share_link_schemes: &["masque"],
     },
     // Each direct flow owns a socket carrying its own rule or global mark; a
     // pooled socket would hand one flow another flow's mark.
@@ -201,10 +285,19 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         share_link_schemes: &[],
     },
     ProtocolDescriptor {
+        protocol: NodeProtocol::Bridge,
+        supports_udp: always,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
         protocol: NodeProtocol::Block,
         supports_udp: never,
         pool_ready_streams: never,
-        pool_bare_tcp: always,
+        pool_bare_tcp: dialer_allows_bare_tcp,
         supports_warm: no_warm,
         generation_runtime: GenerationRuntime::None,
         share_link_schemes: &[],
@@ -214,6 +307,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
     ProtocolDescriptor {
         protocol: NodeProtocol::Chain,
         supports_udp: never,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &[],
+    },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Tailscale,
+        supports_udp: always,
         pool_ready_streams: never,
         pool_bare_tcp: never,
         supports_warm: no_warm,
@@ -243,18 +345,29 @@ pub fn carries_udp(path: UdpPath<'_>) -> bool {
     }
 }
 
-/// Whether `node` carries UDP itself or through its bound chain exit.
+/// Whether the built-in handlers can carry UDP for `node` or its bound chain.
 #[inline]
 pub fn node_carries_udp<'a>(
     node: &Node,
-    lookup: impl FnMut(&uuid::Uuid) -> Option<&'a Node>,
+    mut lookup: impl FnMut(&uuid::Uuid) -> Option<&'a Node>,
 ) -> bool {
     if node.protocol() == NodeProtocol::Chain {
         return node
             .resolved_chain_hops()
             .is_some_and(|hops| builtin_tunneled_udp_available(hops, lookup));
     }
-    carries_udp(UdpPath::Own(node))
+    if let Some(detour) = node.resolved_detour_hops() {
+        let mut hops = detour.to_vec();
+        hops.push(node.id);
+        return builtin_tunneled_udp_available(&hops, |id| {
+            if *id == node.id {
+                Some(node)
+            } else {
+                lookup(id)
+            }
+        });
+    }
+    builtin_udp_available(UdpPath::Own(node))
 }
 
 /// Composed UDP requires each prefix, including the first hop, to support a
@@ -275,7 +388,7 @@ pub(crate) fn tunneled_hops_carry_udp<'hops, 'node, T>(
 
 /// Statically filter synthesized or configured UDP routes in the default build.
 /// A caller-provided registry still checks its actual slots before I/O.
-pub(crate) fn builtin_tunneled_udp_available<'a>(
+pub fn builtin_tunneled_udp_available<'a>(
     hops: &[uuid::Uuid],
     mut lookup: impl FnMut(&uuid::Uuid) -> Option<&'a Node>,
 ) -> bool {
@@ -285,7 +398,7 @@ pub(crate) fn builtin_tunneled_udp_available<'a>(
     })
 }
 
-pub(crate) fn builtin_udp_available(path: UdpPath<'_>) -> bool {
+pub fn builtin_udp_available(path: UdpPath<'_>) -> bool {
     let node = match path {
         UdpPath::Own(node) | UdpPath::Tunneled { exit: node } => node,
     };
@@ -319,13 +432,37 @@ mod tests {
             NodeProtocol::Socks5,
             NodeProtocol::Hysteria2,
             NodeProtocol::Tuic,
-            NodeProtocol::Juicity,
             NodeProtocol::AnyTLS,
+            NodeProtocol::Snell,
+            NodeProtocol::Http,
+            NodeProtocol::Naive,
+            NodeProtocol::TrustTunnel,
+            NodeProtocol::ShadowTls,
+            NodeProtocol::WireGuard,
+            NodeProtocol::Masque,
             NodeProtocol::Direct,
             NodeProtocol::Block,
             NodeProtocol::Chain,
+            NodeProtocol::Bridge,
         ] {
             assert_eq!(descriptor(protocol).protocol, protocol);
+        }
+    }
+
+    #[test]
+    fn a_trusttunnel_node_can_be_limited_to_tcp() {
+        for (network, udp) in [("", true), (r#""network": "tcp","#, false)] {
+            let config = honk_config::Config::from_json_str(&format!(
+                r#"{{"outbounds": [{{ {network} "tag": "tt", "type": "trusttunnel",
+                    "server": "192.0.2.1", "server_port": 443,
+                    "username": "alice", "password": "secret" }}]}}"#
+            ))
+            .unwrap();
+            let node = config.nodes().next().unwrap();
+            assert_eq!(
+                (descriptor(NodeProtocol::TrustTunnel).supports_udp)(node),
+                udp
+            );
         }
     }
 
@@ -412,6 +549,28 @@ mod tests {
     }
 
     #[test]
+    fn detoured_nodes_are_neither_warmed_nor_ready_pooled() {
+        for protocol in [NodeProtocol::Trojan, NodeProtocol::Socks5] {
+            let mut node = Node {
+                outbound: honk_config::node::OutboundConfig::from_protocol(protocol),
+                ..Default::default()
+            };
+            let pool_ready_streams = descriptor(protocol).pool_ready_streams;
+            assert!(pool_ready_streams(&node));
+            node.dialer.detour = Some("front".into());
+            assert!(!pool_ready_streams(&node));
+        }
+        let mut node = Node {
+            outbound: honk_config::node::OutboundConfig::from_protocol(NodeProtocol::Naive),
+            ..Default::default()
+        };
+        let naive = descriptor(NodeProtocol::Naive);
+        assert!(naive.supports_warm(&node, WarmRequirement::Session));
+        node.dialer.detour = Some("front".into());
+        assert!(!naive.supports_warm(&node, WarmRequirement::Session));
+    }
+
+    #[test]
     fn udp_capability_follows_the_network_gate() {
         let mut base = Node {
             outbound: honk_config::node::OutboundConfig::Trojan(Default::default()),
@@ -448,6 +607,24 @@ mod tests {
         let ss = descriptor(NodeProtocol::SS).supports_udp;
         let node = Node::default();
         assert!(ss(&node), "SS UDP is not network-gated");
+
+        let snell = descriptor(NodeProtocol::Snell).supports_udp;
+        let snell_tcp_only = Node {
+            outbound: honk_config::node::OutboundConfig::Snell(honk_config::node::SnellConfig {
+                network: Some("tcp".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!snell(&snell_tcp_only));
+        let snell_udp = Node {
+            outbound: honk_config::node::OutboundConfig::Snell(honk_config::node::SnellConfig {
+                network: Some("tcp,udp".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(snell(&snell_udp));
     }
 
     #[test]
@@ -475,5 +652,76 @@ mod tests {
         *udp443 = Udp443Policy::Allow;
         assert!(udp_target_allowed(&node, 443));
         assert!(udp_target_allowed(&Node::default(), 443));
+    }
+
+    #[test]
+    fn snell_pool_bare_tcp_respects_reuse_setting() {
+        let descriptor = descriptor(NodeProtocol::Snell);
+        let node_reuse_disabled = Node {
+            outbound: honk_config::node::OutboundConfig::Snell(honk_config::node::SnellConfig {
+                reuse: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!((descriptor.pool_bare_tcp)(&node_reuse_disabled));
+
+        let node_reuse_default = Node {
+            outbound: honk_config::node::OutboundConfig::Snell(honk_config::node::SnellConfig {
+                reuse: None,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!((descriptor.pool_bare_tcp)(&node_reuse_default));
+
+        let node_reuse_enabled = Node {
+            outbound: honk_config::node::OutboundConfig::Snell(honk_config::node::SnellConfig {
+                reuse: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!(descriptor.pool_bare_tcp)(&node_reuse_enabled));
+        assert_eq!(descriptor.generation_runtime, GenerationRuntime::Snell);
+    }
+
+    #[test]
+    fn dialer_overrides_disable_bare_tcp_pool_and_check_detour_udp() {
+        let front = Node {
+            id: uuid::Uuid::from_u128(1),
+            name: "front".into(),
+            outbound: honk_config::node::OutboundConfig::Trojan(Default::default()),
+            ..Default::default()
+        };
+        let mut exit = Node {
+            id: uuid::Uuid::from_u128(2),
+            name: "exit".into(),
+            outbound: honk_config::node::OutboundConfig::Trojan(Default::default()),
+            ..Default::default()
+        };
+        assert!((descriptor(NodeProtocol::Trojan).pool_bare_tcp)(&exit));
+        assert!(node_carries_udp(&exit, |_| None));
+
+        exit.dialer.detour = Some("front".into());
+        exit.dialer.resolved_detour = Some(std::sync::Arc::from([front.id]));
+        assert!(!(descriptor(NodeProtocol::Trojan).pool_bare_tcp)(&exit));
+        assert!(node_carries_udp(&exit, |id| (*id == front.id).then_some(&front)));
+
+        let mut quic_front = front.clone();
+        quic_front.outbound = honk_config::node::OutboundConfig::Hysteria2(Default::default());
+        assert!(!node_carries_udp(&exit, |id| (*id == quic_front.id).then_some(&quic_front)));
+
+        let mut custom_sock = Node {
+            outbound: honk_config::node::OutboundConfig::Socks5(Default::default()),
+            ..Default::default()
+        };
+        assert!((descriptor(NodeProtocol::Socks5).pool_bare_tcp)(
+            &custom_sock
+        ));
+        custom_sock.dialer.tcp_fast_open = true;
+        assert!(!(descriptor(NodeProtocol::Socks5).pool_bare_tcp)(
+            &custom_sock
+        ));
     }
 }

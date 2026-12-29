@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use super::{AnyTlsRuntime, CapturedDialAdmission, NodeRuntime, ProtocolRuntime, WarmRetention};
+use super::{
+    AnyTlsRuntime, CapturedDialAdmission, NodeRuntime, ProtocolRuntime, SnellRuntime, WarmRetention,
+};
+use crate::proxy::mux::MuxRuntime;
 use crate::proxy::transport::xhttp::XhttpRuntime;
 
 trait PooledLifecycle {
@@ -40,7 +43,6 @@ impl PooledLifecycle for AnyTlsRuntime {
     }
 }
 
-#[cfg(any(feature = "rprx", test))]
 impl PooledLifecycle for super::VlessRuntime {
     fn sync_warm_retention(&self, retention: u8, _: bool) {
         self.sync_warm_retention(retention);
@@ -59,6 +61,70 @@ impl PooledLifecycle for super::VlessRuntime {
     }
     fn is_warm_or_stateless_for(&self, requirement: crate::proxy::WarmRequirement) -> bool {
         self.is_warm_or_stateless_for(requirement)
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
+impl PooledLifecycle for crate::proxy::naive::NaiveRuntime {
+    fn sync_warm_retention(&self, retention: u8, was_unretained: bool) {
+        if retention == 0 || was_unretained {
+            self.set_warm_retained(retention != 0);
+        }
+    }
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        self.reap_unretained_idle()
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.live_session_count() > 0
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
+impl PooledLifecycle for crate::proxy::wireguard::WireGuardRuntime {
+    fn sync_warm_retention(&self, _retention: u8, _was_unretained: bool) {}
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        0
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.is_ready()
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
+impl PooledLifecycle for crate::proxy::masque::MasqueRuntime {
+    fn sync_warm_retention(&self, _retention: u8, _was_unretained: bool) {}
+    fn retire(&self) {
+        self.retire();
+    }
+    fn shutdown(&self) {
+        self.shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        0
+    }
+    fn live_session_count(&self) -> usize {
+        self.live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        self.is_ready()
     }
     fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
 }
@@ -87,12 +153,59 @@ impl PooledLifecycle for XhttpRuntime {
     }
 }
 
+impl PooledLifecycle for MuxRuntime {
+    fn sync_warm_retention(&self, retention: u8, _: bool) {
+        (**self).set_warm_retained(retention != 0);
+    }
+    fn retire(&self) {
+        (**self).retire();
+    }
+    fn shutdown(&self) {
+        (**self).shutdown();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        (**self).reap_unretained_idle()
+    }
+    fn live_session_count(&self) -> usize {
+        (**self).live_session_count()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        (**self).has_usable_session()
+    }
+    fn bind_dial_admission(&self, admission: &CapturedDialAdmission) {
+        (**self).set_dial_admission(admission.clone());
+    }
+}
+
+impl PooledLifecycle for SnellRuntime {
+    fn sync_warm_retention(&self, _retention: u8, _was_unretained: bool) {}
+    fn retire(&self) {
+        self.pool.retire();
+    }
+    fn shutdown(&self) {
+        self.pool.retire();
+    }
+    fn reap_unretained_idle(&self) -> usize {
+        self.pool.reap_expired()
+    }
+    fn live_session_count(&self) -> usize {
+        self.pool.idle_len()
+    }
+    fn is_warm_or_stateless_for(&self, _: crate::proxy::WarmRequirement) -> bool {
+        true
+    }
+    fn bind_dial_admission(&self, _: &CapturedDialAdmission) {}
+}
+
 impl NodeRuntime {
     fn protocol_pool(&self) -> Option<&dyn PooledLifecycle> {
         match &self.runtime {
             ProtocolRuntime::AnyTls(runtime) => Some(runtime),
-            #[cfg(any(feature = "rprx", test))]
             ProtocolRuntime::Vless(runtime) => Some(runtime),
+            ProtocolRuntime::Snell(runtime) => Some(runtime),
+            ProtocolRuntime::Naive(runtime) => Some(runtime),
+            ProtocolRuntime::WireGuard(runtime) => Some(runtime),
+            ProtocolRuntime::Masque(runtime) => Some(runtime),
             ProtocolRuntime::None | ProtocolRuntime::Quic(_) | ProtocolRuntime::Chain(_) => None,
         }
     }
@@ -103,9 +216,16 @@ impl NodeRuntime {
             .map(|runtime| runtime as &dyn PooledLifecycle)
     }
 
+    fn mux_pool(&self) -> Option<&dyn PooledLifecycle> {
+        self.mux
+            .as_deref()
+            .map(|runtime| runtime as &dyn PooledLifecycle)
+    }
+
     fn pooled_lifecycles(&self) -> impl DoubleEndedIterator<Item = &dyn PooledLifecycle> {
         self.transport_pool()
             .into_iter()
+            .chain(self.mux_pool())
             .chain(self.protocol_pool())
     }
 
@@ -224,7 +344,7 @@ impl NodeRuntime {
     }
 
     pub(super) fn request_close(&self) {
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         if let Some(owner) = &self.task_owner {
             owner.abort();
         }
@@ -242,10 +362,12 @@ impl NodeRuntime {
             match &runtime.runtime {
                 ProtocolRuntime::AnyTls(runtime) => runtime.tls.close(),
                 ProtocolRuntime::Quic(runtime) => runtime.force_close().await,
+                ProtocolRuntime::WireGuard(runtime) => runtime.close().await,
+                ProtocolRuntime::Masque(runtime) => runtime.close().await,
                 _ => {}
             }
         }
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         if let Some(owner) = &self.task_owner {
             owner.close().await;
         }

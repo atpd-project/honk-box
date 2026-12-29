@@ -747,7 +747,7 @@ async fn socks5_udp_association_uses_control_peer_for_unspecified_bnd_addr() {
 
 #[tokio::test]
 async fn socks5_udp_transport_resolves_domain_bnd_addr() {
-    if crate::bootstrap::run_global_test_in_child(
+    if honk_transport::bootstrap::run_global_test_in_child(
         "proxy::socks5::tests::socks5_udp_transport_resolves_domain_bnd_addr",
     ) {
         return;
@@ -779,9 +779,9 @@ async fn socks5_udp_transport_resolves_domain_bnd_addr() {
         }
     });
 
-    crate::bootstrap::set_global(crate::bootstrap::BootstrapResolver::parse(&format!(
-        "udp://{resolver_addr}"
-    )));
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
+        &format!("udp://{resolver_addr}"),
+    ));
     let server =
         run_udp_associate_test_server(socks5_udp_associate_domain_reply("socks-relay.test", 0))
             .await;
@@ -793,7 +793,7 @@ async fn socks5_udp_transport_resolves_domain_bnd_addr() {
             std::time::Duration::from_secs(1),
         )
         .await;
-    crate::bootstrap::set_global(None);
+    honk_transport::bootstrap::set_global(None);
     let transport = result.unwrap();
 
     let query = query_rx.await.unwrap();
@@ -877,13 +877,57 @@ async fn target_refusals_are_scoped_only_to_valid_connect_replies() {
             error.context("dial"),
         )));
         assert_eq!(crate::proxy::target_failure(&error), target_failure);
-        let outcome = crate::group::ScoreOutcome::from_error(&error);
+        let outcome = crate::ScoreOutcome::from_error(&error);
         assert_eq!(
-            outcome == crate::group::ScoreOutcome::TargetFailure,
+            outcome == crate::ScoreOutcome::TargetFailure,
             target_failure
         );
-        assert_ne!(outcome, crate::group::ScoreOutcome::Success);
+        assert_ne!(outcome, crate::ScoreOutcome::Success);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn socks5_handshake_honors_custom_connect_timeout() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _accepted = listener.accept().await;
+        std::future::pending::<()>().await;
+    });
+
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let custom = std::time::Duration::from_secs(12);
+    let fut = Socks5Handler::handshake_with_timeout(
+        &mut stream,
+        "192.0.2.1:80".parse().unwrap(),
+        None,
+        None,
+        None,
+        custom,
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(8), fut).await;
+    assert!(
+        outcome.is_err(),
+        "12s connect_timeout must not fire at 8s (would indicate old 5s hardcode)"
+    );
+
+    let err = Socks5Handler::handshake_with_timeout(
+        &mut stream,
+        "192.0.2.1:80".parse().unwrap(),
+        None,
+        None,
+        None,
+        std::time::Duration::from_secs(1),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<io::Error>())
+            .map(io::Error::kind),
+        Some(io::ErrorKind::TimedOut),
+        "SOCKS5 handshake timeout must preserve io::ErrorKind::TimedOut for deadline probes"
+    );
 }
 
 mod connect;

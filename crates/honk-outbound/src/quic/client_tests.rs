@@ -1,7 +1,9 @@
 use super::endpoint::{MAX_QUIC_GSO_SEGMENTS, default_gso_enabled, gso_transmit_segments};
 use super::flow_control::apply_flow_control_profile;
 use super::*;
+use quinn::VarInt;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 fn quic_node() -> honk_config::node::Node {
     honk_config::node::Node {
@@ -16,9 +18,9 @@ fn skip_verify_node() -> honk_config::node::Node {
     node
 }
 #[test]
-fn explicit_large_mtu_enables_gso_by_default() {
-    assert!(!default_gso_enabled(1252));
-    assert!(default_gso_enabled(1253));
+fn gso_is_enabled_by_default() {
+    assert!(default_gso_enabled(1200));
+    assert!(default_gso_enabled(1252));
     assert!(default_gso_enabled(1452));
 }
 
@@ -65,7 +67,7 @@ async fn real_quic_loser_connection_closes_when_fallback_wins() {
     let mut first_connection = Some(first_connection);
     let addrs = [first_addr, second_addr];
 
-    let winner = crate::address_race::race_resolved_addrs_with_stagger(
+    let winner = honk_transport::address_race::race_resolved_addrs_with_stagger(
         &addrs,
         Duration::from_millis(20),
         |addr| {
@@ -117,7 +119,7 @@ async fn test_client(port: u16) -> QuicClient<()> {
 
 #[tokio::test]
 async fn closed_proxy_stream_is_node_failure_but_end_to_end_quic_is_not() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (endpoint, addr) = testutil::server_endpoint(&[b"h3"], true).unwrap();
@@ -313,7 +315,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let profile = AdaptiveFlowProfile {
         connection_receive_floor: 16 * MIB,
         stream_receive_floor: 16 * MIB,
-        send_floor: 20 * MIB,
+        send_floor: 40 * MIB,
         ..Default::default()
     };
 
@@ -321,7 +323,7 @@ async fn adaptive_profile_updates_live_connection_windows() {
     let stats = conn.stats().flow_control;
     assert_eq!(stats.stream_receive_window, 16 * MIB);
     assert_eq!(stats.receive_window, 16 * MIB);
-    assert_eq!(stats.send_window, 20 * MIB);
+    assert_eq!(stats.send_window, u64::MAX);
     drop(client);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(Arc::strong_count(&profiles), 2);
@@ -664,7 +666,7 @@ async fn ephemeral_guard_releases_quic_client_when_probe_is_aborted() {
     .expect("the guard Drop must drive the QUIC close after abort");
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_ephemeral_close_waits_for_quic_endpoint_idle() {
     use futures_util::FutureExt as _;
@@ -696,7 +698,7 @@ async fn native_ephemeral_close_waits_for_quic_endpoint_idle() {
     peer.await.unwrap();
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_close_drains_endpoint_from_cancelled_unpublished_handshake() {
     use futures_util::FutureExt as _;
@@ -728,7 +730,7 @@ async fn native_close_drains_endpoint_from_cancelled_unpublished_handshake() {
     assert!(endpoint.wait_idle().now_or_never().is_some());
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_production_close_drains_cancelled_quic_handshake() {
     use futures_util::FutureExt as _;
@@ -787,7 +789,7 @@ async fn native_production_close_drains_cancelled_quic_handshake() {
     );
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn observed_quic_reuse_is_not_a_physical_attempt_and_cancel_settles_once() {
     use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};

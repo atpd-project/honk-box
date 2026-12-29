@@ -173,6 +173,24 @@ async fn test_dial_tcp_echo() {
 }
 
 #[tokio::test]
+async fn pmtud_follows_node_setting() {
+    let addr = start_server(true, TEST_PASSWORD).await;
+    let handler = TuicHandler::new();
+    let timeout = Duration::from_secs(5);
+    for disabled in [false, true] {
+        let mut node = test_node(addr.port(), TEST_PASSWORD);
+        node.quic_mut().unwrap().disable_mtu_discovery = disabled;
+        let client = handler.build_client(&node, None).await.unwrap();
+        let stream = handler
+            .dial_via_client(Arc::clone(&client), addr, None, timeout)
+            .await
+            .unwrap();
+        let (conn, _) = client.connection(timeout).await.unwrap();
+        crate::proxy::tests::assert_pmtud_after_echo(&conn, stream, disabled).await;
+    }
+}
+
+#[tokio::test]
 async fn test_dial_tcp_domain_echo() {
     let server_addr = start_server(true, TEST_PASSWORD).await;
     let node = test_node(server_addr.port(), TEST_PASSWORD);
@@ -336,9 +354,9 @@ async fn assert_udp_session_id_rotation(datagrams: bool) {
         .unwrap();
     assert!(old_state.sessions.lock().contains_key(&u16::MAX));
 
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let events = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let observer = {
         use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
         let events = Arc::clone(&events);
@@ -358,10 +376,10 @@ async fn assert_udp_session_id_rotation(datagrams: bool) {
         )
     };
     let fresh = handler.udp_transport_via_client(Arc::clone(&client), target, None, timeout);
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     let fresh = observer.scope(fresh);
     let fresh = fresh.await.unwrap();
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     assert_eq!(
         events.lock().as_slice(),
         [
@@ -461,10 +479,11 @@ fn test_fragmentation_and_defrag() {
             .feed(msg.packet_id, msg.frag_id, msg.frag_total, peer, msg.data)
             .or(out);
     }
-    assert_eq!(
-        out.expect("reassembled payload"),
-        (data, "8.8.8.8:53".parse().unwrap())
-    );
+    let (payload, peer) = out.expect("reassembled payload");
+    let mut buf = [0; 3000];
+    assert_eq!(payload.copy_to(&mut buf), Some(data.len()));
+    assert_eq!(buf.as_slice(), data);
+    assert_eq!(peer, "8.8.8.8:53".parse().unwrap());
 }
 
 #[test]
@@ -479,4 +498,35 @@ fn test_fragmentation_small_packet_not_fragmented() {
     assert_eq!(msg.data, data);
 }
 
+#[tokio::test]
+async fn test_tuic_udp_relay_mode_quic_and_custom_heartbeat() {
+    let server_addr = start_server(true, TEST_PASSWORD).await;
+    let mut node = test_node(server_addr.port(), TEST_PASSWORD);
+    node.tuic_mut().unwrap().udp_relay_mode = Some("quic".into());
+    node.tuic_mut().unwrap().heartbeat_interval = Some(25);
+    node.tuic_mut().unwrap().zero_rtt = true;
+
+    let handler = TuicHandler::new();
+    let client = handler.build_client(&node, None).await.unwrap();
+    assert_eq!(client.heartbeat_interval, Duration::from_secs(25));
+    let (_, state) = client.connection(Duration::from_secs(5)).await.unwrap();
+    assert!(state.udp_over_stream);
+
+    let target: SocketAddr = "93.184.216.34:53".parse().unwrap();
+    let transport = handler
+        .dial_udp_transport(&node, target, None, Duration::from_secs(5))
+        .await
+        .unwrap();
+    transport.send_packet(b"tuic-quic-udp").await.unwrap();
+    let mut recv_buf = [0u8; 64];
+    let (n, peer) =
+        tokio::time::timeout(Duration::from_secs(2), transport.recv_packet(&mut recv_buf))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(&recv_buf[..n], b"tuic-quic-udp");
+    assert_eq!(peer, target);
+}
+
+#[path = "tests/source_udp.rs"]
 mod source_udp;

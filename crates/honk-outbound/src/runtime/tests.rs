@@ -13,8 +13,7 @@ fn node(name: &str, protocol: NodeProtocol) -> Node {
     match &mut outbound {
         honk_config::node::OutboundConfig::Vmess(config) => config.uuid = Some(credential.clone()),
         honk_config::node::OutboundConfig::Vless(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential.clone()),
-        honk_config::node::OutboundConfig::Juicity(config) => config.uuid = Some(credential),
+        honk_config::node::OutboundConfig::Tuic(config) => config.uuid = Some(credential),
         _ => {}
     }
     let mut node = Node {
@@ -437,8 +436,8 @@ fn build_reusing_ignores_parse_timestamps() {
     parsed.id = parsed.derive_id();
     let first = OutboundRuntimeRegistry::build(std::slice::from_ref(&parsed)).unwrap();
     let mut reparsed = parsed.clone();
-    reparsed.created_at = chrono::Utc::now();
-    reparsed.updated_at = chrono::Utc::now();
+    reparsed.created_at = jiff::Timestamp::now();
+    reparsed.updated_at = jiff::Timestamp::now();
     let (second, _) =
         OutboundRuntimeRegistry::build_reusing(std::slice::from_ref(&reparsed), 64, Some(&first))
             .unwrap();
@@ -574,7 +573,7 @@ async fn retirement_is_terminal_and_shutdown_remains_idempotent() {
     );
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_terminal_rebuild_is_fresh_and_keeps_process_admission() {
     use futures_util::FutureExt as _;
@@ -636,7 +635,7 @@ async fn native_terminal_rebuild_is_fresh_and_keeps_process_admission() {
     fork.shutdown().await;
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_generation_deposits_stop_without_closing_reused_node_tasks() {
     let node = canonical_node("moved-tasks");
@@ -695,7 +694,7 @@ async fn generation_shutdown_joins_background_jobs_without_native_tracking() {
     assert!(!generation.tasks_failed());
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn ephemeral_close_reports_reaped_panic_but_not_intentional_abort() {
     for panic in [true, false] {
@@ -728,7 +727,7 @@ async fn ephemeral_close_reports_reaped_panic_but_not_intentional_abort() {
     }
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn cancelled_ephemeral_close_retains_owner_until_joined() {
     use futures_util::FutureExt as _;
@@ -759,6 +758,120 @@ async fn cancelled_ephemeral_close_retains_owner_until_joined() {
     guard.close().await.unwrap();
     assert!(child.is_finished());
     assert!(retained.upgrade().is_none());
+}
+
+#[test]
+fn registry_build_validates_uri_parsed_quic_nodes() {
+    use base64::Engine as _;
+
+    static ECH_CONFIG_LIST: &[u8] = include_bytes!("../../tests/fixtures/echconfiglist");
+    let temp = tempfile::tempdir().unwrap();
+    let valid_ech = temp.path().join("valid.txt");
+    std::fs::write(
+        &valid_ech,
+        base64::engine::general_purpose::STANDARD.encode(ECH_CONFIG_LIST),
+    )
+    .unwrap();
+    let malformed_ech = temp.path().join("malformed.txt");
+    std::fs::write(&malformed_ech, "AA==").unwrap();
+    let missing_ech = temp.path().join("missing.txt");
+
+    let check = |label: &str, base: Node, bad_pin: Node| {
+        assert!(!bad_pin.tls().unwrap().enabled, "{label}");
+        assert!(bad_pin.uses_tls(), "{label}");
+        assert!(
+            matches!(
+                OutboundRuntimeRegistry::build(&[bad_pin]),
+                Err(RuntimeRegistryError::Tls(None))
+            ),
+            "{label}: bad pin_sha256 must be rejected at registry build"
+        );
+
+        let mut missing = base.clone();
+        assert!(!missing.tls().unwrap().enabled, "{label}");
+        assert!(missing.uses_tls(), "{label}");
+        missing.tls_mut().unwrap().ech_config_path =
+            Some(missing_ech.to_string_lossy().into_owned());
+        missing.id = missing.derive_id();
+        match OutboundRuntimeRegistry::build(&[missing]) {
+            Err(RuntimeRegistryError::Tls(Some(io_err))) => {
+                assert_eq!(io_err.kind(), std::io::ErrorKind::NotFound, "{label}");
+            }
+            other => panic!("{label}: expected Tls(NotFound), got {other:?}"),
+        }
+
+        let mut malformed = base.clone();
+        malformed.tls_mut().unwrap().ech_config_path =
+            Some(malformed_ech.to_string_lossy().into_owned());
+        malformed.id = malformed.derive_id();
+        assert!(
+            matches!(
+                OutboundRuntimeRegistry::build(&[malformed]),
+                Err(RuntimeRegistryError::Tls(None))
+            ),
+            "{label}: malformed ech_config_path must be rejected at registry build"
+        );
+
+        let mut valid = base;
+        valid.tls_mut().unwrap().ech_config_path = Some(valid_ech.to_string_lossy().into_owned());
+        valid.id = valid.derive_id();
+        assert!(
+            OutboundRuntimeRegistry::build(&[valid]).is_ok(),
+            "{label}: valid ech_config_path must be accepted"
+        );
+    };
+
+    for (label, base_uri, bad_pin_uri) in [
+        (
+            "hysteria2",
+            "hysteria2://pw@example.com:443#hy2",
+            "hysteria2://pw@example.com:443?pinSHA256=not-a-pin#hy2-bad-pin",
+        ),
+        (
+            "tuic",
+            "tuic://00000000-0000-4000-8000-000000000001:pw@example.com:443#tuic",
+            "tuic://00000000-0000-4000-8000-000000000001:pw@example.com:443?pinSHA256=not-a-pin#tuic-bad-pin",
+        ),
+    ] {
+        check(
+            label,
+            Node::from_share_link(base_uri).unwrap(),
+            Node::from_share_link(bad_pin_uri).unwrap(),
+        );
+    }
+
+    let mut flat_anytls = node("flat-anytls", NodeProtocol::AnyTLS);
+    flat_anytls.tls_mut().unwrap().enabled = false;
+    flat_anytls.id = flat_anytls.derive_id();
+    let mut flat_anytls_bad_pin = flat_anytls.clone();
+    flat_anytls_bad_pin.tls_mut().unwrap().pin_sha256 = Some("not-a-pin".into());
+    flat_anytls_bad_pin.id = flat_anytls_bad_pin.derive_id();
+    check("flat-anytls", flat_anytls, flat_anytls_bad_pin);
+}
+
+#[test]
+fn registry_build_treats_reality_tls_false_and_true_consistently() {
+    let temp = tempfile::tempdir().unwrap();
+    let missing_ech = temp.path().join("missing-ech.txt");
+
+    for enabled in [false, true] {
+        let mut node = node("reality-node", NodeProtocol::VLess);
+        let tls = node.tls_mut().unwrap();
+        tls.enabled = enabled;
+        tls.reality_public_key = Some("ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518".into());
+        tls.pin_sha256 = Some("not-a-pin".into());
+        tls.ech_config_path = Some(missing_ech.to_string_lossy().into_owned());
+        node.id = node.derive_id();
+
+        assert!(
+            !node.uses_tls(),
+            "REALITY node with tls.enabled={enabled} must not use ordinary TLS connector"
+        );
+        assert!(
+            OutboundRuntimeRegistry::build(&[node]).is_ok(),
+            "REALITY node with tls.enabled={enabled} must ignore ordinary TLS pins and ECH paths"
+        );
+    }
 }
 
 #[cfg(test)]

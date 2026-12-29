@@ -11,43 +11,37 @@
 //! AnyTLS, VLESS H2MUX, and VLESS Mux.Cool own node-local session pools here;
 //! QUIC protocols own their per-node client (and shared connection) here.
 
-mod admission;
+use honk_transport::admission;
 pub mod flow_observation;
 mod pooled;
 mod route;
-mod tasks;
+use honk_transport::tasks;
 pub use route::{MAX_ROUTE_RUNTIMES, RouteRuntime};
 pub use tasks::TaskOwner;
 pub use tasks::TaskScope;
 pub(crate) use tasks::{
     RuntimeEndpoint, SharedTask, new_owned_quic_endpoint, spawn_joinable, spawn_owned,
 };
-#[cfg(any(feature = "rprx", test))]
 mod vless;
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 pub use admission::PinnedServers;
-pub(crate) use admission::pinned_server_address;
-pub(crate) use admission::{
-    CapturedDialAdmission, admit_physical_dial, admit_replacement_dial, capture_dial_admission,
-    capture_dial_scope, start_scoped_dial, try_capture_dial_admission,
-};
-pub use admission::{DialPermit, DialScope};
-#[cfg(any(feature = "rprx", test))]
+pub use admission::{CapturedDialAdmission, DialPermit, DialScope, capture_dial_admission};
+#[cfg(test)]
+pub(crate) use admission::{admit_physical_dial, admit_replacement_dial};
+pub(crate) use admission::{capture_dial_scope, start_scoped_dial};
 pub use vless::VlessRuntime;
 
 use honk_config::node::Node;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::Arc;
-#[cfg(any(feature = "rprx", test))]
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 pub const REAP_INTERVAL: Duration = Duration::from_secs(60);
 
 static NEXT_RUNTIME_GENERATION: AtomicU64 = AtomicU64::new(1);
-#[cfg(any(feature = "rprx", test))]
 static STANDALONE_VLESS_CARRIERS: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(128)));
 
@@ -58,6 +52,10 @@ pub enum GenerationRuntime {
     AnyTls,
     Vless,
     Quic,
+    Snell,
+    Naive,
+    WireGuard,
+    Masque,
 }
 
 impl GenerationRuntime {
@@ -65,21 +63,25 @@ impl GenerationRuntime {
         self,
         node: &Node,
         metrics_enabled: bool,
-        quality: Arc<crate::transport_quality::TransportQuality>,
+        quality: Arc<honk_transport::transport_quality::TransportQuality>,
     ) -> ProtocolRuntime {
         match self {
             Self::None => ProtocolRuntime::None,
-            Self::AnyTls => ProtocolRuntime::AnyTls(AnyTlsRuntime::new()),
-            #[cfg(any(feature = "rprx", test))]
+            Self::AnyTls => ProtocolRuntime::AnyTls(AnyTlsRuntime::from_node(node)),
             Self::Vless => ProtocolRuntime::Vless(VlessRuntime::new(
                 node.vless().expect("VLESS runtime requires VLESS config"),
             )),
-            #[cfg(not(any(feature = "rprx", test)))]
-            Self::Vless => {
-                let _ = node;
-                ProtocolRuntime::None
-            }
             Self::Quic => ProtocolRuntime::Quic(QuicRuntime::new(metrics_enabled, quality)),
+            Self::Snell => ProtocolRuntime::Snell(SnellRuntime::new(node)),
+            Self::Naive => {
+                ProtocolRuntime::Naive(crate::proxy::naive::NaiveRuntime::from_node(node))
+            }
+            Self::WireGuard => ProtocolRuntime::WireGuard(
+                crate::proxy::wireguard::WireGuardRuntime::from_node(node),
+            ),
+            Self::Masque => {
+                ProtocolRuntime::Masque(crate::proxy::masque::MasqueRuntime::from_node(node))
+            }
         }
     }
 }
@@ -93,13 +95,38 @@ pub enum ProtocolRuntime {
     /// One node-local AnyTLS session pool.
     AnyTls(AnyTlsRuntime),
     /// Node-local VLESS path pools and source-association key.
-    #[cfg(any(feature = "rprx", test))]
     Vless(VlessRuntime),
-    /// Type-erased TUIC, Juicity, or Hysteria2 client slot. Policy warm
+    /// Type-erased TUIC or Hysteria2 client slot. Policy warm
     /// ownership may release the cached client before generation retirement.
     Quic(QuicRuntime),
     /// Entry-first hop runtimes admitted together with this chain.
     Chain(ChainRuntime),
+    /// Node-local Snell connection reuse pool.
+    Snell(SnellRuntime),
+    /// Node-local NaiveProxy HTTP/2 session pool.
+    Naive(crate::proxy::naive::NaiveRuntime),
+    /// Node-local WireGuard tunnel and userspace netstack.
+    WireGuard(crate::proxy::wireguard::WireGuardRuntime),
+    /// Node-local RFC 9484 MASQUE (`CONNECT-IP`) tunnel and userspace netstack.
+    Masque(crate::proxy::masque::MasqueRuntime),
+}
+
+#[derive(Debug, Clone)]
+pub struct SnellRuntime {
+    pub pool: Arc<crate::proxy::snell::pool::SnellPool>,
+}
+
+impl SnellRuntime {
+    pub fn new(node: &Node) -> Self {
+        let version = node.snell().and_then(|c| c.version).unwrap_or(4);
+        let max_age = if version == 6 {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(15)
+        };
+        let pool = Arc::new(crate::proxy::snell::pool::SnellPool::new(10, max_age));
+        Self { pool }
+    }
 }
 
 /// Opaque chain binding holding exactly the hop runtimes for its snapshot.
@@ -107,13 +134,17 @@ pub enum ProtocolRuntime {
 pub struct ChainRuntime(Box<[Arc<NodeRuntime>]>);
 
 /// A protocol client stored in [`QuicRuntime`]. Implemented by the
-/// TUIC/Juicity/Hysteria2 per-server clients so a terminating generation
+/// TUIC/Hysteria2 per-server clients so a terminating generation
 /// can force-close the shared connection without knowing the concrete type.
 #[async_trait::async_trait]
 pub trait QuicRuntimeClient: Send + Sync + 'static {
     fn into_erased(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync>;
     /// Activate persistent-carrier telemetry without reporting business outcomes.
-    async fn enable_metrics(&self, _quality: Arc<crate::transport_quality::TransportQuality>) {}
+    async fn enable_metrics(
+        &self,
+        _quality: Arc<honk_transport::transport_quality::TransportQuality>,
+    ) {
+    }
     /// Close the cached connection and the latest dial's endpoint, awaiting any in-flight
     /// dial so its late-arriving connection is closed too.
     async fn force_close(&self);
@@ -128,10 +159,11 @@ pub trait QuicRuntimeClient: Send + Sync + 'static {
 /// slot rather than a type-indexed map. The mutex deliberately covers
 /// construction and promotion: first traffic, warm-up, and a finalized
 /// speculative transport must converge on one reusable client.
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub struct QuicRuntime {
     state: tokio::sync::Mutex<QuicRuntimeState>,
     flow_control_profiles: Arc<crate::quic::AdaptiveFlowProfiles>,
-    transport_quality: Arc<crate::transport_quality::TransportQuality>,
+    transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
 }
 
 #[derive(Default)]
@@ -146,10 +178,11 @@ impl std::fmt::Debug for QuicRuntime {
         f.debug_struct("QuicRuntime").finish_non_exhaustive()
     }
 }
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 impl QuicRuntime {
     pub(crate) fn new(
         metrics_enabled: bool,
-        transport_quality: Arc<crate::transport_quality::TransportQuality>,
+        transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
     ) -> Self {
         Self {
             flow_control_profiles: Arc::new(crate::quic::AdaptiveFlowProfiles::default()),
@@ -270,18 +303,18 @@ struct TlsConnectorSlot {
 
 #[derive(Debug, Default)]
 struct TlsConnectorSlotState {
-    cached: Option<Arc<crate::tls::TlsConnector>>,
+    cached: Option<Arc<honk_transport::tls::TlsConnector>>,
     closed: bool,
 }
 
 impl TlsConnectorSlot {
-    fn get_or_build(&self, node: &Node) -> anyhow::Result<Arc<crate::tls::TlsConnector>> {
+    fn get_or_build(&self, node: &Node) -> anyhow::Result<Arc<honk_transport::tls::TlsConnector>> {
         let mut state = self.state.lock();
         anyhow::ensure!(!state.closed, "TLS runtime is closed");
         if let Some(connector) = &state.cached {
             return Ok(Arc::clone(connector));
         }
-        let connector = Arc::new(crate::tls::build_connector(node)?);
+        let connector = Arc::new(honk_transport::tls::build_connector(node)?);
         state.cached = Some(Arc::clone(&connector));
         Ok(connector)
     }
@@ -304,14 +337,26 @@ impl TlsConnectorSlot {
 #[derive(Debug)]
 pub struct AnyTlsRuntime {
     pub(crate) pool: Arc<crate::proxy::anytls::AnyTlsPool>,
+    padding_error: Option<String>,
     tls: TlsConnectorSlot,
 }
 
 impl AnyTlsRuntime {
-    fn new() -> Self {
-        Self {
-            pool: Arc::new(crate::proxy::anytls::AnyTlsPool::new()),
-            tls: TlsConnectorSlot::default(),
+    fn from_node(node: &Node) -> Self {
+        let raw = node
+            .anytls()
+            .and_then(|config| config.padding_scheme.as_deref());
+        match crate::proxy::anytls::AnyTlsPool::with_padding_scheme(raw) {
+            Ok(pool) => Self {
+                pool: Arc::new(pool),
+                padding_error: None,
+                tls: TlsConnectorSlot::default(),
+            },
+            Err(error) => Self {
+                pool: Arc::new(crate::proxy::anytls::AnyTlsPool::new()),
+                padding_error: Some(error.to_string()),
+                tls: TlsConnectorSlot::default(),
+            },
         }
     }
 }
@@ -361,18 +406,19 @@ pub struct NodeRuntime {
     pub runtime: ProtocolRuntime,
     /// Transport-owned physical H2 sessions, independent of protocol UDP/mux state.
     pub(crate) xhttp: Option<Arc<crate::proxy::transport::xhttp::XhttpRuntime>>,
-    transport_quality: Arc<crate::transport_quality::TransportQuality>,
+    /// Generic sing-mux session pool for Shadowsocks, Trojan, and VMess.
+    pub(crate) mux: Option<Arc<crate::proxy::mux::MuxRuntime>>,
+    transport_quality: Arc<honk_transport::transport_quality::TransportQuality>,
     /// One-shot runtime outside any generation (see [`Self::ephemeral`]).
     /// Session protocols skip their standby janitor for these: there is no
     /// long-lived owner to keep warm state for, only [`Self::close`] to
     /// release it deterministically.
     ephemeral: bool,
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     task_owner: Option<Arc<tasks::TaskOwner>>,
     /// Serializes warm establishment and release while tracking independent
     /// selector/UDP owners across runtime reuse on reload.
     warm_retention: Arc<tokio::sync::Mutex<u8>>,
-    #[cfg(any(feature = "rprx", test))]
     vless_carriers: Arc<tokio::sync::Semaphore>,
 }
 
@@ -381,33 +427,36 @@ pub(crate) fn scope_unowned<T, F>(future: F) -> impl Future<Output = anyhow::Res
 where
     F: Future<Output = anyhow::Result<T>>,
 {
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     return tasks::scope_owner(None, future);
-    #[cfg(not(feature = "owned-tasks"))]
+    #[cfg(not(feature = "owned_tasks"))]
     future
 }
 
 impl NodeRuntime {
-    pub(crate) fn matches_config(&self, node: &Node) -> bool {
+    pub fn matches_config(&self, node: &Node) -> bool {
         same_node_config(&self.node, node)
     }
 
     fn build_xhttp(node: &Node) -> Option<Arc<crate::proxy::transport::xhttp::XhttpRuntime>> {
-        #[cfg(not(any(feature = "rprx", test)))]
-        if node.protocol() == honk_config::types::NodeProtocol::VLess {
-            return None;
-        }
         crate::proxy::transport::xhttp::XhttpRuntime::new(node)
+    }
+
+    fn build_mux(node: &Node) -> Option<Arc<crate::proxy::mux::MuxRuntime>> {
+        node.multiplex()
+            .filter(|mux| mux.enabled)
+            .map(|mux| Arc::new(crate::proxy::mux::MuxRuntime::new(mux)))
     }
 
     fn build(
         node: &Node,
         ephemeral: bool,
-        #[cfg(feature = "owned-tasks")] task_owner: Option<Arc<tasks::TaskOwner>>,
-        #[cfg(any(feature = "rprx", test))] vless_carriers: Arc<tokio::sync::Semaphore>,
+        #[cfg(feature = "owned_tasks")] task_owner: Option<Arc<tasks::TaskOwner>>,
+        vless_carriers: Arc<tokio::sync::Semaphore>,
         hops: Option<Box<[Arc<NodeRuntime>]>>,
     ) -> Arc<Self> {
-        let transport_quality = Arc::new(crate::transport_quality::TransportQuality::default());
+        let transport_quality =
+            Arc::new(honk_transport::transport_quality::TransportQuality::default());
         let build = || {
             Arc::new(Self {
                 node: Arc::new(node.clone()),
@@ -424,68 +473,62 @@ impl NodeRuntime {
                         .build(node, !ephemeral, Arc::clone(&transport_quality)),
                 },
                 xhttp: Self::build_xhttp(node),
+                mux: Self::build_mux(node),
                 ephemeral,
                 transport_quality,
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 task_owner: task_owner.clone(),
                 warm_retention: Arc::new(tokio::sync::Mutex::new(0)),
-                #[cfg(any(feature = "rprx", test))]
                 vless_carriers,
             })
         };
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         return tasks::sync_scope_owner(task_owner.as_ref().map(Arc::downgrade), build);
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         build()
     }
 
     fn build_ephemeral_with_vless_carriers(
         node: &Node,
-        #[cfg(any(feature = "rprx", test))] vless_carriers: Arc<tokio::sync::Semaphore>,
+        vless_carriers: Arc<tokio::sync::Semaphore>,
     ) -> Arc<Self> {
         Self::build(
             node,
             true,
-            #[cfg(feature = "owned-tasks")]
+            #[cfg(feature = "owned_tasks")]
             Some(Arc::new(tasks::TaskOwner::default())),
-            #[cfg(any(feature = "rprx", test))]
             vless_carriers,
             None,
         )
     }
 
     fn build_ephemeral(node: &Node) -> Arc<Self> {
-        Self::build_ephemeral_with_vless_carriers(
-            node,
-            #[cfg(any(feature = "rprx", test))]
-            Arc::clone(&STANDALONE_VLESS_CARRIERS),
-        )
+        Self::build_ephemeral_with_vless_carriers(node, Arc::clone(&STANDALONE_VLESS_CARRIERS))
     }
 
     /// Validate a node before any one-shot runtime state is cloned or built.
-    pub(crate) fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_ephemeral(node: &Node) -> Result<(), RuntimeRegistryError> {
         honk_config::node::validate_node_collection(std::slice::from_ref(node))
             .map_err(RuntimeRegistryError::Admission)
     }
 
-    pub(crate) fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
+    pub fn validate_for_probe(&self) -> Result<(), RuntimeRegistryError> {
         let ProtocolRuntime::Chain(chain) = &self.runtime else {
             return Self::validate_for_ephemeral(&self.node);
         };
         let node = &self.node;
-        let names = node
-            .chain_hops()
-            .ok_or(RuntimeRegistryError::ChainBinding)?;
-        let ids = node
-            .resolved_chain_hops()
-            .ok_or(RuntimeRegistryError::ChainBinding)?;
-        if node.validate().is_err()
-            || node.id != node.derive_id()
-            || !names
+        let bound = match (node.chain_hops(), node.resolved_chain_hops()) {
+            (Some(names), Some(ids)) => names
                 .iter()
                 .zip(ids)
-                .eq(chain.0.iter().map(|hop| (&hop.node.name, &hop.node.id)))
-        {
+                .eq(chain.0.iter().map(|hop| (&hop.node.name, &hop.node.id))),
+            _ => node.resolved_detour_hops().is_some_and(|ids| {
+                ids.iter()
+                    .chain([&node.id])
+                    .eq(chain.0.iter().map(|hop| &hop.node.id))
+            }),
+        };
+        if node.validate().is_err() || node.id != node.derive_id() || !bound {
             return Err(RuntimeRegistryError::ChainBinding);
         }
         Ok(())
@@ -509,13 +552,13 @@ impl NodeRuntime {
         Ok(Self::ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(Self::build_ephemeral(node)),
         }
     }
 
-    pub(crate) fn is_ephemeral(&self) -> bool {
+    pub fn is_ephemeral(&self) -> bool {
         self.ephemeral
     }
 
@@ -525,21 +568,26 @@ impl NodeRuntime {
     where
         F: Future<Output = anyhow::Result<T>>,
     {
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         match &self.task_owner {
             Some(owner) => futures_util::future::Either::Left(owner.scope(future)),
             None => futures_util::future::Either::Right(tasks::scope_owner(None, future)),
         }
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         future
     }
 
     pub(crate) fn task_scope(&self) -> TaskScope {
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         if let Some(owner) = &self.task_owner {
             return owner.task_scope();
         }
         TaskScope::default()
+    }
+
+    #[cfg(feature = "owned_tasks")]
+    pub(crate) fn task_owner_arc(&self) -> Option<Arc<tasks::TaskOwner>> {
+        self.task_owner.as_ref().map(Arc::clone)
     }
 
     /// A proxy chain's hop runtimes, entry first; empty for other nodes.
@@ -551,35 +599,44 @@ impl NodeRuntime {
     }
 
     /// Configuration of the physical entry, without exposing its live runtime.
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     pub fn chain_entry_node(&self) -> Option<&Node> {
         self.chain_hops().first().map(|entry| entry.node.as_ref())
     }
 
     /// Advisory evidence belongs to this runtime, not merely its reusable node ID.
-    pub fn transport_quality(&self) -> Arc<crate::transport_quality::TransportQuality> {
+    pub fn transport_quality(&self) -> Arc<honk_transport::transport_quality::TransportQuality> {
         Arc::clone(&self.transport_quality)
     }
 
     /// Whether an owned protocol task panicked, including already reaped tasks.
     pub fn tasks_failed(&self) -> bool {
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         return self
             .task_owner
             .as_ref()
             .is_some_and(|owner| owner.has_failed());
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         false
+    }
+
+    pub fn snell_pool(&self) -> Option<Arc<crate::proxy::snell::pool::SnellPool>> {
+        let ProtocolRuntime::Snell(runtime) = &self.runtime else {
+            return None;
+        };
+        Some(Arc::clone(&runtime.pool))
     }
 
     pub(crate) fn anytls_pool(&self) -> anyhow::Result<Arc<crate::proxy::anytls::AnyTlsPool>> {
         let ProtocolRuntime::AnyTls(runtime) = &self.runtime else {
             anyhow::bail!("node '{}' has no AnyTLS runtime", self.node.name);
         };
+        if let Some(err) = &runtime.padding_error {
+            anyhow::bail!("{err}");
+        }
         Ok(Arc::clone(&runtime.pool))
     }
 
-    #[cfg(feature = "rprx")]
     pub(crate) fn vless_h2_pool(
         &self,
     ) -> anyhow::Result<Arc<crate::proxy::vless::mux::VlessMuxPool>> {
@@ -589,7 +646,6 @@ impl NodeRuntime {
         runtime.h2_pool()
     }
 
-    #[cfg(feature = "rprx")]
     pub(crate) fn vless_shared_cool_pool(
         &self,
     ) -> anyhow::Result<Arc<crate::proxy::vless::cool::VlessCoolPool>> {
@@ -599,7 +655,6 @@ impl NodeRuntime {
         runtime.shared_cool_pool()
     }
 
-    #[cfg(feature = "rprx")]
     pub(crate) fn vless_separate_cool_pool(
         &self,
     ) -> anyhow::Result<Arc<crate::proxy::vless::cool::VlessCoolPool>> {
@@ -609,7 +664,6 @@ impl NodeRuntime {
         runtime.separate_cool_pool()
     }
 
-    #[cfg(any(feature = "rprx", test))]
     pub fn vless_source_id(
         &self,
         client: std::net::SocketAddr,
@@ -622,10 +676,7 @@ impl NodeRuntime {
         Ok(runtime.source_id(client, path, reply_destination))
     }
 
-    #[cfg(any(feature = "rprx", test))]
-    pub(crate) fn acquire_vless_carrier(
-        &self,
-    ) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
+    pub fn acquire_vless_carrier(&self) -> anyhow::Result<tokio::sync::OwnedSemaphorePermit> {
         Arc::clone(&self.vless_carriers)
             .try_acquire_owned()
             .map_err(|_| anyhow::Error::new(crate::proxy::PacketRejection::Capacity))
@@ -636,13 +687,13 @@ impl NodeRuntime {
     pub(crate) fn acquire_carrier_permit(
         &self,
     ) -> anyhow::Result<Option<tokio::sync::OwnedSemaphorePermit>> {
-        #[cfg(any(feature = "rprx", test))]
         if self.node.protocol() == honk_config::types::NodeProtocol::VLess {
             return self.acquire_vless_carrier().map(Some);
         }
         Ok(None)
     }
 
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
     pub(crate) async fn quic_client<T, F, Fut>(&self, build: F) -> anyhow::Result<Arc<T>>
     where
         T: QuicRuntimeClient,
@@ -655,6 +706,7 @@ impl NodeRuntime {
         self.scope_tasks(runtime.client(build)).await
     }
 
+    #[cfg_attr(not(feature = "quic"), allow(dead_code))]
     pub(crate) fn quic_flow_control_profiles(
         &self,
     ) -> anyhow::Result<Arc<crate::quic::AdaptiveFlowProfiles>> {
@@ -664,7 +716,9 @@ impl NodeRuntime {
         Ok(runtime.flow_control_profiles())
     }
 
-    pub(crate) fn anytls_tls_connector(&self) -> anyhow::Result<Arc<crate::tls::TlsConnector>> {
+    pub(crate) fn anytls_tls_connector(
+        &self,
+    ) -> anyhow::Result<Arc<honk_transport::tls::TlsConnector>> {
         let ProtocolRuntime::AnyTls(runtime) = &self.runtime else {
             anyhow::bail!("node '{}' has no AnyTLS runtime", self.node.name);
         };
@@ -785,6 +839,18 @@ impl Drop for EphemeralRuntimeGuard {
     }
 }
 
+/// Equality of what a dial through the node uses, without tags and provenance.
+fn same_dial_config(a: &Node, b: &Node) -> bool {
+    a.id == b.id
+        && a.name == b.name
+        && a.address == b.address
+        && a.host == b.host
+        && a.port == b.port
+        && a.outbound == b.outbound
+        && a.dialer == b.dialer
+        && a.mark == b.mark
+}
+
 /// Full node-config equality for runtime reuse across generations, ignoring
 /// the parse-time `created_at`/`updated_at` stamps (metadata, not dial
 /// configuration).
@@ -796,6 +862,7 @@ fn same_node_config(a: &Node, b: &Node) -> bool {
         host,
         port,
         outbound,
+        dialer,
         mark,
         tags,
         subscription_id,
@@ -809,6 +876,7 @@ fn same_node_config(a: &Node, b: &Node) -> bool {
         && host == &b.host
         && port == &b.port
         && outbound == &b.outbound
+        && dialer == &b.dialer
         && mark == &b.mark
         && tags == &b.tags
         && subscription_id == &b.subscription_id
@@ -849,10 +917,9 @@ pub struct OutboundRuntimeRegistry {
     /// Process-wide descriptor gate shared by every overlapping generation.
     dial_ceiling_semaphore: Arc<tokio::sync::Semaphore>,
     dial_ceiling_limit: usize,
-    #[cfg(feature = "owned-tasks")]
+    #[cfg(feature = "owned_tasks")]
     own_node_tasks: bool,
     background_tasks: std::sync::LazyLock<Arc<tasks::TaskOwner>>,
-    #[cfg(any(feature = "rprx", test))]
     vless_carrier_semaphore: Arc<tokio::sync::Semaphore>,
     /// Runtimes of the routes this generation dialed, over its own hop
     /// runtimes. Every generation and DNS fork starts with none.
@@ -868,13 +935,13 @@ impl OutboundRuntimeRegistry {
     pub fn build(nodes: &[Node]) -> Result<Self, RuntimeRegistryError> {
         Self::build_reusing(
             nodes,
-            honk_config::config::GlobalConfig::default().max_concurrent_dials,
+            honk_config::experimental::ExperimentalRuntimeConfig::default().max_concurrent_dials,
             None,
         )
         .map(|(registry, _)| registry)
     }
 
-    pub(crate) fn admitted_chain_runtime(
+    pub fn admitted_chain_runtime(
         &self,
         node: &Node,
     ) -> Result<Arc<NodeRuntime>, RuntimeRegistryError> {
@@ -894,23 +961,52 @@ impl OutboundRuntimeRegistry {
             .ok_or(RuntimeRegistryError::ChainBinding)
     }
 
+    /// The runtime that dials `node` over this generation's hop runtimes: the
+    /// admitted chain, or a detoured node as the chain of its detour and itself.
+    /// Only the chain handler dials it; see `ProxyRegistry::find_for`.
+    pub fn composed_runtime(&self, node: &Node) -> Result<Arc<NodeRuntime>, RuntimeRegistryError> {
+        if node.dialer.detour.is_none() {
+            return self.admitted_chain_runtime(node);
+        }
+        let hops = self
+            .get_ref(&node.id)
+            .filter(|leaf| leaf.matches_config(node))
+            .and_then(|leaf| {
+                leaf.node
+                    .resolved_detour_hops()?
+                    .iter()
+                    .chain([&node.id])
+                    .map(|id| self.get(id))
+                    .collect()
+            })
+            .ok_or(RuntimeRegistryError::ChainBinding)?;
+        Ok(NodeRuntime::build(
+            node,
+            false,
+            #[cfg(feature = "owned_tasks")]
+            None,
+            Arc::clone(&self.vless_carrier_semaphore),
+            Some(hops),
+        ))
+    }
+
     /// Admit a private one-shot runtime using this generation's carrier budget.
-    /// A chain owns fresh runtimes for only its admitted physical hops. The
-    /// caller scopes dials to this registry and closes the returned guard.
-    #[cfg(feature = "owned-tasks")]
+    /// A chain or detoured node owns fresh runtimes for only its admitted
+    /// physical hops. The caller scopes dials to this registry and closes the
+    /// returned guard.
+    #[cfg(feature = "owned_tasks")]
     pub fn try_ephemeral_guarded(
         &self,
         node: &Node,
     ) -> Result<EphemeralRuntimeGuard, RuntimeRegistryError> {
-        if node.chain_hops().is_some() {
-            let admitted = self.admitted_chain_runtime(node)?;
+        if node.dials_through_hops() {
+            let admitted = self.composed_runtime(node)?;
             let owner = Arc::new(tasks::TaskOwner::default());
             let build = |node: &Node, hops| {
                 NodeRuntime::build(
                     node,
                     true,
                     Some(Arc::clone(&owner)),
-                    #[cfg(any(feature = "rprx", test))]
                     Arc::clone(&self.vless_carrier_semaphore),
                     hops,
                 )
@@ -928,11 +1024,10 @@ impl OutboundRuntimeRegistry {
         Ok(self.ephemeral_guarded_after_admission(node))
     }
 
-    pub(crate) fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
+    pub fn ephemeral_guarded_after_admission(&self, node: &Node) -> EphemeralRuntimeGuard {
         EphemeralRuntimeGuard {
             runtime: Some(NodeRuntime::build_ephemeral_with_vless_carriers(
                 node,
-                #[cfg(any(feature = "rprx", test))]
                 Arc::clone(&self.vless_carrier_semaphore),
             )),
         }
@@ -948,7 +1043,6 @@ impl OutboundRuntimeRegistry {
         let dial_ceiling_limit = previous.map_or(max_concurrent_dials.max(1), |previous| {
             previous.dial_ceiling_limit
         });
-        #[cfg(any(feature = "rprx", test))]
         let vless_carriers = previous.map_or_else(
             || Arc::clone(&STANDALONE_VLESS_CARRIERS),
             |previous| Arc::clone(&previous.vless_carrier_semaphore),
@@ -961,7 +1055,6 @@ impl OutboundRuntimeRegistry {
                 |previous| Arc::clone(&previous.dial_ceiling_semaphore),
             ),
             dial_ceiling_limit,
-            #[cfg(any(feature = "rprx", test))]
             vless_carriers,
             previous.is_some_and(Self::owns_tasks),
             previous,
@@ -983,7 +1076,6 @@ impl OutboundRuntimeRegistry {
             self.dial_limit,
             Arc::clone(&self.dial_ceiling_semaphore),
             self.dial_ceiling_limit,
-            #[cfg(any(feature = "rprx", test))]
             Arc::clone(&self.vless_carrier_semaphore),
             self.owns_tasks(),
             None,
@@ -1013,19 +1105,15 @@ impl OutboundRuntimeRegistry {
                 (Arc::new(tokio::sync::Semaphore::new(limit)), limit)
             }
         };
-        #[cfg(any(feature = "rprx", test))]
         let vless_carrier_semaphore = previous.map_or_else(
             || Arc::new(tokio::sync::Semaphore::new(startup_vless_carrier_ceiling)),
             |previous| Arc::clone(&previous.vless_carrier_semaphore),
         );
-        #[cfg(not(any(feature = "rprx", test)))]
-        let _ = startup_vless_carrier_ceiling;
         Self::build_reusing_with_admission(
             nodes,
             max_concurrent_dials,
             dial_ceiling_semaphore,
             dial_ceiling_limit,
-            #[cfg(any(feature = "rprx", test))]
             vless_carrier_semaphore,
             own_tasks,
             previous,
@@ -1037,23 +1125,20 @@ impl OutboundRuntimeRegistry {
         max_concurrent_dials: usize,
         dial_ceiling_semaphore: Arc<tokio::sync::Semaphore>,
         dial_ceiling_limit: usize,
-        #[cfg(any(feature = "rprx", test))] vless_carrier_semaphore: Arc<tokio::sync::Semaphore>,
+        vless_carrier_semaphore: Arc<tokio::sync::Semaphore>,
         own_tasks: bool,
         previous: Option<&Self>,
     ) -> Result<(Self, HashSet<uuid::Uuid>), RuntimeRegistryError> {
         honk_config::node::validate_node_collection(nodes)
             .map_err(RuntimeRegistryError::Admission)?;
-        let own_tasks = cfg!(feature = "owned-tasks") && own_tasks;
+        let own_tasks = cfg!(feature = "owned_tasks") && own_tasks;
         let mut map = HashMap::with_capacity(nodes.len());
         let mut reused = HashSet::new();
         for node in nodes.iter().filter(|node| node.chain_hops().is_none()) {
             // Validate cheap, fail-closed TLS inputs before publishing the
             // generation. The heavyweight SSL_CTX/root store stays lazy.
-            if node
-                .tls()
-                .is_some_and(|tls| tls.enabled || !tls.alpn.is_empty())
-            {
-                crate::tls::validate_connector_config(node).map_err(|error| {
+            if node.uses_tls() {
+                honk_transport::tls::validate_connector_config(node).map_err(|error| {
                     // Preserve typed I/O failures without retaining paths or raw TLS values.
                     RuntimeRegistryError::Tls(error.chain().find_map(|cause| {
                         cause
@@ -1067,7 +1152,7 @@ impl OutboundRuntimeRegistry {
                     return None;
                 }
                 let runtime = previous.get(&node.id)?;
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 if runtime
                     .task_owner
                     .as_ref()
@@ -1085,9 +1170,8 @@ impl OutboundRuntimeRegistry {
                 None => NodeRuntime::build(
                     node,
                     false,
-                    #[cfg(feature = "owned-tasks")]
+                    #[cfg(feature = "owned_tasks")]
                     own_tasks.then(|| Arc::new(tasks::TaskOwner::production())),
-                    #[cfg(any(feature = "rprx", test))]
                     Arc::clone(&vless_carrier_semaphore),
                     None,
                 ),
@@ -1104,9 +1188,8 @@ impl OutboundRuntimeRegistry {
             let runtime = NodeRuntime::build(
                 node,
                 false,
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 own_tasks.then(|| Arc::new(tasks::TaskOwner::production())),
-                #[cfg(any(feature = "rprx", test))]
                 Arc::clone(&vless_carrier_semaphore),
                 Some(hops),
             );
@@ -1124,12 +1207,11 @@ impl OutboundRuntimeRegistry {
                 dial_limit: max_concurrent_dials.max(1).min(dial_ceiling_limit),
                 dial_ceiling_semaphore,
                 dial_ceiling_limit,
-                #[cfg(feature = "owned-tasks")]
+                #[cfg(feature = "owned_tasks")]
                 own_node_tasks: own_tasks,
                 background_tasks: std::sync::LazyLock::new(|| {
                     Arc::new(tasks::TaskOwner::production())
                 }),
-                #[cfg(any(feature = "rprx", test))]
                 vless_carrier_semaphore,
                 routes: route::RouteRuntimes::default(),
             },
@@ -1138,9 +1220,9 @@ impl OutboundRuntimeRegistry {
     }
 
     fn owns_tasks(&self) -> bool {
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         return self.own_node_tasks;
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         false
     }
 
@@ -1175,18 +1257,24 @@ impl OutboundRuntimeRegistry {
         self.get_ref(id).cloned()
     }
 
-    pub(crate) fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
+    pub fn get_ref(&self, id: &uuid::Uuid) -> Option<&Arc<NodeRuntime>> {
         self.nodes.get(id)
     }
 
     /// Chains rebuild their wrapper at every publication. Their physical owners
-    /// survive only when every hop is the same runtime, in the same order.
-    pub(crate) fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
+    /// survive only when every hop is the same runtime, in the same order. A
+    /// detoured node also needs its detour's runtimes unchanged.
+    pub fn retains_dial_path(&self, previous: &Self, id: &uuid::Uuid) -> bool {
         let (Some(current), Some(captured)) = (self.nodes.get(id), previous.nodes.get(id)) else {
             return false;
         };
         if Arc::ptr_eq(current, captured) {
-            return true;
+            let detour = current.node.resolved_detour_hops().unwrap_or_default();
+            return detour.iter().all(|hop| {
+                self.get_ref(hop)
+                    .zip(previous.get_ref(hop))
+                    .is_some_and(|(current, captured)| Arc::ptr_eq(current, captured))
+            });
         }
         let hops = current.chain_hops();
         let prior = captured.chain_hops();
@@ -1196,6 +1284,22 @@ impl OutboundRuntimeRegistry {
                 .iter()
                 .zip(prior)
                 .all(|(current, captured)| Arc::ptr_eq(current, captured))
+    }
+
+    /// Whether both generations dial `id` and its hops with the same settings, even if the
+    /// runtimes were rebuilt.
+    pub fn dials_like(&self, previous: &Self, id: &uuid::Uuid) -> bool {
+        let same = |id: &uuid::Uuid| {
+            self.get_ref(id)
+                .zip(previous.get_ref(id))
+                .is_some_and(|(current, captured)| same_dial_config(&current.node, &captured.node))
+        };
+        let node = self.get_ref(id).map(|runtime| &runtime.node);
+        let hops = node.and_then(|node| {
+            node.resolved_chain_hops()
+                .or_else(|| node.resolved_detour_hops())
+        });
+        same(id) && hops.unwrap_or_default().iter().all(same)
     }
 
     /// Intrinsic packet support from the bound chain or standalone node.
@@ -1236,7 +1340,7 @@ impl OutboundRuntimeRegistry {
         if let Some(owner) = std::sync::LazyLock::get(&self.background_tasks) {
             owner.reap();
         }
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         {
             for runtime in self.nodes.values() {
                 if let Some(owner) = &runtime.task_owner {
@@ -1257,7 +1361,7 @@ impl OutboundRuntimeRegistry {
     pub fn tasks_failed(&self) -> bool {
         let background = std::sync::LazyLock::get(&self.background_tasks)
             .is_some_and(|owner| owner.has_failed());
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         {
             background || {
                 let moved_out = self.moved_out.lock();
@@ -1266,7 +1370,7 @@ impl OutboundRuntimeRegistry {
                     .any(|(id, runtime)| !moved_out.contains(id) && runtime.tasks_failed())
             }
         }
-        #[cfg(not(feature = "owned-tasks"))]
+        #[cfg(not(feature = "owned_tasks"))]
         background
     }
 
@@ -1311,7 +1415,7 @@ impl OutboundRuntimeRegistry {
     pub async fn shutdown(&self) {
         self.begin_retirement();
         let moved_out: HashSet<uuid::Uuid> = self.moved_out.lock().clone();
-        #[cfg(feature = "owned-tasks")]
+        #[cfg(feature = "owned_tasks")]
         {
             for (id, runtime) in &self.nodes {
                 if !moved_out.contains(id)
@@ -1329,6 +1433,83 @@ impl OutboundRuntimeRegistry {
                 continue;
             }
             runtime.close().await;
+        }
+    }
+
+    /// Configured admission ceiling for this immutable generation.
+    pub fn dial_limit(&self) -> usize {
+        self.dial_limit
+    }
+
+    /// Acquire generation-local admission before the shared process gate so
+    /// low configured limits cannot hoard process capacity while waiting.
+    pub async fn acquire_dial_permit(&self) -> DialPermit {
+        admission::acquire_dial_permit_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore)
+            .await
+    }
+
+    /// Pin one configured server while keeping its TLS and request authority.
+    #[cfg(feature = "owned_tasks")]
+    pub async fn scope_pinned_dials<F>(
+        &self,
+        host: &str,
+        ip: std::net::IpAddr,
+        future: F,
+    ) -> F::Output
+    where
+        F: Future,
+    {
+        self.scope_server_pins(PinnedServers::new((host, ip), None), future)
+            .await
+    }
+
+    /// Bind pre-resolved entry addresses to this operation and its session factories.
+    #[cfg(feature = "owned_tasks")]
+    pub async fn scope_server_pins<F>(&self, pins: PinnedServers, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_server_pins_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            pins,
+            future,
+        )
+        .await
+    }
+
+    /// Bind physical attempts made by `future` to this generation's gates.
+    /// Nested dispatch through the same registry keeps the existing scope.
+    pub async fn scope_dials<F>(&self, future: F) -> F::Output
+    where
+        F: Future,
+    {
+        admission::scope_dials_for_gates(&self.dial_semaphore, &self.dial_ceiling_semaphore, future)
+            .await
+    }
+
+    /// Create a logical dial scope whose start callback fires only once.
+    pub fn dial_scope<C>(&self, on_start: C) -> Arc<DialScope>
+    where
+        C: FnOnce() + Send + 'static,
+    {
+        admission::dial_scope_for_gates(
+            &self.dial_semaphore,
+            &self.dial_ceiling_semaphore,
+            on_start,
+        )
+    }
+
+    /// Rebind autonomous pooled replacement dials after this generation is
+    /// published. Reused pools must stop consulting the predecessor's gate.
+    pub fn activate_background_dial_admission(&self) {
+        for runtime in self.nodes.values() {
+            runtime.bind_dial_admission(&admission::captured_dial_admission_for_gates(
+                &self.dial_semaphore,
+                &self.dial_ceiling_semaphore,
+                #[cfg(feature = "owned_tasks")]
+                runtime.task_owner.as_ref().map(Arc::downgrade),
+            ));
         }
     }
 }

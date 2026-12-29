@@ -39,8 +39,8 @@ fn vless_registry_builds_only_selected_path_pools() {
 async fn reserve_existing_cool_child(
     pool: &Arc<crate::proxy::vless::cool::VlessCoolPool>,
     expected: &Arc<crate::proxy::vless::cool::VlessCoolSession>,
-) -> crate::session::SessionPermit<crate::proxy::vless::cool::VlessCoolSession> {
-    let crate::session::SpeculativeCheckout::Shared { session, permit } =
+) -> honk_transport::session::SessionPermit<crate::proxy::vless::cool::VlessCoolSession> {
+    let honk_transport::session::SpeculativeCheckout::Shared { session, permit } =
         pool.checkout_speculative().await.unwrap()
     else {
         panic!("spare child capacity must not require a replacement carrier");
@@ -51,8 +51,8 @@ async fn reserve_existing_cool_child(
 
 #[tokio::test]
 async fn separate_cool_warm_transitions_preserve_opposite_child_admission() {
-    use crate::session::ManagedSession as _;
     use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpMux};
+    use honk_transport::session::ManagedSession as _;
     use std::num::NonZeroU16;
 
     enum Finish {
@@ -181,6 +181,7 @@ fn vless_source_id_normalizes_client_and_partitions_scope() {
     );
 }
 
+#[cfg(feature = "owned_tasks")]
 fn cold_probe_vless_node(name: &str) -> Node {
     let limit = std::num::NonZeroU16::new(8).unwrap();
     vless_node(
@@ -191,48 +192,6 @@ fn cold_probe_vless_node(name: &str) -> Node {
             udp443: honk_config::node::Udp443Policy::Reject,
         },
     )
-}
-
-#[test]
-fn cold_http_and_udp_probes_share_exhausted_generation_and_dns_carrier_gate() {
-    let node = cold_probe_vless_node("carrier-cold-probes");
-    let (generation, _) = OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-        std::slice::from_ref(&node),
-        1,
-        1,
-        1,
-        false,
-        None,
-    )
-    .unwrap();
-    let dns = generation.fork_for_dns().unwrap();
-    let held = dns.get(&node.id).unwrap().acquire_vless_carrier().unwrap();
-    let (http, http_guard) = crate::urltest::try_probe_runtime(
-        &generation,
-        &node,
-        crate::proxy::WarmRequirement::Session,
-    )
-    .unwrap();
-    let (udp, udp_guard) =
-        crate::urltest::try_probe_runtime(&dns, &node, crate::proxy::WarmRequirement::Udp).unwrap();
-    assert!(http_guard.is_some());
-    assert!(udp_guard.is_some());
-    for runtime in [&http, &udp] {
-        let error = runtime.acquire_vless_carrier().unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
-        ));
-    }
-
-    drop(held);
-    let held = http.acquire_vless_carrier().unwrap();
-    let error = udp.acquire_vless_carrier().unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<crate::proxy::PacketRejection>(),
-        Some(crate::proxy::PacketRejection::Capacity)
-    ));
-    drop(held);
 }
 
 #[test]
@@ -274,32 +233,6 @@ fn reload_and_dns_share_the_startup_vless_carrier_ceiling() {
     drop(successor_runtime.acquire_vless_carrier().unwrap());
 }
 
-#[test]
-fn zero_vless_carrier_ceiling_remains_zero_for_cold_probes() {
-    let node = cold_probe_vless_node("carrier-zero");
-    let (registry, _) = OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
-        std::slice::from_ref(&node),
-        1,
-        1,
-        0,
-        false,
-        None,
-    )
-    .unwrap();
-    for requirement in [
-        crate::proxy::WarmRequirement::Session,
-        crate::proxy::WarmRequirement::Udp,
-    ] {
-        let (runtime, guard) =
-            crate::urltest::try_probe_runtime(&registry, &node, requirement).unwrap();
-        assert!(guard.is_some());
-        let error = runtime.acquire_vless_carrier().unwrap_err();
-        assert!(matches!(
-            error.downcast_ref::<crate::proxy::PacketRejection>(),
-            Some(crate::proxy::PacketRejection::Capacity)
-        ));
-    }
-}
 #[test]
 fn vless_runtime_reuse_is_path_exact() {
     use honk_config::node::{Udp443Policy, VlessMultiplex, VlessUdpMux};
@@ -380,11 +313,11 @@ fn parsed_equivalent_vless_udp_fallbacks_reuse_runtime() {
     }
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn native_production_cool_factory_joins_carrier_io_before_shutdown_returns() {
-    use crate::session::ManagedSession as _;
     use futures_util::FutureExt as _;
+    use honk_transport::session::ManagedSession as _;
     use tokio::io::AsyncReadExt as _;
 
     let node = cold_probe_vless_node("joined-cool");

@@ -1,126 +1,15 @@
 use super::test_support::{HEADER_WIRE, fixed_session, hex};
 use super::*;
+use crate::proxy::addr;
+use futures_util::FutureExt;
+use md5::{Digest as _, Md5};
+use sha2::Sha256;
 use std::io;
+use tokio::io::AsyncReadExt;
 
-// Byte-level regression vectors produced by running the actual
-// Xray-core/sing-vmess Go code (aead/kdf.go, aead/authid.go,
-// aead/encrypt.go, encoding/auth.go semantics) with these fixed inputs.
 const UUID: &str = "b831381d-6324-4d53-ad4f-8cda48b30811";
-const CMD_KEY: &str = "b50d916ac0cec067981af8e5f38a758f";
-const AUTH_ID_KEY: &str = "1415ba74ca8b3d041a8f583fb4116315";
-const AUTH_ID: &str = "7997d3314952dc37e0b284331b6bb2e7"; // ts=1700000000, rand=deadbeef
-const HEADER_PLAIN: &str = "0122222222222222222222222222222222111111111111111111111111111111115a053300010050015db8d822aabbcc15eba2f4";
-const CHUNK0: &str = "cce0f4cf6e664ef12db2501e5fc2333f0d54118144ce186c4913a9a33a";
-const CHUNK1: &str = "821e7f5df60be7f0159bdf89de3bda5c55c920d471fda4d17d24ddb5fd";
-const CHUNK_TERM: &str = "f25f875b48011300760c657294fca053c869";
 const RESP_HEADER_WIRE: &str =
     "1ed5e218e618e8c5350363b980c93de5efa06015b5dc7a63f67ab72353ff9aa4f47a9ee044da";
-const RCHUNK0: &str = "a519478d162a2f176b9d3e71216983fc910451176407bbc97aa4daccb61c4740c0";
-const RCHUNK1: &str = "7baab45ea2ec0a90ad19bc5cacb263341906c9224a32ff3ce1dd65f2c0f7817120";
-
-fn fixed_cmd_key() -> [u8; 16] {
-    hex(CMD_KEY).try_into().unwrap()
-}
-
-#[test]
-fn test_derive_cmd_key_vector() {
-    let uuid = uuid::Uuid::parse_str(UUID).unwrap();
-    assert_eq!(
-        VmessHandler::derive_cmd_key(uuid.as_bytes()),
-        fixed_cmd_key()
-    );
-}
-
-#[test]
-fn test_kdf_auth_id_key_vector() {
-    assert_eq!(
-        kdf16(&fixed_cmd_key(), KDF_SALT_AUTH_ID, &[]).to_vec(),
-        hex(AUTH_ID_KEY)
-    );
-}
-
-#[test]
-fn test_auth_id_vector() {
-    let auth_id =
-        VmessHandler::create_auth_id(&fixed_cmd_key(), 1_700_000_000, [0xde, 0xad, 0xbe, 0xef]);
-    assert_eq!(auth_id.to_vec(), hex(AUTH_ID));
-}
-
-#[test]
-fn test_request_header_plain_vector() {
-    let session = fixed_session();
-    let target: SocketAddr = "93.184.216.34:80".parse().unwrap();
-    let plain =
-        VmessHandler::build_header_plain(&session, 3, &[0xaa, 0xbb, 0xcc], target, None).unwrap();
-    assert_eq!(plain, hex(HEADER_PLAIN));
-}
-
-#[test]
-fn test_request_header_wire_vector() {
-    let session = fixed_session();
-    let target: SocketAddr = "93.184.216.34:80".parse().unwrap();
-    let plain =
-        VmessHandler::build_header_plain(&session, 3, &[0xaa, 0xbb, 0xcc], target, None).unwrap();
-    let wire = VmessHandler::seal_request_header(
-        &fixed_cmd_key(),
-        &hex(AUTH_ID).try_into().unwrap(),
-        &[1, 2, 3, 4, 5, 6, 7, 8],
-        &plain,
-    );
-    assert_eq!(wire, hex(HEADER_WIRE));
-}
-
-#[test]
-fn test_body_chunk_vectors() {
-    let session = fixed_session();
-    let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    let c0 = body.seal_chunk(b"hello vmess");
-    let c1 = body.seal_chunk(b"hello vmess");
-    let term = body.seal_chunk(b"");
-    assert_eq!(c0, hex(CHUNK0));
-    assert_eq!(c1, hex(CHUNK1));
-    assert_eq!(term, hex(CHUNK_TERM));
-}
-
-/// Feed the exact bytes a Go (Xray-semantics) server would send and
-/// check the response header + body chunk decode end to end.
-#[tokio::test]
-async fn test_response_decode_vectors() {
-    let session = fixed_session();
-    let mut wire = hex(RESP_HEADER_WIRE);
-    wire.extend_from_slice(&hex(RCHUNK0));
-    wire.extend_from_slice(&hex(RCHUNK1));
-
-    let mut cursor: &[u8] = &wire;
-    read_response_header(&mut cursor, &session).await.unwrap();
-
-    let mut body = BodyChunks::new(&session.resp_key, &session.resp_iv).unwrap();
-    let mut out = Vec::new();
-    for _ in 0..2 {
-        let mut len_buf = [0u8; 2];
-        cursor.read_exact(&mut len_buf).await.unwrap();
-        let chunk_len = body.decode_len(len_buf) as usize;
-        let mut ct = vec![0u8; chunk_len];
-        cursor.read_exact(&mut ct).await.unwrap();
-        let n = body.open_chunk(&mut ct).unwrap();
-        out.extend_from_slice(&ct[..n]);
-    }
-    assert_eq!(out, b"HTTP/1.1 200 OKHTTP/1.1 200 OK");
-    assert!(cursor.is_empty());
-}
-
-/// The same wire bytes with a tampered response-header byte must fail
-/// the response-header equality check, not silently relay.
-#[tokio::test]
-async fn test_response_header_mismatch_fails() {
-    let session = Session {
-        resp_header: 0x5b,
-        ..fixed_session()
-    };
-    let wire = hex(RESP_HEADER_WIRE);
-    let mut cursor: &[u8] = &wire;
-    assert!(read_response_header(&mut cursor, &session).await.is_err());
-}
 
 #[tokio::test]
 async fn a_truncated_vmess_response_does_not_identify_a_tunneled_group_hop() {
@@ -142,39 +31,34 @@ async fn a_truncated_vmess_response_does_not_identify_a_tunneled_group_hop() {
     }
 }
 
-#[test]
-fn test_crc32_ieee() {
-    // crc32.ChecksumIEEE("123456789") = 0xCBF43926 (classic vector).
-    assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
-}
-
-#[test]
-fn test_fnv1a32() {
-    // fnv.New32a("hello") = 0x4f9f2cab.
-    assert_eq!(fnv1a32(b"hello"), 0x4F9F_2CAB);
-}
-
-#[test]
-fn test_chunk_nonce_layout() {
-    let iv = [0x22; 16];
-    let nonce = chunk_nonce(&iv, 0x0102);
-    assert_eq!(nonce[..2], [0x01, 0x02]);
-    assert_eq!(nonce[2..], [0x22; 10]);
-}
-
-#[test]
-fn test_body_chunk_roundtrip() {
+#[tokio::test]
+async fn vmess_nonce_wraps_past_u16_max_for_upstream_compat() {
     let session = fixed_session();
-    let mut tx = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    let mut rx = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-    for payload in [&b"hello vmess aead"[..], &vec![0xAB; CHUNK_MAX_LEN][..]] {
-        let wire = tx.seal_chunk(payload);
-        let len = rx.decode_len([wire[0], wire[1]]) as usize;
-        assert_eq!(len, payload.len() + GCM_TAG_LEN);
-        let mut ct = wire[2..].to_vec();
-        let n = rx.open_chunk(&mut ct).unwrap();
-        assert_eq!(&ct[..n], payload);
-    }
+    let last = || {
+        let mut body = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
+        body.set_next_nonce(Some(u16::MAX));
+        body
+    };
+    let mut tx = last();
+    let wire = tx.seal_chunk(b"last").unwrap();
+    let mut rx = last();
+    let len = rx.decode_len(wire[..2].try_into().unwrap()) as usize;
+    assert_eq!(rx.read_chunk(&mut &wire[2..], len).await.unwrap(), b"last");
+
+    // Chunk 65536 wraps cleanly to counter 0 to match upstream v2ray/sing-box.
+    let wrapped = tx.seal_chunk(b"next").unwrap();
+    let wlen = rx.decode_len(wrapped[..2].try_into().unwrap()) as usize;
+    assert_eq!(
+        rx.read_chunk(&mut &wrapped[2..], wlen).await.unwrap(),
+        b"next"
+    );
+
+    let term = last().seal_chunk(&[]).unwrap();
+    let (nonce, decoder) = last().into_terminator().unwrap().unwrap();
+    assert_eq!(nonce, chunk_nonce(&session.req_iv, u16::MAX));
+    decoder
+        .open_in_place(&nonce, &mut [], &term[2..], b"")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -266,14 +150,14 @@ async fn upload_batches_a_queued_burst_and_flushes_when_input_goes_idle() {
     let transport = RecordingTransport(recording.clone(), changed.clone());
     let header = b"request-header";
     let relay = tokio::spawn(async move {
-        vmess_relay(
+        relay::run(
             Box::new(transport),
             &mut relay_client,
-            header.to_vec(),
-            fixed_session(),
+            (header.to_vec(), fixed_session()),
             &super::super::transport::relay_upload::pipe().1,
             &mut None,
             &mut Vec::new(),
+            None,
         )
         .await
     });
@@ -310,10 +194,13 @@ async fn upload_batches_a_queued_burst_and_flushes_when_input_goes_idle() {
         let mut decoded = Vec::new();
         while !wire.is_empty() {
             let length = body.decode_len(wire[..2].try_into().unwrap()) as usize;
-            let mut chunk = wire[2..2 + length].to_vec();
-            let length = body.open_chunk(&mut chunk).unwrap();
-            decoded.extend_from_slice(&chunk[..length]);
-            wire = &wire[2 + chunk.len()..];
+            wire = &wire[2..];
+            decoded.extend(
+                body.read_chunk(&mut wire, length)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap(),
+            );
         }
         assert_eq!(decoded, payload);
         recording.flushes
@@ -328,7 +215,7 @@ async fn upload_batches_a_queued_burst_and_flushes_when_input_goes_idle() {
     assert!(relay.await.unwrap_err().is_cancelled());
 }
 
-#[cfg(feature = "owned-tasks")]
+#[cfg(feature = "owned_tasks")]
 #[tokio::test]
 async fn runtime_shutdown_joins_vmess_relay_with_live_stream() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -514,7 +401,7 @@ async fn rejected_response_header_surfaces_as_stream_error() {
     .expect("the stream must settle once the relay fails")
     .expect_err("a rejected response header must not read as EOF");
     assert!(out.is_empty());
-    assert!(crate::group::ScoreOutcome::from_io_error(&error).is_node_failure());
+    assert!(crate::ScoreOutcome::from_io_error(&error).is_node_failure());
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
 }
 
@@ -594,9 +481,9 @@ async fn response_header_eof_and_transport_failures_keep_scope_and_cause() {
         .expect("header transport failure must settle the returned stream")
         .expect_err("an absent or partial response header must not read as clean EOF");
         assert_eq!(error.kind(), kind);
-        let outcome = crate::group::ScoreOutcome::from_io_error(&error);
+        let outcome = crate::ScoreOutcome::from_io_error(&error);
         if prefix_len == 0 && clean_eof {
-            assert_eq!(outcome, crate::group::ScoreOutcome::Io(kind));
+            assert_eq!(outcome, crate::ScoreOutcome::Io(kind));
         } else {
             assert!(outcome.is_node_failure(), "{outcome:?}");
         }
@@ -611,7 +498,7 @@ async fn response_header_eof_and_transport_failures_keep_scope_and_cause() {
 
 #[tokio::test]
 async fn response_chunk_length_preserves_typed_carrier_failures_after_payload() {
-    use crate::group::ScoreOutcome;
+    use crate::ScoreOutcome;
     use crate::proxy::error::IntermediateTargetFailure;
     use crate::proxy::{NodeFailure, PacketRejection, TargetFailure};
 
@@ -680,15 +567,19 @@ async fn response_chunk_length_preserves_typed_carrier_failures_after_payload() 
             let session = fixed_session();
             let mut body = BodyChunks::new(&session.resp_key, &session.resp_iv).unwrap();
             let payload = b"HTTP/1.1 200 OK";
-            peer.write_all(&body.seal_chunk(payload)).await.unwrap();
+            peer.write_all(&body.seal_chunk(payload).unwrap())
+                .await
+                .unwrap();
             let mut received = [0; b"HTTP/1.1 200 OK".len()];
             stream.read_exact(&mut received).await.unwrap();
             assert_eq!(&received, payload);
 
             if terminal_chunk {
-                peer.write_all(&body.seal_chunk(b"")).await.unwrap();
+                peer.write_all(&body.seal_chunk(b"").unwrap())
+                    .await
+                    .unwrap();
             } else if length_prefix {
-                peer.write_all(&body.seal_chunk(b"next")[..1])
+                peer.write_all(&body.seal_chunk(b"next").unwrap()[..1])
                     .await
                     .unwrap();
             }
@@ -705,7 +596,7 @@ async fn response_chunk_length_preserves_typed_carrier_failures_after_payload() 
                 stream.shutdown().await.unwrap();
                 let mut expected = hex(HEADER_WIRE);
                 let mut upload = BodyChunks::new(&session.req_key, &session.req_iv).unwrap();
-                expected.extend(upload.seal_chunk(&[]));
+                expected.extend(upload.seal_chunk(&[]).unwrap());
                 let mut sent = Vec::new();
                 peer.read_to_end(&mut sent).await.unwrap();
                 assert_eq!(sent, expected);
@@ -716,7 +607,7 @@ async fn response_chunk_length_preserves_typed_carrier_failures_after_payload() 
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn deferred_request_observation_follows_relay_write_not_stream_construction() {
     use crate::runtime::flow_observation::{FlowContext, FlowEvent, FlowObserver};
@@ -790,18 +681,51 @@ async fn read_request_header(wire: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
 }
 
 async fn read_first_chunk(wire: &mut (impl AsyncRead + Unpin), header: &[u8]) -> Vec<u8> {
-    let mut upload = BodyChunks::new(
+    let mut upload = upload_chunks(header);
+    read_upload_chunk(wire, &mut upload).await
+}
+
+fn upload_chunks(header: &[u8]) -> BodyChunks {
+    BodyChunks::new(
         header[17..33].try_into().unwrap(),
         header[1..17].try_into().unwrap(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+async fn read_upload_chunk(
+    wire: &mut (impl AsyncRead + Unpin),
+    upload: &mut BodyChunks,
+) -> Vec<u8> {
     let mut len = [0u8; 2];
     wire.read_exact(&mut len).await.unwrap();
-    let mut chunk = vec![0u8; upload.decode_len(len) as usize];
-    wire.read_exact(&mut chunk).await.unwrap();
-    let size = upload.open_chunk(&mut chunk).unwrap();
-    chunk.truncate(size);
-    chunk
+    let length = upload.decode_len(len) as usize;
+    upload.read_chunk(wire, length).await.unwrap()
+}
+
+fn response_wire(header: &[u8], payload: &[u8]) -> Vec<u8> {
+    let resp_key: [u8; 16] = Sha256::digest(&header[17..33])[..16].try_into().unwrap();
+    let resp_iv: [u8; 16] = Sha256::digest(&header[1..17])[..16].try_into().unwrap();
+    let response = [header[33], 0, 0, 0];
+    let mut reply = VmessHandler::seal_aad(
+        &kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]),
+        &kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]),
+        &(response.len() as u16).to_be_bytes(),
+        &[],
+    );
+    reply.extend(VmessHandler::seal_aad(
+        &kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]),
+        &kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]),
+        &response,
+        &[],
+    ));
+    reply.extend(
+        BodyChunks::new(&resp_key, &resp_iv)
+            .unwrap()
+            .seal_chunk(payload)
+            .unwrap(),
+    );
+    reply
 }
 
 /// A minimal AEAD server on the far end of a tunneled carrier: it opens the
@@ -816,32 +740,12 @@ async fn dial_over_relays_through_the_carrier() {
             &header[37..45],
             &[CMD_TCP, 0x00, 0x50, addr::ATYP_VMESS.ipv4, 93, 184, 216, 34]
         );
-        let req_iv: [u8; 16] = header[1..17].try_into().unwrap();
-        let req_key: [u8; 16] = header[17..33].try_into().unwrap();
-        let resp_key: [u8; 16] = Sha256::digest(req_key)[..16].try_into().unwrap();
-        let resp_iv: [u8; 16] = Sha256::digest(req_iv)[..16].try_into().unwrap();
-
         assert_eq!(read_first_chunk(&mut server, &header).await, *b"ping");
 
-        let response = [header[33], 0, 0, 0];
-        let mut reply = VmessHandler::seal_aad(
-            &kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]),
-            &kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]),
-            &(response.len() as u16).to_be_bytes(),
-            &[],
-        );
-        reply.extend(VmessHandler::seal_aad(
-            &kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]),
-            &kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]),
-            &response,
-            &[],
-        ));
-        reply.extend(
-            BodyChunks::new(&resp_key, &resp_iv)
-                .unwrap()
-                .seal_chunk(b"pong"),
-        );
-        server.write_all(&reply).await.unwrap();
+        server
+            .write_all(&response_wire(&header, b"pong"))
+            .await
+            .unwrap();
         let mut rest = Vec::new();
         server.read_to_end(&mut rest).await.ok();
     });
@@ -917,10 +821,10 @@ async fn accept_socks_for_vmess(listener: &tokio::net::TcpListener) -> TcpStream
 
 #[tokio::test]
 async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
-    use crate::group::{OwnedTarget, RoutedTarget, ScoreOutcome};
-    use crate::proxy::{DialFailureScope, ProxyRegistry, dial_failure_scope};
+    use crate::ScoreOutcome;
+    use crate::proxy::{DialFailureScope, DialRef, ProxyRegistry, dial_failure_scope};
     use crate::runtime::OutboundRuntimeRegistry;
-    use crate::test_support::{assert_score_failure_scope, chain, socks5};
+    use crate::test_support::{chain, socks5};
     use honk_config::group_graph::{Composed, compose};
     use std::time::Duration;
     use tokio::net::TcpListener;
@@ -929,37 +833,25 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
     let front = socks5("front", "127.0.0.1", listener.local_addr().unwrap().port());
     let vmess = chain_vmess_node();
     let configured = chain(&[&front, &vmess]);
+    let configured_id = configured.id;
     let Composed::Routed(route) = compose(configured.id, &[front.id, vmess.id], [vmess.id]) else {
         panic!("expected a route with the same physical hops as the chain");
     };
-    let standalone = OwnedTarget::node(configured.clone());
-    let mut routed = OwnedTarget::node(configured.clone());
-    routed.route = Some(Box::new(RoutedTarget {
-        route,
-        hop_names: [front.name.clone(), vmess.name.clone()].into(),
-    }));
     let generation = Arc::new(OutboundRuntimeRegistry::build(&[configured, front, vmess]).unwrap());
     let registry = ProxyRegistry::default_resolver().unwrap();
 
-    for (owned, expected, projected, hard_failures) in [
+    for (dial_ref, expected) in [
+        (DialRef::Node(configured_id), ScoreOutcome::NodeFailure),
         (
-            &standalone,
-            ScoreOutcome::NodeFailure,
-            ScoreOutcome::NodeFailure,
-            1,
-        ),
-        (
-            &routed,
+            DialRef::Route(&route),
             ScoreOutcome::Io(io::ErrorKind::ConnectionReset),
-            ScoreOutcome::RouteFailure,
-            0,
         ),
     ] {
         let client = async {
             let mut stream = registry
                 .dial_ref(
                     Arc::clone(&generation),
-                    owned.dial_ref(),
+                    dial_ref,
                     "127.0.0.1:8080".parse().unwrap(),
                     None,
                     Duration::from_secs(2),
@@ -987,9 +879,6 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
         assert_eq!(dial_failure_scope(&error), DialFailureScope::Unattributed);
         let outcome = ScoreOutcome::from_io_error(&error);
         assert_eq!(outcome, expected);
-        let score = owned.score_failure(outcome, &error);
-        assert_eq!(score, projected);
-        assert_score_failure_scope(&owned.node, &[score], true, hard_failures, hard_failures);
         let error = anyhow::Error::new(error);
         let cause = error.root_cause().downcast_ref::<io::Error>().unwrap();
         assert_eq!(cause.raw_os_error(), Some(libc::ECONNRESET));
@@ -999,8 +888,8 @@ async fn vmess_header_reset_after_open_respects_configured_chain_ownership() {
 
 #[tokio::test]
 async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset() {
-    use crate::group::{OwnedTarget, RoutedTarget, ScoreOutcome};
-    use crate::proxy::{DialFailureScope, ProxyRegistry, dial_failure_scope, failed_hop};
+    use crate::ScoreOutcome;
+    use crate::proxy::{DialFailureScope, DialRef, ProxyRegistry, dial_failure_scope, failed_hop};
     use crate::runtime::OutboundRuntimeRegistry;
     use crate::test_support::{TCP_TARGET, socks5};
     use honk_config::group_graph::{Composed, compose};
@@ -1015,11 +904,6 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
         let Composed::Routed(route) = compose(front.id, &[front.id], [mid.id, exit.id]) else {
             panic!("expected three hops");
         };
-        let mut owned = OwnedTarget::node(front.clone());
-        owned.route = Some(Box::new(RoutedTarget {
-            route,
-            hop_names: [front.name.clone(), mid.name.clone(), exit.name.clone()].into(),
-        }));
         let middle_id = mid.id;
         let generation = Arc::new(OutboundRuntimeRegistry::build(&[front, mid, exit]).unwrap());
         let registry = ProxyRegistry::default_resolver().unwrap();
@@ -1050,7 +934,7 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
         };
         let dial = registry.dial_ref(
             Arc::clone(&generation),
-            owned.dial_ref(),
+            DialRef::Route(&route),
             TCP_TARGET.parse().unwrap(),
             None,
             Duration::from_secs(2),
@@ -1064,14 +948,12 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
             assert_eq!(dial_failure_scope(error.as_ref()), DialFailureScope::Hop(1));
             let located = failed_hop(&error).unwrap();
             assert_eq!((located.hop, located.node), (1, middle_id));
-            assert_eq!(owned.failure_owner(&error), Some(middle_id));
             assert!(ScoreOutcome::from_error(&error).is_node_failure());
         } else {
             assert_eq!(
                 dial_failure_scope(error.as_ref()),
                 DialFailureScope::Unattributed
             );
-            assert_eq!(owned.failure_owner(&error), None);
             let cause = error.root_cause().downcast_ref::<io::Error>().unwrap();
             assert_eq!(cause.raw_os_error(), Some(libc::ECONNRESET));
             assert!(!ScoreOutcome::from_error(&error).is_node_failure());
@@ -1080,4 +962,165 @@ async fn three_hop_vmess_attributes_a_bad_header_but_not_a_socks_carrier_reset()
     }
 }
 
+#[tokio::test]
+async fn vmess_ciphers_roundtrip_chacha_none_and_zero() {
+    let uuid = uuid::Uuid::parse_str(UUID).unwrap();
+    let target: SocketAddr = "93.184.216.34:443".parse().unwrap();
+
+    for (cipher_name, expected_sec, expected_opt) in [
+        (
+            "chacha20-poly1305",
+            SECURITY_CHACHA20_POLY1305,
+            REQUEST_OPTION,
+        ),
+        ("none", SECURITY_NONE, REQUEST_OPTION),
+        ("zero", SECURITY_NONE, REQUEST_OPTION_NONE),
+    ] {
+        let security = VmessSecurity::resolve(Some(cipher_name)).unwrap();
+        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
+        let mut client = VmessHandler::perform_handshake_with_security(
+            uuid.as_bytes(),
+            Box::new(client_io),
+            target,
+            None,
+            security,
+            false,
+        )
+        .unwrap();
+
+        let server = tokio::spawn(async move {
+            let header = read_request_header(&mut server_io).await;
+            assert_eq!(header[34], expected_opt, "{cipher_name}");
+            assert_eq!(header[35] & 0x0f, expected_sec, "{cipher_name}");
+
+            let req_iv: [u8; 16] = header[1..17].try_into().unwrap();
+            let req_key: [u8; 16] = header[17..33].try_into().unwrap();
+            let resp_key: [u8; 16] = Sha256::digest(req_key)[..16].try_into().unwrap();
+            let resp_iv: [u8; 16] = Sha256::digest(req_iv)[..16].try_into().unwrap();
+
+            let request_payload = if security == VmessSecurity::Zero {
+                let mut raw = vec![0u8; 5];
+                server_io.read_exact(&mut raw).await.unwrap();
+                raw
+            } else {
+                let mut upload = BodyChunks::for_security(security, &req_key, &req_iv).unwrap();
+                let chunk = read_upload_chunk(&mut server_io, &mut upload).await;
+                let mut eof_len = [0u8; 2];
+                server_io.read_exact(&mut eof_len).await.unwrap();
+                assert_eq!(
+                    upload.decode_len(eof_len) as usize,
+                    upload.tag_len(),
+                    "{cipher_name} terminator"
+                );
+                if upload.tag_len() > 0 {
+                    let _ = upload
+                        .read_chunk(&mut server_io, upload.tag_len())
+                        .await
+                        .unwrap();
+                }
+                chunk
+            };
+            assert_eq!(request_payload, b"hello", "{cipher_name}");
+
+            let response_hdr = [header[33], 0, 0, 0];
+            let mut reply = VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_LEN_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_LEN_IV, &[]),
+                &(response_hdr.len() as u16).to_be_bytes(),
+                &[],
+            );
+            reply.extend(VmessHandler::seal_aad(
+                &kdf16(&resp_key, KDF_SALT_RESP_KEY, &[]),
+                &kdf12(&resp_iv, KDF_SALT_RESP_IV, &[]),
+                &response_hdr,
+                &[],
+            ));
+            if security == VmessSecurity::Zero {
+                reply.extend_from_slice(b"world");
+            } else {
+                let mut down = BodyChunks::for_security(security, &resp_key, &resp_iv).unwrap();
+                reply.extend(down.seal_chunk(b"world").unwrap());
+                reply.extend(down.seal_chunk(&[]).unwrap());
+            }
+            server_io.write_all(&reply).await.unwrap();
+            server_io.shutdown().await.unwrap();
+        });
+
+        client.stream.write_all(b"hello").await.unwrap();
+        client.stream.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        client.stream.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"world", "{cipher_name}");
+        server.await.unwrap();
+    }
+}
+
+#[test]
+fn vmess_chacha20_key_derives_double_md5() {
+    let key16 = [0x11u8; 16];
+    let key32 = chacha20_key(&key16);
+    assert_eq!(&key32[..16], Md5::digest(key16).as_slice());
+    assert_eq!(&key32[16..], Md5::digest(&key32[..16]).as_slice());
+}
+
+#[tokio::test]
+async fn vmess_global_padding_and_authenticated_length_roundtrip() {
+    for security in [VmessSecurity::Aes128Gcm, VmessSecurity::ChaCha20Poly1305] {
+        for (global_padding, authenticated_length) in [(true, false), (false, true), (true, true)] {
+            let opts = VmessChunkOptions {
+                global_padding,
+                authenticated_length,
+            };
+            let session = Session::with_options(security, false, opts);
+            let mut upload_tx = BodyChunks::for_session(&session, true).unwrap();
+            let mut upload_rx = BodyChunks::for_security_with_options(
+                security,
+                &session.req_key,
+                &session.req_iv,
+                &session.req_key,
+                &session.req_iv,
+                opts,
+            )
+            .unwrap();
+
+            let msg = b"vmess-padding-authlen-upload";
+            let sealed = upload_tx.seal_chunk(msg).unwrap();
+            let len_size = upload_rx.len_field_size();
+            let (chunk_len, pad_len) = upload_rx
+                .decode_len_and_padding(&sealed[..len_size])
+                .unwrap();
+            let mut cursor = std::io::Cursor::new(&sealed[len_size..]);
+            let opened = upload_rx
+                .read_chunk_padded(&mut cursor, chunk_len, pad_len)
+                .await
+                .unwrap();
+            assert_eq!(opened, msg);
+
+            // Response direction: auth_len uses req_key/req_iv while padding + body use resp_key/resp_iv.
+            let mut down_tx = BodyChunks::for_security_with_options(
+                security,
+                &session.req_key,
+                &session.req_iv,
+                &session.resp_key,
+                &session.resp_iv,
+                opts,
+            )
+            .unwrap();
+            let mut down_rx = BodyChunks::for_session(&session, false).unwrap();
+            let reply = b"vmess-padding-authlen-download";
+            let sealed_reply = down_tx.seal_chunk(reply).unwrap();
+            let (r_len, r_pad) = down_rx
+                .decode_len_and_padding(&sealed_reply[..down_rx.len_field_size()])
+                .unwrap();
+            let mut r_cursor = std::io::Cursor::new(&sealed_reply[down_rx.len_field_size()..]);
+            let opened_reply = down_rx
+                .read_chunk_padded(&mut r_cursor, r_len, r_pad)
+                .await
+                .unwrap();
+            assert_eq!(opened_reply, reply);
+        }
+    }
+}
+
+mod vmess_uot;
 mod websocket;

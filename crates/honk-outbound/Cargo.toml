@@ -7,31 +7,42 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-ebpf-common.workspace = true
+honk-transport.workspace = true
+honk-proto-anytls.workspace = true
+honk-proto-direct.workspace = true
+honk-proto-http.workspace = true
+honk-proto-hysteria2 = { workspace = true, optional = true }
+honk-proto-naive = { workspace = true, optional = true }
+honk-proto-shadowsocks.workspace = true
+honk-proto-shadowtls.workspace = true
+honk-proto-snell.workspace = true
+honk-proto-socks.workspace = true
+honk-proto-tailscale = { workspace = true, optional = true }
+honk-proto-trojan.workspace = true
+honk-proto-trusttunnel.workspace = true
+honk-proto-tuic = { workspace = true, optional = true }
+honk-proto-vless.workspace = true
+honk-proto-vmess.workspace = true
+honk-proto-wireguard = { workspace = true, optional = true }
+honk-proto-masque = { workspace = true, optional = true }
 tokio.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-serde.workspace = true
 rand.workspace = true
 uuid.workspace = true
 sha1.workspace = true
 sha2.workspace = true
-sha3.workspace = true
-shake.workspace = true
 hmac.workspace = true
 hkdf.workspace = true
 boring.workspace = true
 boring-sys.workspace = true
 tokio-boring.workspace = true
-brotli.workspace = true
-webpki-root-certs.workspace = true
 foreign-types.workspace = true
 aes-gcm.workspace = true
-aes.workspace = true
-chacha20.workspace = true
-chacha20poly1305.workspace = true
 blake3.workspace = true
 bytes.workspace = true
 base64.workspace = true
@@ -43,17 +54,27 @@ parking_lot.workspace = true
 lru.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
-percent-encoding.workspace = true
-# QUIC transport (TUIC / Hysteria2 / Juicity outbounds)
+# QUIC transport (TUIC / Hysteria2 outbounds)
 quinn.workspace = true
-quinn-proto.workspace = true
-# HTTP/2 client for the urltest latency probe (urltest.rs)
+# HTTP/2 and HTTP/1+HTTP/3 client transports (urltest + XHTTP)
 h2.workspace = true
 http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+h3.workspace = true
+h3-quinn.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
+honk-proto-anytls = { workspace = true, features = ["test_util"] }
+honk-proto-hysteria2 = { workspace = true, features = ["test_util"] }
+honk-proto-shadowtls = { workspace = true, features = ["test_util"] }
+honk-proto-snell = { workspace = true, features = ["test_util"] }
+honk-proto-vless = { workspace = true, features = ["test_util"] }
+honk-proto-vmess = { workspace = true, features = ["test_util"] }
+honk-transport = { workspace = true, features = ["test_util"] }
+jiff.workspace = true
 rcgen.workspace = true
+tempfile.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
@@ -64,12 +85,16 @@ stats_alloc = "0.1.10"
 tokio-rustls.workspace = true
 
 [features]
-# VLESS (xtls-rprx-vision flow) / VMess proxy handlers. Off by default:
-# descriptor facts stay unconditional; normal feature-off builds have neither
-# handlers nor VLESS runtime pools/carrier semaphores. Unit backend tests remain.
-rprx = []
-flow-observation = []
-owned-tasks = []
+default = []
+naive_outbound = ["dep:honk-proto-naive"]
+quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
+tailscale = ["dep:honk-proto-tailscale", "honk-proto-tailscale/tailscale"]
+wireguard = ["dep:honk-proto-wireguard", "dep:honk-proto-masque"]
+grpc = ["honk-transport/grpc"]
+reality = ["honk-transport/reality"]
+flow_observation = ["honk-transport/flow_observation"]
+owned_tasks = ["honk-transport/owned_tasks"]
+test_util = ["honk-transport/test_util"]
 
 [[bench]]
 name = "ss_aead"
@@ -77,25 +102,18 @@ harness = false
 
 [[example]]
 name = "vmess_lab59"
-required-features = ["rprx"]
 
 [[example]]
 name = "vless_bench"
-required-features = ["rprx"]
 
 [[example]]
 name = "proto_bench"
-required-features = ["rprx"]
 
 [[example]]
 name = "vless_transports"
-required-features = ["rprx"]
-
-[[bench]]
-name = "group_selection"
-harness = false
 
 [[bench]]
 name = "vless_vision"
 harness = false
-required-features = ["rprx"]
+
+[lints]

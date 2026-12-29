@@ -1,6 +1,7 @@
 use super::*;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Independent peer-side codec: addresses are spelled out byte by byte so
 /// the production encoder and decoder are not what verifies each other.
@@ -69,17 +70,7 @@ fn transport_over<S: AsyncReadWrite + 'static>(
     target: SocketAddr,
     domain: Option<&str>,
 ) -> TrojanUdpTransport {
-    let (rd, wr) = tokio::io::split(Box::new(stream) as Box<dyn AsyncReadWrite>);
-    TrojanUdpTransport {
-        writer: tokio::sync::Mutex::new(wr),
-        poison: crate::proxy::FramePoison::default(),
-        reader: tokio::sync::Mutex::new(rd),
-        addr_header: addr::encode_address(target, domain).unwrap(),
-        domain: domain.map(Box::from),
-        relay_addr: target,
-        exit: None,
-        tls_handoff: Some(false),
-    }
+    TrojanUdpTransport::from_stream(Box::new(stream), target, domain, Some(false)).unwrap()
 }
 
 /// send_packet frames `addr|len|CRLF|payload`; recv_packet unframes the
@@ -565,4 +556,48 @@ async fn tunneled_associate_carries_every_destination_on_the_carrier() {
     server.write_all(&malformed).await.unwrap();
     let error = transport.recv_packet(&mut buf).await.unwrap_err();
     assert_eq!(crate::proxy::error::hop_io_failure(&error), Some(1));
+}
+
+#[tokio::test]
+async fn trojan_ss_opts_encrypts_trojan_header_over_carrier() {
+    let target: SocketAddr = "192.0.2.9:443".parse().unwrap();
+    let mut node = Node {
+        name: "trojan-ss".into(),
+        host: "must-not-resolve.invalid".into(),
+        port: 443,
+        outbound: honk_config::node::OutboundConfig::Trojan(honk_config::node::TrojanConfig {
+            password: Some("trojan-pw".into()),
+            shadowsocks: Some(honk_config::node::TrojanShadowsocksConfig {
+                method: "aes-128-gcm".into(),
+                password: "ss-inner-password".into(),
+            }),
+            tls: honk_config::node::TlsOptions {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+    let runtime = crate::runtime::NodeRuntime::try_ephemeral(&node).unwrap();
+    let (carrier, mut server) = tokio::io::duplex(4096);
+    let handler = TrojanHandler::new();
+    let mut proxy = handler
+        .dial_over(
+            runtime,
+            Box::new(carrier),
+            target,
+            None,
+            TunnelDialOptions::new(std::time::Duration::from_secs(3)),
+        )
+        .await
+        .unwrap();
+    let mut first_bytes = vec![0u8; 64];
+    let n = server.read(&mut first_bytes).await.unwrap();
+    assert!(n > 16);
+    // Outer wire begins with SS salt + AEAD tag, never raw ASCII SHA224 password hash.
+    // Random bytes may well contain a CRLF, but not 16 hex digits in a row.
+    assert!(!first_bytes[..16].iter().all(u8::is_ascii_hexdigit));
+    drop(proxy.stream.shutdown().await);
 }

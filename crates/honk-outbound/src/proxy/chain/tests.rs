@@ -1,5 +1,5 @@
 use super::*;
-use crate::group::ScoreOutcome;
+use crate::ScoreOutcome;
 use crate::proxy::{
     DialFailureScope, DialRef, NodeFailure, ProxyRegistry, TargetFailure, dial_failure_scope,
     failed_hop, node_failure, target_failure,
@@ -124,7 +124,6 @@ async fn an_earlier_hop_target_failure_is_a_chain_failure() {
 
 #[tokio::test]
 async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_not() {
-    use crate::group::{OwnedTarget, RoutedTarget};
     use std::sync::atomic::Ordering;
 
     let ingress = socks5_relay(Vec::new(), true).await;
@@ -134,23 +133,14 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
     let exit = socks5("exit", "127.0.0.1", 9);
     let configured = chain(&[&front, &mid]);
     let route = route(&configured, &[&front, &mid, &exit]);
-    let standalone = OwnedTarget::node(configured.clone());
-    let mut routed = OwnedTarget::node(configured.clone());
-    routed.route = Some(Box::new(RoutedTarget {
-        route,
-        hop_names: [front.name.clone(), mid.name.clone(), exit.name.clone()].into(),
-    }));
+    let configured_id = configured.id;
     let generation =
-        Arc::new(OutboundRuntimeRegistry::build(&[configured.clone(), front, mid, exit]).unwrap());
+        Arc::new(OutboundRuntimeRegistry::build(&[configured, front, mid, exit]).unwrap());
     let registry = ProxyRegistry::default_resolver().unwrap();
-    for (owner_target, scope, owner) in [
-        (
-            &standalone,
-            DialFailureScope::Prefix(1),
-            Some(configured.id),
-        ),
-        (&routed, DialFailureScope::Prefix(1), Some(configured.id)),
-        (&routed, DialFailureScope::Prefix(2), None),
+    for (dial, scope) in [
+        (DialRef::Node(configured_id), DialFailureScope::Prefix(1)),
+        (DialRef::Route(&route), DialFailureScope::Prefix(1)),
+        (DialRef::Route(&route), DialFailureScope::Prefix(2)),
     ] {
         ingress
             .refuse
@@ -158,7 +148,7 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
         let error = registry
             .dial_ref(
                 Arc::clone(&generation),
-                owner_target.dial_ref(),
+                dial,
                 target(),
                 None,
                 Duration::from_secs(1),
@@ -166,7 +156,6 @@ async fn internal_refusals_charge_the_configured_chain_but_boundary_refusals_do_
             .await
             .unwrap_err();
         assert_eq!(dial_failure_scope(error.as_ref()), scope);
-        assert_eq!(owner_target.failure_owner(&error), owner);
     }
     assert_eq!(middle.requests(), ["127.0.0.1:9"]);
 }
@@ -322,13 +311,11 @@ async fn composed_udp_locates_codec_faults_but_not_partial_replies() {
             &b"\x01\xc0\x00\x02\x01\x00\x35\x00\x20\r\n"[..],
             DialFailureScope::Unattributed,
         ),
-        #[cfg(feature = "rprx")]
         (
             NodeProtocol::VLess,
             &b"\x01\x00"[..],
             DialFailureScope::Hop(1),
         ),
-        #[cfg(feature = "rprx")]
         (
             NodeProtocol::VLess,
             &b"\x01"[..],
@@ -409,9 +396,7 @@ async fn three_hops_carry_udp_to_the_exit() {
 #[tokio::test]
 async fn four_hop_configured_chain_and_nested_group_route_carry_udp() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        use crate::alive::{IpVersion, ProbeDomain};
-        use crate::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
-        use honk_config::group::Group;
+        use honk_config::group_graph::{Composed, compose};
 
         let server = trojan_udp_echo().await;
         let inner = socks5_relay(vec![("land.test", server)], false).await;
@@ -422,44 +407,17 @@ async fn four_hop_configured_chain_and_nested_group_route_carry_udp() {
         let next = socks5("inner", "inner.test", inner.addr.port());
         let land = trojan_exit("land", "land.test", server.port());
         let via = chain(&[&front, &mid, &next, &land]);
-        let groups = [
-            Group {
-                name: "first".into(),
-                nodes: vec![front.id],
-                exit: Some(mid.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "second".into(),
-                groups: vec!["first".into()],
-                exit: Some(next.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "last".into(),
-                groups: vec!["second".into()],
-                exit: Some(land.name.clone()),
-                ..Default::default()
-            },
-        ];
         let hops = [front.id, mid.id, next.id, land.id];
-        let chain_id = via.id;
-        let nodes = [via, front, mid, next, land];
-        let manager = GroupManager::new(&groups, &nodes);
-        let context = ScoreSelectionContext::aggregate(
-            SelectionNetwork::Udp,
-            ProbeDomain::DataUdp,
-            IpVersion::V4,
-        );
-        let plan = manager.selection_plan_for_target("last", &context);
-        let [entry] = plan.entries.as_slice() else {
+        let Composed::Routed(route) = compose(front.id, &[front.id], [mid.id, next.id, land.id])
+        else {
             panic!("expected one route")
         };
-        let route = entry.route.as_deref().unwrap();
         assert_eq!(route.hops(), hops);
+        let chain_id = via.id;
+        let nodes = [via, front, mid, next, land];
         let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
         let registry = ProxyRegistry::default_resolver().unwrap();
-        for dial in [DialRef::Node(chain_id), DialRef::Route(route)] {
+        for dial in [DialRef::Node(chain_id), DialRef::Route(&route)] {
             let timeout = Duration::from_secs(3);
             let transport = match dial {
                 DialRef::Node(id) => {
@@ -518,7 +476,50 @@ async fn an_earlier_hop_target_failure_fails_a_udp_chain_at_the_next_hop() {
     );
 }
 
-#[cfg(feature = "rprx")]
+#[tokio::test]
+async fn vmess_uot_route_checks_exit_before_connect_and_preserves_socks_refusal() {
+    let relay = socks5_relay(Vec::new(), true).await;
+    let front = socks5("front", "127.0.0.1", relay.addr.port());
+    let registry = ProxyRegistry::default_resolver().unwrap();
+    for (enabled, transport, ech, expected) in [
+        (false, "tcp", false, DialFailureScope::LocalRejection),
+        (true, "xhttp", false, DialFailureScope::LocalRejection),
+        (true, "tcp", true, DialFailureScope::LocalRejection),
+        (true, "tcp", false, DialFailureScope::Prefix(1)),
+    ] {
+        let mut cfg = honk_config::node::VmessConfig {
+            uuid: Some("00000000-0000-4000-8000-000000000001".into()),
+            udp_over_tcp: enabled,
+            ..Default::default()
+        };
+        cfg.transport.transport = transport.into();
+        cfg.tls.ech_enabled = ech;
+        cfg.tls.enabled = ech;
+        cfg.tls.sni = ech.then(|| "exit.example".into());
+        let mut exit = node("exit", "127.0.0.1", 9, OutboundConfig::Vmess(cfg));
+        exit.normalize_stream_transport().unwrap();
+        exit.id = exit.derive_id();
+        let route = route(&front, &[&front, &exit]);
+        let generation = Arc::new(OutboundRuntimeRegistry::build(&[front.clone(), exit]).unwrap());
+        let error = registry
+            .dial_udp_route(
+                generation.clone(),
+                &route,
+                target(),
+                None,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(dial_failure_scope(error.as_ref()), expected, "{error:#}");
+        assert_eq!(
+            relay.requests().len(),
+            usize::from(expected == DialFailureScope::Prefix(1))
+        );
+        generation.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn socks5_front_carries_a_vless_native_udp_exit() {
     use tokio::io::AsyncWriteExt;
@@ -847,7 +848,7 @@ impl FakeHop {
         self.calls.lock().unwrap().push(call);
         tokio::time::sleep(self.delay).await;
         if masked {
-            return Err(crate::reality::RealityMaskCertificate.into());
+            return Err(honk_transport::reality::RealityMaskCertificate.into());
         }
         if let Some(failure) = self.failure {
             return Err(failure());
@@ -1229,7 +1230,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
     for udp in [false, true] {
         let fakes = Fakes::new(
             FakeHop {
-                failure: Some(|| crate::reality::RealityMaskCertificate.into()),
+                failure: Some(|| honk_transport::reality::RealityMaskCertificate.into()),
                 ..Default::default()
             },
             FakeHop::default(),
@@ -1243,7 +1244,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
             assert!(reality_mask_certificate(&error), "{error:#}");
         } else {
             assert!(
-                error.is::<crate::reality::RealityMaskCertificate>(),
+                error.is::<honk_transport::reality::RealityMaskCertificate>(),
                 "{error:#}"
             );
         }
@@ -1253,7 +1254,7 @@ async fn a_reality_mask_certificate_on_the_first_hop_is_not_redialed() {
         let fakes = Fakes::new(
             FakeHop {
                 failure: Some(|| {
-                    TargetFailure(crate::reality::RealityMaskCertificate.into()).into()
+                    TargetFailure(honk_transport::reality::RealityMaskCertificate.into()).into()
                 }),
                 ..Default::default()
             },
@@ -1649,7 +1650,7 @@ async fn a_generation_shut_down_during_the_dial_publishes_nothing() {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 async fn observed_milestones(
     land_reports: bool,
 ) -> Vec<crate::runtime::flow_observation::Milestone> {
@@ -1690,7 +1691,7 @@ async fn observed_milestones(
 
 /// The front's transport readiness reaches the flow; its target milestones
 /// describe the next hop's server and are dropped.
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn only_the_last_hop_reports_target_milestones() {
     use crate::runtime::flow_observation::Milestone;
@@ -1754,7 +1755,6 @@ fn unsupported_tunneled_nodes() -> Vec<Node> {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ]
 }
@@ -1810,13 +1810,7 @@ async fn disallowed_later_hops_refuse_without_writing_to_the_carrier() {
     for node in unsupported_tunneled_nodes() {
         assert!(!node.supports_tunneled_dial(), "{:?}", node.outbound);
         let protocol = node.protocol();
-        let entry = registry.find(protocol);
-        if !cfg!(feature = "rprx") && matches!(protocol, NodeProtocol::VLess | NodeProtocol::VMess)
-        {
-            assert!(entry.is_none(), "{protocol:?} was registered without rprx");
-            continue;
-        }
-        let entry = entry.expect("missing protocol handler");
+        let entry = registry.find(protocol).expect("missing protocol handler");
         let runtime = NodeRuntime::try_ephemeral(&node).unwrap();
         let (carrier, mut server) = tokio::io::duplex(1024);
         let dial = entry.tcp.dial_over(
@@ -1885,15 +1879,13 @@ async fn tunneled_udp_support_matches_the_config_table() {
         }),
         link("hysteria2://auth@127.0.0.1:443"),
         link(&format!("tuic://{UUID}:pass@127.0.0.1:443")),
-        link(&format!("juicity://{UUID}:pass@127.0.0.1:443")),
         link("anytls://secret@127.0.0.1:443"),
     ];
     let registry = ProxyRegistry::default_resolver().unwrap();
     for node in nodes {
-        // VLESS handlers exist only with the rprx feature.
-        let Some(entry) = registry.find(node.protocol()) else {
-            continue;
-        };
+        let entry = registry
+            .find(node.protocol())
+            .expect("missing protocol handler");
         // Plaintext, so a supported exit completes its handshake with the
         // peer below; TLS plays no part in the table. Vision needs TLS.
         let node = rebuilt(node, &|node| match &mut node.outbound {
@@ -1943,6 +1935,113 @@ async fn tunneled_udp_support_matches_the_config_table() {
             node.outbound
         );
     }
+}
+
+#[tokio::test]
+async fn detour_leaf_dials_upstream_before_exit_for_tcp_and_udp() {
+    let entry = socks5("front", "192.0.2.1", 443);
+    let mut land = node(
+        "land",
+        "land.example",
+        443,
+        OutboundConfig::Trojan(Default::default()),
+    );
+    land.dialer.detour = Some("front".into());
+    land.dialer.resolved_detour = Some(Arc::from([entry.id]));
+    land.id = land.derive_id();
+
+    let front_fake = Arc::new(FakeHop::default());
+    let shared_calls = Arc::clone(&front_fake.calls);
+    let land_fake = Arc::new(FakeHop {
+        calls: Arc::clone(&shared_calls),
+        ..Default::default()
+    });
+    let (generation, _) =
+        OutboundRuntimeRegistry::build_reusing(&[entry.clone(), land.clone()], 1, None).unwrap();
+    let generation = Arc::new(generation);
+
+    let mut registry = ProxyRegistry::new();
+    registry.register(ProtocolEntry::new(NodeProtocol::Socks5, front_fake));
+    registry.register(
+        ProtocolEntry::new(NodeProtocol::Trojan, Arc::clone(&land_fake))
+            .with_packet(Arc::clone(&land_fake))
+            .with_tunneled_packet(land_fake),
+    );
+    registry.register_chain();
+
+    let _stream = registry
+        .dial_ref(
+            Arc::clone(&generation),
+            DialRef::Node(land.id),
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].hop, "front/runtime");
+    assert_eq!(calls[1].hop, "land/over");
+
+    let _stream = registry
+        .dial_runtime(
+            Arc::clone(&generation),
+            land.id,
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].hop, "front/runtime");
+    assert_eq!(calls[1].hop, "land/over");
+
+    let _udp = registry
+        .dial_udp_transport_runtime(
+            Arc::clone(&generation),
+            land.id,
+            target(),
+            Some("example.com"),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+
+    let udp_calls: Vec<Call> = shared_calls.lock().unwrap().drain(..).collect();
+    assert_eq!(udp_calls.len(), 2);
+    assert_eq!(udp_calls[0].hop, "front/runtime");
+    assert_eq!(udp_calls[1].hop, "land/over");
+
+    // Probes hold the runtime and pick the handler themselves.
+    let runtime = generation.composed_runtime(&land).unwrap();
+    registry
+        .find_for(&land)
+        .unwrap()
+        .tcp
+        .dial_runtime(Arc::clone(&runtime), target(), None, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let (packet, terminal) = registry.udp_probe_target(&generation, &land).unwrap();
+    assert_eq!(terminal.id, land.id);
+    packet
+        .dial_udp_transport_runtime(runtime, target(), None, Duration::from_secs(1))
+        .await
+        .unwrap();
+    let hops: Vec<_> = shared_calls
+        .lock()
+        .unwrap()
+        .drain(..)
+        .map(|call| call.hop)
+        .collect();
+    assert_eq!(
+        hops,
+        ["front/runtime", "land/over", "front/runtime", "land/over"]
+    );
 }
 
 /// What the client wrote to `server` up to and including `payload`.

@@ -115,7 +115,7 @@ async fn xhttp_physical_warm_retention_maintenance_and_shutdown() {
     for attempt in 0..2 {
         tokio::time::timeout(
             Duration::from_secs(3),
-            crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2)),
+            crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2)),
         )
         .await
         .unwrap()
@@ -135,19 +135,19 @@ async fn xhttp_physical_warm_retention_maintenance_and_shutdown() {
     assert_eq!(runtime.warm_counts().sessions, 0);
     assert!(!runtime.is_warm_or_stateless_for(WarmRequirement::Session));
 
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     assert_eq!(registry.reap_idle_resources(), 1);
     assert_eq!(runtime.warm_counts().sessions, 0);
     runtime.retain_warm(WarmRetention::Udp).await.commit();
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     registry.shutdown().await;
     assert_eq!(runtime.warm_counts().sessions, 0);
     assert!(
-        crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+        crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
             .await
             .is_err()
     );
@@ -205,7 +205,6 @@ async fn h2_preparation_peer(
     (address, task, open_events, close_events)
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn xhttp_session_warming_establishes_the_selected_vless_mux_pool() {
     for h2_mux in [false, true] {
@@ -310,7 +309,6 @@ fn xhttp_node_at(protocol: NodeProtocol, address: std::net::SocketAddr) -> Node 
     node
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn speculative_udp_publishes_only_winner_and_loser_closes_physical_carrier() {
     use crate::proxy::PacketOutbound;
@@ -407,7 +405,6 @@ async fn speculative_udp_publishes_only_winner_and_loser_closes_physical_carrier
     }
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn cancelled_speculative_udp_tls_establishment_releases_socket_and_carrier_permit() {
     use crate::proxy::PacketOutbound;
@@ -619,7 +616,7 @@ async fn losing_xhttp_udp_preparation_preserves_shared_warm_carrier() {
     let registry = OutboundRuntimeRegistry::build(std::slice::from_ref(&node)).unwrap();
     let runtime = registry.get(&node.id).unwrap();
     runtime.retain_warm(WarmRetention::Selector).await.commit();
-    crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, Duration::from_secs(2))
+    crate::proxy::transport::xhttp::warm(&runtime, Duration::from_secs(2))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(3), opened.recv())
@@ -665,7 +662,6 @@ async fn losing_xhttp_udp_preparation_preserves_shared_warm_carrier() {
     assert!(peer.await.unwrap_err().is_cancelled());
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn retired_xhttp_runtime_rejects_provisional_winner_without_publishing() {
     use crate::proxy::PacketOutbound;

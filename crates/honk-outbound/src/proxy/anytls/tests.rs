@@ -1,8 +1,10 @@
 use super::overflow::{OverflowAction, SESSION_OVERFLOW_HARD_CAP};
-use super::padding::write_padded;
+use super::padding::{PaddingInstruction, write_padded};
 use super::writer::{WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES, write_batch};
 use super::*;
-use crate::session::ManagedSession as _;
+use honk_transport::session::ManagedSession as _;
+use sha2::{Digest as _, Sha256};
+use tokio::io::AsyncReadExt;
 mod overflow_runtime;
 mod overflow_state;
 mod payload_budget;
@@ -16,10 +18,9 @@ fn test_settings_payload_format() {
     assert_eq!(scheme.md5, "75cff2ad89aadf5e257059ee571ebe11");
     assert_eq!(
         scheme.settings_payload().as_ref(),
-        concat!(
-            "v=2\nclient=honk/",
-            env!("CARGO_PKG_VERSION"),
-            "\npadding-md5=75cff2ad89aadf5e257059ee571ebe11\n"
+        format!(
+            "v=2\nclient={}\npadding-md5=75cff2ad89aadf5e257059ee571ebe11\n",
+            honk_proto_anytls::CLIENT_NAME
         )
         .as_bytes()
     );
@@ -365,9 +366,7 @@ const TEST_STREAM_BURST_BYTES: usize = 2 * 1024 * 1024;
 const TEST_SESSION_BURST_BYTES: usize = 8 * 1024 * 1024;
 
 fn test_padding() -> Arc<PaddingState> {
-    Arc::new(PaddingState {
-        current: parking_lot::RwLock::new(Arc::new(PaddingScheme::parse(b"stop=0").unwrap())),
-    })
+    Arc::new(PaddingState::from_optional_scheme(Some("stop=0")).unwrap())
 }
 
 fn test_inbound_payload_budget() -> Arc<InboundPayloadBudget> {
@@ -426,4 +425,18 @@ async fn expect_handshake(server: &mut tokio::io::DuplexStream) {
     assert_eq!(cmd, CMD_SETTINGS);
     assert_eq!(sid, 0);
     assert_eq!(data, TEST_SETTINGS);
+}
+
+#[tokio::test]
+async fn custom_padding_scheme_and_single_use_close() {
+    let pool = AnyTlsPool::with_padding_scheme(Some("stop=2\n0=42-42\n1=10-10")).unwrap();
+    assert_eq!(pool.padding_state().snapshot().auth_padding_len(), 42);
+    assert!(AnyTlsPool::with_padding_scheme(Some("0=10-10")).is_err());
+
+    let (session, _server) = establish_test_session("127.0.0.1:443").await;
+    session.mark_single_use();
+    let permit = session.try_reserve().unwrap();
+    assert!(!session.is_closed());
+    drop(permit);
+    assert!(session.is_closed());
 }

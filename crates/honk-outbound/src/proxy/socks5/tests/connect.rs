@@ -140,9 +140,9 @@ async fn handshake_flushes_credentials_over_a_buffering_carrier() {
         let mut client = tokio::io::BufWriter::with_capacity(4096, client);
         let target = "93.184.216.34:80".parse().unwrap();
         let peer = async {
-            let mut greeting = [0; 4];
+            let mut greeting = [0; 3];
             server.read_exact(&mut greeting).await.unwrap();
-            assert_eq!(greeting, [0x05, 0x02, 0x00, 0x02]);
+            assert_eq!(greeting, [0x05, 0x01, 0x02]);
             server.write_all(&[0x05, 0x02]).await.unwrap();
 
             let mut auth = [0; 11];
@@ -210,11 +210,12 @@ async fn dial_over_relays_through_the_carrier() {
     assert_eq!(server.await.unwrap(), EXAMPLE_COM_80);
 }
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod request_observation {
     use super::*;
     use crate::proxy::request_observation_support::{DeferringCarrier, milestones, observed};
     use crate::runtime::flow_observation::{FlowEvent, Milestone};
+    use honk_config::node::SocksVersion;
 
     #[tokio::test]
     async fn direct_handshake_publishes_request_sent_once() {
@@ -285,5 +286,68 @@ mod request_observation {
         let (request, _) = request.lock().take().unwrap();
         request.confirm();
         assert_eq!(milestones(&events.lock(), Milestone::TargetRequestSent), 1);
+    }
+
+    #[tokio::test]
+    async fn socks4_and_socks4a_wire_handshakes_and_ipv6_rejection() {
+        let (client, mut server) = tokio::io::duplex(512);
+        let peer_task = tokio::spawn(async move {
+            let mut buf = [0u8; 64];
+            let mut n = 0usize;
+            loop {
+                let read = server.read(&mut buf[n..]).await.unwrap();
+                n += read;
+                if buf[..n].iter().filter(|&&b| b == 0).count() >= 2 {
+                    break;
+                }
+            }
+            assert_eq!(buf[0], 0x04);
+            assert_eq!(buf[1], 0x01);
+            assert_eq!(&buf[2..4], &443u16.to_be_bytes());
+            assert_eq!(&buf[4..8], &[0, 0, 0, 1]);
+            assert_eq!(&buf[8..n], b"alice\0example.com\0");
+            server
+                .write_all(&[0x00, 0x5A, 0x00, 0x00, 0, 0, 0, 0])
+                .await
+                .unwrap();
+        });
+        let mut node = Node {
+            name: "s4a".into(),
+            address: "127.0.0.1:1080".into(),
+            host: "127.0.0.1".into(),
+            port: 1080,
+            outbound: honk_config::node::OutboundConfig::Socks5(honk_config::node::Socks5Config {
+                version: SocksVersion::V4a,
+                username: Some("alice".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        node.id = node.derive_id();
+        let runtime = crate::runtime::NodeRuntime::try_ephemeral(&node).unwrap();
+        Socks5Handler::new()
+            .dial_over(
+                runtime,
+                Box::new(client),
+                "0.0.0.0:443".parse().unwrap(),
+                Some("example.com"),
+                TunnelDialOptions::new(std::time::Duration::from_secs(2)),
+            )
+            .await
+            .unwrap();
+        peer_task.await.unwrap();
+
+        let (v6_client, _v6_server) = tokio::io::duplex(64);
+        let err = Socks5Handler::socks4_handshake_with_timeout(
+            &mut Box::new(v6_client),
+            "[::1]:80".parse().unwrap(),
+            None,
+            None,
+            false,
+            std::time::Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("IPv6"));
     }
 }

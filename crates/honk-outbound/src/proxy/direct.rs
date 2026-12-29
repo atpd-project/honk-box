@@ -5,33 +5,13 @@ use honk_config::node::Node;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::debug;
 
 use super::{
     PacketOutbound, PacketTransport, ProbeableOutbound, ProxyStream, TcpOutbound,
     UdpSocketTransport,
 };
 
-/// A direct rule's nonzero policy-routing mark; an unmarked direct flow uses the global mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DirectMark(std::num::NonZeroU32);
-
-impl DirectMark {
-    /// `None` for `0`, the configuration's "no mark" value.
-    pub fn new(mark: u32) -> Option<Self> {
-        std::num::NonZeroU32::new(mark).map(Self)
-    }
-
-    /// The configured low-30-bit policy value.
-    pub fn get(self) -> u32 {
-        self.0.get()
-    }
-
-    /// Socket/skb mark: the rule mark plus the datapath's final-classification flag.
-    pub fn socket_mark(self) -> u32 {
-        self.get() | honk_ebpf_common::CLASSIFIED_MARK
-    }
-}
+pub use honk_proto_direct::DirectMark;
 
 #[derive(Default)]
 pub struct DirectHandler;
@@ -42,56 +22,36 @@ impl DirectHandler {
     }
 
     /// A routed mark replaces, rather than augments, the global bypass mark.
+    #[cfg(test)]
     pub(crate) async fn dial_marked(
         target: SocketAddr,
         mark: Option<DirectMark>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        debug!("Direct dial to {}", target);
-        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let stream = crate::runtime::admit_physical_dial(crate::util::connect_marked_addr(
-            target,
-            Some(mark),
-            connect_timeout,
-        ))
-        .await?;
-        {
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TransportReady,
-            );
-            crate::runtime::flow_observation::milestone(
-                crate::runtime::flow_observation::Milestone::TargetConfirmed,
-            );
-        }
-        Ok(ProxyStream {
-            stream: Box::new(stream),
-            target_addr: target,
-            target_domain: None,
-        })
+        honk_proto_direct::dial_direct_tcp_marked(&Node::default(), target, mark, connect_timeout)
+            .await
+    }
+
+    /// A caller without an address of the target passes an unspecified one and the name.
+    async fn address(target: SocketAddr, domain: Option<&str>) -> anyhow::Result<SocketAddr> {
+        let Some(domain) = domain.filter(|_| target.ip().is_unspecified()) else {
+            return Ok(target);
+        };
+        let ip = honk_transport::bootstrap::resolve(domain)
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("'{domain}' has no address"))?;
+        Ok(SocketAddr::new(ip, target.port()))
     }
 
     /// Create an unpooled direct UDP flow with its mark set before the first send.
     pub(crate) fn dial_udp_marked(
+        node: &Node,
         target: SocketAddr,
         mark: Option<DirectMark>,
     ) -> anyhow::Result<Arc<UdpSocketTransport>> {
-        debug!("Direct UDP to {}", target);
-        let bind_addr = SocketAddr::new(
-            if target.is_ipv4() {
-                std::net::Ipv4Addr::UNSPECIFIED.into()
-            } else {
-                std::net::Ipv6Addr::UNSPECIFIED.into()
-            },
-            0,
-        );
-        let mark = mark.map_or_else(crate::util::bypass_mark, DirectMark::socket_mark);
-        let socket = tokio::net::UdpSocket::from_std(crate::util::marked_udp_socket_with_mark(
-            bind_addr, mark,
-        )?)?;
-        crate::runtime::flow_observation::milestone(
-            crate::runtime::flow_observation::Milestone::TransportReady,
-        );
-        Ok(Arc::new(UdpSocketTransport::new(Arc::new(socket), target)))
+        honk_proto_direct::dial_direct_udp_marked(node, target, mark)
     }
 }
 
@@ -99,23 +59,30 @@ impl DirectHandler {
 impl TcpOutbound for DirectHandler {
     async fn dial(
         &self,
-        _node: &Node,
+        node: &Node,
         target: SocketAddr,
-        _target_domain: Option<&str>,
+        target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        Self::dial_marked(target, None, connect_timeout).await
+        let target = Self::address(target, target_domain).await?;
+        honk_proto_direct::dial_direct_tcp_node(node, target, connect_timeout).await
     }
 
     async fn dial_runtime_marked(
         &self,
-        _runtime: Arc<crate::runtime::NodeRuntime>,
+        runtime: Arc<crate::runtime::NodeRuntime>,
         target: SocketAddr,
         _target_domain: Option<&str>,
         connect_timeout: Duration,
         mark: DirectMark,
     ) -> anyhow::Result<ProxyStream> {
-        Self::dial_marked(target, Some(mark), connect_timeout).await
+        honk_proto_direct::dial_direct_tcp_marked(
+            &runtime.node,
+            target,
+            Some(mark),
+            connect_timeout,
+        )
+        .await
     }
 }
 
@@ -123,23 +90,28 @@ impl TcpOutbound for DirectHandler {
 impl PacketOutbound for DirectHandler {
     async fn dial_udp_transport(
         &self,
-        _node: &Node,
+        node: &Node,
         target: SocketAddr,
-        _target_domain: Option<&str>,
-        _connect_timeout: Duration,
+        target_domain: Option<&str>,
+        connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Ok(Self::dial_udp_marked(target, None)?)
+        let target = Self::address(target, target_domain).await?;
+        Ok(honk_proto_direct::dial_direct_udp_node(
+            node,
+            target,
+            connect_timeout,
+        )?)
     }
 
     async fn dial_udp_transport_runtime_marked(
         &self,
-        _runtime: Arc<crate::runtime::NodeRuntime>,
+        runtime: Arc<crate::runtime::NodeRuntime>,
         target: SocketAddr,
         _target_domain: Option<&str>,
         _connect_timeout: Duration,
         mark: DirectMark,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
-        Ok(Self::dial_udp_marked(target, Some(mark))?)
+        Ok(Self::dial_udp_marked(&runtime.node, target, Some(mark))?)
     }
 }
 
@@ -155,6 +127,23 @@ impl ProbeableOutbound for DirectHandler {
 mod tests {
     use super::*;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn a_target_known_only_by_name_is_looked_up() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let unknown = SocketAddr::from(([0, 0, 0, 0], port));
+        let stream = DirectHandler::new()
+            .dial(
+                &Node::default(),
+                unknown,
+                Some("127.0.0.1"),
+                Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stream.target_addr, listener.local_addr().unwrap());
+    }
 
     #[tokio::test]
     async fn direct_connect_respects_one_physical_dial_permit() {

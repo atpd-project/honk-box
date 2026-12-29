@@ -168,9 +168,18 @@ impl Drop for Peer {
     }
 }
 
-impl XhttpRuntime {
-    pub(super) async fn open(
-        self: &Arc<Self>,
+pub(super) trait XhttpRuntimeTestExt {
+    async fn open(
+        &self,
+        runtime: &Arc<NodeRuntime>,
+        tcp: Option<TcpStream>,
+        timeout: Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>>;
+}
+
+impl XhttpRuntimeTestExt for Arc<XhttpRuntime> {
+    async fn open(
+        &self,
         runtime: &Arc<NodeRuntime>,
         tcp: Option<TcpStream>,
         timeout: Duration,
@@ -194,7 +203,9 @@ pub(super) async fn open(runtime: &Arc<NodeRuntime>) -> Box<dyn AsyncReadWrite> 
     .unwrap()
 }
 
-pub(super) fn upload_pool(runtime: &NodeRuntime) -> &crate::session::SessionPool<XhttpSession> {
+pub(super) fn upload_pool(
+    runtime: &NodeRuntime,
+) -> &honk_transport::session::SessionPool<XhttpSession> {
     &runtime.xhttp.as_ref().unwrap().upload.pool
 }
 

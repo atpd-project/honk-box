@@ -127,7 +127,7 @@ async fn packet_up_replacement_obeys_the_published_successor_admission() {
         first.activate_background_dial_admission();
         let runtime = first.get(&node.id).unwrap();
         first
-            .scope_dials(XhttpRuntime::warm(&runtime, DEADLINE))
+            .scope_dials(super::super::warm(&runtime, DEADLINE))
             .await
             .unwrap();
         peer.wait_settings(&runtime).await;
@@ -293,7 +293,7 @@ async fn cancelled_requests_keep_late_frames_from_closing_a_live_carrier() {
             .request(RequestOwner::Pool { _permit: permit }, &mut request, true)
             .await
             .unwrap_or_else(|_| panic!("live request admission failed"));
-        let mut body = live.response.await.unwrap().into_body();
+        let mut body = live.response.into_h2_response().await.unwrap().into_body();
         let before = body.data().await.unwrap().unwrap();
         assert_eq!(before, b"before".as_slice());
         body.flow_control().release_capacity(before.len()).unwrap();

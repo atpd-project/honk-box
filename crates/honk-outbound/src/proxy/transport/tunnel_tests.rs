@@ -15,7 +15,7 @@ use honk_config::types::NodeProtocol;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 use super::wrap_tunnel;
-use crate::group::ScoreOutcome;
+use crate::ScoreOutcome;
 use crate::proxy::{
     ProxyStream, TcpOutbound, TunnelDialOptions, TunnelUnsupported, tunnel_unsupported,
 };
@@ -89,31 +89,41 @@ async fn tls_runs_over_a_tunneled_carrier() {
         sni: Some(sni.into()),
         ..skip_verify_tls()
     };
-    for tls in [
-        skip_verify_tls(),
-        ech_with_sni("127.0.0.1"),
-        ech_with_sni("[::1]"),
-    ] {
-        let (client, server) = tokio::io::duplex(64 * 1024);
-        let server = tokio::spawn(async move {
-            let mut tls = tls_server(server).await;
-            let mut request = [0; 4];
-            tls.read_exact(&mut request).await.unwrap();
-            assert_eq!(&request, b"ping");
-            tls.write_all(b"pong").await.unwrap();
-            tls.flush().await.unwrap();
-        });
+    // Plain TLS without ECH succeeds; ECH discovery without a static config fails closed on IP literals.
+    let (client, server) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let mut tls = tls_server(server).await;
+        let mut request = [0; 4];
+        tls.read_exact(&mut request).await.unwrap();
+        assert_eq!(&request, b"ping");
+        tls.write_all(b"pong").await.unwrap();
+        tls.flush().await.unwrap();
+    });
+    let node = tls_node(skip_verify_tls());
+    let mut stream = tokio::time::timeout(
+        TIMEOUT,
+        wrap_tunnel(&node, Box::new(client), TunnelDialOptions::new(TIMEOUT)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    ping_pong(&mut stream).await;
+    server.await.unwrap();
 
+    for tls in [ech_with_sni("127.0.0.1"), ech_with_sni("[::1]")] {
+        let (client, _server) = tokio::io::duplex(64 * 1024);
         let node = tls_node(tls);
-        let mut stream = tokio::time::timeout(
+        let err = match tokio::time::timeout(
             TIMEOUT,
             wrap_tunnel(&node, Box::new(client), TunnelDialOptions::new(TIMEOUT)),
         )
         .await
         .unwrap()
-        .unwrap();
-        ping_pong(&mut stream).await;
-        server.await.unwrap();
+        {
+            Ok(_) => panic!("ECH discovery on literal IP without static config must fail closed"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("ECH"), "{err}");
     }
 }
 
@@ -367,7 +377,7 @@ async fn reality_mask_certificate_error_keeps_its_type() {
     .unwrap()
     .unwrap_err();
     assert!(
-        error.is::<crate::reality::RealityMaskCertificate>(),
+        error.is::<honk_transport::reality::RealityMaskCertificate>(),
         "{error:#}"
     );
     server.await.unwrap();
@@ -388,7 +398,7 @@ async fn shapes_that_need_more_than_the_carrier_are_refused() {
     let cases = [
         (xhttp, "xhttp"),
         (ech_discovery, "tls ech discovery"),
-        (without_stream_transport(NodeProtocol::SS), "ss"),
+        (without_stream_transport(NodeProtocol::Snell), "snell"),
         (
             without_stream_transport(NodeProtocol::Hysteria2),
             "hysteria2",
@@ -477,7 +487,7 @@ async fn default_dial_over_refuses_the_tunnel() {
     );
 }
 
-#[cfg(all(feature = "rprx", feature = "flow-observation"))]
+#[cfg(feature = "flow_observation")]
 mod relayed_request {
     use futures_util::StreamExt;
     use honk_config::node::VmessConfig;
@@ -598,5 +608,85 @@ mod relayed_request {
     }
 }
 
-#[cfg(feature = "flow-observation")]
+#[tokio::test]
+async fn generic_quic_transport_opens_bi_stream_and_rejects_tunneled_wrap() {
+    use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
+    let mut rustls_cfg = tokio_rustls::rustls::ServerConfig::builder_with_provider(
+        tokio_rustls::rustls::crypto::ring::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.cert.der().clone()], key)
+    .unwrap();
+    rustls_cfg.alpn_protocols = vec![b"h3".to_vec()];
+    let server_cfg = quinn::ServerConfig::with_crypto(Arc::new(
+        quinn::crypto::rustls::QuicServerConfig::try_from(rustls_cfg).unwrap(),
+    ));
+    let server_endpoint =
+        quinn::Endpoint::server(server_cfg, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server_endpoint.local_addr().unwrap();
+
+    let server_task = tokio::spawn(async move {
+        if let Some(incoming) = server_endpoint.accept().await {
+            let conn = incoming.await.unwrap();
+            let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut msg = [0u8; 5];
+            recv.read_exact(&mut msg).await.unwrap();
+            assert_eq!(&msg, b"hello");
+            send.write_all(b"world").await.unwrap();
+            send.finish().unwrap();
+            let _ = conn.closed().await;
+        }
+    });
+
+    let mut node = Node {
+        name: "trojan-quic".into(),
+        address: addr.to_string(),
+        host: "127.0.0.1".into(),
+        port: addr.port(),
+        outbound: OutboundConfig::Trojan(TrojanConfig {
+            password: Some("secret".into()),
+            transport: honk_config::node::StreamTransportOptions {
+                transport: "quic".into(),
+                ..Default::default()
+            },
+            tls: TlsOptions {
+                enabled: true,
+                sni: Some("localhost".into()),
+                skip_cert_verify: true,
+                alpn: vec!["h3".into()],
+                key_exchange_groups: vec!["X25519".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    node.id = node.derive_id();
+
+    let (_, tunnel_server) = tokio::io::duplex(1024);
+    let tunneled_err = wrap_tunnel(
+        &node,
+        Box::new(tunnel_server),
+        TunnelDialOptions::new(TIMEOUT),
+    )
+    .await
+    .unwrap_err();
+    assert!(tunnel_unsupported(&tunneled_err));
+
+    let mut stream = super::wrap_transport(&node, None, TIMEOUT).await.unwrap();
+    stream.write_all(b"hello").await.unwrap();
+    stream.flush().await.unwrap();
+    let mut reply = [0u8; 5];
+    stream.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"world");
+    drop(stream);
+    server_task.await.unwrap();
+}
+
+#[cfg(feature = "flow_observation")]
 mod quic_submission;

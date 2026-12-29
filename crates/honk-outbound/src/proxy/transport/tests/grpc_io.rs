@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 mod delivery;
 
 #[derive(Debug, Default)]
@@ -306,6 +306,8 @@ async fn grpc_request_path_and_authority_length_boundaries() {
         (1, long_authority.as_str(), long_authority.as_str()),
         (1, "::1", "[::1]"),
         (1, "[::1]", "[::1]"),
+        (1, "2001:0DB8:0:0::1", "[2001:db8::1]"),
+        (1, "CDN.example:8443", "CDN.example:8443"),
     ] {
         let mut node = grpc_node();
         node.host = host.to_owned();
@@ -560,7 +562,6 @@ async fn grpc_read_driver_wakes_a_different_tasks_pending_flush() {
     .expect("read driver failed to wake the flushing task");
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test(start_paused = true)]
 async fn grpc_reader_preserves_the_terminal_flush_through_websocket() {
     use super::super::{AsyncReadWrite, ObservedWs, relay_upload};
@@ -618,7 +619,7 @@ async fn grpc_reader_preserves_the_terminal_flush_through_websocket() {
 /// DATA a request queued may be written by the read side's poll; the carrier
 /// below still sees that request and can defer its event, and control frames
 /// either side's poll writes afterwards do not extend it.
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 #[tokio::test]
 async fn grpc_request_written_by_the_read_driver_stays_deferrable() {
     use crate::proxy::request_observation_support::{DeferringCarrier, milestones, observed};
@@ -765,4 +766,31 @@ async fn grpc_dropping_unfinished_stream_closes_its_transport() {
     })
     .await
     .expect("dropping the wrapper left its physical transport open");
+}
+
+#[tokio::test]
+async fn grpc_reality_uses_https_scheme_sni_authority_and_grpc_go_ua() {
+    let mut node = grpc_node();
+    node.host = "198.51.100.1".into();
+    let tls = node.tls_mut().unwrap();
+    tls.enabled = false;
+    tls.sni = Some("mask.example.com".into());
+    tls.reality_public_key = Some("ubLKoDOT4sSoWuztLwduKc9szHmp4lvmKbMk4-1O518".into());
+    let (client, server) = tokio::io::duplex(4096);
+    let serve = async {
+        let mut connection = h2::server::handshake(server).await.unwrap();
+        let (request, _) = connection.accept().await.expect("gRPC request").unwrap();
+        assert_eq!(request.uri().scheme_str(), Some("https"));
+        assert_eq!(
+            request.uri().authority().unwrap().as_str(),
+            "mask.example.com"
+        );
+        assert_eq!(request.headers()["user-agent"], "grpc-go/1.48.0");
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let (stream, ()) = tokio::join!(wrap_grpc(&node, Box::new(client)), serve);
+        stream.unwrap();
+    })
+    .await
+    .expect("request headers stalled awaiting a response");
 }

@@ -2,23 +2,33 @@
 //! per-capability trait objects (`TcpOutbound`, `PacketOutbound`,
 //! `WarmableOutbound`, `ProbeableOutbound`).
 
-pub(crate) mod addr;
+pub(crate) use honk_transport::addr;
 pub mod anytls;
 pub mod block;
 mod chain;
 pub mod direct;
+pub mod http;
 pub mod hysteria2;
-pub mod juicity;
+pub mod masque;
+pub(crate) mod mux;
+pub use mux::padding::{H2MUX_BACKEND, PaddingStream, SMUX_BACKEND, YAMUX_BACKEND};
+pub mod naive;
+pub(crate) use honk_transport::obfs;
+pub mod shadow_tls;
 pub mod shadowsocks;
+pub mod snell;
 pub mod socks5;
+pub mod tailscale;
 pub(crate) mod transport;
 pub mod trojan;
+pub mod trusttunnel;
+mod trusttunnel_h3;
+mod trusttunnel_udp;
 pub mod tuic;
 pub(crate) mod uot;
-#[cfg(any(feature = "rprx", test))]
 pub mod vless;
-#[cfg(feature = "rprx")]
 pub mod vmess;
+pub mod wireguard;
 
 mod error;
 mod outbound;
@@ -26,21 +36,21 @@ mod packet;
 mod registry;
 
 pub use direct::DirectMark;
+pub(crate) use error::quic_carrier_error;
 pub use error::{
     ChainHopFailure, DialFailureScope, FrameInterrupted, MissingProtocolHandler, NodeFailure,
     PacketErrorClass, PacketRejection, TargetFailure, TunnelUnsupported, dial_failure_scope,
-    failed_hop, is_frame_interrupted, is_packet_rejection, node_failure, packet_error_class,
-    packet_rejection, target_failure, tunnel_unsupported,
+    failed_hop, io_packet_rejection, io_target_failure, is_frame_interrupted, is_packet_rejection,
+    node_failure, node_failure_cause, node_failure_episode, packet_error_class, packet_rejection,
+    retain_typed_io_error, shared_failure_cause, target_failure, tunnel_unsupported,
 };
-pub(crate) use error::{
-    io_packet_rejection, io_target_failure, node_failure_cause, node_failure_episode,
-    quic_carrier_error, quic_carrier_io_error, retain_typed_io_error, send_size_refusal,
-    shared_failure_cause,
-};
+#[cfg(any(feature = "quic", test))]
+pub(crate) use honk_transport::error::quic_carrier_io_error;
 pub use outbound::{
     PacketOutbound, ProbeableOutbound, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmOutcome, WarmRequirement, WarmableOutbound,
 };
+#[cfg(feature = "quic")]
 use packet::prepare_detached_quic_transport;
 pub(crate) use packet::{FramePoison, MuxSession};
 pub use packet::{
@@ -49,8 +59,8 @@ pub use packet::{
 };
 pub use registry::{DialRef, ProtocolEntry, ProxyRegistry};
 
-#[cfg(test)]
-pub(crate) fn test_prefix_refusal(next: usize) -> anyhow::Error {
+#[cfg(any(test, feature = "test_util"))]
+pub fn test_prefix_refusal(next: usize) -> anyhow::Error {
     error::IntermediateTargetFailure::dial(
         next,
         TargetFailure(anyhow::anyhow!("next hop refused")).into(),
@@ -67,13 +77,12 @@ use direct::DirectHandler;
 use honk_config::node::Node;
 #[cfg(test)]
 use honk_config::types::NodeProtocol;
-use std::fmt::Debug;
+#[cfg(test)]
 use std::net::SocketAddr;
 #[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Trait object-compatible combination of async I/O traits used for proxy streams.
 ///
@@ -84,158 +93,59 @@ use tokio::io::{AsyncRead, AsyncWrite};
 /// The `as_any`/`into_any` accessors let the relay layer downcast back to a
 /// concrete `TcpStream` so direct (unwrapped) connections can use the
 /// zero-copy `splice(2)` datapath.
-pub trait AsyncReadWrite: AsyncRead + AsyncWrite + Send + Unpin + Debug {
-    /// Borrow this stream as `Any` for type checks.
-    fn as_any(&self) -> &dyn std::any::Any;
-    /// Consume this boxed stream as `Any` for owned downcasts.
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any>;
+pub use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo, SpliceGuard};
+
+/// Returns `true` when `stream` is a plain-TCP VLESS wrapper that can unwrap
+/// into a raw [`tokio::net::TcpStream`] once its request/response header
+/// exchange completes.
+pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
+    vless::is_plain_vless_tcp(stream)
 }
 
-impl<T> AsyncReadWrite for T
-where
-    T: AsyncRead + AsyncWrite + Send + Unpin + Debug + 'static,
-{
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any> {
-        self
-    }
-}
-
-/// Keeps an owner alive until after the inner I/O is dropped.
+/// Runtime that should run the relay of `stream`, when it is not the caller's.
 ///
-/// Independently retained I/O handles or driver tasks must retain their own owner.
-pub struct RuntimeOwnedIo<S, T> {
-    inner: S,
-    _owner: T,
+/// Windows QUIC streams (Hysteria2, TUIC) relay on [`crate::quic::quic_thread`]
+/// beside their QUIC connection driver.
+pub fn relay_runtime(stream: &dyn AsyncReadWrite) -> Option<tokio::runtime::Handle> {
+    #[cfg(windows)]
+    if hysteria2::is_tcp_stream(stream) || tuic::is_tcp_stream(stream) {
+        return Some(crate::quic::quic_thread().clone());
+    }
+    let _ = stream;
+    None
 }
 
-impl<S, T> RuntimeOwnedIo<S, T> {
-    pub fn new(inner: S, owner: T) -> Self {
-        Self {
-            inner,
-            _owner: owner,
-        }
+/// Unwraps a raw or handshake-completed plain-TCP stream into a
+/// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
+pub fn try_unwrap_plain_tcp(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(tokio::net::TcpStream, Option<SpliceGuard>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<tokio::net::TcpStream>() {
+        let tcp = *stream
+            .into_any()
+            .downcast::<tokio::net::TcpStream>()
+            .expect("checked TcpStream");
+        return Ok((tcp, None));
     }
-}
-
-impl<S, T> std::fmt::Debug for RuntimeOwnedIo<S, T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeOwnedIo").finish_non_exhaustive()
-    }
-}
-
-impl<S: AsyncRead + Unpin, T: Unpin> AsyncRead for RuntimeOwnedIo<S, T> {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_read(cx, buf)
-    }
-}
-
-impl<S: AsyncWrite + Unpin, T: Unpin> AsyncWrite for RuntimeOwnedIo<S, T> {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_write_vectored(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bufs: &[std::io::IoSlice<'_>],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.inner.is_write_vectored()
-    }
-
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
-#[derive(Debug)]
-pub struct ProxyStream {
-    /// Boxed so it can hold either a plain TCP or TLS-wrapped stream.
-    pub stream: Box<dyn AsyncReadWrite>,
-    pub target_addr: SocketAddr,
-    /// Domain-based routing support.
-    pub target_domain: Option<String>,
-}
-
-impl ProxyStream {
-    /// If the dialled stream is a plain `TcpStream` (direct/bypass
-    /// connections), return it as an owned socket so the relay can use the
-    /// zero-copy `splice(2)` path. Returns `self` unchanged for wrapped
-    /// (TLS/protocol) streams.
-    pub fn into_tcp_stream(self) -> Result<tokio::net::TcpStream, Self> {
-        // NOTE: `(*stream).as_any()` dispatches through the trait
-        // object's vtable. `self.stream.as_any()` would instead resolve to
-        // the blanket `impl<T> AsyncReadWrite for T` with T = `Box<dyn
-        // AsyncReadWrite>` (tokio implements AsyncRead/AsyncWrite for
-        // Box<T>, so the Box itself satisfies the blanket bound), and the
-        // returned `Any` would wrap the Box — every downcast would fail.
-        if !(*self.stream).as_any().is::<tokio::net::TcpStream>() {
-            return Err(self);
-        }
-        let Self { stream, .. } = self;
-        match stream.into_any().downcast::<tokio::net::TcpStream>() {
-            Ok(stream) => Ok(*stream),
-            // The type was checked immediately above.
-            Err(_) => unreachable!("AsyncReadWrite type changed between checks"),
-        }
-    }
-
-    /// Raw file descriptor of the underlying TCP socket, if reachable.
-    ///
-    /// Used by the connection pool's `MSG_PEEK` liveness probe for pooled
-    /// ready streams. Returns `None` when no socket is directly reachable
-    /// (e.g. a WebSocket duplex bridge); callers must treat `None` as
-    /// "cannot probe" and decide conservatively.
-    pub fn raw_fd(&self) -> Option<std::os::unix::io::RawFd> {
-        use std::os::unix::io::AsRawFd;
-        // Vtable dispatch required — see into_tcp_stream.
-        let any = (*self.stream).as_any();
-        if let Some(tcp) = any.downcast_ref::<tokio::net::TcpStream>() {
-            return Some(tcp.as_raw_fd());
-        }
-        if let Some(tcp) = any.downcast_ref::<crate::transport_quality::tcp::ObservedTcp>() {
-            return Some(tcp.as_raw_fd());
-        }
-        if let Some(tls) = any.downcast_ref::<tokio_boring::SslStream<tokio::net::TcpStream>>() {
-            return Some(tls.get_ref().as_raw_fd());
-        }
-        None
-    }
-    pub(crate) fn with_owner<T>(mut self, owner: T) -> Self
-    where
-        T: Send + Unpin + 'static,
+    if (*stream)
+        .as_any()
+        .is::<honk_transport::transport_quality::tcp::ObservedTcp>()
     {
-        self.stream = Box::new(RuntimeOwnedIo::new(self.stream, owner));
-        self
+        let observed = *stream
+            .into_any()
+            .downcast::<honk_transport::transport_quality::tcp::ObservedTcp>()
+            .expect("checked ObservedTcp");
+        return match observed.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, None)),
+            Err(observed) => Err(observed),
+        };
     }
+    vless::try_unwrap_plain_vless_tcp(stream)
 }
 
-#[cfg(all(test, feature = "flow-observation"))]
+pub use honk_transport::ProxyStream;
+
+#[cfg(all(test, feature = "flow_observation"))]
 mod request_observation_support;
 #[cfg(test)]
 mod tests;

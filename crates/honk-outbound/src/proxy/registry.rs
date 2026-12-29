@@ -8,31 +8,25 @@ use super::anytls::AnyTlsHandler;
 use super::block::BlockHandler;
 use super::chain::ChainHandler;
 use super::direct::DirectHandler;
+use super::http::HttpProxyHandler;
 use super::hysteria2::Hysteria2Handler;
-use super::juicity::JuicityHandler;
+#[cfg(feature = "wireguard")]
+use super::masque::MasqueHandler;
+use super::naive::NaiveProxyHandler;
+use super::shadow_tls::ShadowTlsHandler;
 use super::shadowsocks::ShadowsocksHandler;
 use super::socks5::Socks5Handler;
 use super::trojan::TrojanHandler;
 use super::tuic::TuicHandler;
-#[cfg(feature = "rprx")]
 use super::vless::VLessHandler;
-#[cfg(feature = "rprx")]
 use super::vmess::VmessHandler;
+#[cfg(feature = "wireguard")]
+use super::wireguard::WireGuardHandler;
 use super::{
     DirectMark, MissingProtocolHandler, MultiTargetTransport, PacketOutbound, PacketRejection,
     PacketTransport, PreparedUdpTransport, ProbeableOutbound, ProxyStream, SharedSourceOutbound,
     TcpOutbound, WarmOutcome, WarmRequirement, WarmableOutbound,
 };
-
-macro_rules! rprx_handlers {
-    ($emit:ident $(, $registry:ident)?) => {
-        $emit! {
-            $($registry;)?
-            VLess, VLessHandler, [with_tunneled_tcp, with_packet, with_tunneled_packet, with_shared, with_warmable];
-            VMess, VmessHandler, [with_tunneled_tcp, with_warmable];
-        }
-    };
-}
 
 /// One registered protocol: its descriptor plus the capability objects it
 /// implements. A `None` slot means the implementation lacks that capability;
@@ -165,6 +159,7 @@ pub struct ProxyRegistry {
     /// The chain handler, also registered for `NodeProtocol::Chain`, for
     /// routes through group exits, which have no protocol entry of their own.
     chain: Option<Arc<ChainHandler>>,
+    tailscale: Option<Arc<super::tailscale::TailscaleHandler>>,
 }
 
 /// What a runtime-pinned dial goes through: a node of the generation, or a
@@ -180,19 +175,15 @@ impl ProxyRegistry {
         Self {
             entries: Vec::new(),
             chain: None,
+            tailscale: None,
         }
     }
 
     pub(crate) const fn builtin_protocol_available(protocol: NodeProtocol) -> bool {
-        macro_rules! available {
-            ($( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {
-                match protocol {
-                    $(NodeProtocol::$name)|* => cfg!(feature = "rprx"),
-                    _ => true,
-                }
-            };
-        }
-        rprx_handlers!(available)
+        let wg_ok = !matches!(protocol, NodeProtocol::WireGuard | NodeProtocol::Masque)
+            || cfg!(feature = "wireguard");
+        let ts_ok = !matches!(protocol, NodeProtocol::Tailscale) || cfg!(feature = "tailscale");
+        wg_ok && ts_ok
     }
 
     pub fn default_resolver() -> anyhow::Result<Self> {
@@ -207,11 +198,13 @@ impl ProxyRegistry {
                 .with_probeable(socks5),
         );
         let direct = Arc::new(DirectHandler::new());
-        registry.register(
-            ProtocolEntry::new(NodeProtocol::Direct, direct.clone())
-                .with_packet(direct.clone())
-                .with_probeable(direct),
-        );
+        for protocol in [NodeProtocol::Direct, NodeProtocol::Bridge] {
+            registry.register(
+                ProtocolEntry::new(protocol, direct.clone())
+                    .with_packet(direct.clone())
+                    .with_probeable(direct.clone()),
+            );
+        }
         let block = Arc::new(BlockHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::Block, block.clone())
@@ -242,24 +235,30 @@ impl ProxyRegistry {
                 .with_tunneled_tcp(shadowsocks.clone())
                 .with_packet(shadowsocks.clone())
                 .with_shared(shadowsocks.clone())
+                .with_warmable(shadowsocks.clone())
                 .with_probeable(shadowsocks),
         );
-        #[cfg(feature = "rprx")]
-        {
-            macro_rules! register {
-                ($registry:ident; $( $name:ident, $handler:ident, [$($slot:ident),*]; )*) => {{
-                    $(
-                        let handler = Arc::new($handler::new());
-                        $registry.register(
-                            ProtocolEntry::new(NodeProtocol::$name, Arc::clone(&handler))
-                                $(.$slot(Arc::clone(&handler)))*
-                                .with_probeable(handler),
-                        );
-                    )*
-                }};
-            }
-            rprx_handlers!(register, registry);
-        }
+        let vless = Arc::new(VLessHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::VLess, Arc::clone(&vless))
+                .with_tunneled_tcp(Arc::clone(&vless))
+                .with_packet(Arc::clone(&vless))
+                .with_tunneled_packet(Arc::clone(&vless))
+                .with_shared(Arc::clone(&vless))
+                .with_warmable(Arc::clone(&vless))
+                .with_probeable(vless),
+        );
+        let vmess = Arc::new(VmessHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::VMess, Arc::clone(&vmess))
+                .with_tunneled_tcp(Arc::clone(&vmess))
+                .with_packet(Arc::clone(&vmess))
+                .with_tunneled_packet(Arc::clone(&vmess))
+                .with_shared(Arc::clone(&vmess))
+                .with_tunneled_shared(Arc::clone(&vmess))
+                .with_warmable(Arc::clone(&vmess))
+                .with_probeable(vmess),
+        );
         let anytls = Arc::new(AnyTlsHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::AnyTLS, anytls.clone())
@@ -268,6 +267,15 @@ impl ProxyRegistry {
                 .with_warmable(anytls.clone())
                 .with_probeable(anytls),
         );
+        let snell = Arc::new(crate::proxy::snell::SnellHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Snell, snell.clone())
+                .with_tunneled_tcp(snell.clone())
+                .with_packet(snell.clone())
+                .with_shared(snell.clone())
+                .with_warmable(snell.clone())
+                .with_probeable(snell),
+        );
         let tuic = Arc::new(TuicHandler::new());
         registry.register(
             ProtocolEntry::new(NodeProtocol::Tuic, tuic.clone())
@@ -275,14 +283,58 @@ impl ProxyRegistry {
                 .with_warmable(tuic.clone())
                 .with_probeable(tuic),
         );
-        let juicity = Arc::new(JuicityHandler::new());
+        let http = Arc::new(HttpProxyHandler::new());
         registry.register(
-            ProtocolEntry::new(NodeProtocol::Juicity, juicity.clone())
-                .with_packet(juicity.clone())
-                .with_shared(juicity.clone())
-                .with_warmable(juicity.clone())
-                .with_probeable(juicity),
+            ProtocolEntry::new(NodeProtocol::Http, http.clone())
+                .with_tunneled_tcp(http.clone())
+                .with_probeable(http),
         );
+        let naive = Arc::new(NaiveProxyHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Naive, naive.clone())
+                .with_tunneled_tcp(naive.clone())
+                .with_packet(naive.clone())
+                .with_shared(naive.clone())
+                .with_warmable(naive.clone())
+                .with_probeable(naive),
+        );
+        let trusttunnel = Arc::new(crate::proxy::trusttunnel::TrustTunnelHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::TrustTunnel, trusttunnel.clone())
+                .with_packet(trusttunnel.clone())
+                .with_shared(trusttunnel.clone())
+                .with_probeable(trusttunnel),
+        );
+        let shadow_tls = Arc::new(ShadowTlsHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::ShadowTls, shadow_tls.clone())
+                .with_tunneled_tcp(shadow_tls.clone())
+                .with_probeable(shadow_tls),
+        );
+        #[cfg(feature = "wireguard")]
+        {
+            let wg = Arc::new(WireGuardHandler::new());
+            registry.register(
+                ProtocolEntry::new(NodeProtocol::WireGuard, wg.clone())
+                    .with_packet(wg.clone())
+                    .with_warmable(wg.clone())
+                    .with_probeable(wg),
+            );
+            let masque = Arc::new(MasqueHandler::new());
+            registry.register(
+                ProtocolEntry::new(NodeProtocol::Masque, masque.clone())
+                    .with_packet(masque.clone())
+                    .with_warmable(masque.clone())
+                    .with_probeable(masque),
+            );
+        }
+        let tailscale = Arc::new(super::tailscale::TailscaleHandler::new());
+        registry.register(
+            ProtocolEntry::new(NodeProtocol::Tailscale, tailscale.clone())
+                .with_packet(tailscale.clone())
+                .with_probeable(tailscale.clone()),
+        );
+        registry.tailscale = Some(tailscale);
         registry.register_chain();
         for entry in &registry.entries {
             entry.validate_consistency();
@@ -310,6 +362,16 @@ impl ProxyRegistry {
             .find(|entry| entry.descriptor.protocol == protocol)
     }
 
+    /// The entry that dials `node`'s probe runtime. A detoured node uses the
+    /// chain's: its own handler would connect straight to its server.
+    pub fn find_for(&self, node: &Node) -> Option<&ProtocolEntry> {
+        self.find(if node.dials_through_hops() {
+            NodeProtocol::Chain
+        } else {
+            node.protocol()
+        })
+    }
+
     /// Preflight the leaf against the installed handlers and return its
     /// packet handler and the node that owns destination-port policy.
     pub fn udp_probe_target<'a>(
@@ -319,9 +381,15 @@ impl ProxyRegistry {
     ) -> anyhow::Result<(&dyn PacketOutbound, &'a Node)> {
         let protocol = node.protocol();
         let packet = self
-            .find(protocol)
+            .find_for(node)
             .and_then(|entry| entry.packet.as_deref())
             .ok_or(MissingProtocolHandler(protocol))?;
+        if node.dialer.detour.is_some() {
+            let route =
+                Self::detour_route(generation, node.id).ok_or(PacketRejection::Cancelled)?;
+            let terminal = self.udp_framing_node(generation, DialRef::Route(&route))?;
+            return Ok((packet, terminal));
+        }
         if protocol == NodeProtocol::Chain {
             let runtime = generation.admitted_chain_runtime_ref(node)?;
             let terminal = self
@@ -402,6 +470,11 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_route(generation, &route, target, target_domain, connect_timeout)
+                .await;
+        }
         self.dial_generation(generation, node_id, |runtime, entry| {
             let tcp = Arc::clone(&entry.tcp);
             Ok(async move {
@@ -433,6 +506,15 @@ impl ProxyRegistry {
         }
     }
 
+    fn detour_route(
+        generation: &crate::runtime::OutboundRuntimeRegistry,
+        node_id: uuid::Uuid,
+    ) -> Option<honk_config::route::Route> {
+        let runtime = generation.get_ref(&node_id)?;
+        let detour_hops = runtime.node.resolved_detour_hops()?;
+        honk_config::route::Route::from_detour(node_id, detour_hops)
+    }
+
     /// After a fresh successful dial, whether its actual handler confirmed the target at open.
     pub fn confirms_target_on_open(
         &self,
@@ -443,10 +525,15 @@ impl ProxyRegistry {
             return false;
         }
         match target {
-            DialRef::Node(id) => generation
-                .get_ref(&id)
-                .and_then(|runtime| self.find(runtime.node.protocol()))
-                .is_some_and(|entry| entry.tcp.confirms_target_on_open()),
+            DialRef::Node(id) => {
+                if let Some(route) = Self::detour_route(generation, id) {
+                    return self.confirms_target_on_open(generation, DialRef::Route(&route));
+                }
+                generation
+                    .get_ref(&id)
+                    .and_then(|runtime| self.find(runtime.node.protocol()))
+                    .is_some_and(|entry| entry.tcp.confirms_target_on_open())
+            }
             DialRef::Route(route) => {
                 let Some(chain) = &self.chain else {
                     return false;
@@ -702,6 +789,11 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<Arc<dyn PacketTransport>> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_udp_route(generation, &route, target, target_domain, connect_timeout)
+                .await;
+        }
         self.dial_generation(generation, node_id, |runtime, entry| {
             let packet = Arc::clone(Self::packet_for_runtime(&runtime, entry, target.port())?);
             Ok(async move {
@@ -751,6 +843,12 @@ impl ProxyRegistry {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<PreparedUdpTransport> {
+        if let Some(route) = Self::detour_route(&generation, node_id) {
+            return self
+                .dial_udp_route(generation, &route, target, target_domain, connect_timeout)
+                .await
+                .map(PreparedUdpTransport::ready);
+        }
         let (runtime, packet) = self.packet_runtime(&generation, node_id, target.port())?;
         let prepared = generation
             .scope_dials(runtime.scope_tasks(runtime.transport_quality().scope(
@@ -779,6 +877,9 @@ impl ProxyRegistry {
     /// one association only through an exit registered as a tunneled shared
     /// source; a chain without hops in its generation shares nothing.
     pub fn has_shared_source_for(&self, runtime: &crate::runtime::NodeRuntime) -> bool {
+        if runtime.node.resolved_detour_hops().is_some() {
+            return false;
+        }
         let protocol = runtime.node.protocol();
         if protocol != NodeProtocol::Chain {
             return self.has_shared_source(protocol);
@@ -858,6 +959,22 @@ impl ProxyRegistry {
             .packet
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("UDP not supported for protocol {}", protocol.as_str()))
+    }
+
+    pub fn register_tailscale_backend(
+        &self,
+        name: impl Into<String>,
+        backend: Arc<dyn super::tailscale::TailscaleOutboundBackend>,
+    ) {
+        if let Some(handler) = &self.tailscale {
+            handler.register(name, backend);
+        }
+    }
+
+    pub fn remove_tailscale_backend(&self, name: &str) {
+        if let Some(handler) = &self.tailscale {
+            handler.remove(name);
+        }
     }
 
     pub fn handler_count(&self) -> usize {

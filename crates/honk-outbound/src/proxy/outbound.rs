@@ -9,34 +9,7 @@ use super::{
     ProxyStream, TunnelUnsupported,
 };
 
-/// Result of requesting reusable protocol state. `Ready` means the state is
-/// usable after the call; `NotApplicable` means the protocol owns no
-/// generation-scoped session or client.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WarmOutcome {
-    Ready,
-    NotApplicable,
-}
-
-/// Settings for a hop dialed over a stream tunneled through earlier hops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TunnelDialOptions {
-    /// Base of the REALITY handshake budget (three times this value). Other
-    /// handshakes are bounded by the caller's deadline for the whole chain.
-    pub connect_timeout: Duration,
-    /// Offer hybrid post-quantum key shares in a REALITY ClientHello. A
-    /// caller redials with `false` after a REALITY mask certificate.
-    pub reality_key_shares: bool,
-}
-
-impl TunnelDialOptions {
-    pub fn new(connect_timeout: Duration) -> Self {
-        Self {
-            connect_timeout,
-            reality_key_shares: true,
-        }
-    }
-}
+pub use honk_adapter::{TunnelDialOptions, WarmOutcome, WarmRequirement};
 
 /// TCP flow dialing. Every protocol implements this.
 #[async_trait]
@@ -230,15 +203,6 @@ pub trait SharedSourceOutbound: Send + Sync {
     }
 }
 
-/// Which property a warm request must establish. Selector ownership needs
-/// the shared session; UDP top-N ownership additionally validates that the
-/// server admitted UDP on protocols where that is negotiated separately.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WarmRequirement {
-    Session,
-    Udp,
-}
-
 #[async_trait]
 pub trait WarmableOutbound: Send + Sync {
     async fn warm(
@@ -254,7 +218,14 @@ pub trait WarmableOutbound: Send + Sync {
 pub trait ProbeableOutbound: Send + Sync {
     async fn test_connectivity(&self, node: &Node) -> bool {
         let addr = format!("{}:{}", node.host(), node.port);
-        match crate::util::connect_outbound(&addr, std::time::Duration::from_secs(3)).await {
+        use honk_transport::dialer::Dialer as _;
+        match honk_transport::dialer::OutboundDialer::from_node(
+            node,
+            std::time::Duration::from_secs(3),
+        )
+        .dial_tcp(&addr)
+        .await
+        {
             Ok(_stream) => true,
             Err(e) => {
                 tracing::debug!(

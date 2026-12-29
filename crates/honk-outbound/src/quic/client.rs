@@ -8,9 +8,9 @@ use anyhow::{Context as _, anyhow};
 use quinn::{ClientConfig, Connection, Endpoint, VarInt};
 use tokio::sync::Mutex;
 
-use crate::transport_quality::TransportQuality;
+use honk_transport::transport_quality::TransportQuality;
 
-use super::endpoint::{clamp_quic_payload_size, client_endpoint_with_mtu};
+use super::endpoint::{clamp_quic_payload_size, client_endpoint_for_peer};
 use super::metrics::{QuicClientConnectionMonitor, spawn_quic_client_connection_monitor};
 use super::{
     AdaptiveFlowProfiles, QUIC_SAMPLE_INTERVAL, QuicClient, QuicConnState, State, TrackedConnection,
@@ -100,6 +100,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
             server_name: server_name.into(),
             config,
             endpoint_factory: None,
+            zero_rtt: false,
             mtu: 1252,
             flow_control_profiles: Arc::new(AdaptiveFlowProfiles::default()),
             task_scope: crate::runtime::TaskScope::capture(),
@@ -143,6 +144,12 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         self.endpoint_factory = Some(Arc::new(factory));
         self
     }
+
+    /// Attempt 0-RTT early-data connections when a cached TLS session ticket allows it.
+    pub fn with_zero_rtt(mut self, enabled: bool) -> Self {
+        self.zero_rtt = enabled;
+        self
+    }
     pub(crate) async fn enable_metrics(&self, quality: Arc<TransportQuality>)
     where
         C: QuicConnState,
@@ -172,7 +179,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         Fut: Future<Output = anyhow::Result<C>>,
     {
         self.task_scope
-            .scope(self.connection_with_inner(connect_timeout, setup, |_, _| {}))
+            .scope(self.connection_with_inner(connect_timeout, |conn, _| setup(conn), |_, _| {}))
             .await
     }
 
@@ -184,6 +191,27 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
     where
         C: QuicConnState,
         F: FnOnce(Connection) -> Fut,
+        Fut: Future<Output = anyhow::Result<C>>,
+    {
+        self.task_scope
+            .scope(self.connection_with_inner(
+                connect_timeout,
+                |conn, _| setup(conn),
+                |ctx, _| {
+                    ctx.enable_telemetry();
+                },
+            ))
+            .await
+    }
+
+    pub(crate) async fn connection_with_metrics_0rtt<F, Fut>(
+        &self,
+        connect_timeout: Duration,
+        setup: F,
+    ) -> anyhow::Result<(Connection, Arc<C>)>
+    where
+        C: QuicConnState,
+        F: FnOnce(Connection, Option<quinn::ZeroRttAccepted>) -> Fut,
         Fut: Future<Output = anyhow::Result<C>>,
     {
         self.task_scope
@@ -202,7 +230,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         mut on_publish: H,
     ) -> anyhow::Result<(Connection, Arc<C>)>
     where
-        F: FnOnce(Connection) -> Fut,
+        F: FnOnce(Connection, Option<quinn::ZeroRttAccepted>) -> Fut,
         Fut: Future<Output = anyhow::Result<C>>,
         H: FnMut(&C, &Connection),
     {
@@ -238,7 +266,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         state.conn = None;
 
         let host = format!("{}:{}", self.server_host, self.server_port);
-        let resolution = crate::bootstrap::resolve(&self.server_host);
+        let resolution = honk_transport::bootstrap::resolve(&self.server_host);
         let (resolved, selection) =
             crate::runtime::flow_observation::observe_resolution(resolution).await;
         let addrs: Vec<SocketAddr> = resolved
@@ -250,7 +278,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
             anyhow::bail!("resolve {host}: no addresses");
         }
 
-        let raced = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
+        let raced = honk_transport::address_race::race_resolved_addrs(&addrs, |server_addr| {
             let ipv6 = server_addr.is_ipv6();
             let dial_config = self.config.clone();
             let selection = selection.as_ref();
@@ -261,7 +289,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
                 let endpoint =
                     crate::runtime::new_owned_quic_endpoint(|| match &self.endpoint_factory {
                         Some(factory) => factory(ipv6),
-                        None => client_endpoint_with_mtu(ipv6, self.mtu),
+                        None => client_endpoint_for_peer(server_addr, self.mtu),
                     })
                     .with_context(|| format!("create QUIC endpoint (ipv6={ipv6})"))?;
                 if let Some(selection) = selection {
@@ -285,6 +313,22 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
                             }
                             return Err(error.into());
                         }
+                    };
+                    let connecting = if self.zero_rtt {
+                        match connecting.into_0rtt() {
+                            Ok((connection, zero_rtt)) => {
+                                if let Some(observation) = observation.as_mut() {
+                                    observation.finish(
+                                        crate::runtime::flow_observation::TransportStatus::Succeeded,
+                                        None,
+                                    );
+                                }
+                                return Ok((connection, Some(zero_rtt), endpoint, ipv6));
+                            }
+                            Err(connecting) => connecting,
+                        }
+                    } else {
+                        connecting
                     };
                     match tokio::time::timeout(connect_timeout, connecting).await {
                         Err(_) => {
@@ -310,7 +354,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
                             if let Some(observation) = observation.as_mut() {
                                 observation.finish(crate::runtime::flow_observation::TransportStatus::Succeeded, None);
                             }
-                            return Ok((connection, endpoint, ipv6));
+                            return Ok((connection, None, endpoint, ipv6));
                         }
                     }
                 }
@@ -318,13 +362,13 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
             }
         })
         .await;
-        let (conn, endpoint, ipv6) = match raced {
+        let (conn, zero_rtt, endpoint, ipv6) = match raced {
             Some(result) => result?,
             None => anyhow::bail!("resolve {host}: no addresses"),
         };
         state.endpoint = Some(endpoint.clone());
         let mut close_guard = ConnectionCloseGuard::new(conn.clone());
-        let ctx = match setup(conn.clone()).await {
+        let ctx = match setup(conn.clone(), zero_rtt).await {
             Ok(ctx) => ctx,
             Err(error) => {
                 close_guard.disarm();

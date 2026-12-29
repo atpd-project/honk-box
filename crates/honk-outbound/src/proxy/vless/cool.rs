@@ -1,34 +1,31 @@
-#![cfg_attr(all(test, not(feature = "rprx")), allow(dead_code))]
-
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use parking_lot::Mutex;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::proxy::{AsyncReadWrite, MuxSession, PacketTransport};
-use crate::session::{
+use honk_transport::session::{
     IdleClock, ManagedSession, OpenError, SessionPermit, SessionPool, SessionPoolConfig,
     SessionState,
 };
 
 mod child;
-mod codec;
+use honk_proto_vless::cool as codec;
 
 #[cfg(test)]
 use child::StreamOperation;
 pub use child::VlessXudpTransport;
-#[cfg(any(feature = "rprx", test))]
 pub(crate) use child::connect_single_xudp;
 pub(crate) use child::open_xudp;
 use child::{VlessCoolStream, open_tcp};
@@ -37,15 +34,15 @@ use codec::{
     parse_keep_peer, read_frame,
 };
 #[cfg(test)]
-use codec::{NETWORK_UDP, OPTION_DATA, base_metadata, encode_address, metadata_frame, udp_frame};
+use codec::{
+    MAX_MUX_XUDP_PACKET_SIZE, MAX_SINGLE_XUDP_PACKET_SIZE, NETWORK_UDP, OPTION_DATA, base_metadata,
+    encode_address, metadata_frame, udp_frame,
+};
 
-pub(crate) const VLESS_MUX_COMMAND: u8 = 0x03;
+pub(crate) use codec::VLESS_MUX_COMMAND;
 pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
-pub(crate) const MAX_SINGLE_XUDP_PACKET_SIZE: usize = 7526;
-pub(crate) const MAX_MUX_XUDP_PACKET_SIZE: usize = 8 * 1024;
 
 const MAX_TCP_CHUNK: usize = 8 * 1024;
-const MAX_METADATA: usize = 512;
 const WRITER_QUEUE_CAPACITY: usize = 64;
 const TCP_QUEUE_CAPACITY: usize = 1024;
 const UDP_QUEUE_CAPACITY: usize = 64;

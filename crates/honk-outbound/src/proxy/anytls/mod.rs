@@ -1,15 +1,14 @@
 //! AnyTLS proxy handler with sing-anytls session multiplexing.
 
-use crate::tls::TlsConnector;
 use async_trait::async_trait;
 use honk_config::node::Node;
-use sha2::{Digest, Sha256};
+use honk_transport::tls::TlsConnector;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -19,77 +18,42 @@ use super::{
     MuxSession as _, PacketOutbound, PreparedUdpTransport, ProbeableOutbound, ProxyStream,
     SharedSourceOutbound, TcpOutbound, WarmRequirement, WarmableOutbound,
 };
-use crate::session::SpeculativeCheckout;
+use honk_transport::session::SpeculativeCheckout;
 
-mod inbound;
-mod overflow;
-mod padding;
+pub use honk_proto_anytls::{inbound, overflow, padding, writer};
+mod session_io;
+mod stream;
 mod uot;
-mod writer;
 
 #[cfg(test)]
 use super::PacketTransport;
-use inbound::{
-    INBOUND_PAYLOAD_BUDGET, InboundPayload, InboundPayloadBudget, TcpInbound, TcpReceiveState,
-    session_demux,
+pub(crate) use honk_proto_anytls::MAX_STREAMS_PER_SESSION;
+use honk_proto_anytls::{
+    CMD_ALERT, CMD_FIN, CMD_HEART_REQUEST, CMD_HEART_RESPONSE, CMD_PSH, CMD_SERVER_SETTINGS,
+    CMD_SETTINGS, CMD_SYN, CMD_SYNACK, CMD_UPDATE_PADDING_SCHEME, CMD_WASTE,
+    DEFAULT_IDLE_CHECK_INTERVAL_SECS, DEFAULT_IDLE_TIMEOUT_SECS, DataPermit, FRAME_HEADER_LEN,
+    FrameCommand, INBOUND_PAYLOAD_BUDGET, MAX_STREAM_ERROR_SOURCE_BYTES, OVERFLOW_EMERGENCY_WAIT,
+    OVERFLOW_STALL_GRACE, OverflowUsage, OverflowVictim, PaddingState, SILENT_SESSION_GRACE,
+    STREAM_QUEUE_CAP, SYNACK_TIMEOUT, WRITER_BATCH_MAX_BYTES, WRITER_BATCH_MAX_FRAMES,
+    WRITER_DATA_BYTES_CAP, WRITER_IO_TIMEOUT, WriterQueue, authentication_payload,
+    complete_frame_body, data_frame, drain_frame_body, read_frame_body, read_frame_header,
+    server_synack_setting,
 };
-use overflow::{OVERFLOW_EMERGENCY_WAIT, OVERFLOW_STALL_GRACE, StreamOverflow};
-use padding::PaddingInstruction;
+#[cfg(test)]
+use honk_proto_anytls::{
+    DEFAULT_PADDING_SCHEME, PaddingScheme, WRITER_CONTROL_RESERVED, WRITER_QUEUE_CAP, read_frame,
+    write_frame,
+};
+use session_io::{InboundPayloadBudget, session_demux, session_writer};
 pub(crate) use uot::AnyTlsUotTransport;
 use uot::{UOT_DRAIN_QUEUE_CAP, UotReceiveState};
-use writer::{FrameCommand, WRITER_DATA_BYTES_CAP, data_frame, session_writer};
-#[cfg(test)]
-use writer::{WRITER_CONTROL_RESERVED, WRITER_IO_TIMEOUT, WRITER_QUEUE_CAP};
 
-const CMD_WASTE: u8 = 0;
-const CMD_SYN: u8 = 1;
-const CMD_PSH: u8 = 2;
-const CMD_FIN: u8 = 3;
-const CMD_SETTINGS: u8 = 4;
-const CMD_ALERT: u8 = 5;
-const CMD_UPDATE_PADDING_SCHEME: u8 = 6;
-const CMD_SYNACK: u8 = 7;
-const CMD_HEART_REQUEST: u8 = 8;
-const CMD_HEART_RESPONSE: u8 = 9;
-const CMD_SERVER_SETTINGS: u8 = 10;
-
-const FRAME_HEADER_LEN: usize = 7;
-
-/// sing-anytls defaults (session/client.go). honk applies a configured timeout as given, with no clamp.
-const DEFAULT_IDLE_CHECK_INTERVAL_SECS: u64 = 30;
-const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 30;
-const CLIENT_NAME: &str = concat!("honk/", env!("CARGO_PKG_VERSION"));
-const DEFAULT_PADDING_SCHEME: &[u8] = b"stop=8\n\
-0=30-30\n\
-1=100-400\n\
-2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000\n\
-3=9-9,500-1000\n\
-4=500-1000\n\
-5=500-1000\n\
-6=500-1000\n\
-7=500-1000";
-/// Reused v2 sessions must prove that a newly opened target is still live.
-const SYNACK_TIMEOUT: Duration = Duration::from_secs(3);
-/// A session that stays fully silent this long after a missed SYNACK is
-/// retired together with its streams.
-const SILENT_SESSION_GRACE: Duration = Duration::from_secs(10);
-
-#[derive(Debug)]
-struct PaddingScheme {
-    stop: u32,
-    packets: HashMap<u32, Vec<PaddingInstruction>>,
-    md5: String,
-}
-
-#[derive(Debug)]
-struct PaddingState {
-    current: parking_lot::RwLock<Arc<PaddingScheme>>,
-}
-
-/// Per-stream demux queue depth (frames). A full queue parks frames in
-/// the session overflow instead of blocking the demux.
-const STREAM_QUEUE_CAP: usize = 64;
-const MAX_STREAM_ERROR_SOURCE_BYTES: usize = 1024;
+type StreamEvent = honk_proto_anytls::StreamEvent<crate::SharedError>;
+type InboundPayload = honk_proto_anytls::InboundPayload<crate::SharedError>;
+type TcpInbound = honk_proto_anytls::TcpInbound<crate::SharedError>;
+type TcpReceiveState = honk_proto_anytls::TcpReceiveState<crate::SharedError>;
+type OverflowState = honk_proto_anytls::OverflowState<crate::SharedError>;
+type OverflowAction = honk_proto_anytls::OverflowAction<crate::SharedError>;
 
 /// Transport halves behind trait objects so tests can drive a session over
 /// an in-memory duplex instead of a real TLS connection.
@@ -106,8 +70,8 @@ type PermitWait =
 pub struct AnyTlsHandler;
 
 /// Pool configuration shared by generation-owned and ephemeral AnyTLS runtimes.
-pub(crate) fn session_pool_config() -> crate::session::SessionPoolConfig {
-    crate::session::SessionPoolConfig {
+pub(crate) fn session_pool_config() -> honk_transport::session::SessionPoolConfig {
+    honk_transport::session::SessionPoolConfig {
         // Streams sharing a carrier share its TCP head-of-line stalls; on a
         // lossy WAN two carriers left an interactive stream behind bulk ones.
         max_sessions: 8,
@@ -122,37 +86,6 @@ pub(crate) fn session_pool_config() -> crate::session::SessionPoolConfig {
 
 /// Monotonic diagnostic session id (sing `sessionCounter`).
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
-
-/// Inbound events delivered from the session demux to a stream task.
-#[derive(Debug)]
-enum StreamEvent {
-    Data(InboundPayload),
-    Fin,
-    Error(crate::SharedError),
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct OverflowUsage {
-    frames: usize,
-    bytes: usize,
-}
-
-#[derive(Default)]
-struct OverflowState {
-    streams: HashMap<u32, StreamOverflow>,
-    frames: usize,
-    bytes: usize,
-    flushing: HashSet<u32>,
-    flush_requested: HashSet<u32>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct OverflowVictim {
-    sid: u32,
-    session: OverflowUsage,
-    stream: OverflowUsage,
-    stalled_for: Duration,
-}
 
 /// Per-stream demux delivery channel.
 #[derive(Clone)]
@@ -204,12 +137,12 @@ struct StreamRegistration {
     /// Stream-slot capacity reserved for this registration. Moves to the
     /// stream on commit; released on an abandoned registration (the
     /// semaphore is the only capacity truth).
-    permit: Option<crate::session::SessionPermit<AnyTlsSession>>,
+    permit: Option<honk_transport::session::SessionPermit<AnyTlsSession>>,
 }
 
 impl StreamRegistration {
     /// Hand the lifecycle (and the capacity slot) to the caller's stream.
-    fn commit(mut self) -> crate::session::SessionPermit<AnyTlsSession> {
+    fn commit(mut self) -> honk_transport::session::SessionPermit<AnyTlsSession> {
         self.committed = true;
         self.permit.take().expect("registration owns a permit")
     }
@@ -224,28 +157,6 @@ impl Drop for StreamRegistration {
     }
 }
 
-/// Session writer queue: every frame goes out in enqueue order through a
-/// single task — no cross-stream mutex, and a cancelled caller can never
-/// truncate a queued frame (only a physical write failure closes the
-/// session). Data capacity is `WRITER_QUEUE_CAP - WRITER_CONTROL_RESERVED`
-/// frames and `WRITER_DATA_BYTES_CAP` bytes of payload, whichever fills
-/// first; control frames take the reserved headroom.
-struct WriterQueue {
-    queue: parking_lot::Mutex<std::collections::VecDeque<FrameCommand>>,
-    notify: tokio::sync::Notify,
-    data_permits: Arc<tokio::sync::Semaphore>,
-    data_bytes: Arc<tokio::sync::Semaphore>,
-    closed: AtomicBool,
-}
-
-/// What one queued data frame holds until the writer has flushed it: a
-/// frame slot and its payload's bytes. Dropped together with the command,
-/// so a batch in flight still counts against both caps.
-struct DataPermit {
-    _frame: tokio::sync::OwnedSemaphorePermit,
-    _bytes: tokio::sync::OwnedSemaphorePermit,
-}
-
 /// Open streams awaiting their SYNACK. A SID is registered when its SYN is
 /// queued (so an early SYNACK can settle it) and gets its own deadline when
 /// the writer puts the SYN on the wire.
@@ -257,18 +168,24 @@ struct SynackPending {
 /// Session pool plus server-specific padding state for one AnyTLS node.
 #[derive(Debug)]
 pub(crate) struct AnyTlsPool {
-    sessions: Arc<crate::session::SessionPool<AnyTlsSession>>,
+    sessions: Arc<honk_transport::session::SessionPool<AnyTlsSession>>,
     padding: Arc<PaddingState>,
     inbound_payload_budget: Arc<InboundPayloadBudget>,
 }
 
 impl AnyTlsPool {
     pub(crate) fn new() -> Self {
-        Self {
-            sessions: Arc::new(crate::session::SessionPool::new(session_pool_config())),
-            padding: Arc::new(PaddingState::default()),
+        Self::with_padding_scheme(None).expect("built-in AnyTLS padding scheme is valid")
+    }
+
+    pub(crate) fn with_padding_scheme(raw: Option<&str>) -> anyhow::Result<Self> {
+        Ok(Self {
+            sessions: Arc::new(honk_transport::session::SessionPool::new(
+                session_pool_config(),
+            )),
+            padding: Arc::new(PaddingState::from_optional_scheme(raw)?),
             inbound_payload_budget: InboundPayloadBudget::new(INBOUND_PAYLOAD_BUDGET),
-        }
+        })
     }
 
     fn padding_state(&self) -> Arc<PaddingState> {
@@ -281,19 +198,14 @@ impl AnyTlsPool {
 }
 
 impl std::ops::Deref for AnyTlsPool {
-    type Target = Arc<crate::session::SessionPool<AnyTlsSession>>;
+    type Target = Arc<honk_transport::session::SessionPool<AnyTlsSession>>;
 
     fn deref(&self) -> &Self::Target {
         &self.sessions
     }
 }
 
-/// Per-session stream capacity (v3.1): the semaphore is the single
-/// capacity truth — 128 concurrent streams per session (initial value,
-/// tune by load test).
-pub(crate) const MAX_STREAMS_PER_SESSION: usize = 128;
-
-#[cfg(feature = "flow-observation")]
+#[cfg(feature = "flow_observation")]
 struct StreamObservation {
     observer: crate::runtime::flow_observation::FlowObserver,
     uot: bool,
@@ -311,7 +223,7 @@ pub(crate) struct AnyTlsSession {
     /// Server-specific scheme shared by every live session in this pool.
     padding_state: Arc<PaddingState>,
     /// Idle bookkeeping for the pool janitor, stamped at stream open and close.
-    idle: crate::session::IdleClock,
+    idle: honk_transport::session::IdleClock,
     /// Settings waits for the first stream so packet 1 is SETTINGS+SYN+PSH.
     initial_settings: parking_lot::Mutex<Option<bytes::Bytes>>,
     /// Ordered writer queue: every frame goes out through the single
@@ -335,10 +247,13 @@ pub(crate) struct AnyTlsSession {
     /// Set once the TLS connection dies or an ALERT arrives; idempotent
     /// close via [`AnyTlsSession::close`].
     closed: AtomicBool,
+    /// When set (`disable_reuse`), close the physical session as soon as its sole
+    /// stream releases its permit instead of keeping it pooled.
+    close_when_idle: AtomicBool,
     /// Establishment time (max-age drains).
     created: Instant,
     /// Lifecycle: Active → Draining → Closed (a usize of
-    /// [`crate::session::SessionState`] discriminants).
+    /// [`honk_transport::session::SessionState`] discriminants).
     session_state: AtomicUsize,
     /// First physical-failure reason (demux read error, writer failure):
     /// streams report it after draining queued data — a dead session is
@@ -351,6 +266,9 @@ pub(crate) struct AnyTlsSession {
     /// Per-stream ordered overflow for full TCP queues, with exact session
     /// and stream frame/byte accounting.
     overflow: parking_lot::Mutex<OverflowState>,
+    /// Fast-path gate: false until any frame overflows on this session,
+    /// skipping `overflow.lock()` on every healthy RX frame.
+    overflow_active: AtomicBool,
     /// Wakes the demux waiting at an emergency hard cap when a flush
     /// actually frees overflow space (reader progress).
     overflow_notify: tokio::sync::Notify,
@@ -371,7 +289,7 @@ pub(crate) struct AnyTlsSession {
     rx_frame_seq: AtomicU64,
     silence: parking_lot::Mutex<Option<(u64, crate::SharedError)>>,
     task_scope: crate::runtime::TaskScope,
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     observations: parking_lot::Mutex<HashMap<u32, StreamObservation>>,
 }
 
@@ -404,14 +322,16 @@ impl AnyTlsSession {
             peer_supports_synack: AtomicBool::new(false),
             synack_pending: parking_lot::Mutex::new(SynackPending::default()),
             closed: AtomicBool::new(false),
+            close_when_idle: AtomicBool::new(false),
             created: Instant::now(),
-            session_state: AtomicUsize::new(crate::session::SessionState::Active as usize),
+            session_state: AtomicUsize::new(honk_transport::session::SessionState::Active as usize),
             terminal_error: std::sync::OnceLock::new(),
             killed_streams: Mutex::new(HashSet::new()),
             overflow: parking_lot::Mutex::new(OverflowState::default()),
+            overflow_active: AtomicBool::new(false),
             overflow_notify: tokio::sync::Notify::new(),
             stream_permits: Arc::new(tokio::sync::Semaphore::new(MAX_STREAMS_PER_SESSION)),
-            idle: crate::session::IdleClock::new(),
+            idle: honk_transport::session::IdleClock::new(),
             capacity_notify: std::sync::OnceLock::new(),
             inbound_payload_budget,
             inbound_budget_epoch: AtomicU64::new(0),
@@ -419,7 +339,7 @@ impl AnyTlsSession {
             rx_frame_seq: AtomicU64::new(0),
             silence: parking_lot::Mutex::new(None),
             task_scope: crate::runtime::TaskScope::capture(),
-            #[cfg(feature = "flow-observation")]
+            #[cfg(feature = "flow_observation")]
             observations: parking_lot::Mutex::new(HashMap::new()),
         });
         session.inbound_payload_budget.register(&session);
@@ -442,7 +362,11 @@ impl AnyTlsSession {
         Ok(session)
     }
 
-    #[cfg(feature = "flow-observation")]
+    fn mark_single_use(&self) {
+        self.close_when_idle.store(true, Ordering::Release);
+    }
+
+    #[cfg(feature = "flow_observation")]
     fn observe_request(&self, sid: u32, uot: bool) {
         let mut observations = self.observations.lock();
         let Some(observation) = observations.get_mut(&sid) else {
@@ -465,7 +389,7 @@ impl AnyTlsSession {
         }
     }
 
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     fn observe_synack(&self, sid: u32, accepted: bool) {
         let mut observations = self.observations.lock();
         let Some(observation) = observations.get_mut(&sid) else {
@@ -486,20 +410,20 @@ impl AnyTlsSession {
         }
     }
 
-    #[cfg(feature = "flow-observation")]
+    #[cfg(feature = "flow_observation")]
     fn end_observation(&self, sid: u32) {
         self.observations.lock().remove(&sid);
     }
 
-    #[cfg(not(feature = "flow-observation"))]
+    #[cfg(not(feature = "flow_observation"))]
     #[inline]
     fn observe_request(&self, _sid: u32, _uot: bool) {}
 
-    #[cfg(not(feature = "flow-observation"))]
+    #[cfg(not(feature = "flow_observation"))]
     #[inline]
     fn observe_synack(&self, _sid: u32, _accepted: bool) {}
 
-    #[cfg(not(feature = "flow-observation"))]
+    #[cfg(not(feature = "flow_observation"))]
     #[inline]
     fn end_observation(&self, _sid: u32) {}
 
@@ -578,7 +502,7 @@ impl AnyTlsSession {
                 // afterwards, so one missed open must not reset its siblings:
                 // stop offering the carrier, fail only this open, and retire the
                 // carrier if it stays silent through the grace period.
-                crate::session::ManagedSession::begin_drain(&*session);
+                honk_transport::session::ManagedSession::begin_drain(&*session);
                 let silent_marker = frame_seq;
                 let incident = session.silence_incident(sid, silent_marker);
                 session.dispatch_error(sid, incident.clone()).await;
@@ -786,13 +710,13 @@ impl AnyTlsSession {
         target_addr: Vec<u8>,
         sink: StreamSink,
         tcp_inbound: Option<Arc<TcpInbound>>,
-        permit: crate::session::SessionPermit<Self>,
+        permit: honk_transport::session::SessionPermit<Self>,
     ) -> anyhow::Result<(u32, StreamRegistration)> {
         if self.is_closed() {
             anyhow::bail!("AnyTLS session {} is closed", self.seq);
         }
         let sid = self.next_sid.fetch_add(1, Ordering::Relaxed) + 1;
-        #[cfg(feature = "flow-observation")]
+        #[cfg(feature = "flow_observation")]
         if let Some(observer) = crate::runtime::flow_observation::current() {
             self.observations.lock().insert(
                 sid,
@@ -867,7 +791,7 @@ impl AnyTlsSession {
     async fn open_uot_stream(
         self: &Arc<Self>,
         target_addr: Vec<u8>,
-        permit: crate::session::SessionPermit<Self>,
+        permit: honk_transport::session::SessionPermit<Self>,
     ) -> anyhow::Result<(u32, mpsc::Receiver<StreamEvent>, StreamRegistration)> {
         let (tx, rx) = mpsc::channel(UOT_DRAIN_QUEUE_CAP);
         let (sid, guard) = self
@@ -956,7 +880,7 @@ impl AnyTlsSession {
     async fn open_stream_direct(
         self: &Arc<Self>,
         target_addr: Vec<u8>,
-        permit: crate::session::SessionPermit<Self>,
+        permit: honk_transport::session::SessionPermit<Self>,
     ) -> anyhow::Result<AnyTlsStream> {
         let (tx, rx) = mpsc::channel(STREAM_QUEUE_CAP);
         let receive = Arc::new(parking_lot::Mutex::new(TcpReceiveState::new(rx)));
@@ -1072,7 +996,7 @@ impl AnyTlsSession {
             return;
         }
         self.session_state.store(
-            crate::session::SessionState::Closed as usize,
+            honk_transport::session::SessionState::Closed as usize,
             Ordering::Release,
         );
         self.remote_fin.lock().clear();
@@ -1085,7 +1009,7 @@ impl AnyTlsSession {
             handle.abort();
         }
         self.clear_synack_pending();
-        #[cfg(feature = "flow-observation")]
+        #[cfg(feature = "flow_observation")]
         self.observations.lock().clear();
         self.writer_q.close();
         if let Some(notify) = self.capacity_notify.get() {
@@ -1113,13 +1037,25 @@ impl AnyTlsSession {
         self.dispatch_payload(sid, payload).await;
     }
 
+    #[cfg(test)]
     async fn dispatch_payload(self: &Arc<Self>, sid: u32, data: InboundPayload) {
         let Some(StreamSink::Tcp(tx)) = self.streams.lock().unwrap().get(&sid).cloned() else {
             return;
         };
+        self.dispatch_payload_with_tx(sid, &tx, data).await;
+    }
+
+    pub(super) async fn dispatch_payload_with_tx(
+        self: &Arc<Self>,
+        sid: u32,
+        tx: &mpsc::Sender<StreamEvent>,
+        data: InboundPayload,
+    ) {
         let delivery_owner = data.delivery_owner();
         let delivery = delivery_owner.delivery_guard();
-        if !self.tcp_sink_is_live(sid) {
+        if tx.is_closed() {
+            drop(delivery);
+            self.end_stream(sid, false);
             return;
         }
         if self.overflow_has(sid) {
@@ -1193,18 +1129,7 @@ impl AnyTlsSession {
     }
 }
 
-fn server_synack_setting(data: &[u8]) -> Option<bool> {
-    let mut value = None;
-    for line in data.split(|byte| *byte == b'\n') {
-        if let Some(version) = line.strip_prefix(b"v=") {
-            value = Some(version);
-        }
-    }
-    let version = std::str::from_utf8(value?).ok()?.parse::<i64>().ok()?;
-    Some((version as u8) >= 2)
-}
-
-impl crate::session::ManagedSession for AnyTlsSession {
+impl honk_transport::session::ManagedSession for AnyTlsSession {
     fn active_streams(&self) -> usize {
         MAX_STREAMS_PER_SESSION - self.stream_permits.available_permits()
     }
@@ -1222,11 +1147,11 @@ impl crate::session::ManagedSession for AnyTlsSession {
             );
         }
     }
-    fn state(&self) -> crate::session::SessionState {
+    fn state(&self) -> honk_transport::session::SessionState {
         match self.session_state.load(Ordering::Acquire) {
-            0 => crate::session::SessionState::Active,
-            1 => crate::session::SessionState::Draining,
-            _ => crate::session::SessionState::Closed,
+            0 => honk_transport::session::SessionState::Active,
+            1 => honk_transport::session::SessionState::Draining,
+            _ => honk_transport::session::SessionState::Closed,
         }
     }
     /// GOAWAY/max-age: stop taking new streams; the pool stops offering
@@ -1235,8 +1160,8 @@ impl crate::session::ManagedSession for AnyTlsSession {
         if self
             .session_state
             .compare_exchange(
-                crate::session::SessionState::Active as usize,
-                crate::session::SessionState::Draining as usize,
+                honk_transport::session::SessionState::Active as usize,
+                honk_transport::session::SessionState::Draining as usize,
                 Ordering::AcqRel,
                 Ordering::Acquire,
             )
@@ -1252,8 +1177,8 @@ impl crate::session::ManagedSession for AnyTlsSession {
     /// Active → acquire → re-check Active: a session that began draining
     /// in between releases the slot immediately instead of taking one
     /// more stream it will never serve.
-    fn try_reserve(self: &Arc<Self>) -> Option<crate::session::SessionPermit<Self>> {
-        use crate::session::{SessionPermit, SessionState};
+    fn try_reserve(self: &Arc<Self>) -> Option<honk_transport::session::SessionPermit<Self>> {
+        use honk_transport::session::{SessionPermit, SessionState};
         if self.state() != SessionState::Active {
             return None;
         }
@@ -1267,6 +1192,9 @@ impl crate::session::ManagedSession for AnyTlsSession {
     }
     fn permit_released(&self) {
         self.idle.stream_released(self.active_streams());
+        if self.close_when_idle.load(Ordering::Acquire) && self.active_streams() == 0 {
+            self.close();
+        }
     }
     fn idle_since(&self) -> Option<Instant> {
         self.idle.idle_since()
@@ -1283,25 +1211,26 @@ impl super::MuxSession for AnyTlsSession {
 
     fn open_stream(
         self: Arc<Self>,
-        permit: crate::session::SessionPermit<Self>,
+        permit: honk_transport::session::SessionPermit<Self>,
         target: SocketAddr,
         target_domain: Option<&str>,
-    ) -> impl Future<Output = Result<Self::Stream, crate::session::OpenError>> + Send {
+    ) -> impl Future<Output = Result<Self::Stream, honk_transport::session::OpenError>> + Send {
         async move {
             debug!(
                 "AnyTLS: multiplexing on session {} ({} open stream(s))",
                 self.seq,
                 self.active_streams(),
             );
-            let address = addr::encode_address(target, target_domain)
-                .map_err(|error| crate::session::OpenError::Refused(anyhow::Error::new(error)))?;
+            let address = addr::encode_address(target, target_domain).map_err(|error| {
+                honk_transport::session::OpenError::Refused(anyhow::Error::new(error))
+            })?;
             self.open_stream_direct(address, permit)
                 .await
                 .map_err(|error| {
                     if self.is_closed() {
-                        crate::session::OpenError::Session(error)
+                        honk_transport::session::OpenError::Session(error)
                     } else {
-                        crate::session::OpenError::Refused(error)
+                        honk_transport::session::OpenError::Refused(error)
                     }
                 })
         }
@@ -1309,13 +1238,16 @@ impl super::MuxSession for AnyTlsSession {
 
     fn open_packet(
         self: Arc<Self>,
-        permit: crate::session::SessionPermit<Self>,
+        permit: honk_transport::session::SessionPermit<Self>,
         target: SocketAddr,
         target_domain: Option<&str>,
-    ) -> impl Future<Output = Result<Arc<Self::Packet>, crate::session::OpenError>> + Send {
+    ) -> impl Future<Output = Result<Arc<Self::Packet>, honk_transport::session::OpenError>> + Send
+    {
         async move {
-            let setup = crate::proxy::uot::request(false, target, target_domain)
-                .map_err(|error| crate::session::OpenError::Refused(anyhow::Error::new(error)))?;
+            let setup =
+                crate::proxy::uot::request(false, target, target_domain).map_err(|error| {
+                    honk_transport::session::OpenError::Refused(anyhow::Error::new(error))
+                })?;
             let magic = addr::encode_address(
                 "0.0.0.0:0".parse().unwrap(),
                 Some(crate::proxy::uot::MAGIC_ADDRESS),
@@ -1323,9 +1255,9 @@ impl super::MuxSession for AnyTlsSession {
             .expect("UoT magic domain fits SOCKS address");
             let (sid, rx, guard) = self.open_uot_stream(magic, permit).await.map_err(|error| {
                 if self.is_closed() {
-                    crate::session::OpenError::Session(error)
+                    honk_transport::session::OpenError::Session(error)
                 } else {
-                    crate::session::OpenError::Refused(error)
+                    honk_transport::session::OpenError::Refused(error)
                 }
             })?;
             let permit = guard.commit();
@@ -1373,32 +1305,26 @@ async fn dial_session(
     .map_err(|_| anyhow::anyhow!("AnyTLS session dial timed out after {timeout:?}"))?
 }
 
-fn authentication_payload(password: &str, padding: &PaddingScheme) -> Vec<u8> {
-    let auth_key: [u8; 32] = Sha256::digest(password.as_bytes()).into();
-    let padding_len = padding.auth_padding_len();
-    let mut auth = vec![0u8; 34 + padding_len];
-    auth[..32].copy_from_slice(&auth_key);
-    auth[32..34].copy_from_slice(&(padding_len as u16).to_be_bytes());
-    auth
-}
-
 /// Connect to the AnyTLS server, wrap it in TLS, and build packet 0 authentication.
 async fn connect_transport(
     node: &Node,
     addr: &str,
     connect_timeout: Duration,
     tls_connector: Option<Arc<TlsConnector>>,
-    padding: &PaddingScheme,
+    padding: &honk_proto_anytls::PaddingScheme,
 ) -> anyhow::Result<(BoxedReader, BoxedWriter, Vec<u8>)> {
     let password = node.anytls().unwrap().password.as_deref().unwrap_or("");
     let auth = authentication_payload(password, padding);
-    let tcp = crate::util::connect_outbound(addr, connect_timeout).await?;
-    let tcp = crate::transport_quality::tcp::ObservedTcp::new(tcp);
+    use honk_transport::dialer::Dialer as _;
+    let tcp = honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout)
+        .dial_tcp(addr)
+        .await?;
+    let tcp = honk_transport::transport_quality::tcp::ObservedTcp::new(tcp);
     debug!("AnyTLS: TCP connected to {}", addr);
 
     let connector = match tls_connector {
         Some(connector) => connector,
-        None => Arc::new(crate::tls::build_connector(node)?),
+        None => Arc::new(honk_transport::tls::build_connector(node)?),
     };
     let server_name = node
         .anytls()
@@ -1407,17 +1333,23 @@ async fn connect_transport(
         .sni
         .clone()
         .unwrap_or_else(|| node.host().to_string());
-    let mut tls = tokio::time::timeout(connect_timeout, connector.connect(&server_name, tcp))
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("AnyTLS TLS handshake timed out after {connect_timeout:?}")
-        })??;
+    let (mut tls, _alpn) = tokio::time::timeout(
+        connect_timeout,
+        connector.connect_fast_with_error_retainer(
+            &server_name,
+            tcp,
+            crate::proxy::retain_typed_io_error,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("AnyTLS TLS handshake timed out after {connect_timeout:?}"))??;
     tls.get_mut().activate();
+    tls.get_mut().enable_read_ahead();
     crate::runtime::flow_observation::milestone(
         crate::runtime::flow_observation::Milestone::TransportReady,
     );
     debug!("AnyTLS: TLS handshake completed with {}", addr);
-    let (read, write) = tokio::io::split(crate::tls::BatchRead::new(tls));
+    let (read, write) = tokio::io::split(tls);
 
     Ok((Box::new(read), Box::new(write), auth))
 }
@@ -1497,353 +1429,7 @@ impl AnyTlsHandler {
     }
 }
 
-/// Direct `AsyncRead`/`AsyncWrite` over a session stream. Avoiding an
-/// intermediate duplex bridge removes two task hops and two copies per byte.
-pub(crate) struct AnyTlsStream {
-    session: Arc<AnyTlsSession>,
-    sid: u32,
-    receive: Arc<parking_lot::Mutex<TcpReceiveState>>,
-    /// Set when the Fin/disconnect event was consumed in the same poll
-    /// that also delivered data: the data goes out now, the zero-byte
-    /// EOF is owed to the next poll (a consumed Fin is otherwise lost
-    /// and the relay hangs forever).
-    read_eof: bool,
-    /// A stream-level failure consumed after data was already delivered
-    /// in the same poll: the error is owed to the next poll (data
-    /// first, then the error — never silently merge them).
-    read_err: Option<std::io::Error>,
-    /// Writer-queue permit wait of a write that returned `Pending`, with the
-    /// payload bytes it reserves. Nothing is copied before the permit is in
-    /// hand: the call that collects it copies its own buffer once, so a
-    /// cancelled write leaves nothing behind to send, and `poll_write` only
-    /// ever answers `Ok(n)` after queueing exactly those `n` bytes.
-    permit_wait: Option<(PermitWait, usize)>,
-    /// Stream-slot capacity, held until either endpoint closes the stream.
-    /// A server FIN releases it immediately even if callers retain the EOF
-    /// stream object.
-    _permit: Option<crate::session::SessionPermit<AnyTlsSession>>,
-}
-
-impl AnyTlsStream {
-    #[cfg(test)]
-    fn new(
-        session: Arc<AnyTlsSession>,
-        sid: u32,
-        rx: mpsc::Receiver<StreamEvent>,
-        permit: crate::session::SessionPermit<AnyTlsSession>,
-    ) -> Self {
-        let receive = Arc::new(parking_lot::Mutex::new(TcpReceiveState::new(rx)));
-        let inbound = TcpInbound::new(&receive);
-        session.tcp_inbound.lock().insert(sid, inbound);
-        Self::from_receive(session, sid, receive, permit)
-    }
-
-    fn from_receive(
-        session: Arc<AnyTlsSession>,
-        sid: u32,
-        receive: Arc<parking_lot::Mutex<TcpReceiveState>>,
-        permit: crate::session::SessionPermit<AnyTlsSession>,
-    ) -> Self {
-        Self {
-            session,
-            sid,
-            receive,
-            read_eof: false,
-            read_err: None,
-            permit_wait: None,
-            _permit: Some(permit),
-        }
-    }
-}
-
-impl std::fmt::Debug for AnyTlsStream {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let receive = self.receive.lock();
-        f.debug_struct("AnyTlsStream")
-            .field("sid", &self.sid)
-            .field(
-                "pending_read",
-                &receive
-                    .read_buf
-                    .as_ref()
-                    .map_or(0, |data| data.len() - receive.read_pos),
-            )
-            .finish()
-    }
-}
-
-impl Drop for AnyTlsStream {
-    fn drop(&mut self) {
-        self.session.end_stream(self.sid, true);
-    }
-}
-
-impl tokio::io::AsyncWrite for AnyTlsStream {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-        let chunk = buf.len().min(u16::MAX as usize);
-        if chunk == 0 {
-            return std::task::Poll::Ready(Ok(0));
-        }
-        let this = self.as_mut().get_mut();
-
-        // Copy `buf` only with the queue's permit in hand, so a cancelled
-        // Pending write leaves nothing behind to send.
-        let (mut wait, reserved) = match this.permit_wait.take() {
-            Some(wait) => wait,
-            None => {
-                if let Some(permit) = this.session.try_data_permit(chunk) {
-                    let frame = data_frame(this.sid, &buf[..chunk]);
-                    return std::task::Poll::Ready(
-                        this.session
-                            .push(FrameCommand::Data {
-                                sid: this.sid,
-                                frame,
-                                _permit: permit,
-                                completion: None,
-                            })
-                            .map(|()| chunk),
-                    );
-                }
-                let session = Arc::clone(&this.session);
-                let wait: PermitWait =
-                    Box::pin(async move { session.acquire_data_permit(chunk).await });
-                (wait, chunk)
-            }
-        };
-        let permit = match wait.as_mut().poll(cx) {
-            std::task::Poll::Pending => {
-                // Keep this exact future: it holds the semaphore's place in
-                // line and its waker registration.
-                this.permit_wait = Some((wait, reserved));
-                return std::task::Poll::Pending;
-            }
-            std::task::Poll::Ready(Ok(permit)) => permit,
-            std::task::Poll::Ready(Err(error)) => return std::task::Poll::Ready(Err(error)),
-        };
-        // The call that collects the permit may pass another buffer than the
-        // one that started the wait; it queues up to the reserved bytes. A
-        // smaller buffer leaves the difference reserved until the writer has
-        // sent the frame.
-        let n = chunk.min(reserved);
-        let frame = data_frame(this.sid, &buf[..n]);
-        std::task::Poll::Ready(
-            this.session
-                .enqueue_data_with_permit(this.sid, frame, permit)
-                .map(|()| n),
-        )
-    }
-
-    /// Every accepted byte is already in the ordered queue. A write that
-    /// returned `Pending` copied nothing, so flush only drops its wait.
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        self.as_mut().get_mut().permit_wait = None;
-        std::task::Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-        self.as_mut().poll_flush(cx)
-    }
-}
-
-#[async_trait]
-impl WarmableOutbound for AnyTlsHandler {
-    async fn warm(
-        &self,
-        runtime: Arc<crate::runtime::NodeRuntime>,
-        connect_timeout: Duration,
-        _requirement: WarmRequirement,
-    ) -> anyhow::Result<()> {
-        let node = Arc::clone(&runtime.node);
-        let addr = format!("{}:{}", node.host(), node.port);
-        let dial_runtime = Arc::clone(&runtime);
-        let pool = runtime.anytls_pool()?;
-        let padding_state = pool.padding_state();
-        let inbound_payload_budget = pool.inbound_payload_budget();
-        Self::warm_pool_with(runtime, move || async move {
-            let tls_connector = dial_runtime.anytls_tls_connector()?;
-            dial_runtime
-                .transport_quality()
-                .scope(dial_session(
-                    &node,
-                    &addr,
-                    connect_timeout,
-                    Some(tls_connector),
-                    padding_state,
-                    inbound_payload_budget,
-                ))
-                .await
-        })
-        .await
-    }
-}
-
-#[async_trait]
-impl TcpOutbound for AnyTlsHandler {
-    async fn dial(
-        &self,
-        node: &Node,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        connect_timeout: Duration,
-    ) -> anyhow::Result<ProxyStream> {
-        let owner = crate::runtime::NodeRuntime::try_ephemeral_guarded(node)?;
-        let stream = self
-            .dial_runtime(owner.runtime(), target, target_domain, connect_timeout)
-            .await?;
-        Ok(stream.with_owner(owner))
-    }
-
-    async fn dial_runtime(
-        &self,
-        runtime: Arc<crate::runtime::NodeRuntime>,
-        target: SocketAddr,
-        target_domain: Option<&str>,
-        connect_timeout: Duration,
-    ) -> anyhow::Result<ProxyStream> {
-        let pool = runtime.anytls_pool()?;
-        let node = Arc::clone(&runtime.node);
-        if !runtime.is_ephemeral() {
-            Self::ensure_janitor(&node, &pool, Some(Arc::clone(&runtime)));
-        }
-        let dial_node = Arc::clone(&node);
-        let dial_addr = format!("{}:{}", node.host(), node.port);
-        let dial_runtime = Arc::clone(&runtime);
-        let padding_state = pool.padding_state();
-        let inbound_payload_budget = pool.inbound_payload_budget();
-        let domain = target_domain.map(str::to_string);
-        let stream = pool
-            .open_with(
-                move || {
-                    let node = Arc::clone(&dial_node);
-                    let addr = dial_addr.clone();
-                    let runtime = Arc::clone(&dial_runtime);
-                    let padding_state = Arc::clone(&padding_state);
-                    let inbound_payload_budget = Arc::clone(&inbound_payload_budget);
-                    async move {
-                        let tls_connector = runtime.anytls_tls_connector()?;
-                        runtime
-                            .transport_quality()
-                            .scope(dial_session(
-                                &node,
-                                &addr,
-                                connect_timeout,
-                                Some(tls_connector),
-                                padding_state,
-                                inbound_payload_budget,
-                            ))
-                            .await
-                    }
-                },
-                move |session, permit| {
-                    let domain = domain.clone();
-                    async move { session.open_stream(permit, target, domain.as_deref()).await }
-                },
-            )
-            .await?;
-        Ok(ProxyStream {
-            stream: Box::new(stream),
-            target_addr: target,
-            target_domain: target_domain.map(str::to_string),
-        })
-    }
-}
-
-#[async_trait]
-impl ProbeableOutbound for AnyTlsHandler {}
-
-#[cfg(test)]
-/// Write a single AnyTLS frame.
-async fn write_frame<W>(writer: &mut W, cmd: u8, sid: u32, data: &[u8]) -> std::io::Result<()>
-where
-    W: AsyncWriteExt + Unpin,
-{
-    let len = u16::try_from(data.len()).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "AnyTLS frame payload exceeds 65535 bytes",
-        )
-    })?;
-    let mut header = [0u8; FRAME_HEADER_LEN];
-    header[0] = cmd;
-    header[1..5].copy_from_slice(&sid.to_be_bytes());
-    header[5..7].copy_from_slice(&len.to_be_bytes());
-    writer.write_all(&header).await?;
-    if !data.is_empty() {
-        writer.write_all(data).await?;
-    }
-    Ok(())
-}
-
-async fn read_frame_header<R>(reader: &mut R) -> std::io::Result<(u8, u32, usize)>
-where
-    R: AsyncReadExt + Unpin,
-{
-    let mut header = [0u8; FRAME_HEADER_LEN];
-    reader.read_exact(&mut header).await?;
-    Ok((
-        header[0],
-        u32::from_be_bytes([header[1], header[2], header[3], header[4]]),
-        u16::from_be_bytes([header[5], header[6]]) as usize,
-    ))
-}
-
-/// Read `len` body bytes into a buffer of exactly that size and hand it out
-/// frozen. `read_buf` fills spare capacity, so the body is not zeroed before
-/// the read, and a full buffer freezes without a second allocation. One
-/// allocation per frame remains: consumers own the body, and recycling it
-/// needs the buffer to come back from them.
-async fn read_frame_body<R>(reader: &mut R, len: usize) -> std::io::Result<bytes::Bytes>
-where
-    R: AsyncReadExt + Unpin,
-{
-    use bytes::BufMut;
-    let mut body = bytes::BytesMut::with_capacity(len);
-    while body.len() < len {
-        let remaining = len - body.len();
-        let n = reader.read_buf(&mut (&mut body).limit(remaining)).await?;
-        if n == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "AnyTLS frame body ended early",
-            ));
-        }
-    }
-    Ok(body.freeze())
-}
-
-async fn drain_frame_body<R>(reader: &mut R, mut len: usize) -> std::io::Result<()>
-where
-    R: AsyncReadExt + Unpin,
-{
-    let mut scratch = [0u8; 4096];
-    while len != 0 {
-        let chunk = len.min(scratch.len());
-        reader.read_exact(&mut scratch[..chunk]).await?;
-        len -= chunk;
-    }
-    Ok(())
-}
-
-/// Read a single AnyTLS frame in tests.
-#[cfg(test)]
-async fn read_frame<R>(reader: &mut R) -> std::io::Result<(u8, u32, Vec<u8>)>
-where
-    R: AsyncReadExt + Unpin,
-{
-    let (cmd, sid, len) = read_frame_header(reader).await?;
-    let data = read_frame_body(reader, len).await?;
-    Ok((cmd, sid, data.to_vec()))
-}
+pub(crate) use stream::AnyTlsStream;
 
 #[cfg(test)]
 mod tests;

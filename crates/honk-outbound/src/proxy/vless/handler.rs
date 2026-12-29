@@ -39,7 +39,7 @@ mod stream;
 #[cfg(test)]
 use crate::proxy::RuntimeOwnedIo;
 #[cfg(test)]
-use packet::{VlessConnectedTransport, VlessUotTransport};
+use packet::VlessConnectedTransport;
 
 use super::cool::VlessXudpTransport;
 #[cfg(test)]
@@ -53,6 +53,7 @@ pub use stream::VisionSplice;
 use stream::{
     DirectIo, ResponseHeaderStrip, VISION_COMMAND_DIRECT, VISION_COMMAND_END, VisionStream,
 };
+pub(crate) use stream::{is_plain_vless_tcp, try_unwrap_plain_vless_tcp};
 
 use async_trait::async_trait;
 use honk_config::node::{Node, VlessTcpPath, VlessUdpPath};
@@ -68,17 +69,11 @@ use crate::proxy::{
     ProbeableOutbound, ProxyStream, SharedSourceOutbound, TcpOutbound, TunnelDialOptions,
     WarmRequirement, WarmableOutbound,
 };
-use crate::session::{OpenError, SpeculativeCheckout};
+use honk_transport::session::{OpenError, SpeculativeCheckout};
 
-const VLESS_VERSION: u8 = 0x00;
-const CMD_TCP: u8 = 0x01;
-const CMD_UDP: u8 = 0x02;
-// Xray bounds command-UDP frames to 8192 bytes including the u16 length.
-const MAX_NATIVE_PACKET_SIZE: usize = 8190;
-
-const ATYP_IPV4: u8 = 0x01;
-const ATYP_DOMAIN: u8 = 0x02;
-const ATYP_IPV6: u8 = 0x03;
+#[cfg(test)]
+use honk_proto_vless::header::{ATYP_DOMAIN, ATYP_IPV4, ATYP_IPV6, VLESS_VERSION};
+use honk_proto_vless::header::{CMD_TCP, CMD_UDP, MAX_NATIVE_PACKET_SIZE};
 
 /// Nothing a preparation retained is published before the caller's commit.
 fn publish_on_commit<T: ?Sized + Send + Sync + 'static>(
@@ -140,8 +135,7 @@ impl VLessHandler {
     }
 
     fn parse_uuid(uuid_str: &str) -> anyhow::Result<[u8; 16]> {
-        let uuid = uuid::Uuid::parse_str(uuid_str)?;
-        Ok(*uuid.as_bytes())
+        honk_proto_vless::header::parse_uuid(uuid_str)
     }
 
     fn build_request_header(
@@ -151,67 +145,13 @@ impl VLessHandler {
         target_domain: Option<&str>,
         flow: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
-        let flow = match flow.filter(|flow| !flow.is_empty()) {
-            None => None,
-            Some("xtls-rprx-vision") => Some("xtls-rprx-vision"),
-            Some(_) => anyhow::bail!("VLESS: unsupported flow"),
-        };
-        anyhow::ensure!(
-            matches!(
-                (command, target),
-                (CMD_TCP, Some(_)) | (CMD_UDP, Some(_)) | (super::cool::VLESS_MUX_COMMAND, None)
-            ),
-            "VLESS: invalid command target"
-        );
-        anyhow::ensure!(
-            target.is_some() || target_domain.is_none(),
-            "VLESS: command-Mux carries no target"
-        );
-        let addon_len = flow.map_or(0, |flow| 2 + flow.len());
-        let encoded_address_len = match (target, target_domain) {
-            (None, _) => 0,
-            (Some(_), Some(domain)) => {
-                anyhow::ensure!(
-                    domain.len() <= u8::MAX as usize,
-                    "VLESS: target domain exceeds 255 bytes"
-                );
-                1 + 1 + domain.len()
-            }
-            (Some(target), None) if target.is_ipv6() => 1 + 16,
-            (Some(_), None) => 1 + 4,
-        };
-        let mut buf = Vec::with_capacity(1 + 16 + 1 + addon_len + 1 + 2 + encoded_address_len);
-
-        buf.push(VLESS_VERSION);
-        buf.extend_from_slice(uuid_bytes);
-        buf.push(addon_len as u8);
-        if let Some(flow) = flow {
-            buf.push(0x0a);
-            buf.push(flow.len() as u8);
-            buf.extend_from_slice(flow.as_bytes());
-        }
-        buf.push(command);
-        let Some(target) = target else {
-            return Ok(buf);
-        };
-        buf.extend_from_slice(&target.port().to_be_bytes());
-        if let Some(domain) = target_domain {
-            buf.push(ATYP_DOMAIN);
-            buf.push(domain.len() as u8);
-            buf.extend_from_slice(domain.as_bytes());
-        } else {
-            match target {
-                SocketAddr::V4(address) => {
-                    buf.push(ATYP_IPV4);
-                    buf.extend_from_slice(&address.ip().octets());
-                }
-                SocketAddr::V6(address) => {
-                    buf.push(ATYP_IPV6);
-                    buf.extend_from_slice(&address.ip().octets());
-                }
-            }
-        }
-        Ok(buf)
+        honk_proto_vless::header::build_request_header(
+            uuid_bytes,
+            command,
+            target,
+            target_domain,
+            flow,
+        )
     }
 }
 
@@ -250,7 +190,7 @@ impl VLessHandler {
                 preparation.commit()?;
                 Ok(transport)
             }
-            VlessUdpPath::Native | VlessUdpPath::Xudp => {
+            VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::PacketAddr => {
                 self.prepare_protocol_udp(runtime, path, target, target_domain, connect_timeout)
                     .await?
                     .commit()
@@ -441,7 +381,7 @@ impl VLessHandler {
     }
 
     async fn warm_mux_pool<S, Dial, DialFuture>(
-        pool: Arc<crate::session::SessionPool<S>>,
+        pool: Arc<honk_transport::session::SessionPool<S>>,
         dial: Dial,
         retired_error: &'static str,
     ) -> anyhow::Result<()>
@@ -458,7 +398,7 @@ impl VLessHandler {
                         Ok(()) => return Ok(()),
                         Err(OpenError::Refused(error)) => return Err(error),
                         Err(OpenError::Draining(error)) => {
-                            crate::session::ManagedSession::begin_drain(session.as_ref());
+                            honk_transport::session::ManagedSession::begin_drain(session.as_ref());
                             last_error = Some(error);
                         }
                         Err(OpenError::Session(error)) => {
@@ -612,13 +552,17 @@ impl WarmableOutbound for VLessHandler {
                     Some(VlessUdpPath::H2) => Some(WarmPath::H2),
                     Some(VlessUdpPath::CoolShared) => Some(WarmPath::Cool(false)),
                     Some(VlessUdpPath::CoolSeparate) => Some(WarmPath::Cool(true)),
-                    Some(VlessUdpPath::Native | VlessUdpPath::Xudp | VlessUdpPath::UotV2)
+                    Some(
+                        VlessUdpPath::Native
+                        | VlessUdpPath::Xudp
+                        | VlessUdpPath::UotV2
+                        | VlessUdpPath::PacketAddr,
+                    )
                     | None => None,
                 },
             };
             if runtime.xhttp.is_some() {
-                crate::proxy::transport::xhttp::XhttpRuntime::warm(&runtime, connect_timeout)
-                    .await?;
+                crate::proxy::transport::xhttp::warm(&runtime, connect_timeout).await?;
             } else {
                 anyhow::ensure!(
                     path.is_some(),
