@@ -6,14 +6,14 @@
 #   ci/build-musl.sh honk-tool [cargo build args...]
 #
 # Environment overrides:
+#   HONK_CARGO_PROFILE         Cargo profile to build (default: release; supported: release, release-perf)
 #   HONK_CONTAINER_ENGINE      Container CLI to use (default: docker, fallback: podman)
 #   HONK_MUSL_BUILDER_IMAGE    Prebuilt builder image tag (default: auto-built from ci/musl-builder.Dockerfile)
-#   HONK_DOONA_DIR             Absolute path to standard doona dir (required with native-ui; expects <dir>-lite sibling)
 set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-usage: ci/build-musl.sh <honk-core|honk-tool> [cargo build args...]
+usage: ci/build-musl.sh honk-box [cargo build args...]
 EOF
   exit 2
 }
@@ -23,9 +23,9 @@ pkg=$1
 shift
 
 case "$pkg" in
-  honk-core|honk-tool) ;;
+  honk-box) bin_name="$pkg" ;;
   -h|--help) usage ;;
-  *) echo "error: unsupported package '$pkg' (expected honk-core or honk-tool)" >&2; usage ;;
+  *) echo "error: unsupported package '$pkg' (expected honk-box)" >&2; usage ;;
 esac
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -43,6 +43,15 @@ case "$(uname -m)" in
     ;;
   *)
     echo "error: unsupported host architecture '$(uname -m)' (expected x86_64 or aarch64)" >&2
+    exit 2
+    ;;
+esac
+
+cargo_profile="${HONK_CARGO_PROFILE:-release}"
+case "$cargo_profile" in
+  release|release-perf) ;;
+  *)
+    echo "error: unsupported HONK_CARGO_PROFILE '$cargo_profile' (expected release or release-perf)" >&2
     exit 2
     ;;
 esac
@@ -100,7 +109,7 @@ has_feature() {
 }
 
 # Pre-flight: eBPF object freshness, BTF presence, and exact toolchain pin.
-if [[ "$pkg" == "honk-core" ]] && has_feature ebpf; then
+if [[ "$pkg" == "honk-box" ]] && has_feature ebpf; then
   ebpf_crate="$repo_root/crates/honk-ebpf"
   ebpf_obj="$ebpf_crate/target/bpfel-unknown-none/release/honk-ebpf"
   ebpf_tc="${ebpf_obj}.toolchain"
@@ -114,7 +123,7 @@ if [[ "$pkg" == "honk-core" ]] && has_feature ebpf; then
     exit 1
   fi
   if command -v readelf >/dev/null 2>&1; then
-    if ! readelf -S "$ebpf_obj" | grep -q '\.BTF'; then
+    if ! grep -q '\.BTF' <<<"$(readelf -S "$ebpf_obj")"; then
       echo "error: eBPF object at $ebpf_obj has no .BTF section (run 'just build-ebpf')" >&2
       exit 1
     fi
@@ -135,32 +144,6 @@ if [[ "$pkg" == "honk-core" ]] && has_feature ebpf; then
   fi
 fi
 
-# Pre-flight: doona standard + -lite sibling directories for native-ui.
-doona_args=()
-if [[ "$pkg" == "honk-core" ]] && has_feature native-ui; then
-  if [[ -z "${HONK_DOONA_DIR:-}" ]]; then
-    echo "error: native-ui requires HONK_DOONA_DIR (run 'export HONK_DOONA_DIR=\$(ci/fetch-doona.sh)')" >&2
-    exit 1
-  fi
-  doona_dir=${HONK_DOONA_DIR%/}
-  if [[ "$doona_dir" != /* ]]; then
-    echo "error: HONK_DOONA_DIR must be an absolute path: $HONK_DOONA_DIR" >&2
-    exit 1
-  fi
-  doona_lite="${doona_dir}-lite"
-  if [[ ! -f "$doona_dir/index.html" ]]; then
-    echo "error: missing $doona_dir/index.html" >&2
-    exit 1
-  fi
-  if [[ ! -f "$doona_lite/index.html" ]]; then
-    echo "error: missing sibling $doona_lite/index.html" >&2
-    exit 1
-  fi
-  doona_parent=$(dirname "$doona_dir")
-  doona_base=$(basename "$doona_dir")
-  doona_args=(-v "$doona_parent:/doona:ro" -e "HONK_DOONA_DIR=/doona/$doona_base")
-fi
-
 # Resolve Git metadata and external worktree gitdir mounts before entering the container.
 host_rev=""
 expected_version=""
@@ -168,9 +151,18 @@ git_mounts=()
 if git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   host_rev=$(git -C "$repo_root" rev-parse --short=12 HEAD)
   if [[ "${GITHUB_REF:-}" == refs/tags/* && -n "${GITHUB_REF#refs/tags/}" ]]; then
-    expected_version="${GITHUB_REF#refs/tags/}"
+    tag="${GITHUB_REF#refs/tags/}"
+    expected_version="${tag#v}"
+  elif exact_tag=$(git -C "$repo_root" describe --tags --exact-match --match 'v*' 2>/dev/null); then
+    expected_version="${exact_tag#v}"
   else
-    expected_version=$(git -C "$repo_root" describe --tags --always --match 'v*')
+    short_commit=$(git -C "$repo_root" rev-parse --short HEAD)
+    if nearest_tag=$(git -C "$repo_root" describe --tags --abbrev=0 --match 'v*' 2>/dev/null); then
+      expected_version="${nearest_tag#v}-${short_commit}"
+    else
+      pkg_version=$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && $1=="version"{gsub(/[" ]/,"",$3); print $3; exit}' "$repo_root/Cargo.toml")
+      expected_version="${pkg_version}-${short_commit}"
+    fi
   fi
   git_common_dir=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)
   git_dir=$(git -C "$repo_root" rev-parse --path-format=absolute --git-dir)
@@ -209,7 +201,7 @@ mkdir -p "$host_cargo_home/registry" "$host_cargo_home/git"
 uid=$(id -u)
 gid=$(id -g)
 user_args=(-u "$uid:$gid")
-if (( uid != 0 )) && "$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null | grep -qx true; then
+if (( uid != 0 )) && grep -qx true <<<"$("$engine" info --format '{{.Host.Security.Rootless}}' 2>/dev/null)"; then
   user_args=(--userns=keep-id -u "$uid:$gid")
 fi
 
@@ -231,7 +223,6 @@ fi
   -v "$host_cargo_home/registry:/cargo/registry" \
   -v "$host_cargo_home/git:/cargo/git" \
   "${git_mounts[@]}" \
-  "${doona_args[@]}" \
   "${extra_env[@]}" \
   -e "HOME=/tmp" \
   -e "CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-auto}" \
@@ -241,7 +232,9 @@ fi
   -e "GIT_CONFIG_VALUE_0=*" \
   -e "HONK_HOST_REV=$host_rev" \
   -e "HONK_PKG=$pkg" \
+  -e "HONK_BIN=$bin_name" \
   -e "HONK_TARGET=$target" \
+  -e "HONK_CARGO_PROFILE=$cargo_profile" \
   "$image" \
   sh -eu -c '
     if [ -n "$HONK_HOST_REV" ]; then
@@ -251,8 +244,8 @@ fi
         exit 1
       fi
     fi
-    cargo build --release -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
-    bin="target/$HONK_TARGET/release/$HONK_PKG"
+    cargo build --locked --profile "$HONK_CARGO_PROFILE" -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
+    bin="target/$HONK_TARGET/$HONK_CARGO_PROFILE/$HONK_BIN"
     if readelf -l "$bin" | grep -q INTERP; then
       echo "error: $bin is dynamically linked (PT_INTERP present)" >&2
       readelf -l "$bin" | grep INTERP >&2
@@ -265,10 +258,10 @@ fi
     fi
   ' -- "$@"
 
-bin="$repo_root/target/$target/release/$pkg"
+bin="$repo_root/target/$target/$cargo_profile/$bin_name"
 actual_version=$("$bin" --version)
-if [[ -n "$expected_version" && "$actual_version" != "$pkg $expected_version" ]]; then
-  echo "error: unexpected --version output: got '$actual_version', expected '$pkg $expected_version'" >&2
+if [[ "$pkg" != "honk-box" && -n "$expected_version" && "$actual_version" != "$bin_name $expected_version" ]]; then
+  echo "error: unexpected --version output: got '$actual_version', expected '$bin_name $expected_version'" >&2
   exit 1
 fi
 echo "Verified static musl binary: $bin ($actual_version)"

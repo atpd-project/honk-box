@@ -59,11 +59,22 @@ def _build_release_binary(project_root: Path) -> Path:
             raise SmokeFailure(f"HONK_CORE_BIN is not an executable file: {binary}")
         return binary
 
-    binary = _cargo_target_dir(project_root) / "release" / "honk-core"
+    binary = _cargo_target_dir(project_root) / "release" / "honk-box"
     with tempfile.TemporaryFile(mode="w+b") as output:
         try:
             result = subprocess.run(
-                ["cargo", "build", "--release", "-p", "honk-core", "--bin", "honk-core"],
+                [
+                    "cargo",
+                    "build",
+                    "--release",
+                    "-p",
+                    "honk-box",
+                    "--bin",
+                    "honk-box",
+                    "--no-default-features",
+                    "--features",
+                    "ebpf,clash_api,jemalloc,tailscale",
+                ],
                 cwd=project_root,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
@@ -367,43 +378,48 @@ def _udp_exchange(port: int, query: bytes) -> bytes:
 
 
 def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: int) -> None:
-    path.write_text(
-        f"""global {{
-    data_dir: '{path.parent / "state"}'
-    tproxy_port: {tproxy_port}
-    tproxy_port_protect: false
-    log_level: info
-    disable_waiting_network: true
-    auto_config_kernel_parameter: false
-    nfqueue_enable: false
-    store_subscribe: false
-    tcp_check_url: 'http://127.0.0.1:{upstream_port}'
-    udp_check_dns: '127.0.0.1:{upstream_port}'
-    fallback_resolver: '127.0.0.1:{upstream_port}'
-    check_interval: 86400s
-    preconnect_node_count: 0
-    udp_warm_node_count: 0
-}}
-
-dns {{
-    bind: 'tcp+udp://127.0.0.1:{dns_port}'
-    optimistic_cache: false
-    upstream {{
-        smoke: 'udp://127.0.0.1:{upstream_port}'
-    }}
-    routing {{
-        request {{
-            fallback: smoke
-        }}
-    }}
-}}
-
-routing {{
-    fallback: direct
-}}
-""",
-        encoding="utf-8",
-    )
+    payload = {
+        "log": {"level": "info"},
+        "inbounds": [
+            {
+                "type": "ebpf",
+                "tag": "ebpf-in",
+                "tproxy_port": tproxy_port,
+                "disable_waiting_network": True,
+                "auto_config_kernel_parameter": False,
+                "nfqueue_enable": False,
+            }
+        ],
+        "dns": {
+            "bind": f"tcp+udp://127.0.0.1:{dns_port}",
+            "cache": {"enabled": False},
+            "servers": [
+                {
+                    "tag": "smoke",
+                    "type": "udp",
+                    "server": "127.0.0.1",
+                    "server_port": upstream_port,
+                }
+            ],
+            "final": "smoke",
+        },
+        "outbounds": [{"type": "direct", "tag": "direct"}],
+        "route": {
+            "final": "direct",
+        },
+        "experimental": {
+            "runtime": {
+                "data_dir": str(path.parent / "state"),
+                "store_subscribe": False,
+                "tcp_check_url": [f"http://127.0.0.1:{upstream_port}"],
+                "udp_check_dns": [f"127.0.0.1:{upstream_port}"],
+                "check_interval_secs": 86400,
+                "preconnect_node_count": 0,
+                "udp_warm_node_count": 0,
+            }
+        },
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 def _kill_process_group(process: subprocess.Popen[bytes]) -> None:
@@ -492,9 +508,7 @@ def _run_smoke(project_root: Path) -> None:
     try:
         temporary = tempfile.TemporaryDirectory(prefix="honk-dns-smoke-")
         workdir = Path(temporary.name)
-        pin_root = workdir / "bpf"
-        pin_root.mkdir()
-        config_path = workdir / "smoke.dae"
+        config_path = workdir / "smoke.json"
 
         upstream = DeterministicUdpDns()
         dns_reservation = PortReservation(LOOPBACK)
@@ -516,8 +530,6 @@ def _run_smoke(project_root: Path) -> None:
                 str(binary),
                 "--config",
                 str(config_path),
-                "--bpf-pin-root",
-                str(pin_root),
                 "--mock-ebpf",
             ],
             cwd=workdir,
