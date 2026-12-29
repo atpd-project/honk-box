@@ -298,7 +298,7 @@ impl EngineCore {
             alive,
             dns_resolve_hook(dns_service, true),
             dns_resolve_hook(dns_service, false),
-            self.quic_score_target.clone(),
+            self.quic_score_target(),
         );
     }
 }
@@ -734,7 +734,7 @@ impl EngineCore {
             dns_provider.enable_lifecycle();
             dns_service.attach_observer(Arc::downgrade(&obs.dns));
         }
-        let mut mode_controller = ModeController::new(&active_cfg, mode_db);
+        let mut mode_controller = ModeController::new(&active_cfg, mode_db.clone());
         if let Some(obs) = &native {
             mode_controller = mode_controller.with_observation(Arc::clone(obs));
         }
@@ -766,6 +766,7 @@ impl EngineCore {
             dns_socket_budget,
             state_db,
             cache_db,
+            mode_db,
             subscription_store,
             proxy_registry,
             connection_pool,
@@ -810,6 +811,7 @@ struct CoreAssembleParts {
     dns_socket_budget: DnsSocketBudget,
     state_db: Option<Arc<honk_provider::state::StateDb>>,
     cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
+    mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     subscription_store: Option<honk_provider::subscription::SubscriptionStore>,
     proxy_registry: Arc<ProxyRegistry>,
     connection_pool: Arc<ConnectionPool>,
@@ -869,8 +871,9 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         state,
         resource_budget: p.resource_budget,
         dns_socket_budget: p.dns_socket_budget,
-        state_db: p.state_db,
-        cache_db: p.cache_db,
+        state_db: parking_lot::RwLock::new(p.state_db),
+        cache_db: parking_lot::RwLock::new(p.cache_db),
+        mode_db: parking_lot::RwLock::new(p.mode_db),
         subscription_store: p.subscription_store,
         state_tick: parking_lot::Mutex::new(None),
         reload_lock: Mutex::new(()),
@@ -884,7 +887,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         connection_tracker: p.connection_tracker,
         stats: p.stats,
         alive_set: p.alive_set,
-        quic_score_target: p.quic_score_target,
+        quic_score_target: parking_lot::RwLock::new(p.quic_score_target),
         dns_provider: p.dns_provider,
         dns_cache: p.dns_cache,
         dns_pool: parking_lot::RwLock::new(p.dns_pool),
@@ -954,6 +957,7 @@ impl EngineCore {
             dns_socket_budget: p.dns_socket_budget,
             state_db: p.state_db,
             cache_db: None,
+            mode_db: None,
             subscription_store: p.subscription_store,
             proxy_registry: p.proxy_registry,
             connection_pool: p.connection_pool,

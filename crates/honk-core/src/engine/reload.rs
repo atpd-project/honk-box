@@ -616,13 +616,12 @@ impl EngineCore {
             *runtime_guard = Arc::clone(&b.runtimes);
             old_runtimes.mark_moved_out(b.reused_ids);
             b.runtimes.activate_background_dial_admission();
-            if let Some(ref db) = self.cache_db {
-                let db_cb = Arc::clone(db);
+            if let Some(db) = self.cache_db() {
                 b.groups.set_persist_callback(Some(Arc::new(move |g, n, m| {
-                    db_cb.save_network_selector(g, n, m)
+                    db.save_network_selector(g, n, m)
                 })));
             }
-            if let Some(target) = &self.quic_score_target {
+            if let Some(target) = self.quic_score_target() {
                 target.set_needed(crate::control::probers::needs_quic_probe(&next_cfg_arc));
             }
             self.wire_generation(

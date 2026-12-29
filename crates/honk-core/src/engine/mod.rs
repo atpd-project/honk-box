@@ -160,8 +160,9 @@ pub struct EngineCore {
     pub(crate) state: Arc<EngineStateHandles>,
     pub(crate) resource_budget: ResourceBudget,
     pub(crate) dns_socket_budget: DnsSocketBudget,
-    pub(crate) state_db: Option<Arc<StateDb>>,
-    pub(crate) cache_db: Option<Arc<CacheDb>>,
+    pub(crate) state_db: parking_lot::RwLock<Option<Arc<StateDb>>>,
+    pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
     pub(crate) subscription_store: Option<SubscriptionStore>,
     pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
     pub(crate) reload_lock: Mutex<()>,
@@ -175,7 +176,7 @@ pub struct EngineCore {
     pub(crate) connection_tracker: Arc<ConnectionTracker>,
     pub(crate) stats: Arc<StatsManager>,
     pub(crate) alive_set: Arc<AliveDialerSet>,
-    pub(crate) quic_score_target: Option<Arc<QuicScoreProbeTarget>>,
+    pub(crate) quic_score_target: parking_lot::RwLock<Option<Arc<QuicScoreProbeTarget>>>,
     pub(crate) dns_provider: Arc<DnsServiceProvider>,
     pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
     pub(crate) dns_pool: parking_lot::RwLock<Arc<UpstreamPool>>,
@@ -241,10 +242,32 @@ impl EngineCore {
         Arc::clone(&self.state.mode_controller)
     }
     pub fn cache_db(&self) -> Option<Arc<CacheDb>> {
-        self.cache_db.clone()
+        self.cache_db.read().clone()
+    }
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub(crate) fn set_cache_db(&self, db: Option<Arc<CacheDb>>) {
+        *self.cache_db.write() = db;
+    }
+    pub fn mode_db(&self) -> Option<Arc<CacheDb>> {
+        self.mode_db.read().clone()
+    }
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub(crate) fn set_mode_db(&self, db: Option<Arc<CacheDb>>) {
+        *self.mode_db.write() = db;
     }
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
-        self.state_db.clone()
+        self.state_db.read().clone()
+    }
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub(crate) fn set_state_db(&self, db: Option<Arc<StateDb>>) {
+        *self.state_db.write() = db;
+    }
+    pub(crate) fn quic_score_target(&self) -> Option<Arc<QuicScoreProbeTarget>> {
+        self.quic_score_target.read().clone()
+    }
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub(crate) fn set_quic_score_target(&self, target: Option<Arc<QuicScoreProbeTarget>>) {
+        *self.quic_score_target.write() = target;
     }
     pub fn supervisor_handle(&self) -> Option<SubscriptionSupervisorHandle> {
         self.supervisor_handle.read().clone()
@@ -477,10 +500,11 @@ impl EngineCore {
         self.run_mode_mutation(ModeOp::Global(selection)).await
     }
     pub(crate) async fn start_dns_cache_and_tick(&self) {
-        let Some(state) = self.state_db.clone() else {
+        let Some(state) = self.state_db() else {
             return;
         };
-        if let Some(db) = &self.cache_db {
+        let cache_db = self.cache_db();
+        if let Some(db) = &cache_db {
             let cfg = Arc::clone(&*self.state.config.read().await);
             let dns_policy = self.dns_provider.current().forwarder().policy_id();
             crate::control::cache::restore_dns_cache_and_prune(
@@ -493,7 +517,7 @@ impl EngineCore {
         }
         let tick = crate::control::cache::start_state_tick(
             state,
-            self.cache_db.clone(),
+            cache_db,
             Arc::clone(&self.alive_set),
             Arc::clone(&self.state.config),
         );
@@ -545,7 +569,7 @@ impl EngineCore {
     ) -> anyhow::Result<Arc<crate::tailscale::TailscaleManager>> {
         let mgr = crate::tailscale::TailscaleManager::start_all_with_outbounds(
             &self.started_config,
-            self.state_db.clone(),
+            self.state_db(),
             Some(self.shared_outbounds()),
             Arc::new(|name| tracing::debug!(instance = %name, "tailscale liveness changed")),
         )
