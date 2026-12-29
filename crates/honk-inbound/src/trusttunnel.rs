@@ -25,7 +25,9 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, info};
+use tracing::debug;
+#[cfg(feature = "quic")]
+use tracing::info;
 
 use crate::udp_sessions::{UdpSession, UdpSessions};
 use crate::{InboundMeta, InboundRouter, TargetAddr, relay_bidirectional};
@@ -82,18 +84,26 @@ pub(crate) async fn spawn(
     let listener = crate::bind_tcp_listener(listen).await?;
     let mut tasks = Vec::new();
     let h3_endpoint = if cfg.http3 {
-        let (handle, endpoint) = crate::trusttunnel_h3::spawn_h3(
-            cfg.tls.as_ref(),
-            listen,
-            Arc::clone(&auth_headers),
-            cfg.tag.clone(),
-            Arc::clone(&router),
-            tracker.clone(),
-            shutdown.clone(),
-        )?;
-        info!(inbound = %cfg.tag, %listen, "trusttunnel HTTP/3 (QUIC) listener started");
-        tasks.push(handle);
-        Some(endpoint)
+        #[cfg(feature = "quic")]
+        {
+            let (handle, endpoint) = crate::trusttunnel_h3::spawn_h3(
+                cfg.tls.as_ref(),
+                listen,
+                Arc::clone(&auth_headers),
+                cfg.tag.clone(),
+                Arc::clone(&router),
+                tracker.clone(),
+                shutdown.clone(),
+            )?;
+            info!(inbound = %cfg.tag, %listen, "trusttunnel HTTP/3 (QUIC) listener started");
+            tasks.push(handle);
+            Some(endpoint)
+        }
+        #[cfg(not(feature = "quic"))]
+        {
+            let _ = listen;
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
+        }
     } else {
         None
     };
@@ -458,6 +468,7 @@ mod tests {
 
     /// #297: honk's client and server carry UDP over both HTTP versions, for several
     /// destinations in one stream, and a refused connection does not cost the session.
+    #[cfg(feature = "quic")]
     #[tokio::test]
     async fn udp_round_trip_over_h2_and_h3() {
         let mut echoes = Vec::new();

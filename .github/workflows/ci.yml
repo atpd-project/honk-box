@@ -432,8 +432,8 @@ jobs:
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --all --all-targets --features honk-box/native_api,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale -- -D warnings
-      - run: cargo clippy --locked -p honk-box -p honk-core -p honk-clash-api --no-deps --all-targets --features honk-box/ebpf,honk-box/native_api,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-core/ebpf,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api -- -D warnings
+      - run: cargo clippy --locked --all --all-targets --features honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/mcp,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale -- -D warnings
+      - run: cargo clippy --locked -p honk-box -p honk-core -p honk-clash-api --no-deps --all-targets --features honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-core/ebpf,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -481,7 +481,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      WORKSPACE_FEATURES: honk-box/ebpf,honk-box/native_api,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/ebpf,honk-core/ebpf,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api
+      WORKSPACE_FEATURES: honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/ebpf,honk-native-api/mcp,honk-core/ebpf,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_INCREMENTAL: 0
     steps:
@@ -732,7 +732,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: ${{ github.event_name == 'pull_request' && 'thin' || 'fat' }}
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.event_name == 'pull_request' && '16' || '1' }}
-        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features ebpf,clash_api,native_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       - name: Run DNS smoke
         env:
           HONK_CORE_BIN: target/release/honk-box
@@ -1360,13 +1360,13 @@ jobs:
         run: cargo check --locked -p honk-core --features ebpf --tests
       # The release native-api-only artifact drops the default-on clash-api.
       - if: ${{ matrix.lane == 'check' }}
-        run: cargo check --locked -p honk-core --no-default-features --features ebpf,native_api
+        run: cargo check --locked -p honk-core --no-default-features --features ebpf
       # Portable Native API observation without kernel trace dictionaries.
       - if: ${{ matrix.lane == 'check' }}
-        run: cargo check --locked -p honk-core --no-default-features --features native_api --lib
+        run: cargo check --locked -p honk-core --no-default-features --lib
       # The feature set of the Android release (build.yml), run instead of only linted.
       - if: ${{ matrix.lane == 'check' }}
-        run: cargo test --locked -p honk-box --no-default-features --features ebpf,clash_api,native_api,tailscale --test core_cli_test
+        run: cargo test --locked -p honk-box --no-default-features --features ebpf,clash_api,tailscale --test core_cli_test
 
       # The `test` lane runs the whole suite with every feature on. Each build here
       # runs only the case that its own feature set changes.
@@ -1467,13 +1467,13 @@ jobs:
         name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy --locked -p honk-box --no-default-features --features clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --locked -p honk-core --no-default-features --features native_api,tailscale,wireguard,quic --lib -- -D warnings
+          cargo clippy --locked -p honk-core --no-default-features --features tailscale,wireguard,quic --lib -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $ErrorActionPreference = 'Continue'
           $PSNativeCommandUseErrorActionPreference = $false
@@ -1485,6 +1485,14 @@ jobs:
             Write-Host "::error::Expected named compile_error! for --features ebpf on Windows; exit=$exitEbpf"
             exit 1
           }
+          $errJemalloc = (cargo check --locked -p honk-box --features jemalloc 2>&1 | Out-String)
+          $exitJemalloc = $LASTEXITCODE
+          Write-Host "=== Windows --features jemalloc check (exit=$exitJemalloc) ==="
+          Write-Host $errJemalloc
+          if ($exitJemalloc -eq 0 -or $errJemalloc -notmatch "feature 'jemalloc' is not supported on this target") {
+            Write-Host "::error::Expected named compile_error! for --features jemalloc on Windows; exit=$exitJemalloc"
+            exit 1
+          }
           exit 0
 
       # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
@@ -1493,7 +1501,7 @@ jobs:
         name: Run Windows-dependent unit tests
         shell: pwsh
         run: |
-          cargo test --locked -p honk-box --no-default-features --features clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+          cargo test --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked -p honk-config -p honk-platform -p honk-netstack -p honk-tun --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1502,14 +1510,14 @@ jobs:
           # and still exits 0, so keep the names in sync with the tests.
           cargo test --locked -p honk-transport -p honk-router --lib -- system_dns:: srs_mmap::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p honk-core --no-default-features --features native_api,tailscale,wireguard,quic --lib
+          cargo test --locked -p honk-core --no-default-features --features tailscale,wireguard,quic --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - if: ${{ matrix.lane == 'tests' }}
         name: Run Windows honk-native-api all-targets tests
         shell: pwsh
         run: |
-          cargo test --locked -p honk-native-api --all-targets
+          cargo test --locked -p honk-native-api --features mcp --all-targets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - if: ${{ matrix.lane == 'tests' }}
@@ -1537,7 +1545,7 @@ jobs:
         name: Pass packets of a TUN through the WinDivert driver
         shell: pwsh
         run: |
-          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+          cargo build --locked -p honk-box --bin honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ci/windows-tun-e2e.py .\target\debug\honk-box.exe --only-bridge
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1551,7 +1559,7 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
-      HONK_ANDROID_FEATURES: ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       HONK_ANDROID_CLIPPY_ONLY: "1"
       CARGO_BUILD_JOBS: 4
     steps:

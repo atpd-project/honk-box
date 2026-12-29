@@ -7,6 +7,11 @@ compile_error!(
     "feature 'ebpf' is not supported on this target (supported: linux, android); remove --features ebpf or build for linux/android"
 );
 
+#[cfg(all(feature = "jemalloc", not(unix)))]
+compile_error!(
+    "feature 'jemalloc' is not supported on this target (supported: unix); remove --features jemalloc or build for unix"
+);
+
 mod cli;
 #[cfg(all(not(all(unix, feature = "ebpf")), any(windows, test)))]
 mod dll;
@@ -114,20 +119,15 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     let runtime = launch::build_tokio_runtime(false, true)?;
     block_on_worker(&runtime, async move {
         if cli.command.is_some() {
-            #[cfg(feature = "native_api")]
             let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
-            return honk_core::handle_clash_command_with_native(
-                &cli,
-                #[cfg(feature = "native_api")]
-                Some(&bridge),
-            )
-            .await;
+            return honk_core::handle_clash_command_with_native(&cli, Some(&bridge)).await;
         }
         let result = honk_core::run_with_apis(
             cli,
             #[cfg(feature = "clash_api")]
             Some(Box::new(honk_clash_api::gateway::from_launch)),
-            #[cfg(feature = "native_api")]
+            #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+            Some(Box::new(honk_clash_api::v2ray_api_component)),
             Some(Box::new(
                 honk_native_api::gateway::GatewayNativeApiBridge::new(),
             )),
@@ -275,10 +275,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
 }
 
 #[cfg(not(all(unix, feature = "ebpf")))]
-async fn run_userspace_daemon(
-    cli: DaemonCli,
-    #[cfg_attr(not(feature = "native_api"), allow(unused_variables))] own_config: bool,
-) -> anyhow::Result<()> {
+async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Result<()> {
     use std::sync::Arc;
 
     use anyhow::Context as _;
@@ -306,9 +303,7 @@ async fn run_userspace_daemon(
         ip: cli.tun_ip,
         auto_route: cli.auto_route,
     });
-    #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
     let mut data_dir_lock = None;
-    #[cfg(feature = "native_api")]
     let mut db_startup: Option<honk_native_api::gateway::PortableDbStartup> = None;
 
     let mut cfg = match cli.store {
@@ -317,7 +312,6 @@ async fn run_userspace_daemon(
             honk_config::Config::from_file(path_str)
                 .with_context(|| format!("failed to parse config '{}'", config_path.display()))?
         }
-        #[cfg(feature = "native_api")]
         ConfigStore::Db => {
             let data_dir = cli
                 .data_dir
@@ -336,8 +330,6 @@ async fn run_userspace_daemon(
             db_startup = Some(opened);
             loaded
         }
-        #[cfg(not(feature = "native_api"))]
-        ConfigStore::Db => anyhow::bail!("--store db needs the native-api feature"),
     };
     honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())
         .with_context(|| format!("CLI --tun conflict with config '{}'", config_path.display()))?;
@@ -405,7 +397,6 @@ async fn run_userspace_daemon(
     } else {
         (None, false)
     };
-    #[cfg(feature = "native_api")]
     if let Some(db) = db_startup.as_mut() {
         db.record()?;
     }
@@ -454,13 +445,11 @@ async fn run_userspace_daemon(
     };
 
     honk_core::box_runtime::admit_protocol_features(&cfg)?;
-    #[cfg(feature = "native_api")]
     let native_observation = cfg.experimental.native_api.enabled.then(|| {
         Arc::new(honk_native_api::gateway::NativeObservation::new_portable(
             &cfg,
         ))
     });
-    #[cfg(feature = "native_api")]
     let userspace = Arc::new(
         UserspaceRouter::from_config_with_observation(
             &cfg,
@@ -472,18 +461,6 @@ async fn run_userspace_daemon(
             native_observation
                 .as_ref()
                 .map(|obs| obs.core_observation()),
-        )?
-        .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
-    );
-    #[cfg(not(feature = "native_api"))]
-    let userspace = Arc::new(
-        UserspaceRouter::from_config_with_options(
-            &cfg,
-            cli.outbound.as_deref(),
-            // Only Windows has a lookup; elsewhere it always returns nothing.
-            cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
-            instance_locked,
-            config_path.parent(),
         )?
         .with_os_resolver(cli.tun.then_some(cli.tun_dns.into())),
     );
@@ -593,12 +570,8 @@ async fn run_userspace_daemon(
     };
     #[cfg(not(feature = "clash_api"))]
     anyhow::ensure!(
-        cfg.experimental
-            .clash_api
-            .external_controller
-            .trim()
-            .is_empty(),
-        "experimental.clash_api.external_controller is configured, but this build was compiled without the clash-api feature"
+        cfg.experimental.clash_api == honk_config::experimental::ClashApiConfig::default(),
+        "clash_api is not included in this build, rebuild with --features clash_api"
     );
     #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
     if let Some(v2ray_api) = honk_clash_api::v2ray_api_component(&cfg, Arc::clone(&core))? {
@@ -609,7 +582,19 @@ async fn run_userspace_daemon(
         cfg.api_services().next().is_none(),
         "v2ray_api is not included in this build, rebuild with --features v2ray_api"
     );
-    #[cfg(feature = "native_api")]
+    #[cfg(not(feature = "mcp"))]
+    anyhow::ensure!(
+        !cfg.mcp().is_some_and(|mcp| mcp.enabled),
+        "mcp is not included in this build, rebuild with --features mcp"
+    );
+    #[cfg(not(feature = "acme"))]
+    anyhow::ensure!(
+        !cfg.certificate_providers.iter().any(|provider| matches!(
+            provider,
+            honk_config::experimental::CertificateProviderConfig::Acme { .. }
+        )),
+        "acme is not included in this build, rebuild with --features acme"
+    );
     if let Some(obs) = native_observation
         && let Some(native_api) = honk_native_api::gateway::UnifiedNativeApiComponent::from_engine(
             &cfg,
@@ -627,11 +612,6 @@ async fn run_userspace_daemon(
         };
         box_rt.register_component(Arc::new(native_api.with_cli_tun(cli_tun.clone())));
     }
-    #[cfg(not(feature = "native_api"))]
-    anyhow::ensure!(
-        !cfg.experimental.native_api.enabled,
-        "experimental.native_api.enabled is true, but this build was compiled without the native-api feature"
-    );
     let bypass_snapshot = StartupBypassSnapshot::new();
     if cli.tun && cli.auto_route {
         let bypass_ips = bypass_snapshot

@@ -68,11 +68,11 @@
 
 ## `native_api`
 
-原生 API 需要明確啟用的 `native_api` Cargo feature。用 `--features native_api` 建置，或直接用 Linux 閘道器、Android 發行版本。它不依賴 `clash_api`。listener 預設關閉；沒編譯該 feature 卻在設定裡啟用時，啟動會報錯。
+原生 API 在 `honk-box` 與 `honk-core` 中一律編譯（原 `native_api` Cargo feature 已移除）。它不依賴 `clash_api`，listener 預設關閉，需要透過 `experimental.native_api.enabled: true` 啟用。
 
 類型為 `native_api` 的 `services` 條目也可以啟用這個監聽器：`{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。類型為 `api` 的條目是另一個 API，見 [sing-box API 服務](#sing-box-api-服務)。
 
-欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。`native-api feature is required` 表示建置缺少該 feature，而 `enabled` 為 true。
+欄位直接寫在 `experimental` 下時，啟動會回報 `native API setting belongs inside native_api { }`；把欄位移進 `experimental.native_api`。`unknown experimental setting` 表示該 key 不屬於任何 experimental 小節；`enabled` 和 `secret` 也會回報這個錯誤，因為它們屬於多個區塊。
 
 未知欄位、型別錯誤的值、無效布林值，以及白名單裡的空成員，都會報錯。
 
@@ -245,7 +245,7 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 ## `clash_api`
 
-`clash_api` 需要 `clash_api` Cargo feature（Linux 閘道器與 Android 發行版本已包含）。沒編譯該 feature 時，`external_controller` 會被忽略。
+`clash_api` 需要 `clash_api` Cargo feature（Linux 閘道器、Linux 伺服器端、Android 與 Windows 用戶端發行版本已包含）。沒編譯該 feature 時，`experimental.clash_api` 下任何非預設欄位都會 fail-closed 報錯 `"clash_api is not included in this build, rebuild with --features clash_api"`。
 
 `--store db` 模式不執行 Clash API。該模式下 `external_controller` 非空會導致啟動被拒，詳見[設定資料庫](./api.md#設定資料庫--store-db)。
 
@@ -367,7 +367,7 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 
 ## sing-box API 服務
 
-類型為 `api` 的 `services` 條目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 用戶端使用。它支援 gRPC 和 gRPC-Web，並在 `/dashboard/` 提供面板。它獨立於 `experimental.native_api` 和 `experimental.clash_api`，需要 `clash_api` Cargo feature；沒有編譯該 feature 時，honk 遇到該條目會拒絕啟動。
+類型為 `api` 的 `services` 條目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 用戶端使用。它支援 gRPC 和 gRPC-Web，並在 `/dashboard/` 提供面板。它獨立於 `experimental.native_api` 和 `experimental.clash_api`，需要 `v2ray_api` Cargo feature（在使用者態與 Unix eBPF 閘道器中均已與 `clash_api` 解耦）；沒有編譯 `v2ray_api` 時，honk 遇到該條目會拒絕啟動。
 
 ```json
 {

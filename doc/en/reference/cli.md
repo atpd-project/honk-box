@@ -89,7 +89,7 @@ If the configuration requests `global.nfqueue_enable: true`, honk logs a warning
 honk-box --store db --data-dir /var/lib/honk
 ```
 
-`db` runs from the revisions in `<data-dir>/state/honk.db` and imports `-c` into an empty db. It needs a `native_api` build. See the [configuration db](./api.md#configuration-db---store-db).
+`db` runs from the revisions in `<data-dir>/state/honk.db` and imports `-c` into an empty db. See the [configuration db](./api.md#configuration-db---store-db).
 
 ### --data-dir
 
@@ -137,7 +137,7 @@ Levels carry fixed meanings, so the default `info` stays low-rate:
 | `admin reset` | Delete the password-mode administrator from the state db. See [`admin reset`](#admin-reset). |
 | `delay` | Time a direct TCP dial to a node. See [`delay`](#delay). |
 
-With `--store db`, `proxy` and `delay` read the active revision and need a `native_api` build; `mode` refuses.
+With `--store db`, `proxy` and `delay` read the active revision; `mode` refuses.
 
 #### android-check
 
@@ -225,7 +225,7 @@ Nothing is written and no running engine is contacted.
 honk-box config export --out PATH [--without-secrets]
 ```
 
-Needs a `native_api` build. Writes the active revision of the configuration db as one JSON file, with listener secrets restored unless `--without-secrets`.
+Writes the active revision of the configuration db as one JSON file, with listener secrets restored unless `--without-secrets`.
 
 The command reads the db through a query-only connection that opens read-write, whether or not a daemon runs. Closing the connection never checkpoints or deletes `honk.db-wal`. Apart from the `-shm` index SQLite may create, the only write it can cause is rolling back a journal a crash left.
 

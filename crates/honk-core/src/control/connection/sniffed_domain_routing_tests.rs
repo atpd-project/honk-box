@@ -11,11 +11,8 @@ fn handoff(outbound: u8, must: u8) -> HandoffResult {
         mac: [0; 6],
         pname: [0; 16],
         pid: 0,
-        #[cfg(feature = "native_api")]
         trace_id: 0,
-        #[cfg(feature = "native_api")]
         capture: None,
-        #[cfg(feature = "native_api")]
         capture_gap: Some("not_instrumented"),
     }
 }
@@ -36,7 +33,6 @@ fn direct_mark_preserves_rule_and_clears_override() {
             mark,
             matched_rule: None,
             reroute_by_sniffed_domain: false,
-            #[cfg(feature = "native_api")]
             native_route: None,
         };
         decision.apply_final_outbound(replacement.map(str::to_owned));
@@ -185,15 +181,7 @@ async fn a_flow_the_kernel_could_not_decide_still_matches_domain_rules_from_dns(
         async move {
             let handoff = handoff(OutboundIndex::ControlPlaneRouting as u8, 0);
             handle
-                .prepare_routing(
-                    DialMode::Domain,
-                    &conn,
-                    true,
-                    Some(&handoff),
-                    None,
-                    #[cfg(feature = "native_api")]
-                    false,
-                )
+                .prepare_routing(DialMode::Domain, &conn, true, Some(&handoff), None, false)
                 .await
                 .outbound
         }

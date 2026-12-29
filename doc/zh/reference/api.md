@@ -4,13 +4,14 @@
 
 ## 原生 API
 
-原生 API 不是默认功能，构建时要显式启用 `native_api` feature：加 `--features native_api`。不需要 Clash API 时，用 `--no-default-features --features native_api` 单独构建。各发布产物包含的接口不同：
+`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（原 `native_api` Cargo feature 已移除）。Clash API 仍为按需启用（`--features clash_api`）。各发布产物包含的接口不同：
 
 | 发布产物 | 原生 API | Clash API |
 | --- | --- | --- |
 | `honk-box-linux-*`（网关）、`honk-box-android-arm64` | 有 | 有 |
-| `honk-box-windows-x86_64` | [部分](#用户态引擎) | [部分](#用户态引擎) |
-| `honk-box-server-linux-*`、`honk-box-server-windows-x86_64` | 无 | 无 |
+| `honk-box-server-linux-*` | 有 | 有 |
+| `honk-box-windows-x86_64`（客户端） | [部分](#用户态引擎) | [部分](#用户态引擎) |
+| `honk-box-server-windows-x86_64` | [部分](#用户态引擎) | 无 |
 
 listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](./experimental.md#native_api)。配置格式是 JSON。获得写入授权后，原生 API 可以读取和替换 `-c` 指定的已接受源文件；也可以加 `--store db`，把修订记录存进 SQLite 配置数据库，见[配置数据库](#配置数据库--store-db)。
 

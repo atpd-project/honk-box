@@ -8,7 +8,7 @@
 //!   remote `.srs` rule-set fetching & caching (`rule_set_remote`), sniffing,
 //!   and HTTP/TLS download transport (`marked_http`).
 //! - Unix / Linux gateway datapath (`#[cfg(unix)]` + optional `ebpf`,
-//!   `clash-api`, `native-api`, `tailscale`, `mcp`):
+//!   `clash-api`, `tailscale`, `mcp`):
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
 //!   Clash/Native APIs, and control plane.
 
@@ -51,12 +51,10 @@ mod bridged;
 pub mod flow_router;
 mod flow_sniff;
 mod group_health;
-#[cfg(feature = "native_api")]
 pub mod native_bridge;
 #[cfg(all(target_os = "linux", feature = "ebpf", test))]
 mod network_namespace_tests;
 pub use honk_provider::ntp;
-#[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;

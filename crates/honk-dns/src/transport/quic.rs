@@ -4,6 +4,7 @@ use super::dial::{DialContext, dial_candidates};
 use crate::endpoint::DnsEndpoint;
 
 /// Shared QUIC client config for DNS transports (15s keep-alive, cubic).
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub(super) async fn dns_quic_config(
     alpn: &[&[u8]],
     insecure: bool,

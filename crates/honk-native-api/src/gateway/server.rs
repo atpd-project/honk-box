@@ -14,10 +14,13 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
+#[cfg(feature = "mcp")]
+use super::mcp_only_router;
 use super::security::Security;
 use super::types::{TrafficBytes, TrafficConnections, TrafficRates, TrafficSummary};
-use super::{NativeState, Peer, mcp_only_router, router, timestamp};
+use super::{NativeState, Peer, router, timestamp};
 use crate::limits::{CONNECTIONS, PEER_CONNECTIONS, PeerSlots};
+#[cfg(feature = "mcp")]
 use honk_config::experimental::McpServiceConfig;
 use honk_core::connection_tracker::ConnectionTracker;
 
@@ -165,6 +168,7 @@ impl NativeServer {
 
     /// Serves only the MCP endpoint, on the address `services[type="mcp"].listen` names.
     /// Needs the native listener of the same `state` running, and is shut down before it.
+    #[cfg(feature = "mcp")]
     pub fn start_mcp(
         listener: TcpListener,
         state: Arc<NativeState>,
@@ -530,6 +534,7 @@ async fn supervise(
 }
 
 /// The probes, sampler and observation belong to the native listener's supervisor alone.
+#[cfg(feature = "mcp")]
 async fn supervise_mcp(
     listener: TcpListener,
     router: axum::Router,

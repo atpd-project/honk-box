@@ -8,6 +8,7 @@ authors.workspace = true
 
 [features]
 default = []
+grpc = []
 quic = ["honk-outbound/quic"]
 cloudflared = []
 reality = ["honk-transport/reality"]

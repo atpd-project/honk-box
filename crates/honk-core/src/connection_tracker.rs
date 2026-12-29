@@ -287,9 +287,7 @@ pub struct ConnectionEntry {
     pub source: String,
     pub destination: String,
     pub proxy: String,
-    #[cfg(feature = "native_api")]
     pub routed_outbound: Option<String>,
-    #[cfg(feature = "native_api")]
     pub native_flow_id: Option<String>,
     pub rule: String,
     pub rule_payload: String,
@@ -316,9 +314,7 @@ impl Default for ConnectionEntry {
             source: String::new(),
             destination: String::new(),
             proxy: String::new(),
-            #[cfg(feature = "native_api")]
             routed_outbound: None,
-            #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule: String::new(),
             rule_payload: String::new(),
@@ -370,7 +366,6 @@ pub struct ConnectionTracker {
 
 const API_CONSUMER: u8 = 1;
 const INTERRUPT_CONSUMER: u8 = 2;
-#[cfg(feature = "native_api")]
 const NATIVE_CONSUMER: u8 = 4;
 
 impl ConnectionTracker {
@@ -433,13 +428,11 @@ impl ConnectionTracker {
         self.consumers.load(Ordering::Acquire) & (API_CONSUMER | INTERRUPT_CONSUMER) != 0
     }
 
-    #[cfg(feature = "native_api")]
     pub fn enable_native(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(NATIVE_CONSUMER, Ordering::AcqRel);
     }
 
-    #[cfg(feature = "native_api")]
     pub fn disable_native(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
@@ -448,13 +441,11 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(feature = "native_api")]
     pub(crate) fn native_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & NATIVE_CONSUMER != 0
     }
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
-    #[cfg(feature = "native_api")]
     pub fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
             let tracked = entry.value();
@@ -892,9 +883,7 @@ impl ConnectionTracker {
             source: src.to_string(),
             destination: destination.clone(),
             proxy: proxy.clone(),
-            #[cfg(feature = "native_api")]
             routed_outbound: self.native_enabled().then(|| proxy.clone()),
-            #[cfg(feature = "native_api")]
             native_flow_id: None,
             rule,
             rule_payload: domain.clone().unwrap_or(destination),
@@ -1194,7 +1183,6 @@ mod tests {
         assert!(tracker.is_enabled());
     }
 
-    #[cfg(feature = "native_api")]
     #[test]
     fn native_consumer_preserves_other_observers() {
         let tracker = ConnectionTracker::new();
@@ -1213,7 +1201,6 @@ mod tests {
         assert!(tracker.needs_rule_details());
     }
 
-    #[cfg(feature = "native_api")]
     #[test]
     fn native_enable_cannot_overtake_last_consumer_clear() {
         use super::*;

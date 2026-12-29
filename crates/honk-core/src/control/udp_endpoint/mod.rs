@@ -28,7 +28,7 @@ use tracing::debug;
 
 /// How an observed UDP connection ended.
 #[cfg_attr(
-    not(all(feature = "native_api", feature = "ebpf")),
+    not(feature = "ebpf"),
     allow(
         dead_code,
         reason = "builds name only the outcomes their engine paths report"
@@ -71,7 +71,6 @@ pub(in crate::control) enum UdpTerminal {
     KernelHandoff,
 }
 
-#[cfg(feature = "native_api")]
 impl UdpTerminal {
     fn outcome(self) -> (crate::observe::vocab::ConnectionState, &'static str) {
         use crate::observe::vocab::ConnectionState::{Blocked, Closed, Failed, Unknown};
@@ -115,7 +114,6 @@ impl UdpTerminal {
 mod admission;
 mod evidence;
 mod foreign_reply;
-#[cfg_attr(not(feature = "native_api"), path = "observation/inert.rs")]
 mod observation;
 mod retirement;
 mod source;
@@ -318,7 +316,6 @@ impl UdpEndpoint {
         self.evidence = evidence;
     }
 
-    #[cfg(feature = "native_api")]
     fn finish_native_source(&self, retirement: SourceRetirement) {
         let outcome = match retirement {
             SourceRetirement::Neutral(ScoreOutcome::Timeout) if self.has_reply() => {
@@ -633,7 +630,7 @@ impl UdpEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "native_api"))]
+    #[cfg(test)]
     fn source_owner_id(&self) -> Option<u64> {
         match &self.transport {
             EndpointTransport::Source(source) => Some(source.owner_id()),

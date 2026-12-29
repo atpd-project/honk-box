@@ -34,9 +34,7 @@ impl EngineStateHandles {
         os_resolver: Option<IpAddr>,
     ) -> FlowSnapshot {
         let mode = self.mode_controller.snapshot();
-        #[cfg(feature = "native_api")]
         let native = self.native.read().clone();
-        #[cfg(feature = "native_api")]
         let native_catalog = native
             .as_ref()
             .map(|obs| obs.catalog.snapshot())
@@ -64,9 +62,7 @@ impl EngineStateHandles {
                 system_resolver: Arc::clone(&self.system_resolver),
             },
             mode,
-            #[cfg(feature = "native_api")]
             native,
-            #[cfg(feature = "native_api")]
             native_catalog,
             os_resolver,
             outbound_override: self.outbound_override.read().clone(),

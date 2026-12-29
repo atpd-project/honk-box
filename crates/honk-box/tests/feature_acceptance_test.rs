@@ -125,7 +125,13 @@ fn minimal_build_serves_light_inbound_and_outbound_end_to_end() {
     assert_eq!(echoed.as_deref(), Some(payload.as_slice()), "{log}");
 }
 
-#[cfg(any(not(feature = "quic"), not(feature = "naive_outbound")))]
+#[cfg(any(
+    not(feature = "quic"),
+    not(feature = "naive_outbound"),
+    not(feature = "mcp"),
+    not(feature = "acme"),
+    not(feature = "clash_api"),
+))]
 fn run_with_timeout(cmd: &mut Command, label: &str) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     let log_path = dir.path().join("out.log");
@@ -319,5 +325,106 @@ fn naive_inbound_admitted_and_outbound_fails_closed_without_naive_outbound() {
     assert!(
         text.contains("naive_outbound"),
         "naive outbound error must name 'naive_outbound': {text}"
+    );
+}
+
+#[cfg(not(feature = "mcp"))]
+#[test]
+fn mcp_service_fails_closed_without_mcp_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("mcp.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "services": [{
+                "type": "mcp",
+                "enabled": true,
+                "listen": format!("127.0.0.1:{}", free_port()),
+                "secret": "test-mcp-secret"
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "mcp service",
+    );
+    assert!(!ok, "mcp service unexpectedly succeeded: {text}");
+    assert!(
+        text.contains("rebuild with --features mcp"),
+        "mcp service error must mention 'rebuild with --features mcp': {text}"
+    );
+}
+
+#[cfg(not(feature = "acme"))]
+#[test]
+fn acme_certificate_provider_fails_closed_without_acme_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("acme.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "certificate_providers": [{
+                "type": "acme",
+                "tag": "acme-test",
+                "domain": ["example.com"]
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "acme certificate provider",
+    );
+    assert!(
+        !ok,
+        "acme certificate provider unexpectedly succeeded: {text}"
+    );
+    assert!(
+        text.contains("rebuild with --features acme"),
+        "acme provider error must mention 'rebuild with --features acme': {text}"
+    );
+}
+
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn clash_api_non_controller_field_fails_closed_without_clash_api_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("clash-secret.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "route": { "final": "direct" },
+            "experimental": {
+                "clash_api": { "secret": "x" },
+                "runtime": { "data_dir": directory.path().join("data") }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "clash_api secret without external_controller",
+    );
+    assert!(!ok, "clash_api secret unexpectedly succeeded: {text}");
+    assert!(
+        text.contains("rebuild with --features clash_api"),
+        "clash_api error must mention 'rebuild with --features clash_api': {text}"
     );
 }

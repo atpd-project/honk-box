@@ -4,13 +4,14 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 ## Native API
 
-Enable the opt-in `native_api` Cargo feature with `--features native_api`. `--no-default-features --features native_api` works without Clash. The release artifacts differ:
+`native_api` is always compiled in `honk-box` and `honk-core` (the former `native_api` Cargo feature has been removed). Clash API remains opt-in (`--features clash_api`). The release artifacts differ:
 
 | Release | Native API | Clash API |
 | --- | --- | --- |
 | `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | Yes |
-| `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
-| `honk-box-server-linux-*`, `honk-box-server-windows-x86_64` | No | No |
+| `honk-box-server-linux-*` | Yes | Yes |
+| `honk-box-windows-x86_64` (client) | [Part](#userspace-engine) | [Part](#userspace-engine) |
+| `honk-box-server-windows-x86_64` | [Part](#userspace-engine) | No |
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 

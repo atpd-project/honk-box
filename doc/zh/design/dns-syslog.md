@@ -2,10 +2,7 @@
 
 客户端 DNS TCP syslog 审计在 `honk-box` 中始终编译（原 `dns_syslog` Cargo feature 已移除），每条被接受的客户端 DNS 查询向 TCP syslog 接收端发送一条审计事件。
 
-这个 feature 默认关闭，`native_api` 不会自动带上它。如果二进制
-没编入这个 feature，又开启了 DNS 审计，启动会报错；审计入口是空实现，不创建队列，
-也不创建发送任务。发布构建的 feature 列表保持不变，要用 DNS 审计，得换成显式启用
-了该 feature 的构建。
+该功能在运行期默认关闭，且与 `native_api` 无关；在配置中启用它不再需要额外的 Cargo feature。
 
 在 `global` 配置 TCP syslog 接收端：
 

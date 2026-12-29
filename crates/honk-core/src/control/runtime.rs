@@ -397,7 +397,6 @@ impl ControlPlane {
         subscription_authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
-            #[cfg(any(feature = "native_api", feature = "clash_api"))]
             ControlCommand::SetRuntimeMode { request, reply } => {
                 let _reload = self.reload_lock.lock().await;
                 let result = if self.datapath_flags.is_none() {
@@ -431,7 +430,6 @@ impl ControlPlane {
                 };
                 let _ = reply.send(result);
             }
-            #[cfg(any(feature = "native_api", feature = "clash_api"))]
             ControlCommand::SetSelector { request, reply } => {
                 let result = self.apply_selector_request(request).await;
                 let _ = reply.send(result);
@@ -440,9 +438,7 @@ impl ControlPlane {
                 request_id,
                 config,
                 diagnostics,
-                #[cfg(feature = "native_api")]
                 sources,
-                #[cfg(feature = "native_api")]
                 expected_group_revision,
                 result,
             } => {
@@ -453,9 +449,7 @@ impl ControlPlane {
                         diagnostics,
                         drain,
                         subscription_authorizations,
-                        #[cfg(feature = "native_api")]
                         sources.as_deref(),
-                        #[cfg(feature = "native_api")]
                         expected_group_revision.as_deref(),
                     )
                     .await
@@ -534,7 +528,6 @@ impl ControlPlane {
                                 drain,
                                 honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                                 None,
-                                #[cfg(feature = "native_api")]
                                 None,
                             )
                             .await
@@ -630,16 +623,7 @@ impl ControlPlane {
                 result,
             } => {
                 let reply = self
-                    .apply_sighup_config(
-                        *config,
-                        diagnostics,
-                        drain,
-                        authorizations,
-                        #[cfg(feature = "native_api")]
-                        None,
-                        #[cfg(feature = "native_api")]
-                        None,
-                    )
+                    .apply_sighup_config(*config, diagnostics, drain, authorizations, None, None)
                     .await;
                 if matches!(reply, Ok(outcome) if outcome.accepted()) {
                     *self.core.authorizations.lock() = authorizations.clone();
@@ -687,7 +671,6 @@ impl ControlPlane {
                         .await,
                 );
             }
-            #[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
             Cmd::SelectGroup { request, result } => {
                 let _ = result.send(self.apply_selector_request(request).await);
             }

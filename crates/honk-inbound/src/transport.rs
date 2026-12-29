@@ -11,11 +11,14 @@ use base64::Engine as _;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_util::{Sink, Stream};
 use honk_adapter::AsyncReadWrite;
+use honk_config::inbound::InboundTlsConfig;
 use honk_config::node::StreamTransportOptions;
+#[cfg(feature = "grpc")]
+use honk_transport::transport::grpc_service_path;
 use honk_transport::transport::{
     H2_CONNECTION_WINDOW_FACTOR, H2_LARGE_STREAM_WINDOW, H2_MAX_CONCURRENT_STREAMS,
     H2_MAX_HEADER_LIST_SIZE, H2_MAX_WRITE, H2_PREFACE, H2_STREAM_WINDOW, H2WindowDemand, WS_MAGIC,
-    grpc_service_path, normalize_transport_path, try_acquire_large_h2_window,
+    normalize_transport_path, try_acquire_large_h2_window,
 };
 use sha1::{Digest as _, Sha1};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -32,7 +35,9 @@ const MAX_HTTP_HEAD: usize = 16 * 1024;
 const MAX_WS_MESSAGE_SIZE: usize = 16 * 1024 * 1024;
 const MAX_WS_FRAME_SIZE: usize = 4 * 1024 * 1024;
 /// Maximum gRPC message payload size (matches standard gRPC / `sing-box` 4 MiB default).
+#[cfg(feature = "grpc")]
 const MAX_GRPC_FRAME_LEN: usize = 4 * 1024 * 1024;
+#[cfg(feature = "grpc")]
 const MAX_GRPC_PENDING_BYTES: usize = 256 * 1024;
 
 pub(crate) type StreamHandler =
@@ -53,6 +58,7 @@ pub(crate) enum ServerTransport {
     Http {
         path: String,
     },
+    #[cfg(feature = "grpc")]
     Grpc {
         path: String,
     },
@@ -82,9 +88,14 @@ impl ServerTransport {
             "http" => Ok(Self::Http {
                 path: normalize_transport_path(cfg.ws_path.as_deref(), "/"),
             }),
+            #[cfg(feature = "grpc")]
             "grpc" => Ok(Self::Grpc {
                 path: grpc_service_path(cfg.grpc_service.as_deref()),
             }),
+            #[cfg(not(feature = "grpc"))]
+            "grpc" => {
+                anyhow::bail!("grpc is not included in this build, rebuild with --features grpc")
+            }
             "xhttp" => {
                 let p = cfg
                     .xhttp
@@ -126,6 +137,7 @@ impl ServerTransport {
                 Ok(())
             }
             Self::Http { path } => accept_http(stream, path, on_stream).await,
+            #[cfg(feature = "grpc")]
             Self::Grpc { path } => accept_grpc(stream, path, on_stream).await,
             Self::Xhttp { path, sessions } => accept_xhttp(stream, path, sessions, on_stream).await,
         }
@@ -190,6 +202,24 @@ async fn read_http1_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Par
         headers,
         leftover,
     })
+}
+
+/// Returns the normalized XHTTP path when the inbound should also serve XHTTP over HTTP/3.
+pub(crate) fn wants_xhttp_h3<'a>(
+    transport: &'a ServerTransport,
+    tls: Option<&InboundTlsConfig>,
+) -> Option<&'a str> {
+    let ServerTransport::Xhttp { path, .. } = transport else {
+        return None;
+    };
+    let tls = tls?;
+    if !tls.is_active() || tls.is_reality() {
+        return None;
+    }
+    tls.alpn
+        .iter()
+        .any(|alpn| alpn.eq_ignore_ascii_case("h3"))
+        .then_some(path.as_str())
 }
 
 pub(crate) fn check_path_match(expected: &str, actual: &str) -> bool {
@@ -531,6 +561,7 @@ impl H2Server {
     }
 }
 
+#[cfg(feature = "grpc")]
 async fn accept_grpc(
     stream: Box<dyn AsyncReadWrite>,
     expected_path: &str,
@@ -874,6 +905,7 @@ impl AsyncWrite for H2BodyStream {
     }
 }
 
+#[cfg(feature = "grpc")]
 struct ServerGrpcStream {
     recv: h2::RecvStream,
     send: h2::SendStream<Bytes>,
@@ -885,6 +917,7 @@ struct ServerGrpcStream {
     closed: bool,
 }
 
+#[cfg(feature = "grpc")]
 impl std::fmt::Debug for ServerGrpcStream {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerGrpcStream")
@@ -893,6 +926,7 @@ impl std::fmt::Debug for ServerGrpcStream {
     }
 }
 
+#[cfg(feature = "grpc")]
 fn validate_grpc_frame_len(raw_len: u32) -> io::Result<usize> {
     let _ = raw_len
         .checked_add(5)
@@ -911,6 +945,7 @@ fn validate_grpc_frame_len(raw_len: u32) -> io::Result<usize> {
     Ok(body_len)
 }
 
+#[cfg(feature = "grpc")]
 impl ServerGrpcStream {
     fn new(recv: h2::RecvStream, send: h2::SendStream<Bytes>) -> Self {
         Self {
@@ -1005,6 +1040,7 @@ impl ServerGrpcStream {
     }
 }
 
+#[cfg(feature = "grpc")]
 impl AsyncRead for ServerGrpcStream {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -1070,6 +1106,7 @@ impl AsyncRead for ServerGrpcStream {
     }
 }
 
+#[cfg(feature = "grpc")]
 impl AsyncWrite for ServerGrpcStream {
     fn poll_write(
         mut self: Pin<&mut Self>,
@@ -1120,12 +1157,14 @@ impl AsyncWrite for ServerGrpcStream {
     }
 }
 
+#[cfg(feature = "grpc")]
 enum VarintParse {
     Complete(usize, usize),
     Incomplete,
     Invalid,
 }
 
+#[cfg(feature = "grpc")]
 fn parse_varint(bytes: &[u8]) -> VarintParse {
     let mut value = 0usize;
     for (index, &byte) in bytes.iter().enumerate() {
@@ -1152,6 +1191,7 @@ fn parse_varint(bytes: &[u8]) -> VarintParse {
     }
 }
 
+#[cfg(feature = "grpc")]
 fn push_varint(out: &mut Vec<u8>, mut value: usize) {
     while value >= 0x80 {
         out.push((value as u8) | 0x80);
@@ -1160,6 +1200,7 @@ fn push_varint(out: &mut Vec<u8>, mut value: usize) {
     out.push(value as u8);
 }
 
+#[cfg(feature = "grpc")]
 fn varint_len(mut value: usize) -> usize {
     let mut len = 1;
     while value >= 0x80 {
@@ -1255,31 +1296,49 @@ mod tests {
 
     #[tokio::test]
     async fn grpc_and_h2_xhttp_roundtrip() {
-        let grpc = ServerTransport::Grpc {
-            path: "/GunService/Tun".into(),
-        };
-        echo_roundtrip(grpc, async |cli| {
-            let (mut sender, conn) = h2::client::handshake(cli).await.unwrap();
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
-            let req = http::Request::builder()
-                .method(http::Method::POST)
-                .uri("https://localhost/GunService/Tun")
-                .header("content-type", "application/grpc")
-                .body(())
-                .unwrap();
-            let (resp_fut, mut send) = sender.send_request(req, false).unwrap();
-            let mut frame = vec![0u8, 0, 0, 0, 7, 0x0a, 5];
-            frame.extend_from_slice(b"hello");
-            send.send_data(frame.into(), true).unwrap();
-            let mut resp = resp_fut.await.unwrap();
-            assert_eq!(resp.status(), 200);
-            let chunk = resp.body_mut().data().await.unwrap().unwrap();
-            assert_eq!(&chunk[7..], b"hello");
-        })
-        .await;
+        #[cfg(feature = "grpc")]
+        {
+            let grpc = ServerTransport::Grpc {
+                path: "/GunService/Tun".into(),
+            };
+            echo_roundtrip(grpc, async |cli| {
+                let (mut sender, conn) = h2::client::handshake(cli).await.unwrap();
+                tokio::spawn(async move {
+                    let _ = conn.await;
+                });
+                poll_fn(|cx| sender.poll_ready(cx)).await.unwrap();
+                let req = http::Request::builder()
+                    .method(http::Method::POST)
+                    .uri("https://localhost/GunService/Tun")
+                    .header("content-type", "application/grpc")
+                    .body(())
+                    .unwrap();
+                let (resp_fut, mut send) = sender.send_request(req, false).unwrap();
+                let mut frame = vec![0u8, 0, 0, 0, 7, 0x0a, 5];
+                frame.extend_from_slice(b"hello");
+                send.send_data(frame.into(), true).unwrap();
+                let mut resp = resp_fut.await.unwrap();
+                assert_eq!(resp.status(), 200);
+                let chunk = resp.body_mut().data().await.unwrap().unwrap();
+                assert_eq!(&chunk[7..], b"hello");
+            })
+            .await;
+        }
+        #[cfg(not(feature = "grpc"))]
+        {
+            let options = StreamTransportOptions {
+                transport: "grpc".into(),
+                ..Default::default()
+            };
+            let err = ServerTransport::from_config(Some(&options))
+                .err()
+                .expect("grpc transport must fail without grpc feature");
+            assert!(
+                err.to_string()
+                    .contains("grpc is not included in this build"),
+                "{err}"
+            );
+        }
 
         let xhttp = ServerTransport::Xhttp {
             path: "/xhttp".into(),
@@ -1670,6 +1729,7 @@ mod tests {
         .expect("stalled uploads blocked another stream");
     }
 
+    #[cfg(feature = "grpc")]
     #[test]
     fn grpc_validate_frame_len_rejects_oversized_and_overflow() {
         assert_eq!(validate_grpc_frame_len(0).unwrap(), 0);
@@ -1685,6 +1745,7 @@ mod tests {
         assert_eq!(overflow_boundary.kind(), io::ErrorKind::InvalidData);
     }
 
+    #[cfg(feature = "grpc")]
     #[tokio::test]
     async fn grpc_stream_rejects_oversized_body_len() {
         let grpc = ServerTransport::Grpc {

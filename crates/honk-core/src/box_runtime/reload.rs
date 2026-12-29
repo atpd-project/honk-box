@@ -671,9 +671,10 @@ impl SwapOps for EndpointOps {
             #[cfg(feature = "wireguard")]
             EndpointCfg::Masque(mq) => Arc::new(honk_endpoint::MasqueEndpoint::new(mq.clone())),
             #[cfg(not(feature = "wireguard"))]
-            EndpointCfg::Masque(_) => {
+            EndpointCfg::Masque(mq) => {
                 anyhow::bail!(
-                    "wireguard is not included in this build, rebuild with --features wireguard"
+                    "endpoint '{}' (masque) needs the 'wireguard' feature (shared netstack/Noise engine), rebuild with --features wireguard",
+                    mq.tag
                 );
             }
             #[cfg(feature = "tailscale")]

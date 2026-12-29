@@ -70,6 +70,8 @@ The other tools are not listed, and a call to one is an error. `run_diagnostics`
 
 ### Embedded Streamable HTTP (`POST /mcp`)
 
+Both the stdio bridge (`service/mcp` + `mcp` CLI subcommand) and the embedded HTTP endpoint (`POST /mcp` in `honk-native-api`) are gated by the opt-in `mcp` Cargo feature. In a build without `mcp`, enabling `services[type="mcp"]` fails closed with `"mcp is not included in this build, rebuild with --features mcp"`.
+
 Enable the `mcp` service alongside Native API in `honk`'s JSON config:
 
 ```json

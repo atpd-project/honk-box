@@ -624,6 +624,8 @@ const ROOTED_ANDROID: CompiledFeatures = CompiledFeatures {
     wireguard: false,
     quic: false,
     naive_outbound: false,
+    acme: false,
+    mcp: false,
     clash_api: true,
     v2ray_api: false,
 };
@@ -689,7 +691,95 @@ fn an_api_service_needs_the_v2ray_api_feature() {
         ..ROOTED_ANDROID
     };
     assert_eq!(admission(&with, config.clone()), Ok(()));
-    assert!(admission(&without, config).unwrap_err().contains("'api'"));
+    assert!(
+        admission(&without, config)
+            .unwrap_err()
+            .contains("v2ray_api")
+    );
+}
+
+#[test]
+fn masque_endpoint_names_wireguard_shared_engine() {
+    let masque = serde_json::json!({
+        "endpoints": [{
+            "type": "masque",
+            "tag": "mq0",
+            "address": ["172.16.0.2/32"],
+            "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+            "peer_public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+            "server": "162.159.198.1",
+            "server_port": 443
+        }]
+    });
+    let error = admission(&ROOTED_ANDROID, masque.clone()).unwrap_err();
+    assert!(
+        error.contains("mq0")
+            && error.contains("masque")
+            && error.contains("wireguard")
+            && error.contains("shared netstack/Noise engine"),
+        "{error}"
+    );
+    let with_wg = CompiledFeatures {
+        wireguard: true,
+        ..ROOTED_ANDROID
+    };
+    assert_eq!(admission(&with_wg, masque), Ok(()));
+}
+
+#[test]
+fn clash_api_non_default_field_requires_feature() {
+    let config = serde_json::json!({
+        "experimental": {
+            "clash_api": {
+                "default_mode": "Direct"
+            }
+        }
+    });
+    let without = CompiledFeatures {
+        clash_api: false,
+        ..ROOTED_ANDROID
+    };
+    assert!(
+        admission(&without, config.clone())
+            .unwrap_err()
+            .contains("clash_api")
+    );
+    assert_eq!(admission(&ROOTED_ANDROID, config), Ok(()));
+}
+
+#[test]
+fn mcp_and_acme_require_their_features() {
+    let mcp = serde_json::json!({
+        "services": [{ "type": "mcp", "tag": "mcp0", "enabled": false }]
+    });
+    let with_mcp = CompiledFeatures {
+        mcp: true,
+        ..ROOTED_ANDROID
+    };
+    assert!(
+        admission(&ROOTED_ANDROID, mcp.clone())
+            .unwrap_err()
+            .contains("mcp")
+    );
+    assert_eq!(admission(&with_mcp, mcp), Ok(()));
+
+    let acme = serde_json::json!({
+        "certificate_providers": [{
+            "type": "acme",
+            "tag": "cert0",
+            "domain": ["example.com"]
+        }]
+    });
+    let with_acme = CompiledFeatures {
+        acme: true,
+        ..ROOTED_ANDROID
+    };
+    assert!(
+        admission(&ROOTED_ANDROID, acme.clone())
+            .unwrap_err()
+            .contains("acme")
+    );
+    assert_eq!(admission(&with_acme, acme), Ok(()));
 }
 
 /// The datapath comes up right after the runtime data directory, so a refusal
@@ -724,7 +814,8 @@ async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
         cli,
         #[cfg(feature = "clash_api")]
         None,
-        #[cfg(feature = "native_api")]
+        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+        None,
         None,
     )
     .await

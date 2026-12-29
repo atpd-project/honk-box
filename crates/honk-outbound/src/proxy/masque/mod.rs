@@ -63,7 +63,7 @@ impl TcpOutbound for MasqueHandler {
         {
             let _ = (node, target, target_domain, connect_timeout);
             anyhow::bail!(
-                "wireguard is not included in this build, rebuild with --features wireguard"
+                "masque is not included in this build (shares the wireguard feature for the netstack/Noise engine), rebuild with --features wireguard"
             )
         }
     }
@@ -109,7 +109,7 @@ impl PacketOutbound for MasqueHandler {
         {
             let _ = (node, target, target_domain, connect_timeout);
             anyhow::bail!(
-                "wireguard is not included in this build, rebuild with --features wireguard"
+                "masque is not included in this build (shares the wireguard feature for the netstack/Noise engine), rebuild with --features wireguard"
             )
         }
     }
@@ -159,7 +159,7 @@ impl WarmableOutbound for MasqueHandler {
         {
             let _ = (runtime, connect_timeout);
             anyhow::bail!(
-                "wireguard is not included in this build, rebuild with --features wireguard"
+                "masque is not included in this build (shares the wireguard feature for the netstack/Noise engine), rebuild with --features wireguard"
             )
         }
     }

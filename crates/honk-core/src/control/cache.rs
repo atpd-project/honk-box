@@ -302,7 +302,6 @@ impl ControlPlane {
         self.cache_db = cache_db;
     }
     /// The state database, when `init_cache_db` had one.
-    #[cfg(feature = "native_api")]
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.state_db.clone()
     }

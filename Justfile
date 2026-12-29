@@ -28,7 +28,7 @@ build-core-perf:
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
 # Crate defaults are empty (default = []); passes --no-default-features for an
 # exact feature set. Requires docker or podman.
-build-musl features="ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme":
+build-musl features="ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ",{{features}}," == *,ebpf,* ]]; then
@@ -39,7 +39,7 @@ build-musl features="ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_out
 # Native-api-only musl build (no clash-api), matching the release asset.
 # Passes --no-default-features for an exact set (crate default = []).
 build-musl-native: build-ebpf
-    ci/build-musl.sh honk-box --no-default-features --features "ebpf,native_api,jemalloc"
+    ci/build-musl.sh honk-box --no-default-features --features "ebpf,jemalloc"
 
 # Build eBPF object standalone (optional; honk-core build.rs auto-builds it)
 # NOTE: an environment RUSTFLAGS overrides crates/honk-ebpf/.cargo/config.toml
@@ -63,7 +63,7 @@ check:
 
 # Clippy lint all
 lint:
-    cargo clippy --all --all-targets --features honk-box/native_api,honk-core/udp_bench,honk-core/dns_bench -- -D warnings
+    cargo clippy --all --all-targets --features honk-core/udp_bench,honk-core/dns_bench -- -D warnings
 
 # Format all
 fmt:

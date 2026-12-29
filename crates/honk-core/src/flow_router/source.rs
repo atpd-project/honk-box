@@ -23,9 +23,7 @@ pub(crate) struct FlowSnapshot {
     pub(crate) bridges: Arc<crate::bridged::Bridges>,
     pub(crate) dns: FlowDns,
     pub(crate) mode: crate::mode::ModeState,
-    #[cfg(feature = "native_api")]
     pub(crate) native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native_api")]
     pub(crate) native_catalog: Option<Arc<crate::observe::catalog::CatalogIdentity>>,
     pub(crate) os_resolver: Option<IpAddr>,
     pub(crate) outbound_override: Option<String>,
@@ -48,7 +46,6 @@ pub(crate) enum ResolvedOutbound {
 
 pub(crate) enum OverrideSelection {
     Name(String),
-    #[cfg(feature = "native_api")]
     Node(uuid::Uuid),
 }
 
@@ -141,7 +138,6 @@ impl FlowSnapshot {
         if act.must || base == "block" {
             return S::Name(base.into());
         }
-        #[cfg(feature = "native_api")]
         if self.mode.is_native() {
             use crate::mode::ModeOverride as M;
             let Some(cat) = &self.native_catalog else {
@@ -172,7 +168,6 @@ impl FlowSnapshot {
     pub(crate) fn allows_bridge(&self, sel: &OverrideSelection) -> bool {
         match sel {
             OverrideSelection::Name(n) => self.bridges.may_take(n),
-            #[cfg(feature = "native_api")]
             OverrideSelection::Node(id) => self
                 .groups
                 .node(id)
@@ -191,13 +186,8 @@ impl FlowSnapshot {
         proto: &str,
     ) -> (ResolvedOutbound, Vec<String>) {
         use ResolvedOutbound as O;
-        #[cfg_attr(
-            not(feature = "native_api"),
-            allow(clippy::infallible_destructuring_match)
-        )]
         let name = match sel {
             OverrideSelection::Name(n) => n,
-            #[cfg(feature = "native_api")]
             OverrideSelection::Node(id) => {
                 return (
                     self.groups

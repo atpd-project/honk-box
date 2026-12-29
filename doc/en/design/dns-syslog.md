@@ -4,11 +4,7 @@ DNS audit over TCP syslog is always compiled in `honk-box` (the former
 `dns_syslog` Cargo feature has been removed) and sends one audit event per
 accepted client DNS query to a TCP syslog receiver.
 
-The feature is off by default and is not implied by `native_api`.
-A build without the feature rejects a configuration that enables DNS audit at
-startup. In that build the audit hooks are zero-sized and create no queue or
-sender. Release capability sets are unchanged, so build with this feature
-explicitly.
+DNS audit is off by default at runtime and is independent of `native_api`. No extra Cargo feature is required to enable it in config.
 
 Configure a TCP syslog receiver in `global`:
 

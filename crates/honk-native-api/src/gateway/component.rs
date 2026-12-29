@@ -137,22 +137,35 @@ impl Lifecycle for UnifiedNativeApiComponent {
         if stage != StartStage::Start {
             return Ok(());
         }
+        #[cfg(not(feature = "mcp"))]
+        anyhow::ensure!(
+            !self
+                .engine
+                .view()
+                .config
+                .mcp()
+                .is_some_and(|mcp| mcp.enabled),
+            "mcp is not included in this build, rebuild with --features mcp"
+        );
         let listener = tokio::net::TcpListener::bind(self.listen).await?;
         let listen = listener.local_addr()?;
-        let mcp = {
-            let cfg = Arc::clone(&self.engine.view().config);
-            cfg.mcp()
-                .filter(|mcp| mcp.enabled && !mcp.listen.is_empty())
-                .cloned()
-        };
-        let mcp_bound = match mcp {
-            Some(mcp) => {
-                let l = tokio::net::TcpListener::bind(&mcp.listen)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
-                Some((l, mcp))
+        #[cfg(feature = "mcp")]
+        let mcp_bound = {
+            let mcp = {
+                let cfg = Arc::clone(&self.engine.view().config);
+                cfg.mcp()
+                    .filter(|mcp| mcp.enabled && !mcp.listen.is_empty())
+                    .cloned()
+            };
+            match mcp {
+                Some(mcp) => {
+                    let l = tokio::net::TcpListener::bind(&mcp.listen)
+                        .await
+                        .map_err(|_| anyhow::anyhow!("standalone MCP listener bind failed"))?;
+                    Some((l, mcp))
+                }
+                None => None,
             }
-            None => None,
         };
         let started_at = SystemTime::now();
         let started = Instant::now();
@@ -204,6 +217,7 @@ impl Lifecycle for UnifiedNativeApiComponent {
         let engine_level = self.engine_level.lock().take().unwrap_or_default();
         self.observation.logs.attach_engine_level(engine_level);
         let server = NativeServer::start(listener, Arc::clone(&state));
+        #[cfg(feature = "mcp")]
         let mcp_server = match mcp_bound {
             Some((mcp_listener, mcp_cfg)) => Some(NativeServer::start_mcp(
                 mcp_listener,
@@ -212,6 +226,8 @@ impl Lifecycle for UnifiedNativeApiComponent {
             )?),
             None => None,
         };
+        #[cfg(not(feature = "mcp"))]
+        let mcp_server = None;
         *self.bound_addr.lock() = Some(listen);
         *self.state.lock().await = Some(state);
         *self.coordinator.lock().await = Some(coordinator);

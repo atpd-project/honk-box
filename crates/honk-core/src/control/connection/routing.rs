@@ -33,7 +33,6 @@ pub(super) struct RoutingDecision {
     pub(super) mark: Option<honk_outbound::proxy::DirectMark>,
     pub(super) matched_rule: Option<(String, String)>,
     pub(super) reroute_by_sniffed_domain: bool,
-    #[cfg(feature = "native_api")]
     pub(super) native_route: Option<super::observation::RouteObservation>,
 }
 
@@ -270,7 +269,7 @@ impl ControlPlaneHandle {
         domain_verified: bool,
         handoff: Option<&HandoffResult>,
         handoff_group: Option<&str>,
-        #[cfg(feature = "native_api")] record_route: bool,
+        record_route: bool,
     ) -> RoutingDecision {
         let reroute_by_sniffed_domain = Self::should_reroute_sniffed_domain(
             dial_mode,
@@ -295,7 +294,6 @@ impl ControlPlaneHandle {
                 mark: honk_outbound::proxy::DirectMark::new(handoff.mark),
                 matched_rule: None,
                 reroute_by_sniffed_domain: false,
-                #[cfg(feature = "native_api")]
                 native_route: record_route.then(super::observation::RouteObservation::kernel),
             };
         }
@@ -310,7 +308,6 @@ impl ControlPlaneHandle {
         if !route_with_domain {
             routing_conn_info.domain = None;
         }
-        #[cfg(feature = "native_api")]
         let mut native_route = (record_route
             && handoff.is_some_and(|handoff| {
                 handoff.outbound != OutboundIndex::ControlPlaneRouting as u8
@@ -326,7 +323,6 @@ impl ControlPlaneHandle {
             } else {
                 None
             };
-            #[cfg(feature = "native_api")]
             let matched = if record_route
                 && native_route.is_none()
                 && let Some(native) = &self.native
@@ -357,8 +353,6 @@ impl ControlPlaneHandle {
             } else {
                 router.route_full_with_domain_bitmap(&routing_conn_info, facts.as_ref())
             };
-            #[cfg(not(feature = "native_api"))]
-            let matched = router.route_full_with_domain_bitmap(&routing_conn_info, facts.as_ref());
             // First matching rule's action, else the configured fallback action.
             let action = matched.as_ref().map_or(router.fallback(), |hit| hit.action);
             (
@@ -398,7 +392,6 @@ impl ControlPlaneHandle {
             mark,
             matched_rule,
             reroute_by_sniffed_domain,
-            #[cfg(feature = "native_api")]
             native_route,
         }
     }
@@ -526,7 +519,7 @@ mod chains_tests {
     }
 }
 
-#[cfg(all(test, feature = "native_api"))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 
@@ -681,15 +674,7 @@ mod udp_sniff_routing_tests {
                 0,
             );
             let decision = handle
-                .prepare_routing(
-                    DialMode::DomainPlusPlus,
-                    &info,
-                    false,
-                    None,
-                    None,
-                    #[cfg(feature = "native_api")]
-                    false,
-                )
+                .prepare_routing(DialMode::DomainPlusPlus, &info, false, None, None, false)
                 .await;
             assert_eq!(
                 decision.outbound, *expected_outbound,
@@ -713,15 +698,7 @@ mod udp_sniff_routing_tests {
                 0,
             );
             let skipped_decision = handle
-                .prepare_routing(
-                    DialMode::Ip,
-                    &skipped_info,
-                    false,
-                    None,
-                    None,
-                    #[cfg(feature = "native_api")]
-                    false,
-                )
+                .prepare_routing(DialMode::Ip, &skipped_info, false, None, None, false)
                 .await;
             assert_eq!(skipped_decision.outbound, "direct");
         }
@@ -775,15 +752,7 @@ mod udp_sniff_routing_tests {
             0,
         );
         let decision2 = handle
-            .prepare_routing(
-                DialMode::DomainPlusPlus,
-                &info2,
-                false,
-                None,
-                None,
-                #[cfg(feature = "native_api")]
-                false,
-            )
+            .prepare_routing(DialMode::DomainPlusPlus, &info2, false, None, None, false)
             .await;
         assert_eq!(decision2.outbound, "quic-domain-out");
 

@@ -6,6 +6,7 @@ mod dns_rules;
 mod groups;
 mod management;
 mod management_providers;
+#[cfg(feature = "mcp")]
 mod mcp;
 mod secrets;
 mod source_authority;

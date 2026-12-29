@@ -493,16 +493,7 @@ async fn chain_provider_refresh_rebinds_before_rebase_and_rejects_a_missing_hop(
     }
     reread.subscriptions[0].id = uuid::Uuid::from_u128(12);
     let replayed = cp
-        .apply_sighup_config(
-            reread,
-            Vec::new(),
-            &drain,
-            &mut authorizations,
-            #[cfg(feature = "native_api")]
-            None,
-            #[cfg(feature = "native_api")]
-            None,
-        )
+        .apply_sighup_config(reread, Vec::new(), &drain, &mut authorizations, None, None)
         .await
         .unwrap();
     assert_eq!(

@@ -120,42 +120,51 @@ flowchart TB
 
 `honk-box` is an adaptive binary: client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
 
-The table lists the 14 user-facing Cargo features of `honk-box`. `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error.
+The table lists the 13 user-facing Cargo features of `honk-box` (plus temporary `core = ["ebpf"]`, tracked for removal in 4e). `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. `native_api` is always compiled in `honk-box` and `honk-core` (its HTTP/1.1 listener stays off until configured via `experimental.native_api.enabled`). Bare builds still carry `honk-ebpf-common`/`aya` and `quinn`/`h3`/`h3-quinn` transitively as shared types/primitives and tests. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error. `jemalloc` is Unix-only; explicitly enabling it on Windows/non-Unix produces a compile-time error.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
-| `acme` | no | Enables ACME certificate issuance and renewal services. |
-| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. |
+| `acme` | no | Enables ACME certificate issuance and renewal services. When disabled, enabling ACME fails closed with `"acme is not included in this build, rebuild with --features acme"`. |
+| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build, rebuild with --features clash_api"`. |
 | `cloudflared` | no | Enables Cloudflare Tunnel (`cloudflared`) integration. |
 | `ebpf` | no | Linux/Android only (compile-time error on macOS/Windows). Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
-| `grpc` | no | Enables gRPC stream transport support. |
-| `jemalloc` | no | Pulls in `tikv-jemallocator` and installs jemalloc as the `honk-box` binary allocator; the crate builds jemalloc from C source. On Linux, startup disables transparent huge pages for the process before starting Tokio. Runtime options use `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, because the crate prefixes jemalloc symbols with `_rjem_`. |
-| `mcp` | no | Enables the MCP stdio server and endpoint support. |
+| `grpc` | no | Gates both outbound and inbound gRPC stream transport support (no lite fallback; shipped recipes explicitly include `grpc`). |
+| `jemalloc` | no | Unix-only (compile-time error on Windows/non-Unix). Pulls in `tikv-jemallocator` and installs jemalloc as the `honk-box` binary allocator; the crate builds jemalloc from C source. On Linux, startup disables transparent huge pages for the process before starting Tokio. Runtime options use `_RJEM_MALLOC_CONF`, not `MALLOC_CONF`, because the crate prefixes jemalloc symbols with `_rjem_`. |
+| `mcp` | no | Gates both stdio (`service/mcp` + `mcp` CLI subcommand) and the HTTP MCP endpoint (`POST /mcp` in `honk-native-api`). When disabled, enabling `services[type="mcp"]` fails closed with `"mcp is not included in this build, rebuild with --features mcp"`. |
 | `naive_outbound` | no | Gates only the NaiveProxy outbound client; naive inbound is always compiled. |
-| `native_api` | no | Independent HTTP/1.1 native observations, opt-in accepted-source administration, and a local-directory UI. It owns bounded connections, checks bearer/Host/Origin strictly, and does not depend on Clash. |
-| `quic` | no | Enables QUIC-based transports and protocols (Hysteria2, TUIC, DoQ/DoH3). |
-| `reality` | no | Enables REALITY TLS handshake support. |
+| `quic` | no | Gates Hysteria2/TUIC inbound+outbound, DoQ/DoH3 DNS transports, and TrustTunnel/XHTTP H3 inbounds. (`quinn`/`h3`/`h3-quinn` remain in crate dependencies because shared QUIC primitives/tests are compiled unconditionally.) |
+| `reality` | no | Gates REALITY TLS transport/inbound/outbound (cfg-only; BoringSSL uTLS fingerprints remain always available independently of `reality`). |
 | `tailscale` | no | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |
-| `v2ray_api` | no | Enables the V2Ray stats gRPC API; decoupled from `clash_api`. |
-| `wireguard` | no | Enables WireGuard outbound and endpoint support. |
+| `v2ray_api` | no | Enables the V2Ray stats gRPC API (`services[type="api"]`); decoupled from `clash_api` in both userspace and Unix eBPF gateway. |
+| `wireguard` | no | Gates WireGuard outbound/endpoint and MASQUE outbound/endpoint (shares the `honk-tailscale` netstack/Noise engine; MASQUE errors clarify this requirement). |
 
-Explicit per-platform shipped recipe feature sets (no silent slimming; `grpc` remains in shipped recipes because honk has no lite gRPC fallback):
+Explicit per-platform shipped recipe feature sets (no silent slimming; `native_api` is always compiled):
 
-| Shipped target | `--features` |
-| --- | --- |
-| Linux eBPF (`build-linux`) | `ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
-| Linux Server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` |
-| Android (`build-android`) | `ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
-| Windows (`build-windows` client) | `clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
+| Shipped target | `--features` | Count |
+| --- | --- | --- |
+| Linux gateway (`build-linux`) | `ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 11 |
+| Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
+| Linux server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 10 |
+| Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 10 |
+| Windows client (`build-windows` client) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
+| Windows server | `quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 7 |
+
+Intentional deviations from sing-box:
+- `ebpf` is included in Linux/Android release recipes (sing-box does not ship `with_ebpf` in releases).
+- `naive_outbound` is included in all release recipes (sing-box `OTHERS` omits `with_naive_outbound`).
+- `grpc` is included in all release recipes with no lite fallback (sing-box omits `with_grpc` in releases and uses `v2raygrpclite`).
+- `jemalloc` and `mcp` are honk-specific; honk does not have `dhcp`, `usbip`, `openvpn`, `openconnect`, `ikev2`, or `sstp`.
+- Temporary `core = ["ebpf"]` is tracked for removal in 4e; Windows dual packaging (client/server) is tracked for 4f.
 
 Deleted and changed Cargo features:
 
 | Legacy feature | Status | Replacement |
 | --- | --- | --- |
+| `native_api` | deleted | Always on in `honk-box` / `honk-core`; remove from `--features`. Listener remains controlled by `experimental.native_api.enabled` (default off). |
 | `server_inbounds`, `server`, `userspace`, `rprx`, `dns_syslog` | deleted | Always on; remove from `--features`. |
-| `native_api_ebpf` | deleted | Use `--features native_api,ebpf`. |
+| `native_api_ebpf` | deleted | Use `--features ebpf`. |
 | `with_*` prefix | dropped | Use the unprefixed feature name (no aliases). |
-| `v2ray_api` | changed | Decoupled from `clash_api`. |
+| `v2ray_api` | changed | Decoupled from `clash_api` in both userspace and Unix eBPF gateway. |
 | `naive_outbound` | changed | Gates only the outbound client; naive inbound is always on. |
 
 `mock-ebpf` is not a Cargo feature. A build without `ebpf` uses `MockEbpfBackend`, and `--mock-ebpf` selects the unprivileged development path explicitly. A configuration without an `ebpf` inbound uses it too, without TPROXY listeners. If `global.nfqueue_enable = true` is requested, startup logs a warning and disables NFQUEUE staging for that process. The config file is unchanged.

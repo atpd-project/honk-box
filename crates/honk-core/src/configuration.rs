@@ -1,12 +1,9 @@
 //! Shared configuration activation; native HTTP only projects its typed completion.
 
-#[cfg(feature = "native_api")]
 mod accepted;
-#[cfg(feature = "native_api")]
 pub use accepted::*;
 mod operator;
 pub use operator::load_operator_config;
-#[cfg(feature = "native_api")]
 pub use operator::{admit_operator_config, load_operator_config_captured};
 
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
@@ -22,11 +19,8 @@ use std::sync::Arc;
 pub struct ActivationRequest {
     pub candidate: Config,
     pub diagnostics: Vec<DetailedDiagnostic>,
-    #[cfg(feature = "native_api")]
     pub sources: Option<SourceUpdate>,
-    #[cfg(feature = "native_api")]
     pub expected_group_revision: Option<String>,
-    #[cfg(feature = "native_api")]
     pub deferred_provider: Option<uuid::Uuid>,
 }
 
@@ -34,7 +28,6 @@ pub enum PendingActivation {
     #[cfg(all(unix, feature = "ebpf"))]
     ControlPlane {
         reply: oneshot::Receiver<ReloadReply>,
-        #[cfg(feature = "native_api")]
         deferred_provider: Option<uuid::Uuid>,
     },
     Engine {
@@ -142,16 +135,13 @@ impl Activation {
                         config: Box::new(request.candidate),
                         diagnostics: request.diagnostics,
                         result,
-                        #[cfg(feature = "native_api")]
                         sources: request.sources.map(Arc::new),
-                        #[cfg(feature = "native_api")]
                         expected_group_revision: request.expected_group_revision,
                     })
                     .await
                     .map_err(|_| ActivationFailure::EngineUnavailable)?;
                 Ok(PendingActivation::ControlPlane {
                     reply,
-                    #[cfg(feature = "native_api")]
                     deferred_provider: request.deferred_provider,
                 })
             }
@@ -159,12 +149,10 @@ impl Activation {
                 let core = Arc::clone(core);
                 let (tx, rx) = oneshot::channel();
                 tokio::spawn(async move {
-                    #[cfg(feature = "native_api")]
                     let sources = request.sources;
                     let res = core
                         .reload_config(request.candidate, request.diagnostics)
                         .await;
-                    #[cfg(feature = "native_api")]
                     if let Ok(outcome) = res
                         && let Some(generation) = outcome.generation()
                         && let Some(obs) = core.observation()
@@ -197,13 +185,11 @@ impl Activation {
                 },
                 PendingActivation::ControlPlane {
                     reply,
-                    #[cfg(feature = "native_api")]
                     deferred_provider,
                 },
             ) => {
                 let reply = reply.await.map_err(|_| ActivationFailure::Unconfirmed)?;
                 if reply.outcome.accepted() {
-                    #[cfg(feature = "native_api")]
                     let reconciliation = match deferred_provider {
                         Some(provider) => {
                             subscriptions
@@ -212,8 +198,6 @@ impl Activation {
                         }
                         None => subscriptions.reconcile(reply.authorized).await,
                     };
-                    #[cfg(not(feature = "native_api"))]
-                    let reconciliation = subscriptions.reconcile(reply.authorized).await;
                     if reconciliation.is_err() {
                         let _ = commands.send(ControlCommand::Shutdown).await;
                         return Err(ActivationFailure::Reconciliation(
@@ -253,5 +237,4 @@ impl Activation {
     }
 }
 
-#[cfg(feature = "native_api")]
 pub use crate::digest::{digest, encode_digest};

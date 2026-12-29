@@ -78,35 +78,43 @@ pub async fn spawn(
 
     let mut tasks = Vec::new();
     let h3_endpoint = if let Some(xhttp_path) =
-        crate::xhttp_h3::wants_xhttp_h3(&server_transport, cfg.tls.as_ref())
+        crate::transport::wants_xhttp_h3(&server_transport, cfg.tls.as_ref())
     {
-        let h3_users = Arc::clone(&users);
-        let h3_router = Arc::clone(&router);
-        let h3_name = name.clone();
-        let h3_handler: crate::xhttp_h3::H3StreamHandler = Arc::new(move |logical, peer| {
-            let users = Arc::clone(&h3_users);
-            let router = Arc::clone(&h3_router);
-            let name = h3_name.clone();
-            Box::pin(async move {
-                if let Err(err) =
-                    handle_client(logical, peer, &users, &name, mux_enabled, router).await
-                {
-                    debug!(inbound = %name, %peer, error = %err, "vless xhttp H3 stream ended");
-                }
-            })
-        });
-        let (h3_task, h3_ep) = crate::xhttp_h3::spawn_xhttp_h3(
-            cfg.tls.as_ref(),
-            actual_listen,
-            "vless",
-            xhttp_path.to_owned(),
-            name.clone(),
-            h3_handler,
-            tracker.clone(),
-            shutdown.clone(),
-        )?;
-        tasks.push(h3_task);
-        Some(h3_ep)
+        #[cfg(feature = "quic")]
+        {
+            let h3_users = Arc::clone(&users);
+            let h3_router = Arc::clone(&router);
+            let h3_name = name.clone();
+            let h3_handler: crate::xhttp_h3::H3StreamHandler = Arc::new(move |logical, peer| {
+                let users = Arc::clone(&h3_users);
+                let router = Arc::clone(&h3_router);
+                let name = h3_name.clone();
+                Box::pin(async move {
+                    if let Err(err) =
+                        handle_client(logical, peer, &users, &name, mux_enabled, router).await
+                    {
+                        debug!(inbound = %name, %peer, error = %err, "vless xhttp H3 stream ended");
+                    }
+                })
+            });
+            let (h3_task, h3_ep) = crate::xhttp_h3::spawn_xhttp_h3(
+                cfg.tls.as_ref(),
+                actual_listen,
+                "vless",
+                xhttp_path.to_owned(),
+                name.clone(),
+                h3_handler,
+                tracker.clone(),
+                shutdown.clone(),
+            )?;
+            tasks.push(h3_task);
+            Some(h3_ep)
+        }
+        #[cfg(not(feature = "quic"))]
+        {
+            let _ = (xhttp_path, actual_listen);
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
+        }
     } else {
         None
     };

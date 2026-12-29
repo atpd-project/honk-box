@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+cargo build --release -p honk-box --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -381,7 +381,7 @@ On OpenWrt, enable masquerading on the LAN zone instead. Neither iptables rule p
 
 Add one of the following blocks to the configuration, then restart honk. These examples listen only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
 
-**Native API.** Enable `experimental.native_api` (requires a build with `native_api`, such as the Linux gateway or Android release) to expose `/api/v1/*` and MCP for external dashboards or automation clients:
+**Native API.** Enable `experimental.native_api` (`native_api` is always compiled in `honk-box` and `honk-core`; its listener stays off until enabled in config) to expose `/api/v1/*` and MCP for external dashboards or automation clients:
 
 ```json
 {
@@ -416,7 +416,7 @@ Add one of the following blocks to the configuration, then restart honk. These e
 
 `external_controller` starts the Clash listener. `external_ui` selects the dashboard directory; honk downloads zashboard on first start when that directory is missing or empty. Open `http://127.0.0.1:9090/ui/` and use the configured `secret` to connect the dashboard to the API. The API uses the secret for authentication; static UI files are public.
 
-Both APIs can run together in a build that includes both features. Put `native_api` and `clash_api` beside each other inside one `experimental` object; keep their separate listen ports.
+Both APIs can run together in a build that includes `clash_api` (`native_api` is always compiled). Put `native_api` and `clash_api` beside each other inside one `experimental` object; keep their separate listen ports.
 
 ### Rule-sets for domain and IP lists
 
@@ -616,10 +616,10 @@ sudo bpftool map show
 sudo journalctl -u honk-box --since '5 minutes ago'
 ```
 
-With a `core`-feature build, run the read-only eBPF diagnosis:
+With an `ebpf`-feature build, run the read-only eBPF diagnosis:
 
 ```shell
-cargo build --release -p honk-box --features core,ebpf
+cargo build --release -p honk-box --features ebpf
 sudo ./target/release/honk-box api ebpf diagnose \
   --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
 ```
@@ -692,7 +692,7 @@ Save this configuration as `/tmp/honk.json`:
 ```
 
 ```shell
-cargo run --release -p honk-box --features core,ebpf -- \
+cargo run --release -p honk-box --features ebpf -- \
   --config /tmp/honk.json --mock-ebpf
 ```
 

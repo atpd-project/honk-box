@@ -69,14 +69,9 @@ impl ControlPlane {
         new_config.dns.resolved_client_subnet = self.config.read().await.dns.resolved_client_subnet;
         honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
         let update = DiagnosticUpdate::Replace(diagnostics);
-        match Box::pin(self.apply_resolved_runtime_config_locked(
-            new_config,
-            drain,
-            update,
-            None,
-            #[cfg(feature = "native_api")]
-            None,
-        ))
+        match Box::pin(
+            self.apply_resolved_runtime_config_locked(new_config, drain, update, None, None),
+        )
         .await
         {
             Ok(applied) => {
@@ -95,11 +90,10 @@ impl ControlPlane {
         mut diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
         drain: &DrainTracker,
         authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
-        #[cfg(feature = "native_api")] sources: Option<&crate::configuration::SourceUpdate>,
-        #[cfg(feature = "native_api")] expected_group_revision: Option<&str>,
+        sources: Option<&crate::configuration::SourceUpdate>,
+        expected_group_revision: Option<&str>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
         let _reload = self.reload_lock.lock().await;
-        #[cfg(feature = "native_api")]
         if let Some(expected) = expected_group_revision
             && self
                 .configuration
@@ -143,7 +137,6 @@ impl ControlPlane {
                 declared,
             },
             Some(authorizations),
-            #[cfg(feature = "native_api")]
             sources,
         ))
         .await;
@@ -187,19 +180,16 @@ impl ControlPlane {
         drain: &DrainTracker,
         diagnostic_update: DiagnosticUpdate,
         authorizations: Option<&mut honk_provider::subscription::SubscriptionAuthorizations>,
-        #[cfg(feature = "native_api")] sources: Option<&crate::configuration::SourceUpdate>,
+        sources: Option<&crate::configuration::SourceUpdate>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
         if let Err(error) = self.ebpf.read().await.validate_runtime_config(&new_config) {
             warn!(%error, "reload rejected: unsupported datapath configuration");
             return Ok(ReloadOutcome::Rejected);
         }
-        #[cfg(feature = "native_api")]
         let native = self.native.clone();
-        #[cfg(feature = "native_api")]
         let _reloading = native
             .as_deref()
             .map(crate::observe::Observation::begin_reload);
-        #[cfg(feature = "native_api")]
         let replaces_sources = matches!(
             &diagnostic_update,
             DiagnosticUpdate::Replace(_) | DiagnosticUpdate::Rebase { .. }
@@ -231,7 +221,6 @@ impl ControlPlane {
         let admitted_udp_check_dns = admitted_udp_check_dns.as_deref();
         let udp_recovery_unchanged =
             admitted_udp_check_dns == new_config.runtime().udp_check_dns.as_deref();
-        #[cfg(feature = "native_api")]
         let prepared_sources = sources.and_then(|sources| {
             self.configuration
                 .as_ref()
@@ -299,7 +288,6 @@ impl ControlPlane {
                 .needs_udp_publication(&capable);
             prewritten_manager = Some(manager);
         }
-        #[cfg(feature = "native_api")]
         let prepared_catalog = self
             .native
             .as_ref()
@@ -341,7 +329,6 @@ impl ControlPlane {
                     .is_some_and(|policy| policy.matches_artifacts(&hosts_fingerprint))
                 && !self.active_routing_plan.read().rebind_requires_commit()
             {
-                #[cfg(feature = "native_api")]
                 if let Some(prepared) = &prepared_sources
                     && self
                         .configuration
@@ -350,7 +337,6 @@ impl ControlPlane {
                 {
                     return Ok(ReloadOutcome::Rejected);
                 }
-                #[cfg(feature = "native_api")]
                 if replaces_sources && let Some(flags) = &self.datapath_flags {
                     let mut mode = flags.publication().await;
                     let mut backend = self.ebpf.write().await;
@@ -364,14 +350,12 @@ impl ControlPlane {
                     let mut active_diagnostics = self.diagnostics.write();
                     active_diagnostics.buckets.apply(diagnostic_update);
                     sync_active_routing_target_warnings(&config, &mut active_diagnostics.buckets);
-                    #[cfg(feature = "native_api")]
                     if let Some(native) = &self.native {
                         native
                             .catalog
                             .install_prepared(prepared_catalog.expect("native candidate catalog"));
                     }
                 }
-                #[cfg(feature = "native_api")]
                 if let Some(configuration) = &self.configuration {
                     if let Some(prepared) = prepared_sources {
                         configuration.accept(prepared, generation);
@@ -379,7 +363,6 @@ impl ControlPlane {
                         configuration.invalidate();
                     }
                 }
-                #[cfg(feature = "native_api")]
                 if let Some(owner) = &self.native_owner
                     && replaces_sources
                 {
@@ -618,7 +601,7 @@ impl ControlPlane {
                 .get()
                 .saturating_add(1),
         );
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         let prepared_dictionary = self.native.as_ref().and_then(|native| {
             let trace_config = config_with_s1_trace_groups(&new_config, &new_plan);
             honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
@@ -645,7 +628,6 @@ impl ControlPlane {
             outbound_runtime: Some(Arc::clone(&new_runtime_registry)),
             transport: new_upstream_pool,
         });
-        #[cfg(feature = "native_api")]
         if let Some(identity) = &prepared_catalog {
             new_runtime.bind_flow_catalog(Arc::clone(identity));
         }
@@ -735,14 +717,12 @@ impl ControlPlane {
                 .await;
             return Ok(ReloadOutcome::Rejected);
         }
-        #[cfg(feature = "native_api")]
         let mut mode_reset_failed = false;
         let old_registry_result = {
             #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();
             let mut router_guard = self.router.write().await;
             let mut config_guard = self.config.write().await;
-            #[cfg(feature = "native_api")]
             let mut mode_publication = if replaces_sources {
                 Some(datapath_flags.publication().await)
             } else {
@@ -757,7 +737,6 @@ impl ControlPlane {
             let endpoints_guard = self.core.state.endpoints.write();
             let mut published_guard = self.core.state.published_view.write();
             'publication: {
-                #[cfg(feature = "native_api")]
                 if let Some(prepared) = &prepared_sources
                     && self
                         .configuration
@@ -839,7 +818,6 @@ impl ControlPlane {
                         break 'publication Err(());
                     }
                 }
-                #[cfg(feature = "native_api")]
                 if let Some(mode) = &mut mode_publication
                     && let Err(error) = mode.reset_for_activation(ebpf.as_mut())
                 {
@@ -880,7 +858,6 @@ impl ControlPlane {
                     &self.connection_tracker,
                     &self.diagnostics,
                     generation.get(),
-                    #[cfg(feature = "native_api")]
                     self.native.as_ref(),
                 );
                 install_selector_warm_callback(
@@ -946,10 +923,8 @@ impl ControlPlane {
                 }
                 {
                     let mut active_diagnostics = self.diagnostics.write();
-                    #[cfg(feature = "native_api")]
                     let previous_generation = active_diagnostics.generation;
                     active_diagnostics.generation = generation.get();
-                    #[cfg(feature = "native_api")]
                     if let Some(configuration) = &self.configuration {
                         if let Some(prepared) = prepared_sources {
                             configuration.accept(prepared, generation.get());
@@ -962,7 +937,6 @@ impl ControlPlane {
                         &config_guard,
                         &mut active_diagnostics.buckets,
                     );
-                    #[cfg(feature = "native_api")]
                     if let Some(native) = &self.native {
                         self.alive_set.invalidate_group_health_observations();
                         if replaces_sources && let Some(owner) = &self.native_owner {
@@ -1002,7 +976,7 @@ impl ControlPlane {
                     }
                     *owners = next_s1_owners;
                 }
-                #[cfg(all(feature = "native_api", feature = "ebpf"))]
+                #[cfg(feature = "ebpf")]
                 if routing_publication_needed && let Some(dictionary) = prepared_dictionary {
                     ebpf.bind_kernel_trace_dictionary(dictionary);
                 }
@@ -1087,7 +1061,6 @@ impl ControlPlane {
         for (code, message) in &post_report.degradations {
             warn!(code, %message, "BoxRuntime reload committed with degradation");
         }
-        #[cfg(feature = "native_api")]
         if mode_reset_failed {
             self.datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);

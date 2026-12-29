@@ -68,11 +68,11 @@ Cross-platform runtime tuning lives under `experimental.runtime` (`ExperimentalR
 
 ## `native_api`
 
-The `native_api` section requires the opt-in `native_api` Cargo feature. Build with `--features native_api`, or use the Linux gateway or Android release. It does not require `clash_api`. The listener is off by default, and enabling it in a build without the feature fails startup.
+The `native_api` listener is always compiled in `honk-box` and `honk-core` (the former `native_api` Cargo feature has been removed). It does not require `clash_api`, and the listener remains off by default until `experimental.native_api.enabled` is set to `true`.
 
 A `services` entry of type `native_api` also enables this listener: `{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9080 }`. That entry accepts both the split `listen` + `listen_port` form and the combined `listen: "127.0.0.1:9080"` form; `experimental.native_api` itself takes only the combined form. When both are present and `experimental.native_api.enabled` is true, the `experimental` section wins and the `services` entry is ignored with a warning. An entry of type `api` is a different API; see [sing-box API service](#sing-box-api-service).
 
-These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks. `native-api feature is required` means the build lacks the feature while `enabled` is true.
+These startup errors point at a misplaced setting. `native API setting belongs inside native_api { }` means the field sits directly under `experimental`; move it into `experimental.native_api`. `unknown experimental setting` means the key is not part of any experimental section; `enabled` and `secret` also produce it because they belong to several blocks.
 
 Unknown fields, wrongly-typed values, malformed booleans and empty security-list members are errors.
 
@@ -245,7 +245,7 @@ Probe targets come only from accepted configuration. Resolution, IPv4-mapped IPv
 
 ## `clash_api`
 
-The `clash_api` section requires the `clash_api` Cargo feature, which the Linux gateway and Android releases include. A build without it ignores `external_controller`.
+The `clash_api` section requires the `clash_api` Cargo feature, which the Linux gateway, Linux server, Android, and Windows client releases include. In a build without `clash_api`, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build, rebuild with --features clash_api"`.
 
 `--store db` does not run the Clash API. A non-empty `external_controller` refuses startup in that mode; see [Configuration db](./api.md#configuration-db---store-db).
 
@@ -367,7 +367,7 @@ Without `mode_list`, the custom modes are the ones that `default_mode` and rules
 
 ## sing-box API service
 
-A `services` entry of type `api` serves sing-box's gRPC control API, which the [sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) and other sing-box clients use. It speaks gRPC and gRPC-Web, and serves the dashboard at `/dashboard/`. It is independent of `experimental.native_api` and `experimental.clash_api`, and needs the `clash_api` Cargo feature. A build without the feature refuses to start with such an entry.
+A `services` entry of type `api` serves sing-box's gRPC control API, which the [sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) and other sing-box clients use. It speaks gRPC and gRPC-Web, and serves the dashboard at `/dashboard/`. It is independent of `experimental.native_api` and `experimental.clash_api`, and needs the `v2ray_api` Cargo feature (decoupled from `clash_api` in both userspace and Unix eBPF gateway). A build without `v2ray_api` refuses to start with such an entry.
 
 ```json
 {
