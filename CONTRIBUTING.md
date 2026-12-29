@@ -59,8 +59,6 @@ LLM-generated code is welcome in:
 
 AI may help with writing, analysis and review. Before submitting, the submitter must have read and tested everything, understand every line, and answer for it. State in the pull request whether AI helped write it; which files it wrote need not be listed.
 
-Start the pull request body from `.github/pull_request_template.md`, also when you open it with `gh pr create --body` or the API, which do not fill it in. Keep its checklist and check only true boxes. For an outside contributor, `template-check` closes a pull request that drops a required box, does not check exactly one of the two AI boxes, or checks the unread or AI-agent box, and reopens it once the body is fixed.
-
 ## 6. Adversarial deep review
 
 PRs touching §2 areas, or modifying any invariant named in `AGENTS.md`, require a deep review pass in addition to normal review. The deep review must:
@@ -106,7 +104,7 @@ The exception concerns only who originates the code. All conditions in §3, disc
 
 ## Changelog
 
-A PR that changes `crates/`, `Cargo.toml`, `Cargo.lock`, `ci/fetch-doona.sh` or `.github/ci/pins.env` adds a fragment at `changes/<branch-slug>.md`. [changes/README.md](changes/README.md) gives the format, the exemptions and how fragments become `CHANGELOG.md`. CI fails without a fragment unless a maintainer applies the `no-changelog` label.
+A PR that changes `crates/`, `Cargo.toml`, `Cargo.lock` or `.github/ci/pins.env` adds a fragment at `changes/<branch-slug>.md`. [changes/README.md](changes/README.md) gives the format, the exemptions and how fragments become `CHANGELOG.md`. CI fails without a fragment unless a maintainer applies the `no-changelog` label.
 
 ## Release
 

@@ -78,7 +78,7 @@ predicate ID within one policy.
 
 ### Source organization
 
-- [`crates/honk-core/src/routing/`](../../../crates/honk-core/src/routing/):
+- [`crates/honk-router/src/`](../../../crates/honk-router/src/):
   userspace `Router`, priority-ordered compiled routes, `route_action`, and the
   `BinaryLpmTrie`/geo-asset helpers. `domain.rs` owns the domain matchers,
   `GeositeMatcher`, and the build-local interner. `geo.rs` parses
@@ -87,9 +87,9 @@ predicate ID within one policy.
   case-insensitively. Startup uses one captured Geo source set for both traffic
   and DNS compilation and drops it after both routers are built. Compiled
   matchers and fingerprints remain owned by the routers.
-- [`crates/honk-core/src/control/routing_matcher.rs`](../../../crates/honk-core/src/control/routing_matcher.rs):
+- [`crates/honk-ebpf-runtime/src/routing_matcher.rs`](../../../crates/honk-ebpf-runtime/src/routing_matcher.rs):
   compiles the IR into `RoutingPushPlan` and has no map side effects.
-  [`crates/honk-core/src/ebpf/real/routing.rs`](../../../crates/honk-core/src/ebpf/real/routing.rs)
+  [`crates/honk-ebpf-runtime/src/ebpf/real/routing.rs`](../../../crates/honk-ebpf-runtime/src/ebpf/real/routing.rs)
   owns generation maps, extension loading, target attachment, and publication.
 - [`crates/honk-ebpf/src/route.rs`](../../../crates/honk-ebpf/src/route.rs):
   static root/slot facade and fixed-ABI dispatch; it contains no interpreter or
@@ -113,6 +113,16 @@ shared address. Dial-mode reality checks and permitted sniff rerouting remain
 userspace responsibilities. The migration does not introduce blanket
 unknown-to-punt behavior or silently change the four dial modes.
 
+A rule set that holds only names is one domain predicate. A condition the kernel
+cannot evaluate at all (any other rule set that is not purely destination
+addresses, a logical rule, `wifi_ssid`, `default_interface_address`, or a sniffed protocol when `dial_mode` allows
+sniffing) hands the flow to userspace with `ControlPlaneRouting` if the rule's
+other conditions match, whether or not it is negated. A positive protocol
+condition does so only for the transports that can carry it. Port 53 skips such
+a rule, because the kernel result decides who owns DNS. Userspace then
+evaluates the whole policy with the kernel's domain bitmap for that address,
+unless a sniffed name replaces it.
+
 ## Generated function ABI
 
 The fixed-layout ABI lives in `honk-ebpf-common`. All fields use fixed-width
@@ -130,6 +140,11 @@ The static caller rebuilds that permission from the same captured Rule-mode
 flags used for enforcement, not a second map read. The input remains 128 bytes;
 the loader rejects older external eBPF objects whose last member is still
 `mac_present`. Rebuild those objects before using this userspace compiler.
+
+Bits 16..23 of `RoutingInput.flags` carry the active Clash mode id, copied by
+the static caller from the same `DATAPATH_FLAGS_MAP` snapshot, where the mode
+publisher writes them at the same bit position. Generated `clash_mode(...)`
+code masks that field and compares ids, so a mode switch needs no republish.
 
 `domain_final` means a later domain routing observation cannot change this
 phase's route under its dial mode. That holds when the policy has no domain

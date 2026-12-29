@@ -1,58 +1,53 @@
 # Subscription reference
 
-`subscription {}` configures remote node lists.
+`providers[]` entries (`"type": "remote"`) configure remote node lists (subscriptions) in the JSON configuration.
 
-```dae
-subscription {
-    primary: 'https://example.com/sub'
-    'https://example.com/no_tag_link'
-    detailed: 'https://example.org/sub' {
-        ua: 'honk/1.0'
-        interval: 6h
-        cache: false
-        route: direct
-    }
+```json
+{
+  "providers": [
+    { "tag": "primary", "type": "remote", "url": "https://example.com/sub" },
+    { "tag": "example.com", "type": "remote", "url": "https://example.com/no_tag_link" },
+    { "tag": "detailed", "type": "remote", "url": "https://example.org/sub", "user_agent": "honk/1.0", "update_interval": 21600, "cache": false, "download_detour": "direct" }
+  ]
 }
 ```
 
 ## Fields
 
-To set options for one subscription, add a block after the quoted URL, one key per line. None is required. An omitted option takes the matching `assets.subscription` default, or `assets.route` for `route`, before the built-in default. See the [assets reference](./assets.md).
+Each subscription is one `providers[]` object with `tag`, `type: "remote"` and `url`; the options below are further keys on the same object. None is required. An omitted option takes the matching `assets.subscription` default, or `assets.route` for `route`, before the built-in default. See the [assets reference](./assets.md).
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `ua` | `honk/<version>` | Override the request `User-Agent`; see [`ua`](#ua). |
-| `interval` | `86400s` | Set the periodic refresh interval; see [`interval`](#interval). |
+| `user_agent` | `honk/<version>` | Override the request `User-Agent`; see [`ua`](#ua). |
+| `update_interval` | `86400` | Set the periodic refresh interval; see [`interval`](#interval). |
 | `cache` | `true` | Keep this subscription's body in the subscription store; see [`cache`](#cache). |
-| `route` | `routing` | Select the fetch route; see [`route`](#route). |
+| `download_detour` | `routing` | Select the fetch route; see [`route`](#route). |
+| `http_client` | omitted | sing-box's form of `download_detour`: the tag of an `http_clients[]` entry, or an object with only `detour`. `download_detour` wins when both are set. |
+| `initial_path` | omitted | Local file with a subscription body; see [`initial_path`](#initial_path). |
+| `path` | omitted | The file of a `local` provider; on a `remote` one, another name for `initial_path`. See [Local providers](#local-providers). |
+| `override_dialer` | omitted | Dial options for every node of this subscription; see [`override_dialer`](#override_dialer). |
 
 ### `ua`
 
 Send this value as the request `User-Agent`. It defaults to `honk/<version>`.
 
-`ua: ''` resets an inherited `assets.subscription.ua` to `honk/<version>`; it does not remove the `User-Agent` header. A value that is not a valid HTTP header value fails the fetch.
+`"user_agent": ""` resets an inherited `assets.subscription.ua` to `honk/<version>`; it does not remove the `User-Agent` header. A value that is not a valid HTTP header value fails the fetch.
 
 ### `interval`
 
-Set the refresh interval. It defaults to `86400s`; `0` disables periodic refresh and failure retries.
-
-The value is whole seconds, either bare or with a lowercase `s`, `m` or `h` suffix. `ms` values are milliseconds and round up to whole seconds. `d`, compound values such as `1h30m`, and fractions such as `0.5s` are invalid.
-
-An invalid value warns and becomes `0`. It does not fall back to the inherited value.
+Set the refresh interval as `update_interval`, in whole seconds (for example `21600` for six hours). It defaults to `86400`; `0` disables periodic refresh and failure retries.
 
 ### `cache`
 
 With `global.store_subscribe`, keep this subscription's fetched body in the subscription store for offline startup. It defaults to `true`.
 
-`cache` accepts `true`, `yes`, `1`, `on`, `false`, `no`, `0` and `off`, in any case.
-
-`false` neither stores nor restores the body, and maintenance deletes a body kept earlier. An invalid value warns and becomes `true`.
+`cache` is a JSON boolean. `false` neither stores nor restores the body, and maintenance deletes a body kept earlier.
 
 Changing `global.store_subscribe` requires a restart; SIGHUP rejects the change.
 
 ### `route`
 
-Select the route that fetches this subscription's URL. It defaults to `routing`.
+Select the route that fetches this subscription's URL, as `download_detour`. It defaults to `routing`.
 
 | Route | Behavior |
 | --- | --- |
@@ -60,60 +55,48 @@ Select the route that fetches this subscription's URL. It defaults to `routing`.
 | Group name | Force that group. |
 | `direct` | Use the bootstrap resolver and bypass mark to connect directly to the host, without routing. This retains the previous direct transport. |
 
-An empty `route` follows routing in every build. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
+On the eBPF gateway, an empty `download_detour` follows routing. On Windows and other setups without the eBPF gateway, empty and `routing` connect directly, and a group name makes the fetch fail. honk rejects an unknown group during validation. If the route must work at first start, see [First start when the subscription URL is blocked](#first-start-when-the-subscription-url-is-blocked).
+
+### `initial_path`
+
+At startup, the nodes come from this file when no stored body exists. The download still runs and replaces them. Without the eBPF gateway, the file is used when the first download fails. A missing or invalid file gives a warning.
+
+### Local providers
+
+`{ "type": "local", "tag": "mine", "path": "nodes.json" }` reads the nodes from a file with a subscription body, such as a sing-box configuration. `path` is required and `url` is not allowed. honk reads the file again at each `update_interval` and does not watch it for changes. `cache` does not apply.
+
+On a `remote` provider, honk only reads the file at `path`. It does not write the downloaded body there: that goes to the [subscription store](#cache). When both are set, `initial_path` is used.
+
+### `override_dialer`
+
+Replaces dial options of every node, as in sing-box: `detour`, `bind_interface`, `inet4_bind_address`, `inet6_bind_address`, `routing_mark`, `connect_timeout`, `tcp_fast_open`, `tcp_multi_path`, `udp_fragment` and `domain_resolver`. An option that is not set keeps the node's value. Any other key fails `honk-box check`.
+
+`detour` must name a proxy outbound of this configuration, not a group. Nodes that cannot use a detour, such as QUIC protocols, are skipped with a warning.
+
+`domain_resolver` picks the DNS server that looks up the server names of the nodes: `"dns-direct"`, or `{ "server": "dns-direct", "strategy": "ipv4_only" }`. The rules are the same as for an outbound's own [`domain_resolver`](./dns.md#domain_resolver).
+
+On the eBPF gateway, a reload that changes `override_dialer` drops the provider's nodes and fetches them again, so no node dials with the old options. If that fetch needs one of those nodes, restart honk: startup uses the stored body.
 
 ## Entry syntax
 
-Declare the URL on the entry line. Two legacy forms still parse without a warning:
+Each subscription is a `providers[]` object: `tag` names it, `type` is `"remote"`, and `url` is the HTTP(S) fetch URL. `file://`, `http-file://`, and `https-file://` URLs remain unsupported. The legacy `.dae` entry syntax (bare or quoted URLs, `(UA)` suffixes, embedded tags) has been removed; the [dialect reference](./dialect.md) is now a stub pointing at the JSON configuration docs.
 
-| Form | Example |
-| --- | --- |
-| `(UA)` suffix after a quoted URL | `compatible: 'https://example.net/sub'(honk/1.0 like)` |
-| URL inside a block | `detailed: { url: '…' ua: '…' }` |
-
-Only the URL-inside-a-block form accepts `download_detour` as an alias for `route`; setting both fails with `conflicting-subscription-route`. After a URL on the entry line, `download_detour` is an unknown key and is ignored with a warning. The suffix and joined-comment rules below apply to the `(UA)` form.
-
-Tags are optional. Tags and URLs may use matching single or double quotes.
-
-| Entry form | Tag parsing |
-| --- | --- |
-| Bare entry | Text before the first `:` is the tag, unless that colon begins `://`. Later URL colons do not split a tag. |
-| Quoted tag followed by `:` | Explicit tag. |
-| Quoted URL without an explicit tag | Remove the enclosing quotes, then apply the first-colon rule. `'paid:https://example.com/sub'` has tag `paid`; `'https://example.com/sub'` is tagless. |
-
-The whole-quoted form `'paid:https://example.com/sub'` warns with `legacy-embedded-tag`; write `paid: 'https://example.com/sub'` instead.
-
-The `(UA)` suffix requires a quoted URL, so parentheses in bare URLs remain unambiguous. Both forms retain `sub_type: simple`, which automatically detects the supported body formats below.
-
-The link suffix is parsed before embedded-tag normalization: `'paid:https://example.com/sub'(agent)` and `'paid:https://example.com/sub'#note` retain tag `paid`. Diagnostic entry ordinals count both block and inline declarations in source order, including skipped entries.
-For a quoted head, only a colon immediately after the closing quote (allowing whitespace) declares an explicit tag. Colons in an unquoted User-Agent or glued comment suffix remain suffix data: `'https://example.com/sub'(agent:1)` is still tagless.
-
-A tagless entry uses its URL host as its name: `'https://example.com/sub'` becomes `example.com`. A URL without a parseable host leaves the name empty and fails validation. Name uniqueness is not enforced: an explicit `example.com` tag and a tagless URL on that host share the same `subtag(example.com)` filter, which selects nodes from both subscriptions. Host-derived naming applies only to dae; JSON, YAML, and TOML still require `name`.
-
-Tagless text without `://` is ignored. Explicitly tagged entries still reach validation, which requires a non-empty name and an HTTP(S) URL. `file://`, `http-file://`, and `https-file://` remain unsupported.
-
-On entry lines, `#` starts a comment outside matching quotes at the start of the statement or immediately after an ASCII space or tab. In a bare URL, a glued `#` remains data, including after parentheses: `https://example.com/sub?filter=(hk)#token`. Quote a User-Agent containing a spaced `#`: `'https://example.com/sub'('agent # build')`; without UA quotes, the comment cuts off the suffix.
-
-After a quoted URL, a glued `#` immediately after the closing quote or one balanced `(UA)` suffix is accepted as a comment, with `legacy-glued-hash` at that byte and the guidance “put whitespace before a comment”. `'http://q'#c` and `'http://q'(ua)#c` keep URL `http://q`, with UA `ua` only in the second form. Parentheses inside matching quotes do not affect nesting. A glued `#` inside the suffix remains UA data, including in `(Mozilla/5.0 (X11; (Linux)#build))`. Other trailing text, including `(ua)(x)` or `(agent) junk`, skips the entry with `trailing-entry-text` or `legacy-ua-boundary`.
-
-The glued-tail compatibility handling runs after block recognition. It does not treat the `#` as a lexical comment. In `sub: 'http://q'(ua)# }`, the separated `}` still closes the subscription block, so subsequent entries can fall outside it. Write `(ua) # }` to make the brace comment data instead.
-
-Quote-error and block rules are listed in the [dialect reference](./dialect.md).
+Name uniqueness is not enforced: two providers sharing a `tag` are both selected by that tag in a group's `providers`.
 
 ## Internal model
 
-| Field | Type | Default | Settable in dae | Meaning |
+| Field | Type | Default | JSON field | Meaning |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | random UUID | No | Runtime subscription identity; SIGHUP preserves it when the fetch identity (URL + configured `ua` + headers) matches an existing subscription. A structured configuration that sets `id` needs a non-nil value unique across all entries. |
-| `name` | string | `""` | Yes, as the tag; otherwise the URL host | Display tag and the value used by group `subtag(...)` filters and DNS `subtag(...)` rules. |
-| `url` | string | `""` | Yes | HTTP(S) fetch URL. |
+| `name` | string | `""` | `tag` | Display tag and the value used by a group's `providers` and DNS `subtag(...)` rules. |
+| `url` | string | `""` | `url` | HTTP(S) fetch URL. |
 | `sub_type` | enum | `simple` | No | Body parser: `simple`, `clash`, `sip008`, or `custom`. |
-| `update_interval` | u64 | `86400` | Yes, as `interval` | Periodic refresh interval in seconds; `0` disables periodic refresh. |
-| `user_agent` | string or null | null | Yes, as `ua` | Optional `User-Agent` override; null or empty sends `honk/<version>`. |
+| `update_interval` | u64 | `86400` | `update_interval` | Periodic refresh interval in seconds; `0` disables periodic refresh. |
+| `user_agent` | string or null | null | `user_agent` | Optional `User-Agent` override; null or empty sends `honk/<version>`. |
 | `headers` | `{key,value}[]` | `[]` | No | Ordered extra request headers; a repeated name is sent repeatedly. An invalid header name or value fails the fetch. |
-| `download_detour` | string | `""` | Yes, as `route` | Fetch route; see [`route`](#route). |
+| `download_detour` | string | `""` | `download_detour` | Fetch route; see [`route`](#route). |
 | `enabled` | bool | `true` | No | Disabled subscriptions are not restored, fetched, or refreshed. |
-| `cache` | bool | `true` | Yes, as `cache` | Body caching for offline startup; see [`cache`](#cache). |
+| `cache` | bool | `true` | `cache` | Body caching for offline startup; see [`cache`](#cache). |
 | `last_updated` | datetime or null | null | No | Model metadata; the current core runtime does not update it. |
 | `node_count` | u32 | `0` | No | Model metadata; the current core runtime does not update it. |
 | `created_at` | datetime | construction time | No | Model construction time. |
@@ -127,7 +110,7 @@ Body parser selection:
 | `sip008` | SIP008 `servers` objects or a bare server array; not a share-link list. |
 | `custom` | The same format detection as `simple`. |
 
-`honk-tool sub` uses the same parser for downloaded bodies and local files.
+The `providers` loading path parses downloaded bodies with this same parser.
 
 ## Fetch, persistence, and recovery
 
@@ -135,7 +118,7 @@ Body parser selection:
 
 | Property | Current behavior |
 | --- | --- |
-| Location | The `subscription_body` table of the state db, `<data_dir>/state/honk.db`. The file is 0600 in a 0700 directory. See the [API reference](./api.md#configuration-db---store-db). The default `data_dir` is `/var/lib/honk`. |
+| Location | The `subscription_body` table of the state db, `<data_dir>/state/honk.db`. The file is 0600 in a 0700 directory. See the [API reference](./api.md#configuration-db---store-db). The default `data_dir` is `/var/lib/honk`, on Windows `%LOCALAPPDATA%\honk`. |
 | Key | URL-safe Base64 of a SHA-256 hash plus `.sub`. The hash covers the length-delimited URL, the configured user-agent override (empty when unset or empty), and the ordered header key/value pairs. The versioned default request UA is intentionally not part of the key, so default subscriptions retain their body across upgrades. The request identity is not exposed in plaintext. |
 | Write boundary | After HTTP success and body acceptance, the complete raw response, including rejected entries, is written in one transaction. |
 | Limits | Each body is at most 8 MiB, and all bodies together at most 32 MiB. A write that would pass 32 MiB first deletes bodies of subscriptions that are no longer enabled. If that is not enough, the write is refused, the previous body stays, and the fetch reports `subscription-store-write-failed`. A body whose subscription is not enabled at two consecutive maintenance ticks (every 60 seconds) is deleted. A start with `store_subscribe: false` empties the table even when `cache_file`, `password_auth` or `--store db` still opens the state db. |
@@ -153,9 +136,9 @@ Unreadable bodies, bodies over 8 MiB, and bodies that would exceed the 32 MiB to
 
 The previous process has exited before import, so its final body writes are copied like the others. An older binary started afterward finds only the bodies left behind and fetches the others again.
 
-Subscription bodies and their nodes remain runtime state. Neither is written back into the dae configuration.
+Subscription bodies and their nodes remain runtime state. Neither is written back into the JSON configuration.
 
-Subscription fetches follow routing unless the entry's [`route`](#route) or `assets.route` overrides it. This matches other downloads honk initiates.
+Subscription fetches follow routing unless the entry's [`download_detour`](#route) or `assets.route` overrides it. This matches other downloads honk initiates. Without the eBPF gateway they connect directly; see [`download_detour`](#route).
 
 Routed requests share route decisions and tunnels with geodata and external UI downloads. They retain the same `User-Agent`, headers and download constraints:
 
@@ -165,12 +148,12 @@ Routed requests share route decisions and tunnels with geodata and external UI d
 | Redirect status | Only 301, 302, 303, 307 and 308; at most 5 hops. |
 | Redirect destination | Never HTTPS to HTTP, or a public address to a private literal address. The redirect restrictions in the preceding table also apply. |
 | URL userinfo | Sent as basic authentication. |
-| Change of scheme, host or port | Drop `Authorization`, `Cookie`, `Cookie2`, `WWW-Authenticate`, `Proxy-Authorization` and a configured `Host`. |
-| Referer | Set to the previous URL without userinfo or fragment. |
+| Change of scheme, host or port | Drop every configured header and credential; only `User-Agent` stays. |
+| Referer | Not sent: the previous URL may hold a token. |
 
-Builds without `native-api` fetch subscriptions over the same route.
+Builds without `native_api` fetch subscriptions over the same route.
 
-A subscription can route through nodes it provides itself, for example when the rules send its URL to a group made only of its own nodes. On a fresh install those nodes do not exist yet. honk never falls back to direct. When the chosen route has no usable node, the fetch fails with an error that names the subscription and the outbound. The error says the route cannot carry the download yet, and suggests `route: direct` for that subscription. The provider status in the native API reports `last_error.code` as `route_unavailable`. Nodes restored from the stored body stay in service throughout.
+A subscription can route through nodes it provides itself, for example when the rules send its URL to a group made only of its own nodes. On a fresh install those nodes do not exist yet. honk never falls back to direct. When the chosen route has no usable node, the fetch fails with an error that names the subscription and the outbound. The error says the route cannot carry the download yet, and suggests `"download_detour": "direct"` for that subscription. The provider status in the native API reports `last_error.code` as `route_unavailable`. Nodes restored from the stored body stay in service throughout.
 
 Startup restores nodes before refreshing subscriptions:
 
@@ -189,7 +172,7 @@ On SIGHUP, subscriptions with the same fetch identity (URL + configured `ua` + h
 Failure handling preserves a usable runtime rather than clearing it:
 
 - HTTP, invalid UTF-8 encoding, parse, or no-usable-node failure publishes no replacement nodes and performs no write, so the active nodes and last valid stored body remain. Accepted bodies are persisted byte-for-byte, without repairing encoding.
-- Fetch failures first retry after the smaller of 30 seconds and `interval`, then double the delay up to the smaller of 10 minutes and `interval`. `interval: 0` disables automatic retries. Publication acceptance or rejection clears existing backoff and resumes the normal interval.
+- Fetch failures first retry after the smaller of 30 seconds and `interval`, then double the delay up to the smaller of 10 minutes and `interval`. `interval: 0` disables automatic retries. Publication acceptance or rejection clears existing backoff and resumes the normal interval. Without the eBPF gateway, honk retries every minute instead.
 - A persistence-write failure after parsing is non-fatal. The newly parsed nodes are still returned for publication, and the atomic path never installs a partially written body. The next restart can therefore restore whichever complete valid body remains on disk.
 - An unsupported or malformed node is skipped individually. The shared node builder's warning includes a one-based entry index and a static rejection reason. Stream-normalization failures also retain the canonical field, such as `proxies[1].xhttp` or `outbounds[1].ws_headers`, without exposing supplied header names, values or credentials. The whole body fails only when no usable nodes remain. An empty result never clears the previous generation.
 
@@ -197,25 +180,19 @@ The last valid body is the last body accepted by the current import policy, not 
 
 ## First start when the subscription URL is blocked
 
-If the subscription URL is blocked or its domain is poisoned, add a reachable static proxy node and set the subscription's `route` to a group containing only that node.
+If the subscription URL is blocked or its domain is poisoned, add a reachable static proxy node and set the subscription's `download_detour` to a group containing only that node.
 This group is available at first start and does not depend on nodes from any subscription.
 Replace the SOCKS5 address below with a proxy that can reach the provider, and replace the subscription URL with your own.
 
-```dae
-node {
-    bootstrap: 'socks5://192.168.1.2:1080'
-}
-
-group {
-    Bootstrap {
-        filter: name(bootstrap)
-    }
-}
-
-subscription {
-    provider: 'https://example.com/sub' {
-        route: Bootstrap
-    }
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
+    { "type": "selector", "tag": "Bootstrap", "outbounds": ["bootstrap"] }
+  ],
+  "providers": [
+    { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }
+  ]
 }
 ```
 
@@ -249,13 +226,13 @@ socks5://user:password@127.0.0.1:1080#local
 vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 ```
 
-Blank lines, comments, and Shadowrocket `REMARKS=` / `STATUS=` metadata lines are ignored and produce no node warning. Every remaining line is parsed by `Node::from_share_link`. Unsupported or malformed lines are skipped with a warning. Share links with a non-empty proxy plugin are also skipped because honk does not execute plugins. The body is rejected when it contains no supported node URI, including metadata-only bodies. See the [node reference](./nodes.md) for canonical share-link fields and protocols.
+Blank lines, comments, and Shadowrocket `REMARKS=` / `STATUS=` metadata lines are ignored and produce no node warning. Every remaining line is parsed by `Node::from_share_link`. Unsupported or malformed lines are skipped with a warning; malformed or unsupported ECH entries (such as invalid Base64/RFC 9849 payloads, conflicting ECH query parameters, or unsupported `ech=` resolver URLs) are skipped individually (`malformed-subscription-entry`) without rejecting healthy siblings in the same subscription. Share links with unsupported proxy plugins (any plugin other than `simple-obfs` `http`/`tls`) are skipped. The body is rejected when it contains no supported node URI, including metadata-only bodies. See the [node reference](./nodes.md) for canonical share-link fields and protocols.
 
 ### Clash YAML and JSON
 
 A full profile or provider payload must contain a top-level `proxies` sequence. Entries without a supported `type`, server address, valid nonzero port, or required credentials are skipped. Ports may be integers or numeric strings. JSON is decoded natively, including UTF-16 surrogate-pair escapes in display names.
 
-Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vless`, `hysteria2`/`hysteria`, `tuic`, `juicity`, and `anytls`. Unrelated client metadata is ignored. Unsupported wire transports, proxy plugins, and contradictory security settings are not silently reinterpreted.
+Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vless`, `hysteria2`/`hysteria`, `tuic`, `anytls`, and `snell`. Unrelated client metadata is ignored. Unsupported wire transports, proxy plugins, and contradictory security settings are not silently reinterpreted.
 
 #### Common proxy fields
 
@@ -266,13 +243,14 @@ Accepted `type` values are `socks5`, `ss`/`shadowsocks`, `trojan`, `vmess`, `vle
 | `username` | `username` | Optional string. |
 | `password` | `password` | Optional string; VLESS applies the precedence below. |
 | `cipher` | `encryption` | Optional string; VLESS applies the precedence below. |
-| `plugin`, `plugin-opts`, `plugin_opts` | — | Unsupported. An entry with any non-empty value is skipped before node publication. Mapping-valued options are rejected too. |
+| `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | Shadowsocks only: `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with string or mapping `mode: http|tls` and optional `host`) is imported. Other plugins or malformed options are skipped before node publication. |
 | `network` | `transport` or packet capability | Trojan/VMess/VLESS use a stream transport (`tcp`, `ws`, `grpc`, or `xhttp`); AnyTLS uses packet capability. |
-| `tls` | `tls` | Optional boolean. Trojan, AnyTLS, Hysteria2, TUIC, and Juicity default to TLS and reject explicit disabling. |
+| `tls` | `tls` | Optional boolean. Trojan, AnyTLS, Hysteria2, and TUIC default to TLS and reject explicit disabling. |
 | `servername`, `server-name`, `sni` | `sni` | Empty or whitespace-only names are absent; nonempty aliases must agree byte for byte. |
 | `skip-cert-verify`, `skip_cert_verify`, `insecure` | `skip_cert_verify` | Native booleans; supplied aliases must agree. |
 | `fingerprint`, `pin-sha256`, `pin_sha256` | `tls_pin_sha256` | Leaf-certificate SHA-256 pin in hex, with colons and whitespace ignored. It replaces PKI and hostname verification. All TLS protocols import Clash's `fingerprint`; a protocol without TLS skips the entry. Supplied aliases must agree. |
 | `alpn` | `tls_alpn` | Ordered string list (or comma-separated string) for raw-TCP TLS. XHTTP accepts only H2 and normalizes omission to `["h2"]`. QUIC retains the protocol-specific rules below. |
+| `ech-opts` | `ech_enabled`, `ech_config` | Mapping with boolean `enable`, optional static Base64 `config` (omitted or empty enables DNS discovery), and `query-server-name`. Disabled or null blocks are ignored even on non-TLS protocols. Active `enable: true` rejects non-TLS protocols, unknown active subkeys, and discovery-only `query-server-name` (`unsupported-subscription-entry`; static `config` takes precedence over `query-server-name`), and rejects `tls: false` or malformed types/`config` (`malformed-subscription-entry`). |
 | `disable-sni`, `disable_sni` | — | `true` skips the entry; `false` is accepted. |
 
 #### Protocol-specific options
@@ -282,16 +260,20 @@ Supported spelling aliases normalize before node identity is derived.
 | Protocol | Imported options |
 | --- | --- |
 | Hysteria2 | `password`/`auth`; `obfs: salamander` with `obfs-password`; upload/download bandwidth; `ports`/`mport`/`port-hopping`/`port_hopping` hopping ranges; `hop-interval`/`mhop`; receive windows; MTU and MTU-discovery settings. |
-| TUIC | UUID/password, congestion control, ALPN, receive windows, MTU. |
+| TUIC | UUID/password, congestion control, ALPN, receive windows, MTU, and path MTU discovery. |
 | AnyTLS | `idle-session-check-interval`, `idle-session-timeout`, `min-idle-session`. |
+| VMess | `udp-over-tcp` or `udp_over_tcp`: `true` or `{enabled: true, version: 2}` enables UoT v2. The version may be omitted or set to `0` or `2`. Active packet-encoding, packet-address and multiplex wrappers reject the entry. |
+| Snell | `psk`, integer `version` (3–6, default 4), v6 `mode`, `reuse` (maps to `snell_reuse`), `obfs-opts` `mode` http/tls and `host` (map to `snell_obfs`/`snell_obfs_host`; rejected on v6); `udp` maps to packet capability (true -> tcp,udp, false -> tcp). |
 
-Explicit disabled feature blocks are treated as disabled, not as unsupported active features. `udp: true` is accepted for intrinsically UDP-capable protocols, and ignored on VMess, which has no UDP path, so the node still imports for TCP. An explicit UDP restriction is rejected where the node model cannot preserve it.
+Hysteria2 and TUIC accept `disable-mtu-discovery`, `disable_mtu_discovery`, `disable-path-mtu-discovery`, `disable_path_mtu_discovery`, and `disablePathMTUDiscovery`. Set the option to `true` to disable path MTU discovery. Clash ignores `null` and requires all other supplied aliases to have matching boolean values. For other protocols, an active value rejects the entry with `unsupported-subscription-entry`. Inactive values such as `false`, `null`, `0`, and `""` are ignored.
 
-TUIC permits an absent or empty password. Hysteria2 and Juicity accept an explicit `h3` ALPN matching their fixed runtime selection.
+Explicit disabled feature blocks are treated as disabled, not as unsupported active features. On VMess, `udp: true` alone keeps the TCP-only default. `udp: false` disables UDP even when UoT v2 is enabled. An explicit UDP restriction is rejected where the node model cannot preserve it.
+
+With VMess UoT enabled, a nonzero `alterId` (`alter_id` or `alter-id`) or an active unknown UoT option skips the entry with `unsupported-subscription-entry`. A noninteger `version`, including `"2"`, yields `malformed-subscription-entry`. With UoT off, Clash keeps TCP-only entries with a legacy `alterId`. The v2rayN JSON importer continues to ignore `aid`.
+
+TUIC permits an absent or empty password. Hysteria2 accepts an explicit `h3` ALPN matching its fixed runtime selection.
 
 Hysteria2 port-hopping aliases are resolved in this order: `ports`, `mport`, `port-hopping`, then `port_hopping`. Null, empty or whitespace-only text, and empty arrays supply no claim. Supplied strings, finite numbers, or arrays normalize `:` range separators to `-` and compare by their canonical nonzero port set, so equivalent spellings such as `["4000:5000", 6000]` and `6000,4000-5000` or adjacent ranges agree and retain the first non-absent alias's normalized spelling. Conflicting ranges or any invalid, empty-after-normalization, or duplicate-port alias reject the entry even beside a valid alias.
-
-Juicity starts with 8 MiB stream and connection receive windows. Adaptive flow control can raise each of them up to 32 MiB. Imported initial-window fields accept absent values, `0`, or `8388608`. Other overrides are rejected.
 
 AnyTLS packet claims are resolved once in this order: `anytls-network`, applicable `network`, then `udp`. Empty or null network text supplies no claim. Network strings use comma-separated `tcp`/`udp` tokens; aliases are compared by UDP allowance, so `udp` and `tcp,udp` agree, while `tcp` with `udp: true` conflicts. Unknown tokens such as `quic` reject the entry even beside a valid alias. Equivalent claims retain the first explicit network spelling; only a boolean-only input synthesizes `tcp` or `tcp,udp`.
 
@@ -375,23 +357,26 @@ Canonical VLESS share links use exact `packetEncoding=auto|none|xudp|uot-v2`, `m
 
 ### SIP008 and sing-box JSON or YAML
 
-SIP008 and sing-box bodies may be JSON or the equivalent YAML. SIP008 `{"servers":[...]}` wrappers and bare server arrays import Shadowsocks `server`, `server_port`, `method`, `password`, and `remarks`. A wrapper `version` must be the integer `1` or `2`. Empty plugin fields are harmless. Active plugins remain unsupported.
+SIP008 and sing-box bodies may be JSON or the equivalent YAML. SIP008 `{"servers":[...]}` wrappers and bare server arrays import Shadowsocks `server`, `server_port`, `method`, `password`, and `remarks`. A wrapper `version` must be the integer `1` or `2`. Empty plugin fields are harmless, and `simple-obfs` (`obfs`/`obfs-local`/`simple-obfs`) is imported; other active plugins remain unsupported.
 
 sing-box profiles import supported entries from `outbounds`:
 
-- Proxy nodes: Shadowsocks, SOCKS5, VMess, VLESS, Trojan, Hysteria2, TUIC, Juicity, and AnyTLS.
+- Proxy nodes: Shadowsocks, SOCKS5, VMess, VLESS, Trojan, Hysteria2, TUIC, AnyTLS, and Snell.
 - Structural entries, not proxy nodes: `selector`, `urltest`, `direct`, `block`, and `dns`.
 
 TLS/SNI, REALITY, WebSocket/gRPC (including non-`Host` upgrade headers), VLESS packet choices, and supported protocol tuning normalize through the common node builder.
 
-sing-box TLS is off when `tls` or `tls.enabled` is absent, so Trojan, Hysteria2, TUIC, Juicity and AnyTLS entries without `tls.enabled: true` are skipped.
+sing-box TLS is off when `tls` or `tls.enabled` is absent, so Trojan, Hysteria2, TUIC and AnyTLS entries without `tls.enabled: true` are skipped.
 
 | Source-specific case | Import behavior |
 | --- | --- |
 | WebSocket `transport.headers` | `Host` remains a dedicated string field; repeated Host aliases reject. Other string values, including empty strings, are preserved; null is ignored and other types reject the entry. Names and values follow the [node header contract](./nodes.md#fields). |
+| VMess `udp_over_tcp` | honk accepts this extension in sing-box-shaped entries. `true` or an object with `enabled: true` enables UoT v2. The only accepted explicit version is `2`, also the default. `network: tcp` disables UDP. The sing-box 1.12 VMess inbound supports UoT v2. The official 1.12 VMess outbound schema omits this field. |
 | VLESS without an enabled H2MUX/UoT wrapper or explicit `packet_encoding` selecting another path | Single XUDP with UDP permitted. This is a sing-box import default, not the global meaning of Auto. |
 | Empty or omitted gRPC service name | Retain sing-box's empty service, not honk's `GunService` default. |
 | Hysteria2 `server_ports` without `server_port` | Use the first hopping port as the nominal endpoint. |
+| Hysteria2 or TUIC `disable_path_mtu_discovery` / `disable_mtu_discovery` | Optional; when present, supply one boolean key. `true` disables path MTU discovery. Supplying both keys, even with equal values, or a non-boolean value such as `null` skips the entry. |
+| `tls.ech` | Object with boolean `enabled`, optional `config` (single `-----BEGIN ECH CONFIGS-----` PEM string or line array; omitted or empty enables DNS discovery), `config_path`, and `query_server_name`. Inactive blocks (`enabled` absent, `null`, or `false`) are ignored. `tls.enabled: false` with active `ech.enabled: true`, active `config_path`, discovery-only `query_server_name` (static `config` takes precedence), non-`ECH CONFIGS` / multi-block / header-bearing / trailing-garbage PEM, invalid Base64/RFC 9849 payloads, and unknown active ECH subfields skip the entry with `malformed-subscription-entry`. |
 | Per-node uTLS fingerprint hint | Does not override honk's process-wide TLS selection. |
 
 Unsupported chaining, wire features, and authentication requirements are not silently discarded.
@@ -412,6 +397,8 @@ Explicit credential and cipher aliases must agree before conversion. In named re
 
 Permitted optional record credentials retain empty strings and quoted whitespace byte for byte: SOCKS username/password, Hysteria2 authentication, and TUIC password. An explicit empty value still overrides a positional fallback. Protocols requiring nonempty credentials continue to reject it.
 
+Records for `hysteria2` and `tuic` accept the [five Clash MTU discovery aliases](#protocol-specific-options). Names and values are case-insensitive. `1`, `true`, `yes`, and `on` disable discovery. `0`, `false`, `no`, and `off` leave it enabled. honk skips the record if any value is empty or invalid, or if repeated values disagree after conversion.
+
 Record `transport`/`network` stream claims are compared before assignment, including repeated keys. Empty text and `tcp` have the same raw-TCP meaning. Conflicting or unsupported stream claims reject the entry.
 
 AnyTLS record `network` occurrences are packet claims, not stream claims. Every repeated `network`, `udp`, and `udp-relay` value is validated before selection. Equivalent packet claims retain the first explicit network spelling. An invalid or conflicting occurrence rejects the record.
@@ -424,18 +411,11 @@ Surge `server-cert-fingerprint-sha256` maps to honk's leaf-certificate pin: both
 
 Record aliases `skip-cert-verify`, `allow-insecure`, and `insecure` are compared with the inverse of `tls-verification` before assignment. `tls-verification=false,insecure=true` agrees; `tls-verification=true,insecure=true` rejects the entry. Record text accepts `true/yes/1/on` and `false/no/0/off`, case-insensitively. Empty text and `t/y/f/n` remain invalid. Certificate-pin restrictions still apply.
 
-Effective Quantumult X `tls-cert-sha256` and `tls-pubkey-sha256` pins are rejected. honk's leaf-certificate pin replaces PKI, and honk does not substitute it for an external verification contract that is not confirmed equivalent. With explicit `tls-verification=false`, QX ignores both pins, and the import preserves that disabled verification. Effective QX REALITY ignores customized `tls-alpn` and session-ticket settings, as its [official configuration](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf) specifies. Ordinary TLS does not ignore them. Legacy VMess `aead=false`, active Shadowsocks UoT/SSR, unsupported TLS ALPN, and disabled TLS-session reuse are rejected rather than discarded.
+Effective Quantumult X `tls-cert-sha256` and `tls-pubkey-sha256` pins are rejected. honk's leaf-certificate pin replaces PKI, and honk does not substitute it for an external verification contract that is not confirmed equivalent. With explicit `tls-verification=false`, QX ignores both pins, and the import preserves that disabled verification. Effective QX REALITY ignores customized `tls-alpn` and session-ticket settings, as its [official configuration](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf) specifies. Ordinary TLS does not ignore them. Legacy VMess `aead=false`, active Shadowsocks UoT/SSR, unsupported TLS ALPN, and disabled TLS-session reuse are rejected rather than discarded. Client records do not support ECH; active ECH options continue to reject the record.
 
 ## Offline parsing and probes
 
-`honk-tool sub` accepts a fetched subscription URL or a local file in any supported body format. A local file avoids the subscription download and is useful for offline parsing, but the command then performs its configured connectivity and latency probes:
-
-```console
-honk-tool sub ./share-links.txt --limit 10
-honk-tool sub https://example.com/sub --ua honk-tool
-```
-
-Downloaded bodies and local files use the same automatic detection. Passing `-` reads one HTTP(S) subscription URL from standard input. It does not read a subscription body from standard input. See the [CLI reference](./cli.md) for probe flags and output.
+The old `honk-tool sub` command, which fetched a subscription URL or parsed a local file offline and then ran connectivity and latency probes, was retired together with the `honk-tool` crate. There is no current equivalent subcommand in `honk-box`: subscription bodies are parsed by the `providers` loading path when the engine fetches or restores them, as described above.
 
 ## Related docs
 

@@ -35,8 +35,12 @@ Implementations are split into ordinary Rust modules:
 | --- | --- |
 | Proxy contracts | `proxy/{error,packet,outbound,registry}.rs` |
 | Protocol families | `proxy/shadowsocks/{mod,aead2022,stream}.rs`; `proxy/vless/{mod,handler,mux,cool,encryption}.rs` |
+| VMess | `proxy/vmess/uot.rs` prepares UoT streams. `proxy/vmess/relay.rs` relays encrypted records. VMess and Trojan open carriers through `transport::prepare_transport`. |
 | QUIC | `quic/{path_health,flow_control,metrics,endpoint,client,stream,boring}.rs` |
 | AnyTLS | `proxy/anytls/{padding,writer,overflow}.rs` |
+| Snell | `proxy/snell/{mod,aead,cipher,handler,obfs,pool,protocol,udp,v3,v4,v6,v6_shape}.rs` |
+| HTTP / Naive / ShadowTLS | `proxy/http.rs`, `proxy/naive/`, `proxy/shadow_tls/` |
+| Tailscale & WireGuard | `proxy/tailscale.rs`, `proxy/wireguard.rs` (backed by `honk-tailscale`; see [Tailscale design](./tailscale.md)) |
 | Score and health | `group/score/{evidence,ranking,feedback}.rs`; `alive/{health,urltest}.rs` |
 | Session pool | `session/{maintenance,speculative}.rs` |
 | Stream transports | `proxy/transport/{grpc,h2_io}.rs`; `proxy/transport/xhttp/{browser,preparation,request,response,runtime,session,stream,upload}.rs` |
@@ -105,18 +109,18 @@ framing on their actual transport.
 `src/descriptor.rs` owns `ProtocolDescriptor`, the single per-protocol facts table.
 Predicates take the concrete node, because the VLESS `network` and TCP path, and
 the Trojan transport, affect capability or pooling. Trojan and AnyTLS share
-`network_allows_udp`; VLESS uses canonical `VlessConfig::udp_enabled()`.
+`network_allows_udp`. VMess and VLESS use their respective `udp_enabled()` predicates.
 
 | Protocol | `supports_udp` | `pool_ready_streams` | `pool_bare_tcp` | Generation runtime | Share-link schemes |
 | --- | --- | --- | --- | --- | --- |
 | Shadowsocks, including 2022 | yes | no | yes | `None` | `ss` |
 | Trojan | when `network` is absent or contains `udp` | only `tcp`/empty transport | except XHTTP | `None` | `trojan` |
-| VMess | no | no | except XHTTP | `None` | `vmess` |
+| Snell | when `network` is absent or contains `udp` | no | unless reuse is enabled | `Snell` | none |
+| VMess | when `udp_over_tcp` is true and `network` allows UDP | no | except XHTTP | `None` | `vmess` |
 | VLESS | when `network` allows UDP | no | direct TCP path except XHTTP | `Vless` | `vless` |
 | SOCKS5 | yes | yes | yes | `None` | `socks5`, `socks4`, `socks4a` |
 | Hysteria2 | yes | no | no | `Quic` | `hysteria2`, `hysteria` |
 | TUIC | yes | no | no | `Quic` | `tuic` |
-| Juicity | yes | no | no | `Quic` | `juicity` |
 | AnyTLS | when `network` is absent or contains `udp` | no | no | `AnyTls` | `anytls` |
 | Direct | yes | no | no | `None` | none |
 | Block | no | no | yes | `None` | none |
@@ -167,13 +171,13 @@ is not interchangeable with missing UDP support.
 | `socks5` | SOCKS CONNECT | RFC 1928 UDP association with one control stream and one relay-connected socket per client source, shared by all its destinations. Each request header names its destination, and each reply returns the real wire source (IPv4-mapped IPv6 as IPv4). A domain source is accepted only as the dialed name on its port and projects to the captured target; any other name is dropped without DNS. On send, only the dialed name is written; any other name goes out as the numeric target. A truncated, nonzero-RSV, fragmented (`FRAG != 0`), or non-UTF-8-domain relay datagram is dropped on its own at DEBUG. An unknown ATYP or control EOF ends the association. Greeting/authentication and the ASSOCIATE request/reply, including relay DNS resolution, each have a five-second timeout |
 | `ss` / Shadowsocks 2022 | Shadowsocks stream | Shadowsocks packet framing; one connected server socket and crypto state per client source, usable for every destination (see below) |
 | `trojan` | Trojan stream over shared transport | Trojan UDP framing when `network` allows UDP; one associate stream per client source, each frame names its peer |
-| `vmess` | VMess stream | Unimplemented |
+| `snell` | Snell stream (optional simple-obfs, TCP reuse in v4+) | Snell UDP framing over a TCP stream when `network` allows UDP; one stream per client source, each frame names its peer |
+| `vmess` | VMess stream | Non-connect UoT v2 over `CMD_TCP` to `sp.v2.udp-over-tcp.arpa:0` when enabled |
 | `vless` | Direct, H2, or Mux.Cool from the independent multiplex policy | Available when `network` allows UDP; encoding and optional UDP multiplexing select the path |
 | `hysteria2` | QUIC stream | Hysteria2 QUIC datagrams |
 | `anytls` | AnyTLS logical stream | UoT v2 logical stream |
 | `tuic` | TUIC v5 QUIC stream | QUIC datagrams or uni-stream fallback |
-| `juicity` | Juicity QUIC stream | One length-framed QUIC bi stream per client source, carrying every destination |
-| `chain` | Hop by hop over its hops' handlers; see [Proxy chains](#proxy-chains) | The exit's `dial_udp_over` (Trojan, VLESS native) or, with a Trojan exit, its `prepare_shared_source_over` |
+| `chain` | Hop by hop over its hops' handlers. See [Proxy chains](#proxy-chains). | `dial_udp_over` for eligible Trojan, VMess UoT v2 and native VLESS exits. Configured chains with Trojan or VMess UoT v2 exits also support `prepare_shared_source_over`. |
 
 Shadowsocks (legacy AEAD and 2022) serves every destination of a client source
 from one `MultiTargetTransport`: one marked socket connected to the server and
@@ -192,13 +196,7 @@ replay state is committed only after the address decodes. The outer socket stays
 connected to the server, so the server's own NAT behavior decides whether an
 unsolicited peer can reach the client.
 
-VMess and VLESS entries are compiled only with the `rprx` feature. The default
-`honk-core` and `honk-tool` feature sets enable it. Without `rprx`, these node
-forms still parse, but the registry contains no entry, and dials fail with the
-ordinary `No handler for protocol` refusal. Normal feature-off builds allocate
-no VLESS runtime pools or carrier semaphores. Unit builds keep backend-only
-coverage through `cfg(test)`; the feature-boundary integration test links the
-normal library to verify that distinction.
+VMess and VLESS handlers are always compiled (the former `rprx` feature has been removed).
 
 Unknown transports, invalid pins/REALITY keys, and reserved built-in names/protocols fail closed.
 
@@ -236,7 +234,7 @@ Transfer occurs at the reload commit point. The old generation records moved
 `Node.id` values only after the replacement is published. It then skips those
 runtimes during drain and shutdown. Unchanged nodes keep:
 
-- TUIC, Juicity, and Hysteria2 QUIC clients and connections;
+- TUIC and Hysteria2 QUIC clients and connections;
 - AnyTLS physical sessions; and
 - the complete VLESS runtime, including H2/Mux.Cool carriers and its source-ID key.
 
@@ -312,10 +310,10 @@ is the authoritative descriptor bound.
 
 ### Stream transport
 
-`src/proxy/transport.rs` is shared by Trojan, VMess, and VLESS. `StreamTransportOptions` fields `transport`/`ws_path`/`ws_host`/`grpc_service`/`xhttp` drive it through `node.transport()`. The order is fixed:
+`src/proxy/transport.rs` is shared by Shadowsocks, Trojan, VMess, and VLESS (`StreamTransportOptions` + `TlsOptions`, excluding REALITY and XHTTP on Shadowsocks). The layering order is fixed:
 
 ```text
-TCP -> optional TLS or REALITY -> optional WebSocket, gRPC or XHTTP -> protocol header
+TCP -> optional TLS or REALITY -> optional WebSocket (0-RTT early data), HTTPUpgrade, gRPC, or XHTTP (H2/H1/H3) -> optional sing-mux (h2mux/smux/yamux) -> protocol header
 ```
 
 `maybe_tls_wrap_concrete` preserves the concrete TCP/TLS type needed by VLESS
@@ -326,6 +324,8 @@ the WebSocket `Host` authority with any port dropped, otherwise the endpoint
 hostname: a CDN-fronted node keeps the edge IP as its address and names the
 distribution only in that header. The shared path therefore gives Trojan,
 VMess, and VLESS consistent TLS, REALITY, WS, gRPC, and XHTTP setup.
+
+VMess and VLESS use `StreamUotTransport` in `src/proxy/uot.rs` for non-connect UoT v2. The first write combines the UoT request with the first addressed datagram. A confirmed VMess send waits for the relay to flush the complete frame to its immediate lower writer. Each flow owns its request observation. On a single-node XHTTP candidate, winner commit admits the relay task and publishes the carrier before releasing the VMess header.
 
 If a physical WebSocket peer closes normally before VMess can send its empty
 upload terminator, the relay can finish cleanly only after validating the
@@ -351,7 +351,7 @@ share the stream's writer: a stalled partial frame is terminal for the whole
 source, not congestion, and all destinations then share its head-of-line
 blocking and failure fate. Domain-target scopes stay per original destination.
 
-`transport_quality` owns advisory per-runtime carrier pressure. Common TCP/TLS/REALITY and AnyTLS use a physical-I/O adapter; Shadowsocks borrows its existing socket half. Linux `TCP_INFO` is read at most once per active second, checking each field against the returned ABI length. Missing fields and errors stay unknown and never alter I/O. Vision Direct and ready-pool descriptor probing keep the socket path. Hy2/TUIC/Juicity reuse their existing one-second physical QUIC monitor, which excludes pre-confirmation and pre-publication history and reseeds on peer changes. Logical mux children do not each report the same carrier event. No extra file descriptor or per-TCP sampling task is retained; quiescent TCP has no new event-driven observation. See [Score pressure semantics](./groups.md#score-scoring-and-lifecycle).
+`transport_quality` owns advisory per-runtime carrier pressure. Common TCP/TLS/REALITY and AnyTLS use a physical-I/O adapter; Shadowsocks borrows its existing socket half. Linux `TCP_INFO` is read at most once per active second, checking each field against the returned ABI length. Missing fields and errors stay unknown and never alter I/O. Vision Direct and ready-pool descriptor probing keep the socket path. Hy2/TUIC reuse their existing one-second physical QUIC monitor, which excludes pre-confirmation and pre-publication history and reseeds on peer changes. Logical mux children do not each report the same carrier event. No extra file descriptor or per-TCP sampling task is retained; quiescent TCP has no new event-driven observation. See [Score pressure semantics](./groups.md#score-scoring-and-lifecycle).
 
 `proxy/transport/grpc.rs` implements gRPC gun framing over the existing `h2`
 client. HTTP/2 framing, HPACK/Huffman, continuation assembly, and dynamic-table
@@ -379,10 +379,11 @@ are retried.
 
 VMess records errors returned by its relay before closing the duplex half, so
 response-header and body-decoding failures reach the stream owner instead of EOF.
+Each direction of a VMess TCP stream or UoT association can use 65,536 AES-GCM record nonces. After the last one, the next record that needs a nonce returns `BrokenPipe`. Open a new session to continue with fresh keys.
 
 #### XHTTP carrier and logical-flow ownership
 
-`proxy/transport/xhttp.rs` adapts raw H2 bodies to the existing stream contract. It owns a node-local `SessionPool`, not a second proxy protocol or loopback relay. Download settings add a second peer with its own pool and dial node, which carries only GETs. A caller-supplied socket always belongs to the upload peer. Winner commit validates both peers' private carriers under one lifecycle lock and both pool locks before publishing either, so a dead carrier on either side publishes neither. Each pool keeps at most two reusable physical carriers; draining carriers may overlap replacements under the existing process descriptor and VLESS-carrier gates. Physical drivers retain their socket, observation, and carrier permit; HTTP requests and logical proxy flows hold separate reservations. The peer's advertised concurrent-stream limit remains authoritative, including zero, one, and later reductions.
+`proxy/transport/xhttp.rs` adapts XHTTP carriers (H2/H2C by default, HTTP/1.1 when explicitly selected or negotiated via ALPN, and QUIC/HTTP/3 via `h3`/`h3-quinn` when `alpn: ["h3"]` on non-REALITY TLS) to the existing stream contract, honoring `xmux` pool limits, request caps, and `hKeepAlivePeriod` pings plus `xPaddingObfsMode` header placement. `proxy/mux/` supplies the shared `h2mux`/`smux`/`yamux` session pool (`MuxRuntime`) used by Shadowsocks, Trojan (supporting inner `ss-opts` AEAD), and VMess; Shadowsocks and SOCKS5 also share `StreamUotTransport` for SagerNet UoT v2, while REALITY enforces ML-DSA-65 X.509 extension signatures (`pqv`) and `cipher_suites` post-handshake.
 
 Each carrier retains up to 2048 locally reset requests (16 admission windows) for h2's default one-second in-flight-frame grace period. It also keeps its bounded default lifetime budget of 1024 protocol-error resets. Steady short-flow churn can cancel several admission windows before old reset state expires, so retention must exceed the active-request bound.
 
@@ -419,8 +420,9 @@ best-effort only for unprivileged `EPERM` environments without the production
 datapath. Other errors propagate.
 
 Subscription and direct UI downloads use the same marked TCP dialer before Hyper
-HTTP/1 framing and the existing rustls/platform-verifier TLS policy. This
-includes the first subscription fetch before eBPF attachment. TLS setup failures
+HTTP/1 framing. Their BoringSSL client trusts the system's CA bundle. Android and
+Windows have no such bundle, so there it trusts the bundled WebPKI roots, and CA
+certificates installed on the device are not trusted. This includes the first subscription fetch before eBPF attachment. TLS setup failures
 return download errors rather than panicking. Subscription URL credentials
 become sensitive Basic Authorization headers unless explicitly overridden. They
 survive same-origin redirects but are permanently removed on a host, port, or
@@ -446,7 +448,7 @@ routes in the current DNS generation. `resolve_with*` (DNS upstream endpoints)
 skips it, so an upstream's own name cannot recurse. Otherwise `resolve` queries
 the configured bootstrap resolver over bypass-marked UDP/TCP. On failure, it
 falls back to `/etc/hosts` and marked DNS to the first numeric nameserver in
-`/etc/resolv.conf` (read asynchronously), without libc NSS or search suffixes. UDP queries reuse one connected marked socket with monotonic retransmits (`400 ms`, `1,200 ms`, up to three sends), accept only responses matching the random query ID and exact question, validate header RCODEs (`0` extracts answers and minimum RR TTL, `3` returns an empty fallback-preserving result, other codes fail), and retry truncated (`TC=1`) answers over marked TCP within the remaining query budget. Dual-stack A/AAAA lookups run concurrently within a 3 s per-family budget using asymmetric completion windows (`500 ms` preferred-first / `1,000 ms` non-preferred-first) without discarding a non-empty family at deadline; single-family modes query only that family. `tls::discover_ech_config` uses `query_ech_config` for DNS HTTPS records (`qtype 65`) within the same 3 s query timeout and extracts the SVCB `ech` parameter through the same raw-query path.
+`/etc/resolv.conf` (read asynchronously), without libc NSS or search suffixes. `resolve` and `resolve_with` keep up to 256 answers for their TTL, bounded to 5–300 s, or 30 s when Windows' own resolver answered; they do not keep failures, empty answers, `/etc/hosts` entries, `NodeHostResolver` results, or an answer whose other family failed. The DNS servers asked are part of the key. A configuration reload, a network change, a TUN start or stop, and a full DNS cache flush through the API clear it. UDP queries reuse one connected marked socket with monotonic retransmits (`400 ms`, `1,200 ms`, up to three sends), accept only responses matching the random query ID and exact question, validate header RCODEs (`0` extracts answers and minimum RR TTL, `3` returns an empty fallback-preserving result, other codes fail), and retry truncated (`TC=1`) answers over marked TCP within the remaining query budget. Dual-stack A/AAAA lookups run concurrently within a 3 s per-family budget using asymmetric completion windows (`500 ms` preferred-first / `1,000 ms` non-preferred-first) without discarding a non-empty family at deadline; single-family modes query only that family. `tls::discover_ech_config` uses `query_ech_config` for DNS HTTPS records (`qtype 65`) within the same 3 s query timeout and extracts the SVCB `ech` parameter through the same raw-query path.
 
 After resolution, `src/address_race.rs` schedules proxy-server TCP
 `connect_marked` and shared QUIC `QuicClient` attempts with stable IPv4/IPv6
@@ -461,7 +463,7 @@ setup and QUIC protocol setup and authentication run only on the winning
 transport; QUIC TLS handshakes participate in address racing. Errors are
 reported deterministically in original address order.
 
-`crates/honk-outbound/src/util.rs` holds `connect_marked` / `connect_outbound` (TCP `SO_MARK`, keepalive, timeout) and `udp_marked_bind`. `marked_udp_socket` requests 8 MiB `SO_RCVBUF`/`SO_SNDBUF`. Linux clamps each request to `rmem_max`/`wmem_max` respectively and reports twice the accounting value. Non-mock honk-core startup attempts to raise `net.core.rmem_max`/`wmem_max` to 16 MiB and only warns on failure: the 208 KiB default caps QUIC at ~2 Gbps/ms RTT. Follow the runtime Bypass mark invariant; otherwise `wan_egress` loops sockets into `daens`.
+`crates/honk-outbound/src/util.rs` holds `connect_marked` / `connect_outbound` (TCP `SO_MARK`, keepalive, timeout) and `udp_marked_bind`. `marked_udp_socket` requests 8 MiB `SO_RCVBUF`/`SO_SNDBUF`. Linux clamps each request to `rmem_max`/`wmem_max` respectively and reports twice the accounting value. Non-mock honk-box startup attempts to raise `net.core.rmem_max`/`wmem_max` to 16 MiB and only warns on failure: the 208 KiB default caps QUIC at ~2 Gbps/ms RTT. Follow the runtime Bypass mark invariant; otherwise `wan_egress` loops sockets into `daens`.
 
 ## TLS, fingerprinting, ECH, and pins
 
@@ -477,8 +479,8 @@ replaces PKI.
   classic X25519 shares, Chrome-derived sigalgs/curves/ciphers, brotli
   certificate compression, ALPS-h2, and ECH GREASE. This is protocol emulation,
   not a claim of complete Chrome identity. Per-node ECH uses `ech_config` /
-  `ech_config_path`. Discovery uses DNS HTTPS records and remains best-effort
-  and fail-open; an explicit server ECH rejection fails closed.
+  `ech_config_path`. Discovery uses DNS HTTPS records. Missing or unusable ECH
+  parameters and an explicit server ECH rejection all fail closed.
   `build_reality_connector(chrome)` replaces PKI with post-handshake ed25519
   authentication in `reality.rs`, permits TLS 1.3 only, and never offers REALITY
   resumption. REALITY necessarily adds ed25519 to the signature list, another
@@ -504,10 +506,8 @@ emulation profile process-wide. It configures:
 - `X25519MLKEM768` followed by `X25519` key shares;
 - Chrome-derived signature algorithms, curves, cipher set, and ALPN;
 - brotli certificate compression;
-- ALPS for h2 using the historical `0x4469` codepoint; the reviewed
-  [uTLS Chrome_133 profile](https://github.com/refraction-networking/utls/blob/aa6edf4b11af/u_parrots.go)
-  uses `0x44cd`; and
-- ECH GREASE when no real ECHConfigList is available.
+- ALPS for h2 using `0x44cd` when `utls_imitate` specifies Chrome 133 or later (`chrome_133`+), and `0x4469` for `chrome_auto` or older Chrome profiles; and
+- ECH GREASE on nodes without ECH.
 
 Other `utls_imitate` names warn and use this profile. `tls_implementation = "tls"`
 keeps the ordinary BoringSSL ClientHello. Neither setting promises complete
@@ -515,15 +515,31 @@ browser identity.
 
 ### ECH and certificate pins
 
-A node can provide a static ECHConfigList inline or by file. Invalid explicit
-configuration fails registry construction. A server-side `ECH_REJECTED` is
+A node can provide a static Base64-encoded RFC 9849 `ECHConfigList` inline
+(`ech_config`) or by file (`ech_config_path`). `honk-config` performs Base64
+decoding (max 65,537 decoded bytes) and zero-allocation RFC 9849 structural
+validation matching BoringSSL's `ssl_is_valid_ech_config_list` at `Node`
+admission for inline values; TCP TLS and QUIC run the same validator on file
+load and registry preflight (`Node::uses_tls()`, covering QUIC, AnyTLS, and
+ordinary non-REALITY TLS while REALITY ignores ordinary TLS pins and ECH). On
+the QUIC crypto path, `BoringQuicClientConfig::new` fast-fails malformed lists
+with the zero-allocation structural validator before `SslContextBuilder` and
+also validates authoritatively against BoringSSL before `start_session`, so
+malformed bytes fail closed for every caller. A server-side `ECH_REJECTED` is
 fail-closed; offered retry configs are logged but not persisted.
 
-When only ECH discovery is enabled, the connector queries DNS HTTPS records at
-connect time through the bootstrap path. Positive results follow a bounded
-record TTL, and negative results cache for five minutes. Discovery is
-best-effort and fail-open: a lookup failure means no real ECH for that
-connection, while Chrome mode can still send ECH GREASE.
+When only ECH discovery is enabled (`uses_ech_discovery()`, shared by TCP TLS
+and QUIC with `node.tls_server_name()`), the connector queries DNS HTTPS
+records at connect time through the bootstrap path. Positive results are
+structurally validated before caching under a bounded record TTL; malformed
+HTTPS RR `ech` payloads are ignored at `DEBUG` and negatively cached for five
+minutes, matching lookup misses. In both cases the connection is refused.
+
+BoringSSL ignores a valid list without a supported entry and would show the real
+server name. TCP TLS and QUIC therefore call `ech_config_list_is_usable`, which
+follows `ssl_select_ech_config`, and refuse before the ClientHello. TCP TLS also
+refuses ECH when `max_version` is below TLS 1.3. In Chrome (`utls`) mode, a node
+without ECH sends ECH GREASE.
 
 `pinSHA256` (`tls_pin_sha256`) compares the SHA-256 digest of the leaf certificate and replaces
 both PKI chain validation and hostname validation. An invalid pin fails closed.
@@ -646,8 +662,7 @@ Real sing-box 1.12.4 fixes its direct outbound's form by the first destination.
 After a domain request it maps the same name per datagram. After a numeric
 request, a per-packet FQDN fails with `invalid AddrPort: missing address` and
 ends the whole association. The same rule applies to H2MUX PacketAddr, AnyTLS,
-Trojan, SOCKS5, and Shadowsocks (`addr::dialed_name`). Juicity is unchanged and
-unverified, as no juicity-server is available.
+VMess UoT v2, Trojan, Snell, SOCKS5, and Shadowsocks (`addr::dialed_name`).
 
 Typed policy, size, and carrier-capacity refusals are terminal local results,
 distinct from congestion or transport failure. They do not demote health or
@@ -712,7 +727,7 @@ separate child SIDs that may share physical pools.
 Hysteria2 shares one Session ID and TUIC shares one association ID across the
 scope's destinations. Different scopes can share a physical QUIC connection
 without sharing their logical association. These QUIC source paths and their
-shutdown joins remain available without `rprx`; only VLESS alternatives require it.
+shutdown joins remain available alongside VMess and VLESS.
 
 Hysteria2 and both TUIC receive modes keep concrete reply peers through the
 existing bounded reassembler. Hysteria2 fragment addresses must agree. TUIC
@@ -725,13 +740,12 @@ keeps its existing rejection of empty inbound payloads. Source preservation does
 not guarantee remote NAT mapping or filtering behavior.
 
 `MultiTargetTransport` is the one generic source transport for Shadowsocks,
-Juicity, SOCKS5, Trojan, AnyTLS, and VLESS UoT v2/H2MUX. Hysteria2, TUIC, and
+SOCKS5, Trojan, AnyTLS, Snell, VMess UoT v2, and VLESS UoT v2/H2MUX. Hysteria2, TUIC, and
 VLESS XUDP/Mux.Cool keep their concrete arms, so their send path is not boxed.
 Each client source owns one logical association for all destinations. That
-association is one Shadowsocks socket and crypto session, one Juicity
-bidirectional stream, one SOCKS5 control connection with one relay socket, one
-Trojan associate stream, one non-connect UoT v2 stream, or one H2MUX PacketAddr
-stream. SS2022 never resets its session ID, packet counter, or replay windows
+association is one Shadowsocks socket and crypto session, one SOCKS5 control connection with one relay socket, one
+Trojan associate stream, one Snell UDP stream, one non-connect UoT v2 stream, or
+one H2MUX PacketAddr stream. SS2022 never resets its session ID, packet counter, or replay windows
 per destination.
 
 `recv_packet` returns the real peer the server reports. An IPv4-mapped peer is
@@ -743,7 +757,7 @@ unboxed helper. `confirmed` reaches the transport only on each view's first
 datagram, and `admitted` is set when the datagram reached the wire path or the
 writer queue.
 
-For reliable-stream carriers (Trojan, Juicity, AnyTLS, UoT, H2MUX), a
+For reliable-stream carriers (Trojan, Snell, AnyTLS, UoT, H2MUX), a
 partial-frame timeout stays terminal for the whole source. Destinations sharing
 a stream also share its head-of-line blocking and failure fate. H2MUX admits a
 datagram and starts its poison only when the first chunk is queued to h2. A
@@ -832,11 +846,10 @@ children is kept independently and cannot displace the idle replacement; idle
 reaping and unpin removal traverse the pool linearly.
 
 The descriptor partition is fixed at process startup and shared across reloads
-and DNS forks. After reserving DNS sockets, `rprx` reserves
+and DNS forks. After reserving DNS sockets, the runtime reserves
 `min(after_dns / 8, 8192)` carrier slots before sizing UDP endpoints, even when
 the initial configuration has no VLESS nodes. Native VLESS UDP, UoT, and Single
-XUDP consume this gate too. Without `rprx`, no carrier slots are reserved, and
-UDP endpoints keep that headroom. Exhaustion returns an immediate typed Capacity
+XUDP consume this gate too. Exhaustion returns an immediate typed Capacity
 refusal, not a wait queue.
 
 | Effective `nofile` | UDP endpoints without carrier reserve | UDP endpoints with carrier reserve | Reduction |
@@ -918,7 +931,7 @@ only the five-byte header buffer.
 
 ## QUIC stack
 
-TUIC, Juicity, and Hysteria2 use quinn 0.11. `src/quic.rs` owns transport tuning,
+TUIC and Hysteria2 use quinn 0.11. `src/quic.rs` owns transport tuning,
 marked endpoints, connection single-flight, rotation, stream wrappers, and
 shared fragmentation support. Protocol handlers translate node settings into
 `QuicClientOptions`; the shared layer does not inspect protocol-specific fields.
@@ -957,9 +970,9 @@ resume nor store tickets, because a PSK handshake would bypass the certificate
 pin. Rejected cached sessions are evicted without deleting a newer concurrent
 ticket.
 
-The backend can carry real ECH for hy2/juicity/tuic/DoQ/DoH3 and the Chrome QUIC
+The backend can carry real ECH for hy2/tuic/DoQ/DoH3 and the Chrome QUIC
 ClientHello. Proxy outbounds do not expose early packet keys to quinn, so they
-send no 0-RTT early payload. No supported official TUIC, Juicity, or Hysteria2
+send no 0-RTT early payload. No supported official TUIC or Hysteria2
 server has accepted such early data in interoperability checks.
 
 Server probing (`rtt_probe`) found that quic-go supports session resumption and that the official tuic-server issues no tickets. rustls lacks client ECH; quiche lacks per-connection ECH hooks.
@@ -1018,29 +1031,7 @@ its UDP-over-stream fallback where protocol heartbeat datagrams are unavailable.
 | Protocol | Authentication and TCP | UDP | Transport policy |
 | --- | --- | --- | --- |
 | TUIC v5 (`src/proxy/tuic.rs`) | TLS-exporter authentication on a uni stream; one TCP bi stream per flow | QUIC datagrams, fragmentation, and uni-stream fallback when datagrams are unavailable | 10 s heartbeat; default 8 MiB stream and 8 MiB connection receive windows, the latter auto-tuned up to 32 MiB, with node overrides |
-| Juicity (`src/proxy/juicity.rs`, verified juicity-rs server interop) | ALPN `h3`; TLS-exporter auth; bi-stream header `[network][trojanc metadata]` | One bi stream per client source; opened once with `[network=3][metadata]`, then `[metadata][u16 length][payload]` records in both directions, each naming its own destination or source | Upstream juicity/juicity-rs default BBR; 8 MiB stream and 8 MiB connection receive windows, the latter auto-tuned up to 32 MiB |
-| Hysteria2 (`src/proxy/hysteria2/`, `mod.rs`) | ALPN `h3`; minimal `h3.rs` HTTP/3/QPACK `POST https://hysteria/auth`, success status `233` | Native Hysteria2 QUIC datagrams and fragmentation | A positive `hy2_up_mbps` selects `quic::BrutalConfig` (window = max(rate×RTT, 10×MTU), ignores loss), otherwise BBR; `hy2_down_mbps` is sent in bytes/s through `Hysteria-CC-RX`; same 8/8 MiB default receive windows with the same connection auto-tuning |
-
-The Go `juicity-server` v0.4.3 has an implementation-specific UDP relay limit.
-Its 1,500-byte requested buffer is rounded to 2,048 bytes, and the server
-truncates oversized framed packets. Interop observed 8,192-byte payloads
-returning 2,048 bytes, while 2,048-byte echoes passed. This is not a Juicity
-wire limit, so honk does not impose an arbitrary 2,048-byte cap on other
-servers.
-
-Juicity UDP uses the deployed trojanc ATYP numbering (IPv4 1, domain 3, IPv6 4),
-not the differing numbers illustrated in the Juicity specification, and adds no
-session bytes. A client source shares one UDP stream across all destinations, so
-a cooperating server can relay them through one socket. `recv_packet` returns
-the peer named by each reply frame (IPv4-mapped IPv6 normalized to IPv4). A
-domain source is accepted only when it equals, ASCII case-insensitively, the
-name the stream was opened with and carries the same port; it projects to that
-stream's target. Any other domain frame is consumed and dropped without DNS. An
-unknown ATYP is terminal. Destinations dialed by a rewritten domain still get
-one scope per original destination. Every destination shares the stream's
-head-of-line blocking and failure fate. A write that times out may leave a
-partial frame, so it retires the whole source rather than counting as
-congestion. The QUIC send-attempt hooks stay on the source path.
+| Hysteria2 (`src/proxy/hysteria2/`, `mod.rs`) | ALPN `h3`; minimal `h3.rs` HTTP/3/QPACK `POST https://hysteria/auth`, success status `233` | Native Hysteria2 QUIC datagrams and fragmentation | A positive `hy2_up_mbps` selects `quic::BrutalConfig` (window = max(rate×RTT, 10×MTU), ignores loss), otherwise CUBIC (`256 KiB` initial window); `hy2_down_mbps` is sent in bytes/s through `Hysteria-CC-RX`; same 8/20 MiB default receive windows with the same connection auto-tuning |
 
 Hysteria2's HTTP/3 layer is deliberately local and minimal: control/QPACK
 unidirectional streams, static-table QPACK, and enough HEADERS handling for
@@ -1049,13 +1040,23 @@ competing quic-go datagram reader that deterministically consumes the first Hyst
 
 Hysteria2 follows sing-quic's lazy TCP setup. Dial returns after opening the bi stream. The first write merges the request and payload, and the first read validates and strips the response, saving one RTT.
 
-`salamander.rs` implements self-contained Salamander obfuscation: it prefixes
-each wire datagram with an 8-byte random salt and XORs the payload with repeated
+`salamander.rs` together with `salamander/cipher.rs` and `salamander/linux.rs`
+implements self-contained Salamander obfuscation and batch UDP I/O: `cipher.rs`
+precomputes the BLAKE2b-256 password prefix state, prefixes each wire datagram
+with an 8-byte random salt, and XORs the payload in 32-byte chunks with repeated
 `BLAKE2b-256(password || salt)`. Client-side port hopping
-(`hy2_port_hopping`/`hy2_hop_interval`) selects a configured destination port from
-the first send onward.
+(`hy2_port_hopping`/`hy2_hop_interval`) selects a configured destination port
+per outbound batch from the first send onward (with no hop mutex when disabled).
 The server must DNAT the range to its listener. Receive metadata rewrites the
-reply source port to the nominal remote port so QUIC sees one stable peer.
+reply source port to the nominal remote port so QUIC sees one stable peer. On
+Linux, `salamander/linux.rs` reuses `quinn::udp::UdpSocketState` (initialized on
+a temporary probe socket so the traffic socket keeps its original fragmentation
+and mark options) for `recvmmsg` receives and GSO `sendmsg` batches capped at
+both 16 segments and 65,507 wire bytes, latching down to single-packet I/O with
+a warning on runtime GSO or `recvmmsg` failure. Shared `quic/defrag.rs` writes
+reassembled payloads directly into the caller's receive buffer, keeping
+single-fragment `Bytes` zero-copy while copying multi-fragment entries into
+compact owned buffers so shared receive slabs never bypass the per-session cap.
 
 A 1.25 MiB quinn window limits streams to ~12.5MB/s per 100ms RTT. The
 connection window also budgets memory; slow consumers buffer ~3× it. It starts
@@ -1288,7 +1289,7 @@ run under `without_target_milestones`, which drops `TargetRequestSent` and
 `TargetConfirmed` while forwarding transport events and other milestones.
 `TransportAttached` and `TransportReady` describe the physical carrier.
 The final `TargetRequestSent` follows the request through WS and VMess relays
-and the gRPC driver. With a Hysteria2, TUIC, or Juicity entry, every accepted
+and the gRPC driver. With a Hysteria2 or TUIC entry, every accepted
 range of that request on its QUIC stream needs a successful local UDP
 submission. An ACK or another stream's datagram is not evidence for it. An
 uncertain submission, including control output interleaved with the request,
@@ -1320,7 +1321,7 @@ validation. Eligible tunneled VLESS uses native framing even with `auto`.
 collapse and `Tunneled { exit }` for terminal framing in a multi-hop path.
 Every preceding physical hop, including the entry, must satisfy
 `Node::supports_tunneled_dial()`. The bound path's handlers must be executable.
-Configured Trojan chains expose the `tunneled_shared` slot. Their installed
+Configured chains with a Trojan or eligible VMess UoT v2 exit expose `tunneled_shared`. Their installed
 source association owns one receiver and its original path admission, while
 endpoint views settle per-flow Score. Multi-hop group routes and tunneled VLESS
 use per-flow transports. A one-hop collapse follows the node's native source

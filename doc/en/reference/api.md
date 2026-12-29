@@ -4,19 +4,19 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 ## Native API
 
-Enable the opt-in `native-api` Cargo feature with `--features native-api` (or `native-ui`). `--no-default-features --features native-api` works without Clash. Choose the release artifact by the interfaces you need:
+`native_api` is always compiled in `honk-box` and `honk-core` (the former `native_api` Cargo feature has been removed). Clash API remains opt-in (`--features clash_api`). The release artifacts differ:
 
-| Release | Native API | Embedded UI | Clash API |
-| --- | --- | --- | --- |
-| Full | Yes | Yes (`native-ui`) | Yes |
-| `-native-api` | Yes | No | No |
-| `-clash-api` | No | No | Yes |
+| Release | Native API | Clash API |
+| --- | --- | --- |
+| `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | Yes |
+| `honk-box-server-linux-*` | Yes | Yes |
+| `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
 
-The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is still `.dae`: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
+The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
 The native contract covers authentication, node and provider management, geodata and automatic-policy overrides. It follows [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f) and adds local extensions such as `read_only_reason` and geodata cron schedules. The locally tested contract is `crates/honk-core/tests/fixtures/native_api_openapi.yaml`. Native runtime mode stays gated, and honk does not advertise `full_transparency`.
 
-Source administration needs a captured `.dae` startup. Writes also need `config_write` and either a nonempty secret or `password_auth`. Check current capabilities and source permissions instead of inferring availability from route names.
+Source administration needs a captured JSON startup. Writes also need `config_write` and either a nonempty secret or `password_auth`. Check current capabilities and source permissions instead of inferring availability from route names.
 
 | Method | Path | Meaning |
 | --- | --- | --- |
@@ -56,15 +56,21 @@ Source administration needs a captured `.dae` startup. Writes also need `config_
 | POST | `/api/v1/routing/trace` | Generation-pinned simulation with `resolve: "none"`. |
 | GET | `/api/v1/rules` | Complete generation-scoped rule dictionary including fallback. |
 | GET | `/api/v1/dns/rules` | Running generation's DNS request and response rules, each list ending with its fallback. |
+| GET | `/api/v1/rule-sets` | Rule sets the running configuration declares: `{"rule_sets":[{tag,type,format,rule_count,url,path,update_interval}]}`; URLs keep only scheme and host. |
 | GET | `/api/v1/logs` | Sanitized structured-log SSE, separate from Clash logs and native events. |
+| GET | `/api/v1/x-honk/logs?level=&limit=` | The newest buffered log records, oldest first, as `{count,logs}`. `limit` is 1–1000 (default 100). Reading keeps recording on for 60 seconds. |
 | GET, PATCH | `/api/v1/runtime/settings` | Read or atomically merge supported transient recorder settings. |
 | GET, PUT | `/api/v1/x-honk/runtime/mode` | Gated with `404 capability_not_supported` pending a complete failure contract. |
+| GET | `/api/v1/x-honk/tailscale` | Live pure-Rust Tailscale/Headscale instance snapshots, readiness, `AuthURL`, `exit_node` state, and peer routes. |
+| PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | Atomically switch or clear an instance's active `exit_node` selector (`{"exit_node": string \| null}`). |
+| POST | `/api/v1/x-honk/tailscale/{name}/reauth` | Trigger immediate NodeKey rotation and control-plane re-registration for one live instance. |
 | GET | `/api/v1/datapath?detail=summary\|full` | Bounded backend-owned observations; default `summary`. |
+| GET | `/api/v1/x-honk/datapath/diagnostics?detail=summary\|deep` | Datapath diagnostics, default `summary`: state flags, per-CPU occupancy estimates, kernel counters and degradations; `deep` adds programs and every loaded map. |
 | GET | `/api/v1/events` | Bounded authenticated SSE invalidations with filter-bound resumable cursors. |
 | GET | `/api/v1/config`, `/api/v1/config/sources/{source_id}` | Authenticated accepted source metadata and content, with listener-secret values masked. |
 | POST | `/api/v1/config/validate` | Offline `syntax` or `full` candidate validation, without writing or activation. |
 | PUT | `/api/v1/config/sources/{source_id}` | Authorized whole-source replacement with RFC 9110 `If-Match`, then a real reload operation. |
-| POST | `/api/v1/config/sources` | Create one new `.dae` file that an include pattern loads, then a real reload operation. |
+| POST | `/api/v1/config/sources` | Create one new `.json` file that an include pattern loads, then a real reload operation. |
 | POST | `/api/v1/operations/reload` | Queue a reload from disk; accepts an empty body or JSON `{}`. |
 | POST | `/api/v1/operations/suspend`, `/api/v1/operations/resume` | Registered but unavailable; return `404 capability_not_supported`. |
 | GET | `/api/v1/operations/{id}` | Actual queued/running/succeeded/failed state and safe result/error for admitted operations. |
@@ -137,16 +143,16 @@ Adding, changing or clearing an entry publishes `runtime.updated`.
 | --- | --- | --- |
 | `persistence` | The state database could not be opened or reset at startup. | Restart |
 | `state_cache` | The state database's cache tables could not be opened. | Restart |
-| `quic_probe` | A Score group needs QUIC probes, but the startup target or client is unavailable; see below. | Clears when an applied configuration has no Score group, or on restart once the target resolves. |
+| `quic_probe` | A Score group needs QUIC probes, but their target or client is unavailable; see below. | Clears when an applied configuration has no Score group, or when the next probe resolves the host. Other causes need a restart. |
 | `pname_routing` | A rule uses `pname()`, but cgroup v2 hooks are absent or only thread names are available. | Every configuration application |
 | `iface_watch` | The real backend could not subscribe to rtnetlink or register polling. | Restart |
 | `interface_binding` | A configured `lan_interface` or `wan_interface` entry is not fully bound. | Clears automatically when every entry is bound. |
 | `udp_trace` | Kernel UDP receive tracing is unavailable during flow recording. | Every UDP listener start |
 
-For `quic_probe`, the startup target or client failed in one of these ways:
+For `quic_probe`, the target or client failed in one of these ways:
 
 - The first `tcp_check_url` is not an HTTPS URL.
-- Its host does not resolve.
+- Its host does not resolve. Later probes try again.
 - The QUIC client cannot be built.
 
 The probe target is chosen at startup. Reason `restart_required` means a reload added a Score group to a process that started without one.
@@ -205,7 +211,7 @@ Error `details` name what was rejected and never echo a submitted or configured 
 
 `kind` is `invalid_json`, `missing`, `wrong_type`, `unknown_field`, `duplicate`, `invalid_value` or `too_large`. A 422 `unsupported_value` names the rejected `field` or `fields`. Where relevant, it also names the managed `resource` path, the `allowed` values or paths, the failed `check`, or the `settings` that can permit the value.
 
-The native server holds at most 64 HTTP/1.1 connections in total and 16 per canonical socket peer IP. At the global capacity it pauses acceptance. Immediately after accept, it closes a connection that exceeds its peer's limit without an HTTP response and logs the close at DEBUG.
+The native server holds at most 64 HTTP/1.1 connections in total and 16 per canonical socket peer IP. At the global capacity it pauses acceptance. Immediately after accept, it closes a connection that exceeds its peer's limit without an HTTP response and logs the close at DEBUG. A peer that presents 20 different wrong `secret` values within a minute gets `429 rate_limited` with `Retry-After` for the rest of that minute, even for the right one. Repeating one outdated value counts once, an IPv6 /64 counts as one peer, and password sessions are not affected.
 
 Forwarded headers do not change the peer, so clients behind one reverse proxy share its allowance.
 
@@ -223,17 +229,7 @@ The application target and header budgets apply to Hyper's parsed, normalized re
 
 Raw input stays subject to Hyper's transport handling. This is an accepted boundary difference; it is not a second HTTP parser or a raw-wire size guarantee. Body limits still cover every delivered body byte.
 
-With `ui` configured, `/` and `/ui` redirect to `/ui/`. Directory hosting retains extensionless SPA fallback. Missing static assets, fonts, icons, the manifest and the service worker return 404, never HTML.
-
-Build with `--features native-ui`, as the full release does, then set `ui: embedded` to serve the pinned doona distribution without filesystem extraction or network access. `ui: embedded-lite` selects the lighter doona lite edition, which is in preview and also requires `native-ui`. Both editions connect to the native API on the page origin.
-
-The hash router uses `/ui/#/...`. Other safe embedded navigation paths redirect to `/ui/` so relative assets and the service worker resolve correctly. The embedded UI is stored precompressed and served as brotli or gzip when the browser accepts it.
-
-Directory hosting serves the administrator's `.br`/`.gz` siblings the same way. Content-hashed files under `assets/` are cached as immutable for a year. Other static responses use `no-cache`.
-
-Static responses use `nosniff` and carry no framing header, so dashboards such as LuCI can embed the UI. A deployment that needs clickjacking protection adds `X-Frame-Options` or `Content-Security-Policy: frame-ancestors` at its reverse proxy. Assets remain public behind Host/Origin admission.
-
-Discovery, password setup and login use the public exceptions above. Other API requests need a static or session bearer unless explicit anonymous loopback access is enabled. honk injects no credentials into the UI.
+Discovery, password setup and login use the public exceptions above. Other API requests need a static or session bearer unless explicit anonymous loopback access is enabled.
 
 ### Authentication discovery and password sessions
 
@@ -267,7 +263,7 @@ In token mode, the three password endpoints are unavailable with `404 capability
 
 | Endpoint | Request and success | Mode-specific failures |
 | --- | --- | --- |
-| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | `403 permission_denied` for an ineligible peer; `409 setup_already_completed` after the first administrator is published. |
+| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | `403 permission_denied` for an ineligible peer, or for another device without the setup token; `409 setup_already_completed` after the first administrator is published. |
 | `POST /api/v1/auth/login` | Same body → `200 {"token":"hnk1_…","expires_at":"..."}` | `409 setup_required` before setup; `401 invalid_credentials` for either a wrong username or wrong password. |
 | `POST /api/v1/auth/logout` | `Authorization: Bearer <session>` → `204` | Invalid or expired sessions fail normal bearer authentication. |
 
@@ -289,6 +285,16 @@ Media types are case-insensitive. Duplicate or non-text `Content-Type` values re
 Setup trusts only the peer address from the accepted socket, never `Forwarded`, `X-Forwarded-For` or another header. It permits `127.0.0.0/8`, `::1`, RFC 1918, `fc00::/7`, `169.254.0.0/16` and `fe80::/10`. IPv4-mapped IPv6 is classified as IPv4.
 
 Other peers receive `403 permission_denied` before account-state or credential processing.
+
+Setup from a loopback address needs nothing else. Setup from another device also needs the one-time token in the `X-Honk-Setup-Token` header. While no administrator exists, honk prints a new token as `setup_token` in a WARN log line at each start on a non-loopback listener. The token is useless once the administrator exists. A missing or wrong token returns `403 permission_denied` and counts as a failed attempt. The embedded UI does not send this header yet, so open it on the machine running honk, through an SSH tunnel to its loopback address, or create the administrator with curl:
+
+```sh
+curl http://192.168.1.1:9080/api/v1/auth/setup \
+  -H 'Content-Type: application/json' -H 'X-Honk-Setup-Token: <setup_token>' \
+  -d '{"username":"admin","password":"<password>"}'
+```
+
+A reverse proxy on the same machine makes every client look like loopback. Do not proxy setup.
 
 Setup and login admit at most five attempts per canonical peer IP and ten attempts across all peers in each one-minute window. Five consecutive credential failures from one peer impose a 60-second lock on only that peer, measured from its last failure. Another peer's failures or successful login cannot extend or clear that lock.
 
@@ -319,7 +325,7 @@ If the commit or rollback fails, the row's durability is uncertain. The process 
 
 Once setup claims the credential state, discovery reports `setup_required:false`, even while durability is indeterminate. Such a write returns 503 with `durability_confirmed:false` and no `Retry-After`, and does not claim `written:true`. Restart honk to establish the stored account state.
 
-There is no HTTP password reset. To recover access, stop honk, run `honk-core admin reset`, restart, and run setup again. Moving `<data_dir>/state` aside also works but discards every other persisted state.
+There is no HTTP password reset. To recover access, stop honk, run `honk-box admin reset`, restart, and run setup again. Moving `<data_dir>/state` aside also works but discards every other persisted state.
 
 Reset takes the exclusive state-directory lock before checking whether the database exists, so it cannot race a first startup that is creating it.
 
@@ -414,7 +420,7 @@ Unrepresentable or oversized text, and step or byte overflow, stay explicit part
 
 `Node.stream_transport` is an optional nullable string projected from accepted Trojan, VMess or VLESS configuration. Its values are `tcp`, `ws`, `grpc` or `xhttp`, and `splithttp` is accepted as an alias for `xhttp`. honk returns null when the value is unrecognized or inapplicable. The field describes configured transport, not negotiation or health.
 
-`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the doona contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`.
+`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the api-standardize contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`.
 
 The fixture pin does not identify a published frontend release.
 
@@ -438,7 +444,7 @@ Group IDs are not positional configuration UUIDs or name hashes.
 | Runtime selection | Null or `{member_id,resolved_leaf_node_id,source}`; `source` is `runtime`, `override`, `health` or `policy` |
 | `capabilities` | `can_select`, `can_override`, `supports_nested_groups`, `mutable_config`, `probe_transports` |
 
-`config.check_interval` is read-only: periodic checks use the global interval, and zero reads as null.
+`config.check_interval` is read-only. Null means the global interval, and zero reads as null. A `score` group shows its value but uses the global interval.
 
 A group's [`exit`](./groups.md#exit) is set only in the configuration file: the group document does not show it, and no patch path changes it.
 
@@ -527,7 +533,7 @@ Only URLTest groups report or accept `tolerance`. Other policies report null and
 
 `remove` is accepted. A patch that switches the policy to URLTest may set `tolerance`.
 
-Removing a field or setting it to null restores its dae default. If the source omits `tolerance` or `interrupt_connections`, GET reports null. The engine still applies `global.check_tolerance` or the default `interrupt_connections: false`.
+Removing a field or setting it to null restores its default. If the source omits `tolerance` or `interrupt_connections`, GET reports null. The engine still applies `global.check_tolerance` or the default `interrupt_connections: false`.
 
 | Failure | HTTP status |
 | --- | --- |
@@ -560,7 +566,7 @@ Accept: text/event-stream
 Last-Event-ID: <previous-opaque-cursor>
 ```
 
-The store retains 512 events for at most 60 seconds, with 16 clients and 64 queued live events per client. A full client queue disconnects rather than silently skipping. A new stream while all 16 client slots are taken returns `503 temporarily_unavailable` with `Retry-After`.
+The store retains 512 events for at most 60 seconds, with 16 clients and 64 queued live events per client. A full client queue disconnects rather than silently skipping. A new stream while all 16 client slots are taken returns `503 temporarily_unavailable` with `Retry-After`. Anonymous callers share 8 streams across events, logs and connections; one more returns `429 rate_limited`.
 
 Heartbeat comments arrive every 15 seconds. Every stream sends ready first. On a valid resume, ready keeps the supplied cursor, retained replay then advances it, and live events follow without an attachment gap.
 
@@ -628,9 +634,9 @@ An unlimited `memory.max` also has a null limit. Cgroup scope is `unknown`. Proc
 
 ### Accepted configuration and reload operations
 
-The source manager requires a genuine `.dae` startup captured by the file loader. Programmatic configurations and compatibility serde loaders do not provide lossless sources. For those loaders, the configuration, validation and reload capabilities stay unavailable.
+The source manager requires a genuine JSON startup captured by the file loader. Programmatic configurations and compatibility serde loaders do not provide lossless sources. For those loaders, the configuration, validation and reload capabilities stay unavailable.
 
-`GET /config` describes the accepted snapshot, not a fresh disk scan. It reports opaque source IDs, exact-byte SHA-256 hashes, main and include kinds, write permissions and safe diagnostics. Source `path` and rule `file` keep canonical entry-directory-relative names, such as `config.d/routing.dae`. Source `absolute_path` also exposes the canonical absolute path.
+`GET /config` describes the accepted snapshot, not a fresh disk scan. It reports opaque source IDs, exact-byte SHA-256 hashes, main and include kinds, write permissions and safe diagnostics. Source `path` and rule `file` keep canonical entry-directory-relative names, such as `config.d/routing.json`. Source `absolute_path` also exposes the canonical absolute path.
 
 `GET /config` returns `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`. Each source has `id`, `path`, `kind` (`main` or `include`), `content_sha256`, `content`, `bytes`, `line_count`, `writable` and `loaded_at`. A read-only source adds `read_only_reason`. File mode adds `absolute_path`. `GET /config/sources/{source_id}` returns one source object without `writable`, `read_only_reason` and `loaded_at`.
 
@@ -649,7 +655,7 @@ A value shorter than eight bytes is neither masked nor refused. It can be writte
 
 Native settings and listener credentials cannot be changed or moved through this API. Edit them locally and restart. To make a main file editable, first place listener credentials in a dedicated read-only include locally.
 
-With `config_write: true` and either a nonempty secret or `password_auth`, the accepted main source and all accepted includes are writable unless credential-bearing. Only accepted source IDs authorize replacement, and creation accepts only a new `.dae` path that an include pattern loads. Caller-supplied paths do not authorize arbitrary file writes.
+With `config_write: true` and either a nonempty secret or `password_auth`, the accepted main source and all accepted includes are writable unless credential-bearing. Only accepted source IDs authorize replacement, and creation accepts only a new `.json` path that an include pattern loads. Caller-supplied paths do not authorize arbitrary file writes.
 
 Subscription and generated sources are not writable. Ordinary include glob ordering, entry-root confinement, duplicate or cycle rejection and no-match semantics remain unchanged. Saving does not flatten or reformat other files.
 
@@ -705,13 +711,13 @@ An omitted `sources[].id` defaults to `source-1`, `source-2` and so on. IDs are 
 
 A native diagnostic is `{level,source_id,line,column,span,code,message}`. `level` is `error`, `warning` or `info`. `line` and byte `column` are null when the diagnostic cannot be placed exactly in a source. `span` is null.
 
-Full mode overlays the first document on the configured entry file, resolves additional `.dae` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts and ECH material. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
+Full mode overlays the first document on the configured entry file, resolves additional `.json` paths within its authorized entry root, and checks real local dependencies. They are cached subscriptions, geodata, hosts, ECH material, and the certificate, key and client CA files of inbounds, MASQUE endpoints and `certificate_providers[]`. An ACME provider with a `domain` writes its own files, so they may be absent. A never-fetched subscription is admitted with a warning and no cached nodes. If the same fetch already has active nodes, they can still be rebased.
 
-Other missing or invalid dependencies are errors. A full-mode first `path` other than the entry file, a non-`.dae` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
+Other missing or invalid dependencies are errors. A dependency file must be below the entry directory (file mode) or `data_dir`, or already be named by the running configuration; any other path is refused as `offline-dependency-denied`. honk checks that TLS files are readable, not that the certificate matches the key. A full-mode first `path` other than the entry file, a non-`.json` path, or a path outside the entry root returns `400 invalid_request`. Validation never fetches dependencies, creates or changes permissions on cache directories, starts workers or publishes a generation.
 
 A completed invalid candidate returns HTTP 200 with `valid:false` and safe diagnostics. This offline admission is not a promise that later runtime activation will succeed.
 
-Source and dependency admission allows at most 32 sources and 8 MiB in total. Each dependency materialization counts, including repeated references. Geodata files are runtime assets that the engine loads whole; honk hashes them for conflict detection, but they never count toward this budget. The HTTP JSON body limit is independent and remains 64 KiB, so an 8 MiB body cannot be uploaded.
+Source and dependency admission allows at most 32 sources and 8 MiB in total. Each dependency materialization counts, including repeated references. Geodata files are runtime assets that the engine loads whole; honk hashes them for conflict detection, but they never count toward this budget. TLS certificate and key files do not either; each may be up to 8 MiB. The HTTP JSON body limit is independent and remains 64 KiB, so an 8 MiB body cannot be uploaded.
 
 | Capability | Limit | Basis |
 | --- | --- | --- |
@@ -748,10 +754,10 @@ If rename succeeds but directory sync fails, the 503 reports `written:true,durab
 
 `POST /api/v1/config/sources` creates one new source file. Capabilities advertise `config.create` only when `config.writable` is true. An unavailable or read-only configuration answers as for PUT, and a writable configuration whose `config.create` is false returns `404 capability_not_supported`.
 
-The body is `{"path":"config.d/proxies.dae","content":"..."}`. `path` must meet these requirements:
+The body is `{"path":"config.d/proxies.json","content":"..."}`. `path` must meet these requirements:
 
 - Relative to the entry directory, using only normal segments.
-- Ends in `.dae`.
+- Ends in `.json`.
 - At most 1024 bytes, with no control characters.
 - Its parent stays inside the entry root, including through symlinks.
 
@@ -809,13 +815,13 @@ When a configured secret or password login protects the listener, all sessions u
 
 ### Configuration db (`--store db`)
 
-`honk-core --store db` keeps the administered `.dae` sources as revisions in the state db, `<data_dir>/state/honk.db`. `data_dir` is `--data-dir` (default `/var/lib/honk`) and must equal `global.data_dir`. There is no working-directory fallback.
+`honk-box --store db` keeps the administered JSON sources as revisions in the state db, `<data_dir>/state/honk.db`. `data_dir` is `--data-dir` (default `/var/lib/honk`) and must equal `global.data_dir`. There is no working-directory fallback.
 
-The `state` directory is 0700 and the file 0600, both owned by the daemon user and neither a symlink. At startup or `honk-core admin reset`, honk checks the mode. If the daemon user owns the path and it has only extra group or other read or execute bits, honk removes those bits and logs a warning. Any other mode, including group-writable or other-writable, is refused.
+The `state` directory is 0700 and the file 0600, both owned by the daemon user and neither a symlink. At startup or `honk-box admin reset`, honk checks the mode. If the daemon user owns the path and it has only extra group or other read or execute bits, honk removes those bits and logs a warning. Any other mode, including group-writable or other-writable, is refused.
 
 `config export` and other offline reads refuse any mode other than 0700 and 0600 and never change permissions. The db uses WAL, so `honk.db-wal` and `honk.db-shm` sit beside it with the same mode. On a filesystem that cannot hold WAL, for example one without shared memory, honk falls back to a rollback journal (`honk.db-journal`) with a warning.
 
-Only the `.dae` sources move into the db. Subscription bodies are there in both modes. Hosts, ECH and geodata stay on disk and resolve against `data_dir`.
+Only the JSON sources move into the db. Subscription bodies are there in both modes. Hosts, ECH and geodata stay on disk and resolve against `data_dir`.
 
 The directory of the imported tree grants no authority.
 
@@ -839,34 +845,65 @@ Activating the `head` revision re-activates it without a new row and clears the 
 
 JSON escaping can make a revision larger than its sources, and a revision whose JSON alone exceeds 16 MiB is refused.
 
-Between publishing new accepted sources and completing their durable record, `store.recorded` is false and export uses `honk.dae`. `revision` and `parent` still describe the durable head. Reads of unchanged old accepted sources can remain recorded.
+Between publishing new accepted sources and completing their durable record, `store.recorded` is false and export uses `honk.json`. `revision` and `parent` still describe the durable head. Reads of unchanged old accepted sources can remain recorded.
 
 The coordinator awaits blocking SQLite promotion before finishing the operation, processing its next mutation or acknowledging shutdown.
 
 These routes and fields are honk extensions, so they live under `x-honk` (contract: Engine extensions). `GET /config` carries `x-honk.store {kind, revision, parent, recorded}`, where `kind` is `file` or `db`. Capabilities add `config.x-honk.store` and `resources.x-honk` entries `config_export {available}`, `config_import {available, replace_required}` and `config_revisions {available, can_activate, max_revisions}`.
 
-Admitted discovery links them in `links.x-honk`. The paths below are under `/api/v1/x-honk`.
+Admitted discovery links these extensions, including `datapath_diagnostics`, in `links.x-honk`. The paths below are under `/api/v1/x-honk`.
 
-- `GET /config/export` returns the accepted sources as one inlined document. The response is `text/plain; charset=utf-8` with `Content-Disposition: attachment; filename="honk-r<n>.dae"` (`honk.dae` in file mode), a strong `ETag` over the body and `Cache-Control: no-store`. Listener secrets are left out. When any were omitted, the body starts with `# listener secrets omitted`; add them back before running the file. Available in both modes.
+- `GET /config/export` returns the accepted sources as one inlined document. The response is `text/plain; charset=utf-8` with `Content-Disposition: attachment; filename="honk-r<n>.json"` (`honk.json` in file mode), a strong `ETag` over the body and `Cache-Control: no-store`. Listener secrets are left out; add them back before running the file. Available in both modes.
 - `POST /config/import` (db mode, writable) takes strict JSON `{"replace":bool}` and a required `Idempotency-Key`. It re-reads the `-c` tree and records it through a reload operation as a new revision with origin `import`. Startup always records revision 1, so `replace:true` is required and anything else returns `409 state_conflict`. A secret copy that survives stripping returns `422 unsupported_value`. The tree must keep the entry path, listener secrets, `native_api` settings and `data_dir`. Otherwise the request returns 403.
 - `GET /config/revisions` (db mode) returns `{active, max_revisions, revisions:[{revision, parent, created_at, principal, origin, content_sha256, bytes, sources:[{path, sha256}]}]}`, newest first and without content. `active` and rows share one database snapshot. `parent` becomes null if retention removes that parent revision.
 - `POST /config/revisions/{n}/activate` (db mode, writable) takes an empty body or `{}` and an optional `Idempotency-Key`. It validates revision `n`, activates it and records it as a new revision with origin `activate`. Activating the active revision is a no-op unless `store.recorded` is false. An unknown `n` returns `404 resource_not_found`.
 
 In file mode, import and the revision routes return `404 capability_not_supported`.
 
+- `GET /datapath/diagnostics?detail=summary|deep` requires caller authentication and is advertised as `capabilities.resources.x-honk.datapath_diagnostics` with `available: true`. It carries the fields every engine reports, `backend` (`ebpf` here), `ebpf {kind, state}`, `tun` (null here), `active_tcp`, `active_udp` and `rss_bytes`, and also `observed_at`, `instance_id`, `detail`, `kind`, `state`, `routing_generation_id`, `admission_enabled`, `admission_pressure`, `retire_active`, `flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`, filtered `degradations`, `counters {available, observed_at, values, error}` (the nine `BPF_STATS_MAP` counters as decimal strings), `maps[]`, `programs` and `errors`. `vpn_gate` and `vpn_ready` are the kernel `DATAPATH_FLAGS_MAP` bits; the userspace VPN bypass state is in `GET /datapath`. `maps[]` lists the core per-CPU occupancy estimates with a `pressure` of `normal`, `warning` or `degraded` at the janitor's watermarks; the auxiliary maps have no `warning` band. `deep` appends the remaining loaded maps as `info_only` metadata. `programs` is null for `summary` and lists program IDs, names, types and map IDs for `deep`. An unknown or invalid `detail` returns `400 invalid_request`.
+
+### Tailscale status (`x-honk`)
+
+`GET /api/v1/x-honk/tailscale` requires caller authentication and rejects unknown query parameters. It returns `{"instances": [...]}` (or `{"instances": []}` when `honk-box` is built without the `tailscale` feature or no `tailscale { ... }` instance is configured). Each object in `instances` contains:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `name` | string | Configured `tailscale` instance name. |
+| `control_url` | string | Configured coordination server base URL. |
+| `ephemeral` | bool | Whether keys live only in memory and register as ephemeral. |
+| `accept_routes` | bool | Whether peer-advertised non-default subnet routes are admitted. |
+| `detour` | string or null | Configured outbound detour tag for TCP underlay traffic. |
+| `exit_node` | string or null | Configured Exit Node selector (IP literal, FQDN, or short hostname). |
+| `exit_node_active` | bool | `true` once a connected peer matching `exit_node` supplies a default route. |
+| `advertise_exit_node` | bool | Whether default exit routes (`0.0.0.0/0`, `::/0`) are advertised for inbound forwarding. |
+| `advertise_routes` | array of strings | Configured subnet CIDRs advertised via `Hostinfo.RoutableIPs`. |
+| `advertise_tags` | array of strings | Configured ACL tags (`tag:...`) requested via `Hostinfo.RequestTags`. |
+| `ready` | bool | `true` once `SelfNode` and initial `MapSnapshot` peers are installed. |
+| `auth_url` | string or null | Pending interactive login URL while authentication is incomplete. Anonymous callers get `<redacted>` here, and empty `observed_endpoints` and `peers`. |
+| `self_ips` | array of strings | Assigned tailnet IPv4/IPv6 addresses. |
+| `observed_endpoints` | array of strings | STUN-observed public IP:port endpoints published to control. |
+| `peers` | array of objects | Known peers (`id`, `name`, `online`, `addresses`, `allowed_ips`, `route`, `direct_rtt_ms`). |
+
+- `PUT /api/v1/x-honk/tailscale/{name}/exit-node` takes strict JSON `{"exit_node": string | null}` (`Content-Type: application/json`), requires a running engine, and returns the updated instance snapshot (`200 OK`). Unknown instances return `404 resource_not_found`, selecting an exit node while `advertise_exit_node` is active returns `409 state_conflict`, and unknown/ambiguous selectors against an already-loaded peer map return `422 unsupported_value` without disturbing the active `exit_node`.
+- `POST /api/v1/x-honk/tailscale/{name}/reauth` requires a running engine and signals the live TS2021 session to rotate `NodeKey` (sending `OldNodeKey`) and re-register, returning `{"name": "<name>", "reauth_requested": true}` (`200 OK`), or `404 resource_not_found` if unknown.
+
+When `honk-box` is built without the `tailscale` feature, both mutation endpoints return `404 capability_not_supported`.
+
+See [Tailscale configuration reference](./tailscale.md) and [Tailscale architecture design](../design/tailscale.md).
+
 To return to file mode:
 
-1. Run `honk-core config export --out /etc/honk/config.dae`.
+1. Run `honk-box config export --out /etc/honk/config.json`.
 2. Restart without `--store db`.
 
 A later database-mode start resumes from `head`. File edits reach the database only through import with `replace:true`.
 
 To recover from a damaged database:
 
-1. Run `honk-core config export --out exported.dae`. Export checks only the application ID and schema version, so it may still read a damaged file.
+1. Run `honk-box config export --out exported.json`. Export checks only the application ID and schema version, so it may still read a damaged file.
 2. Stop honk.
 3. Move the whole directory aside with `mv <data_dir>/state <data_dir>/state.bad`, keeping `honk.db-wal` with the main file.
-4. Start with `--store db -c exported.dae`.
+4. Start with `--store db -c exported.json`.
 
 ### Bounded probes
 
@@ -904,9 +941,9 @@ Probe targets and node server names resolve with the DNS configuration captured 
 
 Whoever can write the configuration or control subscription content decides those targets. Provider content is trusted configuration. Raw TCP permits only the actual configured node port, not an arbitrary caller port.
 
-A node-targeted `tcp_connect` probe of `direct`, `block`, or a [proxy chain](./nodes.md#proxy-chains) returns `422 unsupported_value` before measuring. A UDP probe of a node without UDP returns the same error. A group's `tcp_connect` probe still measures its other members. A chain member has `state` `unavailable` and `error` `no_node_address` because the chain has no server endpoint of its own.
+A node-targeted `tcp_connect` probe of `direct`, `block`, a [proxy chain](./nodes.md#proxy-chains), or a node with a `detour` returns `422 unsupported_value` before measuring. A UDP probe of a node without UDP returns the same error. A group's `tcp_connect` probe still measures its other members. A chain member has `state` `unavailable` and `error` `no_node_address` because the chain has no server endpoint of its own. A member with a `detour` gets the same row, because its server is only dialed through the detour.
 
-Native HTTP and framed TCP DNS probes of a chain use private runtimes for both the chain and its physical hops. They share the generation and process dial limits and applicable VLESS carrier budget, without borrowing or populating live sessions. The captured DNS configuration pins the entry server address separately from the configured probe destination. Later hop hostnames are passed to the preceding proxy. The operation joins private runtime cleanup, including after cancellation or expiry.
+Native HTTP and framed TCP DNS probes of a chain use private runtimes for both the chain and its physical hops. A node with a `detour` is probed as the chain of its detour and itself. They share the generation and process dial limits and applicable VLESS carrier budget, without borrowing or populating live sessions. The captured DNS configuration pins the entry server address separately from the configured probe destination. Later hop hostnames are passed to the preceding proxy. The operation joins private runtime cleanup, including after cancellation or expiry.
 
 A hosts alias for an upload or split-download peer follows [the alias target's node-host policy](./dns.md#node-server-hosts). A check URL with the same hostname still uses the probe destination's DNS policy; the two lookups do not share an alias result. If the destination has no address in the requested IP family, the probe does not look up either physical peer.
 
@@ -1027,7 +1064,7 @@ A query response over the cap returns 503 with `Retry-After`, never a silently c
 
 ### Routing simulation and rule locations
 
-The routing trace simulates routing for one input against the running generation. Admitted anonymous loopback requests have the same rule reads and routing simulation as bearer-authenticated requests. `POST /routing/trace` takes `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`. Input requires TCP or UDP, a nonzero destination port and at least one of `domain` or `dst_ip`.
+The routing trace simulates routing for one input against the running generation. Admitted anonymous loopback requests read the same rules as bearer-authenticated requests, but the simulation is a POST and needs a credential. `POST /routing/trace` takes `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`. Input requires TCP or UDP, a nonzero destination port and at least one of `domain` or `dst_ip`.
 
 Other input fields are optional: `dst_ip`, `src_ip`, `src_port` (1–65535), `pname`, `dscp` (0–63) and `mark` (32-bit, accepted but not evaluated). Unknown fields return 400. Missing evidence remains unknown.
 
@@ -1049,9 +1086,9 @@ Rule IDs use the same generation-scoped identity as the trace and captured users
 
 An editor must use that source ID and its content permission, and must never derive a filesystem path from the display label. Edit rules through source PUT, not PATCH `/rules`.
 
-For accepted `.dae` rules, `/rules` and `/routing/trace` rule `expression` retain the authored condition values, including geosite and geoip names, negation and quoted arguments. This includes rules in credential-bearing sources. Comments and the outbound clause are removed.
+For accepted JSON rules, `/rules` and `/routing/trace` rule `expression` retain the authored condition values, including geosite and geoip names, negation and quoted arguments. This includes rules in credential-bearing sources. Comments and the outbound clause are removed.
 
-Trace condition expressions show configured values as unquoted dae text, in actual compiled predicate order. Ordinary domain alternatives and geosite in one `domain(...)` call form one union condition. Negation applies to the whole union.
+Trace condition expressions show configured values as unquoted text, in actual compiled predicate order. Ordinary domain alternatives and geosite in one `domain(...)` call form one union condition. Negation applies to the whole union.
 
 Destination IP and geoip alternatives likewise share one condition. Listener-secret values remain masked. Ordinary condition text is visible without write permission.
 
@@ -1161,7 +1198,7 @@ A main source changed on disk after it was read returns `409 state_conflict`. Ed
 
 These synchronous actions serialize with source PUT, Group PATCH and SIGHUP. They fence accepted revision, disk bytes and dependencies, but do not lock out arbitrary external editors. Safe failure details include `stage`, `written`, `durability_confirmed` and `committed`. These synchronous writes always carry `stage`, and `durability_confirmed` appears only when `written` is true.
 
-An unknown completion state is null, not false. Lifecycle and operational failures use 503 with Retry-After. POST name conflicts use 409, and a source changed on disk during the write returns `409 state_conflict`, since the request carries no precondition.
+An unknown completion state is null, not false. A change still running after 30 seconds returns stage `timeout` with null `written` and `committed`, and no Retry-After; read `GET /config` before you retry. Lifecycle and operational failures use 503 with Retry-After. POST name conflicts use 409, and a source changed on disk during the write returns `409 state_conflict`, since the request carries no precondition.
 
 DELETE still maps other validation failures to 503. A durable write followed by rejected activation reports written true and committed false. With `--store db` nothing is written before activation, so rejection reports written false.
 
@@ -1183,7 +1220,7 @@ It is null for an asset without URLs or a URL that cannot be shown safely. Unuse
 
 Updates require `config_write`, source authority and download URLs for every loaded asset. URLs come from the configuration file's `assets.geodata.geosite` or `assets.geodata.geoip` setting. When sources are configurable, they come from the stored or built-in URLs described below. URLs are never request parameters. Only direct final HTTP(S) URLs are accepted: no userinfo, fragments, redirects or content encoding.
 
-HTTPS verifies certificates. A direct request resolves a non-literal host only with the configured numeric `global.bootstrap_resolver`, without system-DNS fallback. To match routing rules, `routing` first looks up the host with that resolver. If it is unset or fails, lookup uses `/etc/hosts` and the system nameserver.
+HTTPS verifies certificates. A direct request resolves a non-literal host only with the configured `route.default_domain_resolver`, without system-DNS fallback. To match routing rules, `routing` first looks up the host with that resolver. If it is unset or fails, lookup uses `/etc/hosts` and the system nameserver.
 
 Requests take the download route described below, `routing` by default. One update owns at most two 256 MiB assets. Each URL's file must return headers within 30 seconds of the request.
 
@@ -1350,52 +1387,6 @@ Automatic updates queue the same `geodata_update` operation. A manual update whi
 
 A success restores the schedule.
 
-### Embedded doona provenance
-
-Default-off `native-ui` implies `native-api`. The build embeds both editions:
-
-| Edition | Absolute asset directory |
-| --- | --- |
-| Standard doona | `HONK_DOONA_DIR` |
-| doona lite | `${HONK_DOONA_DIR}-lite`, ignoring trailing slashes on `HONK_DOONA_DIR` |
-
-Both directories must contain `index.html`. `HONK_DOONA_DIR` is the only required environment variable.
-
-| Pin in `.github/ci/pins.env` | Value |
-| --- | --- |
-| doona release | `0.1.0-rc.7` |
-| Commit | `4e8d50407298bb71338181607ea3f6ede5689124` |
-| Archive checksums | `DOONA_SHA256`, `DOONA_LITE_SHA256` |
-
-From the repository root, run `export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`. The script:
-
-1. Downloads both program archives from the pinned release.
-2. Checks each archive against its checksum.
-3. Checks for `THIRD-PARTY-NOTICES.txt` and every `LICENSES/` file named by that edition's `NOTICE`.
-4. Removes fonts and extracts standard into the requested directory, and lite into its `-lite` sibling.
-5. Prints only the standard directory.
-
-`just lint` and `just test-ci` run the script when the variable is unset.
-
-Full release builds include the embedded UI. The lean `-clash-api` and `-native-api` artifacts do not. The binary embeds each edition's own notices, and every full release tarball carries them under `doona/` and `doona-lite/`, respectively.
-
-The release workflow attaches `doona-source-0.1.0-rc.7.tar.gz` to the tag release and to the rolling Debug release. `ci/fetch-doona.sh --source` checks that the tag still points at the pinned commit and generates it with `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n` (GNU gzip). Redistributors of a `native-ui` binary must preserve the notices and provide corresponding source through a method permitted by GPL-3.0 section 6.
-
-To reproduce the assets, extract the source archive into its own directory, use Node matching `^22.13.0 || ^24.0.0 || >=26.0.0` and `pnpm@11.15.1`. From the extracted source directory:
-
-1. `pnpm install --frozen-lockfile`.
-2. `pnpm build`.
-3. `pnpm -C apps/lite build`.
-4. `SOURCE_DATE_EPOCH=1793194168 pnpm package`.
-
-The epoch is the pinned upstream commit's timestamp. The source archive has no Git history. Install brotli and use GNU tar and GNU gzip on `PATH`. The reproduction was verified with tar 1.35 and gzip 1.15.
-
-Another gzip implementation can produce different archive hashes from identical tar bytes. Cargo builds embed only the files in `HONK_DOONA_DIR` and its `-lite` sibling and never build or download the frontend. That source's checker is `tools/conformance.mjs`.
-
-Its live walk is read-only and skips controls, diagnostics and missing observed IDs. Check base and management contracts, and exercise browser actions separately: schema passes alone are not full UI, kernel or platform acceptance.
-
-For fonts, UI installation and packaging, see the [doona manual](https://daeuniverse.org/doona/).
-
 ### Native logs and runtime settings
 
 `GET /logs` serves SSE to authenticated callers and admitted anonymous loopback callers. Optional filters set a minimum `level` and a `target` prefix. Capture is a separate structured tracing layer, not formatted console or Clash text. Records contain actual `ts`, `level` and `target`.
@@ -1466,7 +1457,7 @@ If the backend rejects the reset before commit, activation is rejected. After ro
 
 `must` and `block` remain final. With native disabled, the existing Clash default and cached mode behavior is unchanged.
 
-`GET /datapath` and runtime's datapath summary use backend-owned observations of programs, hooks, routing and admission, not configured-interface guesses. The mock backend reports `disabled` and `none`. Real observations are partial, with unknown or null values for unverified facts and a separate datapath routing-generation identity.
+`GET /datapath` and runtime's datapath summary use backend-owned observations of programs, hooks, routing and admission, not configured-interface guesses. The mock backend reports `disabled` and `none`. Real observations are partial, with unknown or null values for unverified facts and a separate datapath routing-generation identity. When configured, `vpn_server_bypass` reports `{"enabled": bool, "ready": bool, "interface": string|null}` where `interface` is the candidate name that satisfied readiness (or null when not ready); it is omitted when unconfigured.
 
 Map capacity may be known while occupancy remains null. Attached hooks alone do not establish active admission, and `full_transparency` is never advertised.
 
@@ -1482,8 +1473,8 @@ Map capacity may be known while occupancy remains null. Attached hooks alone do 
 | `ebpf.hooks` | `attached`, `detached`, `partially_attached`, `unknown` |
 | `ebpf.routing` | `state` (`published`, `not_published`, `error`, `unknown`), nullable `generation_id` of the form `<instance>:datapath:<n>`, null `epoch` |
 | `ebpf.health` | `healthy`, `degraded`, `unknown` |
-| `ebpf.attachments[]` | `name`, `kind: "interface"`, `interface`, `direction` (`ingress` or `egress`), `state` (`attached`, `detached`, `error`, `unknown`) |
-| `ebpf.maps` | `state` (`partial`, `error`, `unknown`) and `conn_state`: null or `{occupancy,capacity,occupancy_known}` |
+| `ebpf.attachments[]` | `name`, `kind` (`interface`, `cgroup` or `other`); `interface` adds `interface` and `direction` (`ingress` or `egress`), `cgroup` adds the attached `cgroup` path, `other` adds `hook`; `state` (`attached`, `detached`, `error`, `unknown`). Cgroup, `dae0peer_ingress` and `tproxy_sk_lookup` hooks report `unknown`: the link is held, but the kernel offers no query to confirm it. |
+| `ebpf.maps` | `state` (`ready`, `partial`, `error`, `unknown`) and `conn_state`: null or `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` is `{code,message}` with `code` one of `program_observation_failed`, `hook_observation_incomplete`, `routing_observation_failed`, `admission_observation_failed`, `map_observation_failed` and `observation_limit_reached`.
 
@@ -1491,9 +1482,36 @@ The optional [business-connection grace](./global.md#shutdown) does not permit d
 
 These exceptions can extend total shutdown beyond nominal per-stage or HTTP grace deadlines. See [control-plane ownership](../design/control-plane.md#native-observation-api).
 
+## Userspace engine
+
+Windows, and every build without the `ebpf` feature on Unix, runs the userspace engine. It serves part of both APIs.
+
+- **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. A file that fails validation or names an undefined outbound gets a 400 and the running configuration stays. A name that a subscription may provide is only logged; `/api/v1/reload` does the same. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
+- **Native API:** the routes below, plus the MCP path. Use a Clash dashboard via `clash_api` for a full web UI.
+
+| Route | Notes |
+| --- | --- |
+| `GET /health`, `/version`, `/capabilities`, `/runtime` | `/runtime` lists an inbound that stopped under `degradations`. |
+| `GET /runtime/memory`, `/runtime/outbounds` | `process.rss_bytes` is the resident memory (the working set on Windows), or null if the system does not tell. Outbounds cover the connections that are open now. |
+| `GET /nodes`, `/nodes/{id}`, `/providers`; `POST /providers/{name}/refresh` | `/nodes` takes `group_id`, `limit` and `cursor`. A provider's ID is its tag. The refresh answers when it is done. |
+| `GET /groups`, `/groups/{name}`; `PUT /groups/{name}/select`, `/groups/{name}/selection` | A group's ID is its tag. `selection` takes `{"member_id","network"}`, where `member_id` is a member's name or a node ID. |
+| `POST /probes` | Kind `http` only. Tests one node or every member of a group and answers with the results. |
+| `GET /connections`; `DELETE /connections/{id}`, `/connections?all=true` | `limit` keeps the newest. |
+| `GET /rules`, `/rule-sets`, `/dns/rules`; `POST /routing/trace`, `/rule-sets/{tag}/refresh` | The trace applies the current Clash mode: `outbound` is where the flow goes, `rule_outbound` what the rule says. |
+| `POST /dns/query`, `/dns/cache/flush`; `GET /dns/cache` | |
+| `GET /config`, `/config/sources/main`; `PUT /config/sources/main`; `POST /config/validate`, `/operations/reload`, `/reload` | See below. |
+| `PUT /x-honk/runtime/mode`; `GET /x-honk/tailscale` | |
+| `GET /x-honk/datapath/diagnostics` | `backend` is `tun` or `userspace_proxy`; `ebpf` is null, and `tun` is null without a TUN. `inbounds[]` gives the state of each inbound: `listening`, `stopped` or `not_started`. `state` is `failed` if a TUN or every listener is down, and `degraded` if only some listeners are. |
+
+This engine runs one configuration file, whose source ID is `main`. A `PUT` needs `If-Match` with the `content_sha256` it is based on. It checks and applies the new text, then replaces the file; if any step fails, the file and the running configuration stay as they were. `restart_required` names the changed sections that only a restart applies, such as `inbounds`. The file is not writable through the API if the process was started with several `-c` files or `-C`.
+
+An error is `{"error": "..."}`, not the error object of the gateway. Callers without a credential get only `GET` routes, with credentials removed.
+
+`clash_api` is opt-in (`--features clash_api`); `native_api` is always compiled.
+
 ## Enablement and authentication
 
-The API server starts only when `experimental.clash_api.external_controller` is non-empty and the binary includes the default-on `clash-api` feature. The controller requires a numeric socket address such as `127.0.0.1:9090` or `[::1]:9090`, not a DNS hostname. A leading `:port` binds `0.0.0.0:port`.
+The API server starts only when `experimental.clash_api.external_controller` is non-empty and the binary includes the `clash_api` feature. The controller requires a numeric socket address such as `127.0.0.1:9090` or `[::1]:9090`, not a DNS hostname. A leading `:port` binds `0.0.0.0:port`.
 
 An invalid address is logged and does not stop the engine.
 
@@ -1507,31 +1525,31 @@ A WebSocket upgrade may instead pass `?token=<percent-encoded-secret>`. honk per
 
 The header must be exactly `Bearer ` followed by the secret, with that case and one space. On a WebSocket upgrade a nonempty `token` is checked instead of the header, so a wrong token fails even with a correct header. Failure returns `401 {"message":"Unauthorized"}`.
 
-Ordinary HTTP requests use the Bearer header. An empty `secret` disables authentication. The `/ui` static tree is outside the API authentication layer.
+Ordinary HTTP requests use the Bearer header. An empty `secret` disables authentication and is accepted only on a loopback address. The `/ui` static tree is outside the API authentication layer.
 
 The API has no TLS. Bind it to localhost or place a TLS reverse proxy in front of it, and set a strong `secret` when untrusted clients can reach the listener.
 
-The Clash listener allows any CORS origin and has none of the native API's Host or Origin checks.
+With a `secret`, the Clash listener allows any origin unless [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) lists some, and it does not check the Host. Without one, it answers only [local requests and listed origins](./experimental.md#authentication-and-transport).
 
-The shipped `config.dae` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` emits a startup warning but is still allowed. The warning and the allowance cover wildcard and assigned addresses, regardless of firewall configuration.
+The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` fails validation, so honk refuses to start or reload. This covers wildcard and assigned addresses, regardless of firewall configuration.
 
 ## Endpoint map
 
-The table follows the router in `crates/honk-core/src/clash_api.rs`.
+The table follows the router in `crates/honk-clash-api/src/gateway/mod.rs`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/` | Return the Clash hello document, or redirect a non-JSON client to `/ui/` when external UI hosting is enabled. |
 | GET | `/version` | Return `honk <build-version>` (including the release tag, using the same build identity as the CLI) and Clash premium and meta capability flags. |
 | GET | `/configs` | Return the current mode, the implemented Clash-compatible configuration snapshot, and safe active-generation diagnostics under `honk-diagnostics`. |
-| PUT | `/configs` | Compatibility no-op; accepts the request and returns `204 No Content`. |
-| PATCH | `/configs` | Set `mode` to `Rule`, `Global`, or `Direct`; matching is case-insensitive. |
+| PUT | `/configs` | Reload the running configuration file, as `SIGHUP` does, and return `204 No Content` once it is active. `path` may be empty or name that file; another path or a `payload` gets a 400, and so does a configuration that is rejected. An instance started from several sources (`-C`, more than one `-c`, or `-c stdin`) runs from a merged copy made at startup and always answers 400. |
+| PATCH | `/configs` | Set `mode` to any `mode-list` entry: `Rule`, `Global`, `Direct` or a custom [`mode_list`](./experimental.md#clash_apimode_list) name; matching is case-insensitive. |
 | GET | `/proxies` | Return every node and group plus the synthetic `GLOBAL` selector. |
 | GET | `/proxies/{name}` | Return one node, group, or `GLOBAL` selector. |
 | PUT | `/proxies/{name}` | Select a direct member of a Selector group with `{"name":"member"}`; also mutates the synthetic `GLOBAL` selector. Automatic groups, including Score, reject writes. |
 | GET | `/proxies/{name}/delay` | Run an on-demand proxied delay test against the caller's `?url=` for a node or group. Already-warm transports are reused; every cold reusable session or QUIC client is warmed in a throwaway runtime before timing. |
 | GET | `/group/{name}/delay` | Test all group members against the caller's `?url=` with up to `URLTEST_MAX_CONCURRENT` (10) proxied dials, returning successful member delays with the same timing semantics. |
-| GET | `/rules` | Return one row per route. Simple matchers use native Clash rule types; compound, negated and `must` rules use `complex` with the full dae statement. |
+| GET | `/rules` | Return one row per route. Simple matchers use native Clash rule types; compound, negated and `must` rules use `complex` with the full statement. |
 | GET | `/connections` | Return a connection snapshot, or stream snapshots after a WebSocket upgrade. |
 | DELETE | `/connections` | Close all tracked connections. |
 | DELETE | `/connections/{id}` | Close one tracked connection. |
@@ -1540,7 +1558,7 @@ The table follows the router in `crates/honk-core/src/clash_api.rs`.
 | GET | `/stats` | Return the userspace outbound, ready-pool, warm-resource, Score selection-reason, and UDP snapshot documented below. |
 | GET | `/logs` | Stream tracing events over WebSocket or chunked JSON lines from one shared 256-slot broadcast queue; `?level=` defaults to `info`. |
 | GET | `/dns/query` | Resolve `?name=` through honk DNS and return DoH-style JSON; `?type=` defaults to `A`. |
-| POST | `/cache/fakeip/flush` | Compatibility no-op returning 204; no FakeIP mappings are persisted to flush. |
+| POST | `/cache/fakeip/flush` | Flushes the DNS cache (same handler as `/cache/dns/flush`) and returns 204; no separate FakeIP store is cleared. |
 | POST | `/cache/dns/flush` | Flush the live DNS cache, its persisted DNS state, and domain-upstream bootstrap caches. |
 | GET | `/providers/proxies` | Expose non-empty groups as Clash proxy providers. Each provider is a group, not a subscription; subscription state is under [Provider observations and refresh](#provider-observations-and-refresh). |
 | GET | `/providers/rules` | Return the current stub document `{"providers":[]}`. |
@@ -1556,11 +1574,11 @@ Each subscriber's level filter runs after the shared queue. Lagged clients skip 
 {"version":"honk <build-version>","premium":true,"meta":true}
 ```
 
-`GET /configs` also returns fixed compatibility fields that configure nothing: `mode-list: ["Rule","Global","Direct"]`, `port`, `socks-port` and `mixed-port` of 0, `allow-lan` and `ipv6` false, `bind-address: "*"`, the configured `log-level`, and `tun: {"enable":false}`.
+`GET /configs` also returns `mode-list`, the effective mode list (`Rule`, `Global`, `Direct`, then `experimental.clash_api.mode_list`), and fixed compatibility fields that configure nothing: `port`, `socks-port` and `mixed-port` of 0, `allow-lan` and `ipv6` false, `bind-address: "*"`, the configured `log-level`, and `tun: {"enable":false}`.
 
 `GET /proxies` returns `{"proxies":{"<name>":<document>}}`; `GET /proxies/{name}` returns one document. A node document has `name`, `type`, `udp: true`, `alive` and `history`. A group document has `name`, `type`, member names in `all`, its TCP choice in `now` and `history`; Score adds `scoreVerification`. `GLOBAL` has `type: "selector"`, `all` and `now` but no `history`.
 
-Node `type` is `Shadowsocks`, `Trojan`, `Vmess`, `Vless`, `Socks5`, `Hysteria2`, `Tuic`, `Juicity`, `AnyTLS`, `Chain`, `Direct` or `Reject` (for `block`). Group `type` is `selector`, `url_test`, `load_balance` or `fallback`; Score reports `url_test`. A `history` entry is `{time,delay}` from the latest real TCP IPv4 measurement. Node `alive` is the TCP health state of the address families that have a result from qualified health checks or real traffic: `true` when any of them is alive or none has a result yet, `false` when all of them are dead; `history` keeps the last successful sample, so a node with `alive: false` can still show a delay.
+Node `type` is `Shadowsocks`, `Trojan`, `Vmess`, `Vless`, `Socks5`, `Hysteria2`, `Tuic`, `AnyTLS`, `Chain`, `Direct` or `Reject` (for `block`). Group `type` is `selector`, `url_test`, `load_balance` or `fallback`; Score reports `url_test`. A `history` entry is `{time,delay}` from the latest real TCP IPv4 measurement. Node `alive` is the TCP health state of the address families that have a result from qualified health checks or real traffic: `true` when any of them is alive or none has a result yet, `false` when all of them are dead; `history` keeps the last successful sample, so a node with `alive: false` can still show a delay.
 
 `GET /rules` returns `{"rules":[{"type","payload","proxy"}]}`, built from the configured routing rules, without native rule IDs or a fallback row.
 
@@ -1687,7 +1705,7 @@ Set `experimental.clash_api.external_ui` to serve a static dashboard directory. 
 
 `assets.ui.url` replaces the built-in zashboard URL, while `HONK_UI_DOWNLOAD_URL` remains the highest-precedence override.
 
-Every download hop accepts only HTTP(S), with at most five redirects and a 128 MiB limit on the downloaded ZIP body. HTTPS-to-HTTP redirects and IP-literal hosts are allowed. Each hop follows routing or the effective route from `assets.ui.route` then `assets.route`.
+Every download hop accepts only HTTP(S), with at most five redirects and a 128 MiB limit on the downloaded ZIP body. A redirect from HTTPS to HTTP is refused; IP-literal hosts are allowed. Each hop follows routing or the effective route from `assets.ui.route` then `assets.route`.
 
 `assets.ui.route` overrides `assets.route` for the initial request and redirects. `direct` uses the direct HTTP client. A group forces its selected outbound leaf.
 
@@ -1730,7 +1748,7 @@ Download or extraction failures are logged and do not stop the engine.
   },
   warm: {
     nodes: { preconnect, health, udp, selector, traffic },
-    sessions: { anytls, vless, tuic, juicity, hysteria2 }
+    sessions: { anytls, vless, tuic, hysteria2 }
   },
   tcp: {
     activeFlows, limit, capacity: { rejected }
@@ -1815,7 +1833,7 @@ All `dns` fields are process-lifetime `u64` event counters shared across active 
 
 The byte counters include completed pooled connections, as do the packet, UDP-byte, I/O, loss, black-hole and congestion counters.
 
-Pooled TUIC, Juicity and Hysteria2 connections sample flow-control state once per second.
+Pooled TUIC and Hysteria2 connections sample flow-control state once per second.
 
 | Window-growth input | Effect |
 | --- | --- |
@@ -2059,7 +2077,6 @@ A one-second sampler reads the owned kernel queue independently of packet dispat
 | `warm.sessions.anytls` | Retained AnyTLS pool sessions. |
 | `warm.sessions.vless` | Retained VLESS pool sessions. |
 | `warm.sessions.tuic` | Occupied TUIC client slots. |
-| `warm.sessions.juicity` | Occupied Juicity client slots. |
 | `warm.sessions.hysteria2` | Occupied Hysteria2 client slots. |
 
 A node may count under several explicit reasons. The gauges follow the current runtime generation, so drained resources disappear from the next snapshot.

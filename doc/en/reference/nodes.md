@@ -1,78 +1,100 @@
 # Nodes and share links
 
-`node { ... }` declares dialable outbounds from share links and assigns each one a stable runtime identity.
+`outbounds[]` entries declare dialable nodes in the JSON configuration; subscription share links decode into the same node model. Each node has a stable runtime identity.
 
 ## Example
 
-```dae
-node {
-    iris: 'socks5://10.10.10.1:2077'
-    'hk1': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk1.example.com:8388#fragment-name'
-    'trojan://secret@example.com:443?sni=example.com#trojan1'
-    socks5://10.10.10.2:1080
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "iris", "server": "10.10.10.1", "server_port": 2077 },
+    { "type": "shadowsocks", "tag": "hk1", "server": "hk1.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "trojan1", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com" },
+    { "type": "socks", "tag": "socks5-10.10.10.2", "server": "10.10.10.2", "server_port": 1080 }
+  ]
 }
 ```
 
 ## Fields
 
-The Node model exposes the fields below. Share links fill the operator-facing fields from the scheme, userinfo, authority, fragment and query; structured loaders, import and runtime fill the rest. None of these fields is a separate key inside dae `node {}`: declare nodes as links or [proxy chains](#proxy-chains) under [`node {}` declarations](#node--declarations).
+The Node model exposes the fields below. Share links fill the operator-facing fields from the scheme, userinfo, authority, fragment and query; structured loaders, import and runtime fill the rest. In JSON configuration a node is an `outbounds[]` entry with `type`, `tag`, `server` and `server_port` plus its protocol fields; a [proxy chain](#proxy-chains) is a `type: chain` entry with a `hops` array. Share links themselves arrive through [subscriptions](./subscription.md) and fill the same fields.
 
 Flat structured input requires `name`, `protocol`, `address` and `port`, even when `host` is set. A chain gives `protocol: chain`, `address: ""`, `port: 0` and a `hops` list. Defaults in the table are model defaults.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `id` | UUID | derived | Stable content identity; nil is invalid at runtime. See [Node identity](#node-identity). |
-| `name` | string | `""` | Dae tag, decoded fragment, `remark` query, VMess `ps`, or the credential-free `{scheme}-{host}` fallback. |
+| `name` | string | `""` | Outbound `tag`, decoded fragment, `remark` query, VMess `ps`, or the credential-free `{scheme}-{host}` fallback. |
 | `protocol` | enum | `ss` | Derived from the share-link scheme; `chain` for a proxy chain. |
 | `address` | string | `""` | `host:port` parsed from the link; it does not supply a missing port. |
 | `host` | string | `""` | Explicit server host; otherwise `Node::host()` derives it from `address`. |
 | `port` | u16 | `0` | Server port; a URL-shaped link uses `443` when it omits the port, and a v2rayN VMess payload requires a valid port. |
 | `username` / `password` | string? | `null` | Protocol credentials; flat VMess and VLESS read the user UUID from `password`. |
-| `encryption` | string? | `null` | SS/VMess cipher or VLESS Encryption client string; Shadowsocks falls back to `aes-128-gcm` at dial time when omitted. See [Encryption](#encryption). |
-| `packet_encoding` | `VlessUdpEncoding` | VLESS `auto` | VLESS fallback encoding: `auto`, `native`, `xudp` or `uot-v2`; the canonical URI `packetEncoding=none` maps to `native`. |
+| `encryption` | string? | `null` | SS cipher, VMess cipher (`auto`, `aes-128-gcm`, `chacha20-poly1305`, `none`, `zero`), or VLESS Encryption client string; Shadowsocks falls back to `aes-128-gcm` at dial time when omitted. See [Encryption](#encryption). |
+| `packet_encoding` | string / `VlessUdpEncoding` | VLESS `auto` / VMess omitted | VLESS fallback encoding (`auto`, `native`, `xudp`, `uot-v2`) or VMess UDP encoding (`native` = `CMD_UDP`, `xudp` = `CMD_MUX`); canonical URI `packetEncoding=none` maps to `native`. |
 | `multiplex` | `VlessMultiplex` | VLESS `{"protocol":"off"}` | VLESS carrier selection: `off`, `h2` or `xray`; shapes are under [VLESS UDP and multiplexing](#vless-udp-and-multiplexing). |
-| `plugin` / `plugin_opts` | string? | `null` | SIP002 plugin metadata; subscription import rejects a non-empty value because proxy plugins are unsupported. |
-| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `grpc`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
+| `plugin` / `plugin_opts` | string? | `null` | Shadowsocks SIP002 plugin name and options. `simple-obfs` (`obfs` / `obfs-local` / `simple-obfs` with `http` or `tls` mode) and `shadow-tls` v3 execute on Shadowsocks TCP; unsupported plugins are rejected at dial time and skipped by subscriptions. |
+| `transport` | string | `"tcp"` | Stream transport: empty or `tcp`, `ws`, `httpupgrade`, `grpc`, `quic`, or canonical `xhttp`, which input `splithttp` normalizes to; see [Stream transports](#stream-transports). |
 | `tls` | bool | `false` | Stream TLS flag; Trojan and AnyTLS links enable it, and canonical VLESS links keep the historical enabled default. |
 | `sni` | string? | `null` | TLS server name; non-empty `sni` and `peer` claims must agree, then an unconsumed `host` supplies the fallback. |
-| `tls_alpn` | string[] | `[]` | Raw-TCP TLS ALPN names for AnyTLS and TCP Trojan/VMess/VLESS. See [`tls_alpn`](#tls_alpn). |
+| `tls_alpn` | string[] | `[]` | Raw-TCP TLS ALPN names for AnyTLS and TCP Shadowsocks/Trojan/VMess/VLESS. See [`tls_alpn`](#tls_alpn). |
 | `skip_cert_verify` | bool | `false` | Certificate-verification bypass from the `allowInsecure`, `allow_insecure` and `insecure` claims. See [`skip_cert_verify`](#skip_cert_verify). |
 | `ech_enabled` | bool | `false` | Static ECH config present, or `ech=1`/`true`. |
-| `ech_config` | string? | `null` | Base64 ECHConfigList from `ech_config` or `echconfig`. |
-| `ech_config_path` | string? | `null` | Structured-loader path to a base64 ECHConfigList; not a share-link query. |
-| `reality_public_key` | string? | `null` | REALITY X25519 public key from `pbk`. |
+| `ech_config` | string? | `null` | Base64-encoded RFC 9849 `ECHConfigList` (max 65,537 decoded bytes) from `ech_config`, `echconfig`, or `ech=<base64>`. |
+| `ech_config_path` | string? | `null` | Structured-loader path to a Base64-encoded RFC 9849 `ECHConfigList`; not a share-link query. |
+| `reality_public_key` | string? | `null` | REALITY X25519 public key from `pbk`. Required when `tls.reality.enabled` is `true`. |
 | `reality_short_id` | string? | `null` | REALITY short ID from `sid`. |
 | `reality_spider_x` | string? | `null` | Stored `spx`; a REALITY link defaults it to `/`. |
+| `reality_mldsa65_verify` | string? | `null` | Optional REALITY ML-DSA-65 extension verification key (`pqv` query or sing-box `mldsa65_verify`). |
+| `reality_cipher_suites` | string[] | `[]` | Optional allowed TLS 1.3 cipher suites enforced after REALITY handshake. |
 | `flow` | string? | `null` | VLESS `xtls-rprx-vision` or `xtls-rprx-vision-udp443`; Shadowrocket `xtls=2` selects the base flow. |
 | `network` | string? | `null` | Packet capability for supported protocols; independent of VMess JSON `net` and other stream-transport fields. |
-| `ws_path` / `ws_host` | string? | `null` | WebSocket `path` and Host header. |
+| `udp_over_tcp` | bool | `false` (omitted on output) | Enables non-connect UoT v2 for Shadowsocks, SOCKS5, VMess (when `network` permits UDP), and NaiveProxy. |
+| `multiplex` | object? | `null` | Stream multiplex options (`enabled`, `protocol`: `h2mux`/`smux`/`yamux`, `max_connections`, `min_streams`, `max_streams`, `padding`) for Shadowsocks, Trojan, and VMess. |
+| `ss_opts` | object? | `null` | Trojan Shadowsocks AEAD inner-layer options (`enabled`, `method`: `aes-128-gcm`/`aes-256-gcm`/`chacha20-ietf-poly1305`, `password`). |
+| `ws_path` / `ws_host` | string? | `null` | At upgrade time an empty path becomes `/` and a relative path gains a leading `/`. Existing escapes and the query are preserved. The request URI and Host header bracket bare IPv6 literals. An explicit Host keeps its port. |
 | `ws_headers` | object | `{}`; empty maps are omitted on output | Additional WebSocket upgrade headers. See [`ws_headers`](#ws_headers). |
 | `grpc_service` | string? | `null` | gRPC `serviceName` or `service_name`. |
 | `xhttp` | object? | omitted | Canonical XHTTP options in flat structured input and output. See [`xhttp`](#xhttp). |
 | `hy2_auth` / `hy2_obfs` | string? | `null` | Hysteria2 authentication and salamander password. |
 | `hy2_up_mbps` / `hy2_down_mbps` | u32? | `null` | Hysteria2 brutal sender and receiver bandwidth hints. |
-| `hy2_port_hopping` / `hy2_hop_interval` | string? / u64? | `null` | Hysteria2 `mport` port list and `mhop` hop seconds. See [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). |
+| `hy2_port_hopping` / `hy2_hop_interval` / `hy2_hop_interval_max` | string? / u64? / u64? | `null` | Hysteria2 `mport` port list and `mhop` hop interval bounds in seconds (`[hop_interval, hop_interval_max]`). See [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). |
 | `hy2_init_stream_recv_window` / `hy2_init_conn_recv_window` | u64? | `null` | Hysteria2 QUIC receive windows. See [`hy2_init_stream_recv_window` / `hy2_init_conn_recv_window`](#hy2_init_stream_recv_window--hy2_init_conn_recv_window). |
-| `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 `disablePathMTUDiscovery`. |
+| `hy2_disable_mtu_discovery` | bool? | `null` | Hysteria2 compatibility alias for `quic_disable_mtu_discovery`. Conflicting booleans reject the node. Hysteria2 writes both keys when `true`. When `false`, JSON and YAML write only the old key as `null`, and TOML omits both keys. |
+| `quic_disable_mtu_discovery` | bool | `false` (omitted on output) | Disables QUIC path MTU discovery for Hysteria2 and TUIC. |
 | `quic_mtu` | u16? | `null` | QUIC UDP payload size from `mtu`. See [`quic_mtu`](#quic_mtu). |
+| `tls_key_exchange_groups` | string[] | `[]` | Ordered TLS / QUIC key exchange group names (`X25519MLKEM768`, `SecP256r1MLKEM768`, `X25519`, `SecP256r1`/`P-256`, `SecP384r1`/`P-384`); hybrid-only lists reject VLESS Vision. |
+| `snell_quic_proxy` | bool | `false` (omitted on output) | Enables Snell v5/v6 QUIC proxy transport (`version` 5 or 6 only). |
+| `wg_private_key` / `wg_public_key` / `wg_preshared_key` | string? | `null` | Base64 32-byte local private key, peer public key, and optional preshared key for standalone `wireguard` outbounds. |
+| `wg_local_address` / `wg_mtu` / `wg_reserved` / `wg_persistent_keepalive` | string[] / u16? / `[u8; 3]?` / u16? | `[]` / `null` | WireGuard tunnel interface IP/CIDR list, interface MTU (`>= 576`), optional 3-byte client-ID header field, and keepalive seconds. |
+| `masque_local_address` / `masque_path` / `masque_headers` | string[] / string? / object | `[]` / `null` / `{}` | Optional `masque` tunnel IP/CIDR request list, CONNECT-IP URI template path (default `/.well-known/masque/ip/*/*/`), and custom HTTP request headers. |
+| `masque_version` / `masque_disable_version_fallback` / `masque_mtu` / `masque_congestion` | u8? / bool / u16? / string? | `null` (`3`) / `false` / `null` (`1280`) / `null` | MASQUE preferred HTTP version (`1`, `2`, `3`), H3 -> H2 -> H1 fallback toggle, tunnel MTU (`1280..=9000`), and H3 QUIC congestion controller (`cubic`, `bbr`, `new_reno`). |
 | `tls_pin_sha256` | string? | `null` | Leaf-certificate SHA-256 pin from `pinSHA256` or `pin_sha256`. See [`tls_pin_sha256`](#tls_pin_sha256). |
 | `tuic_uuid` / `tuic_password` | string? | `null` | TUIC credentials; flat aliases must agree with `username` / `password`. |
-| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC and Juicity](#tuic-and-juicity). |
+| `tuic_congestion` / `tuic_alpn` | string? | `null` | TUIC `congestion_control` and comma-separated `alpn`; see [TUIC](#tuic). |
+| `tuic_udp_relay_mode` / `tuic_zero_rtt` / `tuic_heartbeat_interval` | string? / bool / u64? | omitted | TUIC UDP relay mode (`native` or `quic` UDP-over-stream), QUIC 0-RTT early-data dialing, and heartbeat/keepalive interval in seconds (default 10 s). |
 | `tuic_init_stream_recv_window` / `tuic_init_conn_recv_window` | u64? | `null` | TUIC QUIC receive windows; effective defaults are 8 MiB / 8 MiB, with the conn window auto-tuned up to 32 MiB. |
-| `juicity_uuid` / `juicity_password` | string? | `null` | Juicity credentials; flat aliases must agree with `username` / `password`. |
 | `anytls_password` | string? | `null` | AnyTLS secret copied from the link userinfo. |
 | `anytls_min_idle_session` | usize? | `null` | Requested idle-session floor from `min_idle_session`; effective default `0`, bounded by the eight-session pool cap. |
 | `anytls_idle_session_check_interval` | u64? | `null` | Parsed `idle_session_check_interval` seconds; current runtime janitor cadence remains fixed at 30 s. |
 | `anytls_idle_session_timeout` | u64? | `null` | Idle eviction from `idle_session_timeout`; effective default 30 s. |
+| `anytls_padding_scheme` / `anytls_disable_reuse` | string? / bool | omitted | Optional custom AnyTLS initial padding scheme (`stop=...`) and single-use session mode (`disable_reuse`). |
 | `hops` | string[] | omitted | Chain hop node names from entry to exit. Other protocols discard the field and warn if the list is nonempty. |
-| `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a dae share-link query. |
-| `tags` | string[] | `[]` | Classification metadata; not a dae share-link query. |
+| `snell_psk` | string? | `null` | Snell pre-shared key; flat alias of `password`. |
+| `snell_version` | u8? | `null` | Snell protocol version 3–6; effective default 4 (v5 uses the v4 TCP wire format). UDP is relayed over TCP; `network` controls the UDP capability as it does for AnyTLS. |
+| `snell_mode` | string? | `null` | Snell v6 record framing `default`, `unshaped` or `unsafe-raw`; valid only with version 6, effective default `default`. |
+| `snell_reuse` | bool? | `null` | CommandConnectV2 connection reuse for TCP, v4+ only. Each node keeps up to 10 idle connections for 15 s (60 s on v6); UDP always opens a new connection. |
+| `snell_obfs` | string? | `null` | simple-obfs mode `http` or `tls` around every TCP connection; v3–v5 only. Surge's official `snell-server` does not accept the `tls` mode of honk and other open-source clients (mihomo, opensnell); use `http`. |
+| `snell_obfs_host` | string? | `null` | HTTP `Host` header or TLS SNI for obfs; requires `snell_obfs` and defaults to the server address. |
+| `snell_cipher` / `snell_userkey` / `snell_obfs_uri` | string? | omitted | Snell v3 cipher (`aes-128-gcm`, `aes-256-gcm`, `chacha20-ietf-poly1305`), optional per-user client key (1–255 bytes), and HTTP simple-obfs request path (`/`-prefixed). |
+| `mark` | u32? | `null` | Structured-model outbound `SO_MARK`; not a share-link query. |
+| `tags` | string[] | `[]` | Classification metadata; not a share-link query. |
 | `subscription_id` / `group_id` | UUID? | `null` | Import and runtime ownership metadata. |
 | `created_at` / `updated_at` | datetime | current time | Runtime metadata. |
 
 All nodes require a nonempty name. Physical proxies require an effective host and an explicit nonzero `port`. `address` does not supply a missing port, and address-only IPv6 requires an explicit `host`. The injected `direct` and `block` nodes are endpoint-exempt. A [chain](#proxy-chains) requires an empty host and address and port `0`.
 
-In URL userinfo, Trojan, AnyTLS, VLESS and VMess use the password part of `user:pass`, or the whole userinfo when it has no colon. Hysteria2 keeps `user:pass` whole, TUIC and Juicity read `uuid:password`, and SOCKS5 keeps both parts. Credentials are percent-decoded and must be valid UTF-8. Write a literal `:` or `@` inside a secret as `%3A` or `%40`.
+In URL userinfo, Trojan, AnyTLS, VLESS and VMess use the password part of `user:pass`, or the whole userinfo when it has no colon. Hysteria2 keeps `user:pass` whole, TUIC reads `uuid:password`, and SOCKS5 keeps both parts. Credentials are percent-decoded and must be valid UTF-8. Write a literal `:` or `@` inside a secret as `%3A` or `%40`.
 
 ### `tls_alpn`
 
@@ -122,13 +144,15 @@ Selects Hysteria2 port hopping: the `mport` port list and the `mhop` hop interva
 
 `mport` takes comma-separated ports and inclusive ranges, such as `443,5000-5010`; empty segments are skipped. A repeated port or an overlapping range rejects the node before dialing, including `443,443`; a singleton stays valid. The official client form with hop ports in the authority (`:443,5000-6000`) is equivalent to `mport`; specifying both rejects, and a malformed embedded list fails at parse time. The embedded authority form still rejects empty segments.
 
-`mhop` is a bare unsigned integer in seconds: write `30`, not `30s`. `500ms` and `1s` are ignored with a redacted warning. The default is `30`, and a configured value clamps to the upstream minimum of `5`.
+`mhop` takes an unsigned integer in seconds (`30`, not `30s`) or an inclusive `min-max` second range (`10-30`) to populate `hy2_hop_interval` and `hy2_hop_interval_max`. The default is `30`, and configured bounds clamp to the upstream minimum of `5`.
 
 Valid specifications keep their spelling.
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
@@ -144,15 +168,19 @@ In a share link, a malformed or out-of-range value is ignored rather than reject
 
 Sets the QUIC UDP payload size from `mtu`. Takes an integer from 1200 to 65527. The advertised receive size defaults to `1252` and shares that range.
 
-Send MTU starts at 1200 and grows through path-MTU discovery. An explicit `mtu` sets both the initial send MTU and the discovery bound.
+By default, the send MTU starts at 1200 bytes and can grow through path MTU discovery. An explicit `mtu` sets both the initial UDP payload size and the upper bound for discovery. Setting `quic_disable_mtu_discovery` to `true` stops the client from sending path MTU probes.
 
-A value above 1252 enables GSO on regular sockets, excluding the Hysteria2 obfuscation and hopping socket. `HONK_QUIC_GSO=0` disables GSO.
+UDP GSO is enabled by default on regular sockets, and on Linux also on Hysteria2 obfuscation and port-hopping sockets (capped at 16 segments and a 65,507-byte UDP batch limit, with automatic fallback to single-packet sends when unsupported). `HONK_QUIC_GSO=0` disables GSO.
 
 In a share link, a malformed or out-of-range `mtu` is ignored rather than rejecting the link.
 
-```dae
-node {
-    quic_mtu: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?mtu=1300#quic-mtu'
+Hysteria2 and TUIC share links check `disablePathMTUDiscovery`, `disable_mtu_discovery`, then `disable-mtu-discovery`. The first spelling present wins, using its last occurrence. `1` or ASCII case-insensitive `true` disables discovery. All other values, including an empty string or `true` with surrounding whitespace, are accepted as `false`.
+
+```json
+{
+  "outbounds": [
+    { "type": "tuic", "tag": "quic_mtu", "server": "edge.example", "server_port": 443, "tuic_uuid": "00000000-0000-4000-8000-000000000001", "tuic_password": "secret", "quic_mtu": 1300 }
+  ]
 }
 ```
 
@@ -164,9 +192,11 @@ The link sources are `pinSHA256` and, when that is absent, `pin_sha256`. The def
 
 honk rejects an empty or malformed pin; it never falls back to PKI.
 
-```dae
-node {
-    hy2_pin: 'hysteria2://secret@example.com:443?pinSHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#hy2-pin'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2_pin", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "tls_pin_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" }
+  ]
 }
 ```
 
@@ -182,22 +212,24 @@ Values used by the selected protocol still undergo normal parsing and validation
 
 `vless_mode` is removed from VLESS flat input; use `network` for packet permission, `packet_encoding` for fallback, and `multiplex` for carrier selection. Its raw presence rejects the node even when its value is `null` or an old recognized spelling. The only remaining `vless_mode: "legacy"` field is a non-VLESS serialization placeholder retained for flat-format compatibility. It does not configure VLESS, and non-VLESS behavior and identity are unchanged.
 
-Flat credential aliases are compared before incompatible fields are stripped:
+honk compares these flat aliases before stripping incompatible fields.
 
 | Protocol | Aliases that must agree |
 | --- | --- |
-| Hysteria2 | `hy2_auth` / `password` |
+| Hysteria2 | `hy2_auth` / `password`, `hy2_disable_mtu_discovery` / `quic_disable_mtu_discovery` |
 | TUIC | `tuic_uuid` / `username`; `tuic_password` / `password` |
-| Juicity | `juicity_uuid` / `username`; `juicity_password` / `password` |
 | AnyTLS | `password` / `anytls_password` |
+| Snell | `password` / `snell_psk` |
 
 Missing or null claims are absent. Supplied strings must agree byte for byte, including empty strings and surrounding spaces. An empty credential remains subject to its protocol's requirements. Flat credential fields remain strings; numeric coercion applies only to subscription feeds.
+
+TUIC strips `hy2_disable_mtu_discovery`. Non-QUIC protocols strip both MTU discovery keys. The `incompatible-node-fields` warning lists discarded boolean fields even when set to `false`.
 
 `tls_alpn` is deliberately excluded from legacy stripping; see [`tls_alpn`](#tls_alpn).
 
 VMess cipher claims accept `auto` and `aes-128-gcm`, case-insensitively, and store lowercase names. Empty optional claims use the default. These sources must agree before assignment: JSON `scy`/`security`, encoded share-link `encryption`/`scy`/cipher-valued `security`, and supported feed cipher aliases. Unsupported or conflicting values reject the node. In encoded share links, `security=none` and `security=tls` still select TLS behavior, not a cipher. Record positional ciphers remain lower-priority fallbacks.
 
-TUIC share links and feeds accept only absent, empty, or `native` relay mode. Unsupported `udp-relay-mode`/`udp_relay_mode` claims reject the entry even beside a valid alias.
+TUIC share links and feeds accept absent, empty, `native`, or `quic` (`udp-relay-mode` / `udp_relay_mode`). Conflicting or unsupported relay claims still reject the entry.
 
 | Hysteria2 source | Obfuscation rules |
 | --- | --- |
@@ -205,7 +237,7 @@ TUIC share links and feeds accept only absent, empty, or `native` relay mode. Un
 | Clash | Accept case-insensitive Salamander with a nonblank password. |
 | sing-box | Require an exact lowercase type; reject active incomplete obfuscation objects. |
 
-Duration conversion rejects negative, nonfinite, and out-of-range values instead of saturating them. Structured feed seconds fields round integer milliseconds up: `500ms` and `1000ms` both become `1`, and zero stays zero. Aliases are compared after that conversion. In share links, Hy2 `mhop` follows [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). AnyTLS share-link durations keep the seconds parser, and dae millisecond settings keep bare/ms/s syntax while truncating fractional milliseconds.
+Duration conversion rejects negative, nonfinite, and out-of-range values instead of saturating them. Structured feed seconds fields round integer milliseconds up: `500ms` and `1000ms` both become `1`, and zero stays zero. Aliases are compared after that conversion. In share links, Hy2 `mhop` follows [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval). AnyTLS share-link durations keep the seconds parser, and legacy `.dae` millisecond settings kept bare/ms/s syntax while truncating fractional milliseconds.
 
 Sing-box `hop_interval`, `idle_session_timeout`, and `idle_session_check_interval` preserve native numeric zero as an explicit value; missing or null remains absent. Hysteria2 records compare every `mhop`, `hop-interval`, and `hop_interval` occurrence after conversion to seconds, rejecting conflicts and invalid values even beside a valid alias.
 
@@ -216,7 +248,7 @@ Every canonical adapter completion applies intrinsic validation: ordinary share 
 - UUID-based protocols require valid UUIDs. Unsupported cipher, transport, packet capability, flow, ALPN context, or hopping sets reject before identity derivation.
 - Without VLESS Encryption, Vision requires TLS or REALITY. Constructed nodes also reject empty SNI/flow/network values that adapters normalize away.
 - Feed-only nonempty-password requirements remain format-specific. Optional SOCKS authentication and handler-supported empty credentials remain valid.
-- Invalid dae node lines and feed entries retain their existing skip policy; valid siblings survive.
+- Invalid node entries and feed entries retain their existing skip policy; valid siblings survive.
 - Parse-only Config fragments remain parse-only, except that invalid contained nodes now reject at construction.
 - Standalone serde preserves a supplied ID; runtime identity admission is separate.
 
@@ -226,37 +258,23 @@ Detailed Config loaders and configuration/registry admission keep the intrinsic 
 
 For VMess JSON with `net: "ws"`, an omitted or empty `host` uses the endpoint host in the WebSocket handshake. A supplied nonempty `host` remains the explicit override.
 
-## `node {}` declarations
+## Node declarations
 
-Each non-comment line is one share link. Tags and links may be quoted or bare. The [example](#example) covers both forms.
+Static nodes are `outbounds[]` entries in the JSON configuration (see the [example](#example)); share links are supplied by [subscriptions](./subscription.md), one link per line in a share-link list. The legacy `.dae` dialect and its entry syntax have been removed; the [dialect reference](./dialect.md) is now a stub pointing at the JSON configuration docs.
 
-Outside matching quotes, `#` starts a comment at the start of a statement or immediately after an ASCII space or tab.
-
-| Position of `#` | Result | Example |
-| --- | --- | --- |
-| After whitespace in a bare link | Starts a comment | `ss://…#hk1 # note` keeps the name `hk1`. |
-| Joined to text in a bare link | Remains link data | `ss://…#hk2#note` keeps `hk2#note`. |
-| Immediately after a closing link quote | Starts a compatibility comment and emits `legacy-glued-hash` at that byte | `'ss://…#hk1'#note` keeps `hk1`. |
-
-Put whitespace before a comment. honk skips the entry with `trailing-entry-text` when other text follows a closing quote. See the [dialect reference](./dialect.md) for quote-error and block rules.
-
-The parser accepts both tagged and untagged entries. A nonempty dae tag names the node. Otherwise a URL link takes its nonempty decoded fragment, then a nonempty `remark` query value, then `{scheme}-{host}`.
-
-An absent or empty VMess JSON `ps` remark uses `vmess-{host}` before validation. A non-empty dae tag then replaces it.
-
-In quoted tags and links, a backslash escapes the next character when locating the closing quote; the source escape is retained in the parsed text.
+A share link's name comes from its nonempty decoded fragment, then a nonempty `remark` query value, then `{scheme}-{host}`. An absent or empty VMess JSON `ps` remark uses `vmess-{host}` before validation.
 
 The parser handles invalid entries as follows:
 
 | Input | Result |
 | --- | --- |
 | Malformed link with a recognized scheme | Drop the entry with a warning. Known invalid fields retain a specific safe reason and schema path; unknown parse failures use `invalid-node-entry`. |
-| Unknown scheme or removed VLESS `vless_mode` | Reject the configuration. |
+| Unknown scheme or removed VLESS `vless_mode` | Reject the configuration (static entry) or drop the entry (subscription). |
 | Standalone `mux:` or `mux=` line | Reject the configuration. Use the link's exact `packetEncoding=`, `mux=`, and `udp=` query parameters for VLESS packet and carrier choices. |
 
 Diagnostics retain the original node-entry ordinal and source location. They never contain the raw link, value, or node name. Data entrypoints return diagnostics without logging; plain entrypoints report them once.
 
-An accepted link warns only with `legacy-*` codes. Any other warning on a node entry means the parser dropped it. A client validating a single `node { name: 'link' }` declaration in `syntax` mode can distinguish skipped and accepted links by code alone.
+An accepted link warns only with `legacy-*` codes. Any other warning on a node entry means the parser dropped it.
 
 In the legacy `ss://base64(method:password@host:port)` form, honk treats decoded credentials as literal text and does not URL-decode them: `%20` stays `%20`, and `?`, `/`, `#`, `:` and `@` remain password characters. The last `@` separates the endpoint; the userinfo may itself be `base64(method:password)`. A decoded payload without `@`, or credentials that cannot supply a method and password, is rejected. URL userinfo forms still percent-decode their credentials. The endpoint, path, query (including `/?plugin=...`) and fragment keep the usual URL handling.
 
@@ -282,6 +300,8 @@ Plaintext VLESS has a different identity from TLS. A REALITY key selects the aut
 | Empty | Retain the base ID. |
 
 Tuning and display metadata do not participate, except VLESS multiplex limits that change a physical path.
+
+VMess keeps its historical ID when `udp_over_tcp` is omitted or `false`, including for `network: tcp`. Enabling UoT v2 changes the ID. A UoT-enabled node restricted to TCP has a different ID from one that permits UDP.
 
 For XHTTP, identity also includes the effective TLS/plaintext posture and every accepted canonical XHTTP option, including headers, padding and POST pacing. Input aliases, header-name casing and equivalent range representations normalize before derivation. Existing TCP/WS/gRPC identity material is unchanged by adding XHTTP.
 
@@ -313,30 +333,41 @@ Identity is stable across rename, reload, and subscription refresh when the dial
 | --- | --- | --- | --- | --- |
 | `ss` | `shadowsocks` in Clash and sing-box `type` only | Yes | Yes | AEAD and Shadowsocks 2022 |
 | `trojan` | — | Yes | Yes* | TLS; TCP/WS/gRPC/XHTTP transport |
-| `vmess` | — | Yes | No | AEAD; TCP/WS/gRPC/XHTTP and REALITY; handler requires `rprx` |
-| `vless` | — | Yes | Configurable* | Native UDP, UoT v2, H2MUX, XUDP, Mux.Cool, Encryption, REALITY, and Vision; handler requires `rprx` |
+| `snell` | `snell` in Clash subscriptions | Yes | Yes* | Snell v3–v6; optional simple-obfs, TCP reuse in v4+ |
+| `vmess` | — | Yes | Configurable* | AEAD with opt-in UoT v2; TCP/WS/gRPC/XHTTP and REALITY |
+| `vless` | — | Yes | Configurable* | Native UDP, UoT v2, H2MUX, XUDP, Mux.Cool, Encryption, REALITY, and Vision |
 | `socks5` | — | Yes | Yes | CONNECT and UDP ASSOCIATE |
 | `hysteria2` | — | Yes | Yes | QUIC/H3, salamander, brutal/BBR, and port hopping |
 | `tuic` | — | Yes | Yes | TUIC v5 over QUIC |
-| `juicity` | — | Yes | Yes | Juicity over QUIC |
 | `anytls` | — | Yes | Yes* | Multiplexed TLS sessions and UoT v2 |
+| `http` | `https` | Yes | No | HTTP/1.1 and HTTP/2 CONNECT |
+| `naive` | `naive+https` | Yes | Configurable | Pooled H2 CONNECT with Chrome TLS, Variant 1 padding, and opt-in UoT v2 |
+| `trusttunnel` | `tt` | Yes | Yes | HTTP/2 CONNECT, or HTTP/3 with `h3` |
+| `shadowtls` | `shadow-tls` | Yes | No | ShadowTLS v3 TLSv1.3 carrier wrapper and chain hop |
+| `wireguard` | `wg` | Yes | Yes* | Userspace Noise + netstack WireGuard peer (`tailscale` feature) |
+| `masque` | `masque://` | Yes | Yes* | Standard RFC 9484 `CONNECT-IP` over H3 (QUIC Datagram + Capsule fallback) -> H2 -> H1 with userspace netstack (`tailscale` feature); imports sing-box `masque-client` endpoints |
 | `direct` | — | Yes | Yes | Reserved built-in bypass outbound; no share-link scheme |
+| `bridge` | — | Yes | Yes | Passes on the packets of TUN flows on Linux, rooted Android and Windows x64; see [Packet bridge](#packet-bridge). Everything else connects directly, by the interface that `interface` names if it is set. |
 | `block` | — | No | No | Reserved built-in reject outbound; no share-link scheme |
 | `chain` | — | Yes | Requires an eligible prefix and exit | Dials through two to four nodes in order. See [Proxy chains](#proxy-chains). |
 
-`network` can disable packet dialing for Trojan, AnyTLS and VLESS independently of their stream transport. VMess UDP is not implemented.
+`network` can disable packet dialing for Trojan, AnyTLS, TrustTunnel, VLESS and VMess independently of the stream transport. VMess defaults to TCP-only. Enable UoT v2 only with a compatible sing-box or mihomo peer. Stock Xray and v2ray VMess peers use different UDP framing, so leave UoT off for them. honk supports neither VMess `CMD_UDP` nor XUDP.
 
 | Protocol | UDP behavior |
 | --- | --- |
 | AnyTLS | Reject payloads above 16 KiB, matching anytls-go 0.0.13's relay buffer. Non-connect UoT v2 carries each datagram's destination and the server's real source address. One stream serves all destinations of a client source; unsolicited replies retain their real source. |
 | Trojan | One associate stream serves every destination of a client source and returns each reply's real source. A cooperating server can provide EIM/EIF behavior. Destinations share the stream's head-of-line blocking and fail together. |
+| VMess UoT v2 | Addressed datagrams travel over a VMess TCP stream. Loopback tests with a sing-box 1.12.4 inbound cover a single VMess node and a SOCKS5 → VMess chain. |
+| TrustTunnel | Uses a `_udp2` stream on a pooled HTTP/2 or HTTP/3 session. Frames carry only IP addresses, so honk resolves a domain first. The server must support `_udp2`; for one that offers only TCP CONNECT, set `network` to `tcp`. |
 
 SOCKS5 UDP ASSOCIATE keeps one control TCP connection and one relay socket per client source, shared by every destination of that source. Each reply returns the real remote peer named in its header. Whether a peer the client never contacted can reach it depends on the server: Dante's default `udp.connectdst: yes` connects its outbound socket only while a single destination has been used.
 
+**TCP half-close.** An application can close its sending side and still wait for the reply. AnyTLS cannot carry that: its FIN frame closes both directions, so honk sends it only when the whole connection ends, and a server that waits for the end of the request never answers. XHTTP in `packet-up` mode, which `auto` selects for ordinary TLS and cleartext, has no end-of-upload mark either; use `stream-up` or `stream-one` there.
+
 **UDP full-cone.** These UDP-capable proxy protocols share one association across all destinations of a client source and return each reply's real remote peer:
 
-- Hysteria2, TUIC, Shadowsocks (AEAD and 2022), Juicity, and SOCKS5;
-- Trojan and AnyTLS;
+- Hysteria2, TUIC, Shadowsocks (AEAD and 2022), and SOCKS5;
+- Trojan, AnyTLS, TrustTunnel, and VMess with UoT v2 enabled;
 - VLESS XUDP/Mux.Cool, UoT v2, and H2MUX.
 
 VLESS native UDP is the exception: its stream names one target. This applies to explicit `native` and to `auto` on UDP/53 and UDP/443 without Vision.
@@ -348,17 +379,60 @@ A reply from a previously uncontacted peer is delivered with that peer's source 
 - With protocol fallback, neither H2MUX nor an Xray UDP pool owns the path. For non-Vision nodes, `packetEncoding=auto` uses connected native UDP on ports 53 and 443. Its stream names one target, so those ports cannot be full-cone. Vision nodes and other ports use Single XUDP. Set `packetEncoding=xudp` to opt in on the native paths.
 - Single XUDP is not the default because of its measured cost. Against sing-box 1.12.4 on loopback with unpaced 1200-byte datagrams, it delivered about half of native's goodput and used 1.9–3.3 times the client CPU per MB. Its p99.9 latency tail was heavier; median and cold-start latency showed no measurable difference. XUDP also rejects datagrams above 7,526 bytes.
 - A VLESS source whose selected paths differ per port gets one association per selected path, even on one node. An example is an Xray UDP pool with UDP/443 `skip`, where 443 takes the protocol fallback instead of the pool.
-- Trojan, Juicity and AnyTLS carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
+- Trojan, AnyTLS, TrustTunnel and VMess UoT v2 carry all destinations of a source on one reliable stream. A stalled destination therefore delays its siblings, and a failed write ends all of them. Datagram carriers (Hysteria2, TUIC, Shadowsocks, SOCKS5) do not.
 - Port-53 flows do not publish client reply framing in the datapath, so an unsolicited reply to a port-53 flow depends on host forwarding.
 - All client sources share one process-wide foreign-reply socket pool, with one socket per peer address and a cap of seven sockets per endpoint of capacity. A new foreign peer above the cap evicts the least recently used socket. The janitor closes a socket unused for one NAT timeout.
 - Replies from a source's 64 most recently closed destinations are dropped instead of delivered as foreign replies. This covers connection closure and dead-node purges. Rebinding removes a destination from the list; the 65th closure removes the oldest entry. Idle expiry and transport errors do not add entries, so those peers can still send foreign replies while the source lives. Bound flows are unaffected.
-- VMess has no UDP backend.
 
 For protocols that own `network`, flat structured input accepts comma-separated `tcp`/`udp` tokens, ignoring token whitespace and ASCII case. `tcp` disables UDP, while `udp` and `tcp,udp` both permit it. Empty or whitespace-only text becomes absent and keeps the protocol's default capability. An unknown token such as `quic`, or an empty token inside a nonempty list, rejects the node. This controls UDP admission only; `udp` adds no TCP rejection policy.
 
-VMess and VLESS nodes still parse without the `rprx` Cargo feature, but no handler is registered and dialing fails with `No handler for protocol`. Normal feature-off builds do not allocate VLESS pools or carrier semaphores. `honk-core` and `honk-tool` enable `rprx` by default.
+VMess and VLESS handlers are always compiled in `honk-box` (the former `rprx` Cargo feature has been removed).
 
-`honk-core` injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only `filter: name(direct)` or `name(block)` spelled exactly admits one; see the [group reference](./groups.md#filter-resolution).
+The honk-box engine injects `direct` and `block` at startup and reload with fixed reserved IDs. User nodes may use neither those names nor those protocols. Groups do not draw them from the pool: only a group that names `direct` or `block` in `outbounds` has it as a member; see the [group reference](./groups.md#filter-resolution).
+
+### Packet bridge
+
+On Linux, rooted Android and 64-bit x86 Windows, a flow that a TUN inbound receives and the rules send to a `bridge` outbound leaves the host as the packets the application sent. Only the source address and port change, as on a router with NAT. TCP keeps its end-to-end behavior, and a `ping` is answered by the real host.
+
+These flows connect directly instead:
+
+- traffic from inbounds other than TUN, which includes the eBPF inbound and the TCP that `auto_redirect` takes;
+- TCP whose rules need sniffing, because the client sends nothing before its connection is accepted, and QUIC whose server name does not fit in the first packet;
+- flows that reach the bridge through a group with a load-balancing or `score` policy;
+- outbounds with `inet4_bind_address`, `inet6_bind_address` or `netns`;
+- everything on other systems and on Windows on ARM.
+
+A TUN flow to an address of the host itself is refused. If the bridge cannot start, honk logs one warning, connects these flows directly and tries again after a minute. A `ping` that is not passed on is answered by honk itself, whether or not the target is up.
+
+#### Linux and Android
+
+honk forwards through the kernel. The first flow for the outbound creates a second TUN, policy rules and routes that lead out of `interface`, and an nftables table for the source NAT. It also turns on IP forwarding. All of it is undone when honk stops, and within 30 seconds after a reload that no longer uses the outbound.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `interface` | the current default route | The interface that packets leave by. Changes of its routes are followed. |
+| `bridge_name` | `honk-bridge0`, `honk-bridge1`, … | Name of the TUN, at most 15 characters. |
+| `iproute2_table_index` | `2200` plus the number of the bridge | Routing table. 253 to 255 are refused. |
+| `iproute2_rule_index` | `100` | Priority of the policy rules, below 32766. It must come before the rules of the TUN inbound. |
+
+- honk needs root or `CAP_NET_ADMIN`, and a kernel with nftables NAT for `inet` tables (Linux 5.2). Android apps without root, whose TUN comes from `VpnService`, connect directly.
+- IP forwarding applies to the whole host: while a bridge runs, the host also routes for other machines that send it packets, unless a firewall refuses them.
+- Inside the host the packets use addresses from `192.0.2.0/24` and `2001:db8::/120`.
+- A firewall that drops forwarded packets, such as the one of Docker or of Android, keeps the bridge from starting. The warning names the interface: accept what comes from it and goes to it, and set `bridge_name` so that the name stays the same.
+- Every bridge needs a `bridge_name` and an `iproute2_table_index` of its own, also when two TUN inbounds use the same outbound. The second one connects directly. Nothing else may use the table.
+- Software that starts while a bridge runs, such as Docker, may rely on the forwarding that honk turned on. Turn it on yourself with `sysctl` if so, and honk leaves it on.
+- A honk that was killed leaves the rules, the nftables table and the forwarding switch behind. The next bridge of the same name removes the rules and the table.
+
+#### Windows
+
+This uses the [WinDivert](https://github.com/basil00/WinDivert) 2.2.2 kernel driver:
+
+- The release binary contains the driver and loads it with the first such flow. A build without it needs `WinDivert64.sys` of that version beside `honk-box.exe`. No other version is accepted.
+- honk must run as administrator.
+- The driver stays loaded until Windows restarts or `sc stop WinDivert` runs with honk stopped.
+- Antivirus and anti-cheat software may object to the driver, because other programs also use it to change traffic. A configuration without a `bridge` outbound or without a TUN never loads it.
+
+Replies that arrive in IP fragments, such as those to `ping -l 2000`, are lost.
 
 ## Protocol parameters
 
@@ -407,14 +481,16 @@ Stream-capable share links select transport with `type=` or its `network=` alias
 
 Stream-selector claims from `type`, `network`, and compatible `obfs` declarations must agree, including repeated selectors. Unsupported names such as `h2` and `kcp` reject the link during parsing. `sni` is independent. Outside XHTTP, share-link `alpn` remains compatibility-only and is not stored.
 
-Outside XHTTP, a repeated query key takes its last value, and `serviceName`, `pinSHA256` and `ech_config` win over `service_name`, `pin_sha256` and `echconfig`. TLS, SNI, certificate-verification and VMess cipher claims must still agree. Encoded-authority VMess rejects a repeated key with a different value. XHTTP requires repeated `host`, `path`, `mode`, `alpn` and `extra` values to agree.
+Outside XHTTP, a repeated query key takes its last value, and `serviceName` and `pinSHA256` win over `service_name` and `pin_sha256`; ECH queries follow `ech_config` > `echconfig` > `ech` and reject conflicts with `ech=0`/`false` (see [TLS fingerprint and ECH](#tls-fingerprint-and-ech)). TLS, SNI, certificate-verification and VMess cipher claims must still agree. Encoded-authority VMess rejects a repeated key with a different value. XHTTP requires repeated `host`, `path`, `mode`, `alpn` and `extra` values to agree.
 
 WebSocket paths and gRPC service names are percent-encoded where a URI cannot carry a character as is, such as a space or non-ASCII text. Existing `%XX` escapes and query delimiters stay unchanged; spaces and non-ASCII text in query values are also encoded (for example, `?tag=a b` becomes `?tag=a%20b`). XHTTP keeps its own escaping rules below.
 
-```dae
-node {
-    trojan_ws: 'trojan://secret@example.com:443?type=ws&sni=example.com&host=example.com&path=/path#trojan_ws'
-    vless_grpc: 'vless://00000000-0000-4000-8000-000000000001@example.com:443?security=tls&type=grpc&serviceName=GunService#vless_grpc'
+```json
+{
+  "outbounds": [
+    { "type": "trojan", "tag": "trojan_ws", "server": "example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "example.com", "transport": "ws", "ws_host": "example.com", "ws_path": "/path" },
+    { "type": "vless", "tag": "vless_grpc", "server": "example.com", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "transport": "grpc", "grpc_service": "GunService" }
+  ]
 }
 ```
 
@@ -428,9 +504,11 @@ The v2rayN JSON form requires `add`, a UUID `id` and a `port` from 1 to 65535, w
 {"add":"edge.example","port":443,"id":"00000000-0000-4000-8000-000000000001","ps":"vmess-tls","tls":"tls"}
 ```
 
-Base64-encode the whole object and append it to `vmess://`. A `?query` or `#fragment` after the Base64 makes the link invalid; name the node with `ps` or a dae tag.
+Base64-encode the whole object and append it to `vmess://`. A `?query` or `#fragment` after the Base64 makes the link invalid; name the node with `ps`.
 
-VMess JSON `net` and Shadowrocket transport parameters select only the stream transport. They no longer populate packet-network capability. An omitted packet restriction keeps the existing default UDP allowance for protocols with a UDP backend; VMess has none. Valid empty transport spelling is preserved where already used. On non-XHTTP transports, unrelated `mode` and `extra` export fields retain their legacy ignored behavior; they do not select XHTTP. Explicit conflicting transport claims still reject the node.
+VMess JSON `net` and Shadowrocket transport options select the stream transport. In v2rayN JSON, `"udp_over_tcp": true` is a honk extension. Omission or `false` leaves UoT off. Other types, including `null`, reject the link. On a Shadowrocket encoded-authority link, `packetEncoding=uot-v2` enables UoT and `packetEncoding=none` leaves it off. `udp=0` disables UDP even with UoT enabled. `udp=1` alone keeps the TCP-only default, as does a standalone Clash `udp: true`.
+
+Valid empty transport spelling is preserved where already used. On non-XHTTP transports, unrelated `mode` and `extra` export fields retain their legacy ignored behavior. Explicit conflicting transport claims still reject the node.
 
 VLESS supports TCP+REALITY+Vision, TCP+REALITY, TCP+WS, TCP+WS+TLS, TCP+gRPC, and the H2 XHTTP profile below. Unencrypted Vision's direct-copy path requires raw TCP with TLS 1.3 or REALITY, not WS/gRPC/XHTTP; encrypted Vision follows the composition rules below.
 
@@ -442,7 +520,7 @@ Each direction switches independently. See the
 
 #### XHTTP over H2
 
-Trojan, VMess and VLESS share this outbound transport. VMess remains TCP-only. This profile supports XHTTP over H2, not full Xray or mihomo configuration parity.
+Trojan, VMess and VLESS share this outbound transport. A single-hop VMess node can carry UoT v2 over XHTTP. This profile supports XHTTP over H2, not full Xray or mihomo configuration parity.
 
 | Security mode | H2 requirement |
 | --- | --- |
@@ -452,9 +530,11 @@ Trojan, VMess and VLESS share this outbound transport. VMess remains TCP-only. T
 
 There is no H1/H3 fallback.
 
-```dae
-node {
-    xhttp: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&mode=stream-up&path=%2Fxhttp%2F&sni=edge.example&alpn=h2#xhttp'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "sni": "edge.example", "transport": "xhttp", "tls_alpn": ["h2"], "xhttp": { "mode": "stream-up", "path": "/xhttp/" } }
+  ]
 }
 ```
 
@@ -502,11 +582,13 @@ VMess JSON accepts `extra` as an object or as a string holding the same JSON. In
 }
 ```
 
-Compacted and percent-encoded, it becomes this link:
+As a structured outbound, the same options are:
 
-```dae
-node {
-    xhttp_split: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&type=xhttp&extra=%7B%22headers%22%3A%7B%22X-Client%22%3A%22honk%22%7D%2C%22xPaddingBytes%22%3A%22100-200%22%2C%22downloadSettings%22%3A%7B%22address%22%3A%22download.example%22%2C%22port%22%3A443%2C%22network%22%3A%22xhttp%22%2C%22security%22%3A%22tls%22%2C%22tlsSettings%22%3A%7B%22serverName%22%3A%22download.example%22%2C%22alpn%22%3A%5B%22h2%22%5D%7D%2C%22xhttpSettings%22%3A%7B%22path%22%3A%22%2Fdownload%2F%22%2C%22host%22%3A%22cdn.example%22%7D%7D%7D#xhttp-split'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "xhttp_split", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "transport": "xhttp", "xhttp": { "headers": { "x-client": "honk" }, "x_padding_bytes": "100-200", "download": { "address": "download.example", "port": 443, "server_name": "download.example", "path": "/download/", "host": "cdn.example" } } }
+  ]
 }
 ```
 
@@ -541,25 +623,26 @@ Top-level `host`, `path` and `mode` remain authoritative when `extra` is present
 | `headers` query | Accepted and dropped only for a JSON object containing solely `Referer`. Xray's padding overwrites that header, so it never reaches the wire. |
 | `allowInsecure`, `allow_insecure`, `insecure` | Retain shared TLS semantics; aliases must agree. |
 | Extra `noSSEHeader`, `scMaxBufferedPosts`, `scStreamUpServerSecs` | Server-only Xray settings; type-checked and dropped. |
-| `xmux` | Accepted and dropped only when all-zero or exactly Xray's fill-in for omitted XMUX: `maxConcurrency` 1, `hMaxRequestTimes` 600–900, `hMaxReusableSecs` 1800–3000, everything else 0. Other values reject. |
+| `xmux` | Controls per-session reuse (`maxConcurrency`, `maxConnections`, `cMaxReuseTimes`, `hMaxRequestTimes`, `hMaxReusableSecs`, `hKeepAlivePeriod`); wired into the XHTTP session pool, per-session request budget, and HTTP/2 keepalive. |
+| `xPaddingObfsMode` / `xPaddingKey` / `xPaddingHeader` / `xPaddingPlacement` | Controls XHTTP padding placement (`X-Padding` header vs `Referer` query/obfuscation). |
 
-Unknown or unsupported options reject the entire node, even when null or empty. These include alternate session/sequence/payload placement, custom upload methods and padding-obfuscation profiles. Mihomo subscriptions use the corresponding `xhttp-opts` fields. Official sing-box and client-record XHTTP transports remain unsupported.
+Unknown or unsupported options reject the entire node, even when null or empty. These include alternate session/sequence/payload placement and custom upload methods. Mihomo subscriptions use the corresponding `xhttp-opts` fields. Official sing-box and client-record XHTTP transports remain unsupported.
 
 Extra `downloadSettings` is an Xray StreamConfig that sends the GET to a separate endpoint. It inherits nothing from the upload side, including configured headers. Download GETs therefore carry the default Chrome `fetch()` set even when upload requests have a configured `User-Agent`.
 
 | Download setting | Requirement or mapping |
 | --- | --- |
-| Required fields | `address`, `port`, `network: xhttp`, `security: tls`. |
-| `address` | Trimmed and lowercased. Must be a hostname or IPv4 literal because the dialer joins it with the port textually. |
+| Required fields | `address`, `port`, `network: xhttp`, and `security` (`none`, `tls`, or `reality`). |
+| `address` | Trimmed hostname, IPv4 literal, or IPv6 literal (`[...]`). |
 | `tlsSettings.serverName`, `xhttpSettings.path`, `xhttpSettings.host` | Map to `xhttp.download.server_name`, `path`, and `host`. The flat `xhttp.download` object also contains `address`, `port`, and `x_padding_bytes`, which defaults to `100-1000`. |
-| Top-level or `tlsSettings` ALPN | Only absent or `h2`. |
-| `tlsSettings.fingerprint`, `xhttpSettings.mode` | Checked and ignored. |
+| Top-level or `tlsSettings` ALPN | `http/1.1`, `h2`, or `h3` (HTTP/3 QUIC for `alpn == ["h3"]` without REALITY); plaintext defaults omitted/`h2` to H2C. |
+| `tlsSettings.fingerprint`, `xhttpSettings.mode` | Checked and applied/ignored as configured. |
 | Known members set to null | Treated as absent. |
 | HTTP host | Falls back to the download server name, then its address. |
 
-The download peer always verifies TLS. Upload pins, insecure verification, ECH and REALITY do not apply to it. `allowInsecure: true`, REALITY, `sockopt`, download `headers` or `extra`, and any other member reject. Download settings also reject with `stream-one` mode or a REALITY upload.
+The download peer independently validates `none`, `tls` (including `allowInsecure` and ECH when configured), or `reality` (`publicKey`/`shortId`/`spiderX`/`mldsa65Verify`). `sockopt`, download `headers` or `extra`, and unknown members reject. Download settings also reject with `stream-one` mode, while REALITY upload split modes are supported.
 
-Each peer has its own carrier pool. A Trojan or VMess node can therefore hold four reusable carriers outside the VLESS process permit. Delay probes and `honk-tool sub` address-family columns describe only the upload endpoint.
+Each peer has its own carrier pool. A Trojan or VMess node can therefore hold four reusable carriers outside the VLESS process permit. Delay probes describe only the upload endpoint.
 
 XHTTP does not permit TCP Mux.Cool, but UDP-only XUDP carriers remain supported. Existing VLESS UDP permission, packet encoding and UDP/443 policy are unchanged. Packet-up has no wire upload-EOF marker. Shutdown flushes accepted upload bytes and retains the GET for the application's final reply, and closing the logical flow retires its requests.
 
@@ -582,7 +665,7 @@ The query mapping follows the [Shadowrocket exporter](https://github.com/cedar20
 
 honk rejects conflicting TLS/REALITY, flow or transport declarations instead of silently downgrading them. For VLESS, `obfs` accepts only empty/`none`, `websocket`, or `grpc`; honk does not reinterpret unsupported transports as TCP. Canonical `host` and `serviceName`/`service_name` fields keep their existing fallback precedence. Explicit SNI aliases are compared before assignment: equal bytes coalesce, and unequal names reject without case rewriting. Empty or whitespace-only SNI and flow normalize to absent before node-ID derivation. A nonempty flow must be `xtls-rprx-vision` or `xtls-rprx-vision-udp443`.
 
-Clash imports compare `servername`, `server-name`, and `sni`; record imports also compare `tls-name` and `tls-host`, retaining `obfs_sni` as a lower-priority fallback, including Quantumult X WSS Host. Record `off` remains invalid. In share links and VMess JSON, WebSocket `host` is stored only as the Host header; outside WebSocket it is a lower-priority SNI fallback. At dial time an ordinary TLS connection sends the explicit `sni` when set, otherwise a nonempty WebSocket `Host` authority with any port dropped, otherwise the endpoint hostname; a CDN-fronted node therefore verifies the distribution certificate named in the header, not its edge address.
+Clash imports compare `servername`, `server-name`, and `sni`; record imports also compare `tls-name` and `tls-host`, retaining `obfs_sni` as a lower-priority fallback, including Quantumult X WSS Host. Record `off` remains invalid. In share links and VMess JSON, WebSocket `host` is stored only as the Host header; outside WebSocket it is a lower-priority SNI fallback. Ordinary TLS uses the explicit `sni`, then a nonempty WebSocket `Host` without its port, then the endpoint host. An IPv6 literal taken from `Host` or the endpoint is unbracketed for TLS verification and sends no SNI extension. A CDN-fronted node can thus verify the certificate for the distribution named in `Host`.
 
 ### Hysteria2
 
@@ -596,35 +679,36 @@ Both `hysteria2://` and `hy2://` are accepted. The entire percent-decoded userin
 | `mport` / `mhop` | `hy2_port_hopping` / `hy2_hop_interval`; see [`hy2_port_hopping` / `hy2_hop_interval`](#hy2_port_hopping--hy2_hop_interval) |
 | `pinSHA256` | `tls_pin_sha256`, replacing PKI/hostname verification |
 | `initStreamReceiveWindow` / `initConnReceiveWindow` | QUIC receive-window overrides in bytes |
-| `disablePathMTUDiscovery` | Disables QUIC PMTU discovery when `1`/`true` |
+| `disablePathMTUDiscovery` (and aliases) | Sets `quic_disable_mtu_discovery`; see [`quic_mtu`](#quic_mtu). |
 | `mtu` | Shared QUIC UDP-payload cap, accepted only in 1200–65527 |
 | `sni` / `peer`, insecure aliases, ECH parameters | Shared TLS behavior; nonempty explicit SNI aliases must agree |
 
 `mport` takes comma-separated ports and inclusive ranges such as `443,5000-5010`; empty segments are skipped. Malformed or out-of-range `upmbps`, `downmbps`, receive-window and `mtu` values are ignored rather than rejecting the link. TUIC parses its receive windows and `mtu` the same way.
 
-```dae
-node {
-    hy2: 'hysteria2://secret@example.com:443?sni=example.com&obfs=salamander&obfs-password=obfspw&upmbps=50&downmbps=200&mport=20000-30000&mhop=30#hy2'
+```json
+{
+  "outbounds": [
+    { "type": "hysteria2", "tag": "hy2", "server": "example.com", "server_port": 443, "hy2_auth": "secret", "sni": "example.com", "hy2_obfs": "obfspw", "hy2_up_mbps": 50, "hy2_down_mbps": 200, "hy2_port_hopping": "20000-30000", "hy2_hop_interval": 30 }
+  ]
 }
 ```
 
-### TUIC and Juicity
+### TUIC
 
-| Protocol | Link input | Node field / behavior |
+| Field | Link input | Node field / behavior |
 | --- | --- | --- |
-| TUIC | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `tuic_uuid` / `tuic_password` |
-| TUIC | `congestion_control` | `cubic`, `new_reno`, or `bbr` (quinn's original BBR or BBRv3, selected by `HONK_QUIC_BBR`); `cubic` when omitted; unknown values warn and fall back to cubic |
-| TUIC | `alpn` | Comma-separated ALPN override; share links default to `tuic`; original Clash/Mihomo imports use the source default described below |
-| TUIC | `initStreamReceiveWindow` / `initConnReceiveWindow` | Receive-window overrides |
-| Juicity | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `juicity_uuid` / `juicity_password` |
-| Juicity | protocol defaults | ALPN `h3`, BBR, and 8 MiB / 8 MiB initial receive windows that the shared adaptive flow control can grow |
-| Juicity | UDP | One QUIC bi stream per client source carries every destination; replies return the real remote peer, subject to the server's own UDP socket and egress policy |
-| Both | `mtu`, `sni`, insecure aliases, pin, ECH | Shared QUIC/TLS parameters |
+| Credentials | `uuid:password` userinfo | Generic `username` / `password`; handler fallback for `tuic_uuid` / `tuic_password` |
+| Congestion control | `congestion_control` | `cubic`, `new_reno`, or `bbr` (quinn's original BBR or BBRv3, selected by `HONK_QUIC_BBR`); `cubic` when omitted; unknown values warn and fall back to cubic |
+| ALPN | `alpn` | Comma-separated ALPN override; share links default to `tuic`; original Clash/Mihomo imports use the source default described below |
+| Receive windows | `initStreamReceiveWindow` / `initConnReceiveWindow` | Receive-window overrides |
+| QUIC / TLS | `mtu`, `sni`, insecure aliases, pin, ECH | Shared QUIC/TLS parameters |
+| Path MTU discovery | `disablePathMTUDiscovery` (and aliases) | Sets `quic_disable_mtu_discovery`; see [`quic_mtu`](#quic_mtu). |
 
-```dae
-node {
-    tuic: 'tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic'
-    juicity: 'juicity://00000000-0000-4000-8000-000000000001:secret@edge.example:443?sni=edge.example#juicity'
+```json
+{
+  "nodes": [
+    "tuic://00000000-0000-4000-8000-000000000001:secret@edge.example:443?congestion_control=bbr&alpn=h3#tuic"
+  ]
 }
 ```
 
@@ -645,10 +729,34 @@ Original Clash/Mihomo `proxies` entries materialize `h3` when TUIC `alpn` is mis
 
 Durations are whole seconds, bare or with an `s`, `m` or `h` suffix. `ms` values round up to whole seconds, so `500ms` becomes 1 s. Invalid values are ignored and keep the default.
 
-```dae
-node {
-    anytls: 'anytls://secret@edge.example:443?sni=edge.example&min_idle_session=1&idle_session_timeout=1m#anytls'
+```json
+{
+  "outbounds": [
+    { "type": "anytls", "tag": "anytls", "server": "edge.example", "server_port": 443, "anytls_password": "secret", "sni": "edge.example", "anytls_min_idle_session": 1, "anytls_idle_session_timeout": 60 }
+  ]
 }
+```
+
+### Snell
+
+Snell has no share-link scheme. Declare it as a structured outbound, or import it from Clash subscriptions (`type: snell`).
+
+| Clash field | Node field / behavior |
+| --- | --- |
+| `psk` | `password` and `snell_psk` |
+| `version` | `snell_version`; integer 3–6, default 4 |
+| `reuse` | `snell_reuse`; boolean, CommandConnectV2 TCP connection reuse (v4+) |
+| `obfs-opts` | `snell_obfs` (`http` or `tls`) and `snell_obfs_host`; v3–v5 only |
+
+```yaml
+# Clash subscription item
+- name: snell-node
+  type: snell
+  server: snell.example.com
+  port: 443
+  psk: mysecret
+  version: 4
+  reuse: true
 ```
 
 ## VLESS
@@ -681,12 +789,14 @@ H2MUX owns both paths, so the fallback encoding does not replace its UDP path. I
 
 Canonical examples (with a synthetic UUID) are:
 
-```dae
-node {
-    auto: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=off&udp=1#auto'
-    h2_padded: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=h2mux&padding=true&udp=1#h2-padded'
-    xray_shared: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&packetEncoding=auto&mux=xray&concurrency=0&xudpConcurrency=0&xudpProxyUDP443=skip&udp=1#xray-shared'
-    vision_udp_pool: 'vless://00000000-0000-4000-8000-000000000001@edge.example:443?security=tls&flow=xtls-rprx-vision&packetEncoding=auto&mux=xray&concurrency=-1&xudpConcurrency=8&xudpProxyUDP443=skip&udp=1#vision-udp-pool'
+```json
+{
+  "outbounds": [
+    { "type": "vless", "tag": "auto", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "off" } },
+    { "type": "vless", "tag": "h2_padded", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "h2", "padding": true } },
+    { "type": "vless", "tag": "xray_shared", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": 8, "udp": "shared-tcp", "udp443": "skip" } },
+    { "type": "vless", "tag": "vision_udp_pool", "server": "edge.example", "server_port": 443, "password": "00000000-0000-4000-8000-000000000001", "tls": true, "flow": "xtls-rprx-vision", "packet_encoding": "auto", "multiplex": { "protocol": "xray", "tcp": null, "udp": { "separate": 8 }, "udp443": "skip" } }
+  ]
 }
 ```
 
@@ -712,7 +822,7 @@ Omitted members default to `padding: false`, `tcp: null`, `udp: "protocol"` and 
 
 #### Migration from `vless_mode`
 
-**Breaking configuration change:** `vless_mode` is removed, not a deprecated alias. Migrate static links and provider content before upgrading. A static `node {}` entry containing it rejects the candidate configuration. A subscription drops that entry but keeps other valid nodes. An all-old-mode cached subscription body cannot restore nodes offline, so keep a migrated body available locally before an offline upgrade, and do not delete usable Selector or delay state. Failure to restore one provider does not itself abort startup, though the assembled configuration must still validate.
+**Breaking configuration change:** `vless_mode` is removed, not a deprecated alias. Migrate static links and provider content before upgrading. A static outbound entry containing it rejects the candidate configuration. A subscription drops that entry but keeps other valid nodes. An all-old-mode cached subscription body cannot restore nodes offline, so keep a migrated body available locally before an offline upgrade, and do not delete usable Selector or delay state. Failure to restore one provider does not itself abort startup, though the assembled configuration must still validate.
 
 Every old mode has a direct capability-preserving replacement:
 
@@ -731,7 +841,7 @@ The last row preserves TCP/UDP availability. A skipped UDP/443 target uses the p
 
 Old `vless_mode` URI syntax is rejected. The parser also rejects ambiguous third-party URI spellings such as `smux`, `multiplex`, `udp-over-tcp`, `packet-encoding`, `packet_encoding`, `packet-addr`, `xudp`, `only-tcp`, Brutal controls, and H2 stream-count tuning; only the exact canonical parameters in the table above configure these choices.
 
-Non-VLESS links accept `packetEncoding=none` as an inert compatibility value. Any other `packetEncoding` value or a `vless_mode` key rejects them.
+Encoded-authority VMess links also accept `packetEncoding=uot-v2`. Other non-VLESS links accept only `packetEncoding=none` as an inert compatibility value. Any other `packetEncoding` value or a `vless_mode` key rejects them.
 
 #### Target selection and composition
 
@@ -820,40 +930,42 @@ Per-node ECH controls are:
 
 | Input | Behavior |
 | --- | --- |
-| `ech_config=<base64>` / `echconfig=<base64>` | Static ECHConfigList; implies `ech_enabled` and takes precedence |
-| `ech_config_path` | Structured-loader file path; `ech_config` wins when both exist |
-| `ech=1` / `ech=true` | Enable DNS HTTPS-RR discovery when no static config exists |
+| `ech_config=<base64>` / `echconfig=<base64>` | Static RFC 9849 `ECHConfigList`; implies `ech_enabled` and takes precedence over `ech`. Empty values and conflicts with `ech=0`/`false` reject. |
+| `ech_config_path` | Structured-loader file path to a Base64-encoded RFC 9849 `ECHConfigList`; `ech_config` wins when both exist. |
+| `ech=1` / `ech=true` | Enable DNS HTTPS-RR discovery when no static config exists. |
+| `ech=0` / `ech=false` / `ech=` | Disable ECH. |
+| `ech=<base64>` | Static RFC 9849 `ECHConfigList`; implies `ech_enabled`. Unsupported forms such as `ech=https://...` or `ech=name+https://...` reject the entry. |
 
-`ech_config` and the `ech_config_path` file hold Base64 text, standard or URL-safe, padding optional; the file is not binary ECHConfigList data. A read or decode failure rejects the node instead of falling back to discovery.
+**Breaking change:** unrecognized share-link `ech=...` values, including resolver URL forms such as `ech=https://...` or `ech=name+https://...`, now reject the entry fail-closed instead of being silently ignored as disabled.
 
-A static config offers real ECH, and ECH rejection fails the handshake closed. Discovery is best-effort and fail-open. If no ECHConfigList is found, the handshake continues without real ECH, and `utls` still emits ECH GREASE. Discovery uses the bootstrap resolver or the first system nameserver and caches results by domain. The same controls apply to QUIC protocols.
+Share-link ECH queries (`ech_config`, `echconfig`, `ech`) preserve literal `+` in raw query values (`%2B` equals `+`; `%20` stays a space). Precedence is `ech_config` > `echconfig` > `ech`, with repeated occurrences of the same key taking the last value. Stored static values have surrounding ASCII whitespace trimmed and undergo a single Base64 and RFC 9849 wire validation pass at `Node` admission.
+
+`ech_config`, `echconfig`, and the `ech_config_path` file hold Base64-encoded RFC 9849 `ECHConfigList` text (standard or URL-safe, padding optional, max 65,537 decoded bytes; not raw binary). honk validates both Base64 and RFC 9849 structural wire syntax fail-closed at `Node` admission for inline `ech_config` and at file load or preflight for `ech_config_path`. A read, decode, or syntax failure rejects the entry instead of falling back to discovery or plaintext SNI.
+
+Plaintext nodes (`tls: false` outside QUIC, AnyTLS, and REALITY) reject active ECH fields. REALITY uses its own handshake and ignores ordinary TLS pins and ECH (including unused `ech_config_path` at preflight and offline validation), sending Chrome ECH GREASE only under `utls`.
+
+A static config offers real ECH, and server ECH rejection fails the handshake closed. Discovery uses the bootstrap resolver or the first system nameserver and caches results by domain; a failed lookup or a malformed DNS HTTPS RR `ech` payload is negatively cached for 5 minutes. With ECH enabled, honk never connects without it: the connection is refused when discovery yields nothing, when a valid `ECHConfigList` offers no supported parameters, or when `max_version` is below TLS 1.3. In Chrome (`utls`) mode, nodes without ECH send ECH GREASE.
+
+QUIC and AnyTLS nodes share `Node::uses_tls()` preflight and offline dependency validation with ordinary non-REALITY TCP TLS even when `tls` is `false` (native offline validation authorizes an active `ech_config_path` only when `node.uses_tls()` holds and inline `ech_config` is absent). QUIC protocols also share `uses_ech_discovery()` and `tls_server_name()` with TCP TLS.
 
 ## Proxy chains
 
-A chain node reaches its destination through other nodes in turn. List its hop names from entry to exit, separated by `->`:
+A chain node reaches its destination through other nodes in turn. List its hop tags from entry to exit in the `hops` array:
 
-```dae
-node {
-    front: 'socks5://127.0.0.1:1080'
-    'hk: east': 'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ@hk.example.com:8388'
-    land: 'trojan://secret@land.example.com:443?sni=land.example.com'
-
-    via_hk: front -> 'hk: east' -> land
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "front", "server": "127.0.0.1", "server_port": 1080 },
+    { "type": "shadowsocks", "tag": "hk: east", "server": "hk.example.com", "server_port": 8388, "encryption": "aes-256-gcm", "password": "password" },
+    { "type": "trojan", "tag": "land", "server": "land.example.com", "server_port": 443, "password": "secret", "tls": true, "sni": "land.example.com" },
+    { "type": "chain", "tag": "via_hk", "hops": ["front", "hk: east", "land"] }
+  ]
 }
 ```
 
-honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through `filter` or the group's `final`, and routing rules reach it through a group.
+honk connects to the entry's server as for any other proxy. Each later hop runs its handshake inside the stream opened by the preceding hops, and the exit connects to the destination. Groups select a chain through the group's members or `final`, and routing rules reach it through a group.
 
-The entry syntax is a honk extension; see the [dialect reference](./dialect.md#node-and-subscription-entries).
-
-| Input | Result |
-| --- | --- |
-| `->` outside quotes | A chain. Spaces around `->` are optional. |
-| A hop name containing `->`, `://` or a `#` after whitespace | Quote that hop: `front -> 'a->b'`. Unquoted, `->` splits the hop, `://` makes the value a share link and ` #` starts a comment. A `:` or a space inside a hop name needs no quotes. |
-| An unquoted `://` in the value | A share link even when it contains `->`. For example, `land: trojan://…#hk->jp` declares a Trojan node. See [Share-link schemes](#share-link-schemes). |
-| The whole value quoted, `via: 'front -> land'` | A malformed link. The entry is dropped with `invalid-node-entry`. |
-| No unquoted `->`, `via: front` | Not a chain: the value is read as a share link, and the entry is dropped with `invalid-node-entry`. |
-| No tag, more than four hops, an empty hop, or the chain's own name as a hop | Reject the configuration. Unlike a malformed share link, an invalid chain entry is not skipped. |
+Chains are declared in JSON as above; the legacy `.dae` entry syntax has been removed (see the [dialect reference](./dialect.md) stub).
 
 Hops resolve by name after honk assembles the static and subscription nodes. A configuration, reload, or subscription refresh that fails a check is rejected. The active configuration stays in place.
 
@@ -870,7 +982,7 @@ Each hop must name a node. A subscription refresh is rejected if it removes a re
 | Entry | Any supported physical proxy, dialed as usual |
 | Later hops, including the exit | SOCKS5, Shadowsocks, Trojan or VMess without XHTTP, and VLESS without Vision, Encryption, XHTTP, or active TCP multiplexing (H2MUX or Mux.Cool) |
 
-For TCP chains, Hysteria2, TUIC, Juicity and AnyTLS are entry-only protocols. VMess and VLESS require a build with `rprx` at any position.
+For TCP chains, Hysteria2, TUIC, and AnyTLS are entry-only protocols.
 
 honk resolves the entry server as usual. For a later hop it passes a server hostname to the preceding proxy for resolution. For an ordinary TLS hop after the entry, both configuration admission and dial time refuse ECH discovery when the effective TLS server name is a hostname. An otherwise supported hop can use a static ECH configuration. An IP-literal TLS server name needs no ECH DNS query, and REALITY uses its own handshake.
 
@@ -879,12 +991,12 @@ A chain has no server endpoint, credential, or share-link scheme. JSON, YAML, an
 ### Selection, pooling, and health
 
 - For multi-hop UDP, every physical hop, including the entry, must meet the requirements above for **later TCP hops**. This includes the restriction on hostname-based ECH discovery for ordinary TLS. A TCP-only chain can serve as the prefix of a [group exit route](./groups.md#udp-through-an-exit) when all its physical hops meet those requirements.
-- The last hop also needs tunneled UDP support. It must be Trojan with UDP allowed, or VLESS with UDP allowed, multiplexing off and UDP encoding `auto` or `native`.
+- The last hop must also frame UDP. Eligible exits are Trojan with UDP allowed, VMess with UoT v2 enabled and UDP allowed, or VLESS with UDP allowed, multiplexing off and encoding `auto` or `native`. A VMess exit must support tunneled TCP, which excludes XHTTP and TLS that requires hostname-based ECH discovery.
 - A tunneled VLESS exit uses native UDP even under `auto`, for every permitted port. Each flow opens its own transport, with replies limited to its destination peer.
-- A configured chain with a Trojan exit can share one association and receiver across destinations of the same client source, within the same chain runtime and reply-address mode. A synthesized multi-hop group route uses one transport per flow. A route that collapses to one node uses that node's ordinary UDP transport.
+- A configured chain with a Trojan or eligible VMess UoT v2 exit can share one association and receiver across destinations of the same client source, within the same chain runtime and reply-address mode. A synthesized multi-hop group route uses one transport per flow. A route that collapses to one node uses that node's ordinary UDP transport.
 - A chain has no pool or preconnect of its own. Each dial opens a logical entry stream and repeats every later handshake. The physical first-hop runtime can reuse a suitable session.
-- A dae group with neither node filters nor subgroups includes both the chain and its physical hops. Use `filter` to exclude an exit that cannot be reached directly.
-- If either snapshot contains a chain, a subscription refresh rebinds an explicit, unfiltered member list and removes vanished members without adding unrelated nodes. Between two chain-free snapshots, an unfiltered group without subgroups keeps its legacy behavior: it also takes new ordinary nodes. That refresh does not declare a wildcard for a later chain.
+- A wildcard filter such as `filter: ".*"` includes both the chain and its physical hops. Use `outbounds` or `exclude_filter` to leave out an exit that cannot be reached directly.
+- A subscription refresh rebinds an explicit, unfiltered member list and removes vanished members without adding unrelated nodes. A group with `filter`, `exclude_filter`, `providers` or `use_all_providers` also takes the new nodes that match.
 - TCP dial results and ordinary TCP health use the chain's own ID. Score retains the chain as the selected leaf when the policy selects it. With an HTTP check target, TCP health probes dial through the whole chain. With `tcp_check_url` empty, raw TCP health checks are inapplicable to a chain and leave its TCP health alone. Ordinary nodes, including flat nodes with an empty `address`, keep the existing raw probe behavior. Successful TCP traffic that still reaches a dead chain can revive its TCP health. Two consecutive successful manual Clash delay checks can restore its TCP IPv4 health. A reload that rekeys the chain starts a new live health registration. See [native probes](./api.md#bounded-probes), [Clash delay](./api.md#delay-measurement), and [CLI delay](./cli.md#delay).
 - Routed UDP health follows the bound physical hops and ordered prefixes. A delivered UDP reply can confirm the path. See [Exit liveness](./groups.md#exit-liveness) for scoped failure handling and recovery.
 - Transport-quality evidence belongs to the physical hops. Chain traffic can put pressure on the entry node, while the chain has no transport pressure signal of its own. See [Outbound design](../design/outbound.md#proxy-chains).
@@ -903,16 +1015,17 @@ Outside XHTTP, unknown query keys are ignored, so a misspelled key produces no e
 | `anytls://` | URL userinfo secret plus TLS and pool queries |
 | `hysteria2://` | Hysteria2 query mapping above; `hysteria://` is also accepted |
 | `tuic://` | TUIC userinfo and QUIC tuning above |
-| `juicity://` | Juicity userinfo and shared QUIC/TLS queries |
 | `socks5://` | SOCKS5 userinfo; `socks4://` and `socks4a://` are accepted aliases that still speak SOCKS5, so a SOCKS4-only server does not work |
+| `http://` / `https://` | HTTP/HTTPS CONNECT proxy (`https://` implies TLS) with optional userinfo and TLS queries |
+| `naive://` / `naive+https://` | NaiveProxy HTTPS/H2 CONNECT proxy with userinfo and `insecure_concurrency` queries |
 
 In plain `method:password` userinfo the method may itself be Base64, such as `ss://YWVzLTEyOC1nY20=:password@host:port`. Userinfo that yields no method and password becomes the whole password, and the method falls back to `aes-128-gcm`.
 
-honk runs no Shadowsocks plugins. `plugin=name;options`, `plugin-opts` and `plugin_opts` are kept only as metadata, and other schemes reject these keys.
+honk executes `simple-obfs` (`obfs`, `obfs-local`, or `simple-obfs` with `http` or `tls` mode and optional `host`/`obfs-host`) over Shadowsocks TCP, and accepts `udp=0`/`1` on `ss://` links (`network: "tcp"` disables Shadowsocks UDP). Other Shadowsocks plugins (`plugin=name;options`, `plugin-opts`, `plugin_opts`) remain unexecuted and fail dialing/subscription admission; other schemes reject these keys.
 
 SOCKS5 offers username/password authentication only when the link has both; each must fit in 255 bytes.
 
-A share link ignores its text from the first `->` on. Node names come from the dae tag, `#fragment`, `remark`, VMess `ps` or `{scheme}-{host}`, never from the raw URI or userinfo, so credentials do not leak into them.
+A share link ignores its text from the first `->` on. Node names come from the outbound `tag`, `#fragment`, `remark`, VMess `ps` or `{scheme}-{host}`, never from the raw URI or userinfo, so credentials do not leak into them.
 
 ## Related docs
 

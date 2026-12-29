@@ -27,7 +27,7 @@ flowchart LR
 
 A short-lived helper thread calls `unshare(CLONE_NEWNET)`, opens `/proc/thread-self/ns/net`, and hands the resulting `OwnedFd` to the process. That FD pins `daens` for the process lifetime. `/var/run/netns/daens` is only a best-effort compatibility bind mount; the engine does not use it as the namespace owner.
 
-Rtnetlink creates `dae0`/`dae0peer` as an L2 netkit pair when the kernel supports it, otherwise as a veth pair. It moves `dae0peer` by namespace FD and configures links, addresses, neighbors, policy rules, and routes. The addresses are:
+Rtnetlink creates `dae0`/`dae0peer` as an L2 netkit pair when the kernel supports it, otherwise as a veth pair. It creates `dae0peer` directly in `daens` by namespace FD and configures links, addresses, neighbors, policy rules, and routes. The addresses are:
 
 | Side | IPv4 | IPv6 |
 | --- | --- | --- |
@@ -60,7 +60,7 @@ For intercepted LAN TCP and non-DNS UDP on a bond, `REDIRECT_TRACK` captures the
 
 `lan_ingress` classifies forwarded client traffic. `wan_egress` independently classifies traffic created by the host. The reverse-direction ingress/egress hooks refresh existing connection state where the topology provides separate directions. Only a forward TCP SYN publishes TCP state: a reverse-direction pure SYN neither creates nor refreshes it.
 
-On Linux 6.12+, honk creates interface hooks as FD-owned TCX BPF links, appended after any other TCX programs; startup, rebind and shutdown drop only owned links. honk neither creates nor deletes `clsact` qdiscs or legacy filters on physical interfaces; remove unwanted leftovers manually. Startup recreates the stale `dae0`/`dae0peer` pair. Kernel options are listed in [Getting started](../how-to-start.md#kernel-configuration).
+On Linux 6.12+, honk creates interface hooks as FD-owned TCX BPF links, appended after any other TCX programs; startup, rebind and shutdown drop only owned links. honk neither creates nor deletes `clsact` qdiscs or legacy filters on physical interfaces; remove unwanted leftovers manually. On kernels without TCX (such as Android 6.1), honk instead attaches `honk_*`-named direct-action `cls_bpf` filters at priority 1, creating the `clsact` qdisc if it is missing and never deleting it. These filters outlive a crashed process, so the first attach to an interface removes `honk_*` filters a previous process left at that priority; rebind and shutdown delete the filter at honk's handle only while it is still a `honk_*` filter. Startup recreates the stale `dae0`/`dae0peer` pair. Kernel options are listed in [Getting started](../how-to-start.md#kernel-configuration).
 
 Mark-preserving, unguarded passes return `TC_ACT_UNSPEC` (`-1`, TCX `NEXT`), including reverse refresh and DNS skip, so subsequent TCX programs can run. `TC_ACT_PIPE` is not continuation on the floor kernel. Mark writers return `TC_ACT_OK` (`0`, TCX `PASS`) and terminate the chain; an explicit WAN zero counts as a write. The same applies to LAN classified and pending ownership guards, and to the WAN exact socket-mark and classified guards.
 
@@ -80,7 +80,7 @@ One `InterfaceBindings` owner holds the loaded TC program FDs and one FD-owned T
 
 The startup sequence is one function shared with the real-eBPF VM tests, and completes before datapath admission or READY. A variant that a later plan needs first, for example `auto` moving to a PPP or WireGuard device, is verified on a blocking thread without holding the shared backend lock. Commit attaches the routing generation active at that moment before making the variant bindable. Independent variants are attempted even when another load or extension fails. Original map FDs embedded in unloaded programs remain owned by the loader; logging and event consumers use duplicate handles, so their failure or cancellation cannot invalidate a later load.
 
-`/proc/thread-self/net/route` is read only when an entry is `auto`. A read error does not mean "no default route": at startup it is fatal, and later it is a reconcile failure that keeps the current bindings.
+`/proc/thread-self/net/route` is read only when an entry is `auto`; when its main table has no IPv4 default, the IPv4 rules and default routes are dumped over rtnetlink and walked as [`auto`](../reference/global.md#interface-semantics) describes. A read or dump error does not mean "no default route": at startup it is fatal, and later it is a reconcile failure that keeps the current bindings.
 
 The [API reference](../reference/api.md#native-api) defines the `interface_binding` degradation and its reason priority. Reconcile-level failures preserve the bindings and degradation from the most recently completed apply/commit round.
 
@@ -97,7 +97,7 @@ A change to a link, address, route, or interface role updates topology observati
 | `lan_ingress_l2`, `lan_ingress_l3` | TC ingress on LAN | Admission check, special/control-plane and non-DNS local bypass, per-source new-flow limit, ordered routing including port-53 ownership, connection state, direct offload, proxy redirect, TX accounting, fragment-verdict recording, and optional ambiguous-UDP staging. |
 | `wan_ingress_l2`, `wan_ingress_l3` | TC ingress on WAN | Refresh reverse-direction connection state; not attached on a shared LAN/WAN interface. |
 | `lan_egress_l2`, `lan_egress_l3` | TC egress on LAN | Refresh reverse connection state without creating UDP entries from `dae0`; suppress locally generated ICMPv6 Redirects. Skipped on a shared LAN/WAN interface. |
-| `wan_egress_l2`, `wan_egress_l3` | TC egress on WAN | Route host-originated TCP/UDP, apply process-name and control-plane bypass data, check outbound connectivity, cache decisions, and redirect proxy traffic; suppress locally generated ICMPv6 Redirects (a shared LAN/WAN interface's LAN-egress hook is skipped). |
+| `wan_egress_l2`, `wan_egress_l3` | TC egress on WAN | Route host-originated TCP/UDP, apply process-name and control-plane bypass data, check outbound connectivity, cache decisions, and redirect proxy traffic; suppress locally generated ICMPv6 Redirects (a shared LAN/WAN interface's LAN-egress hook is skipped). Applies the VPN server gate after routing: when `DATAPATH_FLAG_VPN_GATE` and `DATAPATH_FLAG_VPN_READY` are both set and the destination matches `VPN_SERVER_IP`/`VPN_SERVER_PORT`, a new flow goes unmarked direct unless the kernel decided `must` or `block`; a rule left to userspace does not stop the gate. |
 | `dae0_ingress` | TC ingress on host `dae0` | Restore reply framing and RX attribution from `REDIRECT_TRACK`, or uncounted client-only fallback; [renew eligible UDP owners](#udp-lifetime-renewal). |
 | `dae0peer_ingress` | TC ingress on `daens` `dae0peer` | Restore UDP53 provenance and SYN incarnation after link scrub; assign UDP listeners. TCP retains native established/TIME_WAIT lookup. |
 | `tproxy_sk_lookup` | `sk_lookup` in `daens` | Override ordinary socket lookup with a transparent listener from `LISTEN_SOCKET_MAP`. |
@@ -146,14 +146,16 @@ A change to a link, address, route, or interface role updates topology observati
 | `OUTBOUND_STATS` | 256-entry (`MAX_OUTBOUNDS`) per-CPU array indexed directly by the `u8` outbound index. Each packed 32-byte `OutboundStatsCounters` value contains `tx_packets`, `tx_bytes`, `rx_packets`, and `rx_bytes`; the current ABI does not use `outbound * 4 + counter` indexing. |
 | `LISTEN_SOCKET_MAP` | 16-slot `SockMap`; keys `0..=9` hold the two TCP and eight UDP transparent listeners. |
 | `DATAPATH_STATE_MAP` | One-slot admission array. Zero passes traffic untouched; nonzero enables classification and redirect. |
-| `DATAPATH_FLAGS_MAP` | One-slot runtime policy word: Rule/Direct offload properties plus `global.nfqueue_enable` and NFQUEUE ready fencing. New-flow classification reads it; established direct offload uses cached metadata. |
+| `DATAPATH_FLAGS_MAP` | One-slot runtime policy word: Rule/Direct offload properties, VPN gate bits `DATAPATH_FLAG_VPN_GATE` (bit 5, gate configured) and `DATAPATH_FLAG_VPN_READY` (bit 6, VPN ready), plus `global.nfqueue_enable` and NFQUEUE ready fencing, and the active Clash mode id in bits 16..23. New-flow classification reads it; established direct offload uses cached metadata. |
+| `VPN_SERVER_IP` | LPM trie, 4096 entries, IPv4 stored as `::ffff:` mapped addresses, VPN server destinations from `global.vpn_server_ip`. |
+| `VPN_SERVER_PORT` | Hash map u32 key `(l4proto << 16) \| port` (host-order port) to u8, 4096 entries, from `vpn_server_port` x `vpn_server_l4proto`. |
 | `SOCKET_IDENTITY` | Non-cloned `SK_STORAGE` containing the socket's first PID/executable basename. Storage follows the actual socket lifetime, without a fixed hash-entry ceiling or userspace expiry. WAN TC performs lookup only; cgroup create/connect/sendmsg capture missing identity synchronously. |
 | `CONN_STATE_OCCUPANCY` | Two-slot per-CPU insert/kernel-delete counters combined with actual userspace delete accounting. Kernel tuple deletion is disabled, so its delete counter remains zero on this path. |
 | `AUX_OCCUPANCY` | Two-slot per-CPU redirect/handoff insert counters; userspace subtracts actual deletes. |
 | `ADMISSION_PRESSURE` | Janitor-written conn-state pressure latch; auxiliary-map pressure does not set it. |
 | `NEW_FLOW_RATE` | 16,384-entry per-CPU LRU hash keyed by LAN source address. Each CPU holds a one-second `(second, count)` window for the per-source new-flow limit. |
 | `FRAG_VERDICT` | 4,096-entry LRU keyed by source, destination and IP identification (plus the protocol for IPv4); [fragment verdict retention](#fragments-of-redirected-datagrams). |
-| `BPF_STATS_MAP` | Counters exposed by [`honk-tool bpf stats`](../reference/cli.md#bpf); labels and layout-mismatch guidance live there. |
+| `BPF_STATS_MAP` | Counters exposed by [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf-formerly-bpf); labels and layout-mismatch guidance live there. |
 | `EVENT_RINGBUF` | 262,144-byte ring of 80-byte events, including functional tuple/incarnation expiry hints. Producers reserve and initialize ring storage directly instead of copying an event through the bounded TC stack. |
 | `FLOW_EXPIRY_HINT` | Private 4,096-entry per-CPU LRU hash keyed by tuple, storing the last hinted incarnation and timestamp. Best-effort suppression of repeated `FlowExpired` hints, never flow ownership or reclamation authority. |
 | `UDP_DECISION_SEQUENCE` | Persistent one-slot pinned, spin-locked allocator state for NFQUEUE decision identities; protocol details live in [NFQUEUE](./nfqueue.md). |
@@ -221,7 +223,7 @@ Two timing windows trade a refusal for a retry or a re-publication. The kernel q
 The largest classifier in a historical ownership-proof build verified 464,596 instructions on Linux 6.12.94 aarch64 (`verified_insns`), against 74,469 in release beta.82 before ownership proofs. Changes that add state checks should report `verified_insns` before and after on the same fixture.
 
 `crates/honk-ebpf-common/src/event.rs`: fixed-layout ring events including conntrack overflow and UDP decision-token exhaustion. `crates/honk-ebpf-common/src/dae_ip.rs`: `In6Addr` union and v4-mapped helpers.
-`crates/honk-core/src/routing/ir.rs`: canonical `CompiledPredicate` and userspace `PortRange`; `crates/honk-core/src/control/routing_matcher.rs` lowers them into the generated function ABI.
+`crates/honk-router/src/ir.rs`: canonical `CompiledPredicate` and userspace `PortRange`; `crates/honk-core/src/control/routing_matcher.rs` lowers them into the generated function ABI.
 
 ## Marks and mark ownership
 
@@ -255,15 +257,15 @@ UDP53 stays outside ordinary UDP conn-state and decision-token allocation. Fragm
 
 ### Per-source new-flow limit
 
-Each LAN source has an always-on, nonconfigurable budget of 1024 new-flow attempts/s/CPU, counted in fixed one-second windows. A new-flow attempt is one of:
+Each LAN source has an always-on, nonconfigurable budget of 8192 new-flow attempts/s/CPU, counted in fixed one-second windows. A new-flow attempt is one of:
 
 - a pure TCP SYN, including a retransmission;
 - the first ordinary UDP packet of an uncached flow;
-- any routed UDP packet with either port 53.
+- any routed UDP packet with either port 53 whose tuple is not already cached in `REDIRECT_TRACK`.
 
-Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-tool bpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds and many spoofed or rotating source addresses are not covered.
+Direct and proxied flows share this budget, as do all clients behind one NAT-router or access-point source address; each IPv6 address is its own source. Excess attempts drop before state allocation, increment `new_flow_rate_limited` in `honk-box api ebpf stats`, and trigger a janitor WARN when the counter grows. Local-service reply learning shares the budget without dropping requests; see [reverse learning](#reverse-udp-learning-and-conn-pressure). LRU eviction forgets recent counts. Host-originated WAN traffic, cached-flow auxiliary rebuilds, cached stateless UDP/53 refreshes and many spoofed or rotating source addresses are not covered.
 
-Because the window is per CPU, the effective ceiling is the CPU count times 1024/s. The budget slows but does not bound one source's use of the shared auxiliary maps. One CPU's budget lets a single host fill `REDIRECT_TRACK` with UDP flows; that map holds 65,536 entries with a 120-second idle expiry. If its flows spread over three or more CPUs, it can fill `ROUTING_HANDOFF` with new flows of either protocol; that map holds 65,536 entries with a 30-second expiry. Janitor pressure cadence and reclamation are the backstop, and a full map is counted by `redirect_track_insert_failure` / `routing_handoff_insert_failure`.
+Because the window is per CPU, the effective ceiling is the CPU count times 8192/s. The budget slows but does not bound one source's use of the shared auxiliary maps: one CPU's budget can fill `REDIRECT_TRACK` (65,536 entries, 120-second idle expiry) or `ROUTING_HANDOFF` (65,536 entries, 30-second expiry). Janitor pressure cadence and reclamation are the backstop, and a full map is counted by `redirect_track_insert_failure` / `routing_handoff_insert_failure`.
 
 ### Fragments of redirected datagrams
 
@@ -306,14 +308,14 @@ For non-DNS traffic, the decision to keep a non-`must` flow in kernel direct rou
 | Effective mode | Route-time policy |
 | --- | --- |
 | `Rule` (also no Clash mode override) | A non-`must` `direct` result is offloaded only when SNI cannot change it: no domain-class reevaluation is possible, DNS learning supplied the flow's domain bitmap, or the matching direct action has no live domain predicate in its rule prefix including itself. Domain rules after that first match do not prevent offload; earlier or current unresolved domain predicates remain conservative. |
-| `Direct` | LAN ingress, WAN TCP and WAN UDP normalize every non-`must`, non-`block` flow to `direct` and offload it; no proxy health gate applies. A rule mark is kept only when the rule itself routed `direct`. Unlike the userspace override, SNI is not consulted, so a `block` or `must` rule reachable only through a sniffed domain does not apply. |
+| `Direct` | LAN ingress, WAN TCP and WAN UDP normalize every non-`must`, non-`block` flow to `direct` and offload it; no proxy health gate applies. A flow left to userspace (`ControlPlaneRouting`) still goes there, because its rule may be `block` or `must`. A rule mark is kept only when the rule itself routed `direct`. Unlike the userspace override, SNI is not consulted, so a `block` or `must` rule reachable only through a sniffed domain does not apply. |
 | `Global` | An exact global selection of `direct` uses the same all-direct policy. Other global selections keep non-final flows in userspace for the selected outbound. |
 
 `direct(must)` always stays direct and needs no bit-57 flag. Ordinary non-DNS `block` and `block(must)` remain final; non-`must` DNS instead retains controller ownership. Full rule evaluation and mode semantics are documented in [Routing](./routing.md).
 
 ### Host-originated WAN UDP
 
-`wan_egress` only classifies locally generated traffic; forwarded packets have a real ingress ifindex and pass untouched. honk-owned marked sockets and a matching control-plane socket identity also bypass it. For a live non-DNS UDP flow with published connection state, the program uses a lookup-only cached-route path. A miss runs routing once and publishes complete state before subsequent packets use the cache. DNS remains short-lived and does not create this UDP cache entry. If preparing the redirect fails (a full or mismatched handoff/redirect map), WAN TCP and UDP packets are dropped rather than passed natively; the existing insertion-failure counters record full maps.
+`wan_egress` only classifies locally generated traffic; forwarded packets have a real ingress ifindex and pass untouched. honk-owned marked sockets and a matching control-plane socket identity also bypass it. For a live non-DNS UDP flow with published connection state, the program uses a lookup-only cached-route path. A miss runs routing once and publishes complete state before subsequent packets use the cache. DNS remains short-lived and does not create this UDP cache entry. If preparing the redirect fails (a full or mismatched handoff/redirect map), WAN TCP and UDP packets are dropped rather than passed natively; the existing insertion-failure counters record full maps. A VPN-gate direct UDP decision stores `RoutingMeta` bit 59 (`ROUTING_META_FLAG_VPN_BYPASS`) together with offload bit 57; on readiness transitions userspace retires published WAN UDP flows to gate destinations that disagree with the new state (bit 58 `ROUTING_META_FLAG_WAN_USERSPACE` non-`must` flows when becoming ready, bit 59 flows when readiness drops), so LAN flows are never retired by the gate.
 
 ## Admission sequencing
 
