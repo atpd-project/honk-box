@@ -235,7 +235,8 @@ mod tests {
         dial_cfg.ebpf_inbound_mut().dial_mode = "ip".into();
         assert!(restart_required_fields(&base_cfg, &dial_cfg).is_empty());
 
-        let mutations: Vec<(&str, fn(&mut crate::inbound::EbpfInboundConfig))> = vec![
+        type EbpfMutator = fn(&mut crate::inbound::EbpfInboundConfig);
+        let mutations: &[(&str, EbpfMutator)] = &[
             ("tag", |c| c.tag = "ebpf-alt".into()),
             ("tproxy_port", |c| c.tproxy_port += 1),
             ("tproxy_mark", |c| c.tproxy_mark += 1),

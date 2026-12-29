@@ -1148,9 +1148,9 @@ pub async fn run_with_apis(
             })
         });
     }
-    if let Err(error) = box_rt.start().await {
+    if let Err(error) = Box::pin(box_rt.start()).await {
         abort.ebpf = Some(ebpf_factory);
-        return Err(abort.abort(error).await);
+        return Err(Box::pin(abort.abort(error)).await);
     }
     let _rule_set_updater =
         rule_set_remote::spawn_rule_set_updater(core.shared_outbounds(), cmd_tx.clone());
@@ -1250,7 +1250,7 @@ pub async fn run_with_apis(
     sighup_handle.abort();
     let _ = sighup_handle.await;
     const EBPF_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
-    let shutdown_fut = async {
+    let shutdown_fut = Box::pin(async {
         if let Some(n) = &native_shutdown {
             n.shutdown(fatal_err.is_some()).await;
         }
@@ -1281,7 +1281,7 @@ pub async fn run_with_apis(
         let close_res = box_rt.close().await;
         core.finalize_persistence().await;
         (drain_res, close_res)
-    };
+    });
     let (drain_res, close_res) = tokio::select! {
         biased;
         _ = sigint.recv() => {

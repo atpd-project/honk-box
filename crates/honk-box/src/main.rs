@@ -344,18 +344,18 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                 drop(db_startup);
                 drop(data_dir_lock);
                 let runtime = launch::build_tokio_runtime(false, true)?;
+                let fut = Box::pin(honk_core::run_with_apis(
+                    core_cli,
+                    #[cfg(feature = "clash_api")]
+                    Some(Box::new(honk_clash_api::gateway::from_launch)),
+                    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+                    Some(Box::new(honk_clash_api::v2ray_api_component)),
+                    Some(Box::new(
+                        honk_native_api::gateway::GatewayNativeApiBridge::new(),
+                    )),
+                ));
                 block_on_worker(&runtime, async move {
-                    let result = Box::pin(honk_core::run_with_apis(
-                        core_cli,
-                        #[cfg(feature = "clash_api")]
-                        Some(Box::new(honk_clash_api::gateway::from_launch)),
-                        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-                        Some(Box::new(honk_clash_api::v2ray_api_component)),
-                        Some(Box::new(
-                            honk_native_api::gateway::GatewayNativeApiBridge::new(),
-                        )),
-                    ))
-                    .await;
+                    let result = fut.await;
                     launch::log_fatal_result(result)
                 })
             }
