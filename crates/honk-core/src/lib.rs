@@ -22,17 +22,7 @@ pub use honk_provider::clash_log;
 #[doc(hidden)]
 pub mod configuration;
 pub mod connection_tracker;
-#[cfg(all(unix, feature = "ebpf"))]
 pub mod control;
-#[cfg(not(all(unix, feature = "ebpf")))]
-pub mod control {
-    pub(crate) mod cache;
-    pub use honk_router::sniff::packet_sniffer;
-    pub(crate) mod probers;
-    pub use honk_router::sniff::quic;
-    pub use honk_router::sniff::tcp_sniff;
-    pub mod ui_download;
-}
 #[doc(hidden)]
 pub mod digest;
 #[cfg(all(unix, feature = "dns_bench"))]

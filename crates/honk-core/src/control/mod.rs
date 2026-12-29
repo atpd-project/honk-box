@@ -1,118 +1,157 @@
 //! Control plane: TPROXY accept loop, routing, proxy dial, relay, graceful shutdown.
 
-mod bootstrap;
-pub(crate) use bootstrap::PreparedControlPlane;
 pub(crate) mod cache;
+pub use crate::engine::EnginePhase;
+pub use honk_router::sniff::packet_sniffer;
+pub(crate) mod probers;
+pub use honk_router::sniff::quic;
+pub use honk_router::sniff::tcp_sniff;
+pub mod ui_download;
+
+#[cfg(all(unix, feature = "ebpf"))]
+mod bootstrap;
+#[cfg(all(unix, feature = "ebpf"))]
+pub(crate) use bootstrap::PreparedControlPlane;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod client;
+#[cfg(all(unix, feature = "ebpf"))]
 mod connection;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod dns_control;
+#[cfg(all(unix, feature = "ebpf"))]
 mod dns_listener;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod drain;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod janitor;
-#[cfg(feature = "ebpf")]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) mod nfqueue;
-#[cfg(feature = "ebpf")]
+#[cfg(all(unix, feature = "ebpf"))]
 mod nfqueue_runtime;
-#[cfg(all(test, feature = "ebpf"))]
+#[cfg(all(unix, feature = "ebpf", test))]
 use nfqueue_runtime::{
     NFQUEUE_INGEST_BYTE_BUDGET, NFQUEUE_INGEST_QUEUE_LEN, NfqueueActorQueue, NfqueueRuntimeFatal,
     NfqueueTokenRetryBackoff,
 };
-#[cfg(feature = "ebpf")]
+#[cfg(all(unix, feature = "ebpf"))]
 use nfqueue_runtime::{NfqueueRuntime, NfqueueRuntimeEvent, wait_nfqueue_event};
+#[cfg(all(unix, feature = "ebpf"))]
 mod lifecycle;
-pub use honk_router::sniff::packet_sniffer;
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) use lifecycle::RuntimeEpoch;
+#[cfg(all(unix, feature = "ebpf"))]
 mod preconnect;
-pub(crate) mod probers;
-pub use honk_router::sniff::quic;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod reload;
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod reload_tests;
+#[cfg(all(unix, feature = "ebpf"))]
 mod resource_budget;
+#[cfg(all(unix, feature = "ebpf"))]
 mod runtime;
+#[cfg(all(unix, feature = "ebpf"))]
 mod shutdown;
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 mod tests;
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 use udp_ingress::{
     UdpLoopState, UdpSlowPathWork, begin_udp_slow_path, dispatch_udp_slow_path,
     reserve_udp_slow_path, try_admit_udp_slow_path, udp_fast_path,
 };
+#[cfg(all(unix, feature = "ebpf"))]
 mod retirement_worker;
+#[cfg(all(unix, feature = "ebpf"))]
 mod sockets;
-pub use honk_router::sniff::tcp_sniff;
+#[cfg(all(unix, feature = "ebpf"))]
 mod udp_dial;
+#[cfg(all(unix, feature = "ebpf"))]
 pub mod udp_endpoint;
+#[cfg(all(unix, feature = "ebpf"))]
 mod udp_ingress;
-pub mod ui_download;
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) mod vpn_ready;
-use crate::connection_tracker::ConnectionTracker;
-use crate::control::packet_sniffer::PacketSnifferPool;
-use crate::control::udp_endpoint::{EndpointReservation, UdpEndpointPool, UdpInitLease};
-use crate::pool::ConnectionPool;
-use crate::relay;
-use crate::sniffing;
-use crate::stats::StatsManager;
-use bytes::Bytes;
-use drain::DrainTracker;
-#[cfg(feature = "ebpf")]
-use futures::FutureExt;
-use honk_config::node::{Group, GroupPolicy};
-use honk_config::{
-    Config,
-    node::Node,
-    types::{DialMode, NodeProtocol},
-};
-use honk_dns::DnsResolver;
-use honk_dns::query::{ValidatedDnsQuery, validate_exact_dns_query};
-use honk_ebpf_common::*;
-use honk_ebpf_runtime::ebpf::EbpfBackend;
-use honk_ebpf_runtime::routing_matcher;
-use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_group::group::{GroupManager, SharedGroupManager};
-use honk_outbound::proxy::ProxyRegistry;
-use honk_router::{ConnectionInfo, Router};
-use janitor::BpfJanitor;
-use socket2::{Domain, Socket, Type};
-use std::io;
-use std::net::SocketAddr;
-use std::os::unix::io::{AsRawFd, RawFd};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    unix,
+    feature = "ebpf",
+    any(target_os = "linux", target_os = "android")
+))]
 use std::sync::Mutex;
-use std::time::Duration;
-#[cfg(feature = "ebpf")]
-use std::time::Instant;
-use tokio::io::Interest;
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 use tokio::net::TcpListener;
-use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{RwLock, mpsc};
-use tracing::{debug, error, info, trace, warn};
+#[cfg(all(unix, feature = "ebpf"))]
+use {
+    crate::connection_tracker::ConnectionTracker,
+    crate::control::packet_sniffer::PacketSnifferPool,
+    crate::control::udp_endpoint::{EndpointReservation, UdpEndpointPool, UdpInitLease},
+    crate::pool::ConnectionPool,
+    crate::relay,
+    crate::sniffing,
+    crate::stats::StatsManager,
+    bytes::Bytes,
+    drain::DrainTracker,
+    futures::FutureExt,
+    honk_config::node::{Group, GroupPolicy},
+    honk_config::{
+        Config,
+        node::Node,
+        types::{DialMode, NodeProtocol},
+    },
+    honk_dns::DnsResolver,
+    honk_dns::query::{ValidatedDnsQuery, validate_exact_dns_query},
+    honk_ebpf_common::*,
+    honk_ebpf_runtime::ebpf::EbpfBackend,
+    honk_ebpf_runtime::routing_matcher,
+    honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain},
+    honk_group::group::{GroupManager, SharedGroupManager},
+    honk_outbound::proxy::ProxyRegistry,
+    honk_router::{ConnectionInfo, Router},
+    janitor::BpfJanitor,
+    socket2::{Domain, Socket, Type},
+    std::io,
+    std::net::SocketAddr,
+    std::os::unix::io::{AsRawFd, RawFd},
+    std::path::{Path, PathBuf},
+    std::sync::Arc,
+    std::time::{Duration, Instant},
+    tokio::io::Interest,
+    tokio::net::{TcpStream, UdpSocket},
+    tokio::sync::{RwLock, mpsc},
+    tracing::{debug, error, info, trace, warn},
+};
 
+#[cfg(all(unix, feature = "ebpf"))]
 mod commands;
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub use client::ControlClient;
+#[cfg(all(unix, feature = "ebpf"))]
 pub use commands::{ControlCommand, ReloadReply};
+#[cfg(all(unix, feature = "ebpf"))]
 use connection::*;
+#[cfg(all(unix, feature = "ebpf"))]
 use honk_adapter::ReloadOutcome;
+#[cfg(all(unix, feature = "ebpf"))]
 use probers::*;
+#[cfg(all(unix, feature = "ebpf"))]
 pub use reload::restart_required_fields;
+#[cfg(all(unix, feature = "ebpf"))]
 use reload::*;
+#[cfg(all(unix, feature = "ebpf"))]
 pub use reload::{LogFiles, StartupDowngrades};
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
+#[cfg(all(unix, feature = "ebpf"))]
 use sockets::*;
-#[cfg(any(test, feature = "test_support"))]
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
 #[path = "tests/reload_harness.rs"]
 mod reload_harness;
-#[cfg(any(test, feature = "test_support"))]
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
 pub use reload_harness::ReloadBehavior;
 
 /// Re-send `NetworkChanged` with bounded backoff after a rejected refresh.
 /// Duplicate deliveries after the interface-dependent state converges are
 /// cheap no-ops.
+#[cfg(all(unix, feature = "ebpf"))]
 fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         for delay_secs in [5, 15, 60] {
@@ -125,16 +164,26 @@ fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task:
     })
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 type PreDnsPublicationHook = Box<dyn FnOnce(&Arc<GroupManager>) + Send>;
 
-#[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
+#[cfg(all(
+    unix,
+    feature = "ebpf",
+    any(test, feature = "test_support"),
+    feature = "clash_api"
+))]
 struct ClashPublicationPause {
     unlocked: Arc<tokio::sync::Notify>,
     resume: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
+#[cfg(all(
+    unix,
+    feature = "ebpf",
+    any(test, feature = "test_support"),
+    feature = "clash_api"
+))]
 impl Drop for ClashPublicationPause {
     fn drop(&mut self) {
         self.unlocked.notify_one();
@@ -146,9 +195,8 @@ impl Drop for ClashPublicationPause {
     }
 }
 
-pub use crate::engine::EnginePhase;
-
 /// The main control plane.
+#[cfg(all(unix, feature = "ebpf"))]
 pub struct ControlPlane {
     pub(crate) core: Arc<crate::engine::EngineCore>,
     dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
@@ -228,8 +276,10 @@ pub struct ControlPlane {
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl ControlPlane {
     pub fn observe_phase(&self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.core.observe_phase()
@@ -515,6 +565,7 @@ impl ControlPlane {
     }
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl honk_adapter::DatapathDiagnosticsProvider for ControlPlane {
     fn datapath_kind(&self) -> &'static str {
         if cfg!(feature = "ebpf") {
@@ -529,6 +580,7 @@ impl honk_adapter::DatapathDiagnosticsProvider for ControlPlane {
     }
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl ControlPlane {
     #[cfg(feature = "reload_bench_counters")]
     #[doc(hidden)]
@@ -540,12 +592,15 @@ impl ControlPlane {
     }
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) type S1SlotOwners =
     [Option<(String, Option<uuid::Uuid>)>; honk_config::Config::S1_USER_SLOTS];
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) type S1SlotFences = [u64; honk_config::Config::S1_USER_SLOTS];
 
 /// Compute the dense `(slot, name)` layout for `config`, reusing in-place S1 indices
 /// from `prev_plan` when its explicit-group prefix matches `config`.
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) fn effective_group_slots(
     config: &Config,
     prev_plan: Option<&routing_matcher::RoutingPushPlan>,
@@ -618,6 +673,7 @@ pub(in crate::control) fn effective_group_slots(
         .collect())
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) fn plan_matches_effective_slots(
     plan: &routing_matcher::RoutingPushPlan,
     config: &Config,
@@ -625,6 +681,7 @@ pub(in crate::control) fn plan_matches_effective_slots(
     effective_group_slots(config, Some(plan)).is_ok_and(|effective| plan.group_slots == effective)
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) fn sync_active_routing_target_warnings(
     config: &Config,
     buckets: &mut honk_provider::config_diagnostics::DiagnosticBuckets,
@@ -640,6 +697,7 @@ pub(in crate::control) fn sync_active_routing_target_warnings(
     );
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) fn compute_s1_slot_owners(
     config: &Config,
     plan: &routing_matcher::RoutingPushPlan,
@@ -669,7 +727,7 @@ pub(in crate::control) fn compute_s1_slot_owners(
 
 /// Borrow `config`, or clone it with temporary 1-node synthetic groups for S1 slots
 /// when constructing a kernel flow-trace dictionary (never mutating runtime `Config`).
-#[cfg(feature = "ebpf")]
+#[cfg(all(unix, feature = "ebpf"))]
 pub(in crate::control) fn config_with_s1_trace_groups<'a>(
     config: &'a Config,
     plan: &routing_matcher::RoutingPushPlan,
@@ -694,6 +752,7 @@ pub(in crate::control) fn config_with_s1_trace_groups<'a>(
     std::borrow::Cow::Owned(extended)
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl ControlPlane {
     pub fn compile_routing_plan(
         config: &Config,
@@ -782,6 +841,7 @@ impl ControlPlane {
 /// stripped), falling back to the built-in default when unset/invalid.
 /// The bootstrap resolver is a plain directly-reachable DNS server, which
 /// is exactly what a direct-egress health probe should measure.
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) fn direct_check_addr(bootstrap_resolver: &str) -> String {
     let s = bootstrap_resolver.trim();
     let s = s.split_once("://").map(|(_, rest)| rest).unwrap_or(s);
@@ -792,5 +852,5 @@ pub(crate) fn direct_check_addr(bootstrap_resolver: &str) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf", test))]
 use preconnect::preconnect_candidates;
