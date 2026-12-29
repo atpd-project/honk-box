@@ -492,4 +492,102 @@ mod tests {
             .expect("repeated finalize_shutdown is idempotent");
         assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
     }
+
+    #[tokio::test]
+    async fn prepare_failure_drains_and_leaves_zero_residual_state() {
+        let blocker = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let occupied = blocker.local_addr().unwrap().port();
+        let mut config = honk_config::Config::default();
+        config.ensure_builtin_nodes();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.ebpf_inbound_mut().tproxy_port = occupied;
+        let dns_router = Arc::new(
+            honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
+        );
+        let forwarder = Arc::new(
+            honk_dns::forwarder::DnsForwarder::new(
+                Arc::new(
+                    honk_dns::upstream_pool::UpstreamPool::new(&[], dns_router.clone()).unwrap(),
+                ),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
+                dns_router,
+            )
+            .with_cache_enabled(false),
+        );
+        let plane = ControlPlane::new(
+            config,
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+            honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
+            forwarder,
+        )
+        .unwrap();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let factory = GatewayEbpfFactory::new(plane, fatal_tx);
+        let ib_cfg = InboundConfig::from_ebpf(
+            "ebpf-in".into(),
+            honk_config::inbound::EbpfInboundConfig {
+                nfqueue_enable: false,
+                tproxy_port: occupied,
+                ..Default::default()
+            },
+        );
+        let err = match factory.create_and_prepare(&ib_cfg, &router).await {
+            Ok(_) => panic!("occupied tproxy_port must fail prepare"),
+            Err(err) => err,
+        };
+        assert!(!err.to_string().is_empty());
+        let active = factory.active.lock().clone().expect("active handle");
+        assert!(active.drained.load(Ordering::Acquire));
+        assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
+
+        let consumed_err = match factory.create_and_prepare(&ib_cfg, &router).await {
+            Ok(_) => panic!("second create_and_prepare must fail closed"),
+            Err(err) => err,
+        };
+        assert!(
+            consumed_err.to_string().contains("restarting honk-box"),
+            "{consumed_err:#}"
+        );
+        drop(blocker);
+    }
+
+    #[tokio::test]
+    async fn missing_factory_and_consumed_factory_fail_closed() {
+        let plane = test_plane();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
+        let ib_cfg = InboundConfig::from_ebpf(
+            "ebpf-in".into(),
+            honk_config::inbound::EbpfInboundConfig {
+                nfqueue_enable: false,
+                ..Default::default()
+            },
+        );
+        let direct_err = match honk_inbound::InboundServer::start(
+            std::slice::from_ref(&ib_cfg),
+            Arc::clone(&router),
+        )
+        .await
+        {
+            Ok(_) => panic!("honk-inbound must refuse ebpf without factory"),
+            Err(err) => err,
+        };
+        assert!(
+            direct_err
+                .to_string()
+                .contains("requires a registered datapath factory"),
+            "{direct_err:#}"
+        );
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let factory = GatewayEbpfFactory::new(plane, fatal_tx);
+        let handle = factory.create_and_prepare(&ib_cfg, &router).await.unwrap();
+        let second_err = match factory.create_and_prepare(&ib_cfg, &router).await {
+            Ok(_) => panic!("factory must be one-shot"),
+            Err(err) => err,
+        };
+        assert!(second_err.to_string().contains(FACTORY_CONSUMED_MSG));
+        handle.close().await.unwrap();
+    }
 }

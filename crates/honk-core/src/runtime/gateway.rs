@@ -1102,14 +1102,14 @@ pub async fn run_with_apis(
     } else {
         None
     };
-    // Build unified BoxRuntime in exact [0..=5] registration order (N8, N9).
+    // Build unified BoxRuntime in exact [0..=4] registration order (N8, N9).
     let cfg_snapshot = core.view().config.clone();
     let rt = match box_runtime::BoxRuntime::from_config(&cfg_snapshot) {
         Ok(rt) => rt,
         Err(err) => fail!(err),
     };
     let (fatal_tx, mut fatal_rx) = tokio::sync::oneshot::channel();
-    let ebpf_comp = Arc::new(EbpfInboundComponent::new(control_plane, fatal_tx));
+    let ebpf_factory = Arc::new(GatewayEbpfFactory::new(control_plane, fatal_tx));
     let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
     let rt = box_runtime::assemble_box_runtime_into(
         rt,
@@ -1117,7 +1117,7 @@ pub async fn run_with_apis(
         box_runtime::RuntimeAssembly {
             core: Arc::clone(&core),
             inbound_router,
-            inbound_slot: Some(Arc::clone(&ebpf_comp) as _),
+            ebpf_factory: Some(Arc::clone(&ebpf_factory) as _),
             background: box_runtime::EngineBackgroundComponent::with_prepared_supervisor(
                 Arc::clone(&core),
                 subscription_supervisor,
@@ -1127,7 +1127,7 @@ pub async fn run_with_apis(
     let box_rt = Arc::new(rt);
     core.attach_box_runtime(&box_rt);
     {
-        let comp = Arc::clone(&ebpf_comp);
+        let factory = Arc::clone(&ebpf_factory);
         let core = Arc::clone(&core);
         #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
         let clash_api_slot = Arc::clone(&clash_api_slot);
@@ -1141,7 +1141,7 @@ pub async fn run_with_apis(
                 if let Some(component) = clash_api_slot.lock().await.take() {
                     let _ = component.close().await;
                 }
-                if let Err(err) = comp.drain_and_retire(true).await {
+                if let Err(err) = factory.drain_and_retire(true).await {
                     warn!(%err, "startup eBPF drain_and_retire was incomplete");
                 }
                 core.retire_generations();
@@ -1149,7 +1149,7 @@ pub async fn run_with_apis(
         });
     }
     if let Err(error) = box_rt.start().await {
-        abort.ebpf = Some(ebpf_comp);
+        abort.ebpf = Some(ebpf_factory);
         return Err(abort.abort(error).await);
     }
     let _rule_set_updater =

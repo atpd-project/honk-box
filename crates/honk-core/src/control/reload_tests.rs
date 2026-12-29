@@ -5939,3 +5939,53 @@ fn connectivity_leaf_sets_are_unchanged_on_a_cyclic_config() {
         assert_connectivity_matches_reference(&config);
     }
 }
+
+#[test]
+fn ebpf_inbound_tag_disable_waiting_remove_and_downgrade_apply() {
+    let mut current = Config::default();
+    current.ebpf_inbound_mut();
+
+    let mut retagged = current.clone();
+    retagged.ebpf_inbound_mut().tag = "ebpf-renamed".into();
+    assert_eq!(
+        restart_required_changes(&current, &retagged),
+        vec!["inbounds.ebpf"]
+    );
+
+    let mut wait_toggled = current.clone();
+    wait_toggled.ebpf_inbound_mut().disable_waiting_network = true;
+    assert_eq!(
+        restart_required_changes(&current, &wait_toggled),
+        vec!["inbounds.ebpf"]
+    );
+
+    // Removing an all-default ebpf inbound must emit inbounds.ebpf.
+    let removed = Config::default();
+    let rm_paths: Vec<_> = super::restart_required_fields(
+        &current,
+        &removed,
+        &Default::default(),
+        &Default::default(),
+    )
+    .into_iter()
+    .map(|f| f.path)
+    .collect();
+    assert_eq!(rm_paths, vec!["inbounds.ebpf"]);
+
+    // Adding an all-default ebpf inbound on userspace_only must emit inbounds.ebpf.
+    let downgrades = super::StartupDowngrades::default();
+    downgrades.record_userspace_only();
+    let add_paths: Vec<_> =
+        super::restart_required_fields(&removed, &current, &Default::default(), &downgrades)
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+    assert_eq!(add_paths, vec!["inbounds.ebpf"]);
+
+    // StartupDowngrades::apply must never synthesize an ebpf inbound when none exists.
+    let nfqueue_down = super::StartupDowngrades::default();
+    nfqueue_down.record_nfqueue_unavailable();
+    let mut plain = Config::default();
+    nfqueue_down.apply(&mut plain);
+    assert!(!plain.has_ebpf_inbound());
+}

@@ -213,4 +213,74 @@ mod tests {
             .collect();
         assert_eq!(add_paths, vec!["inbounds.ebpf"]);
     }
+
+    #[test]
+    fn structural_eq_and_reload_policy_cover_all_ebpf_fields() {
+        let base = crate::inbound::EbpfInboundConfig::default();
+        let mut dial_only = base.clone();
+        dial_only.dial_mode = "ip".into();
+        assert!(base.structural_eq(&dial_only));
+
+        let mut base_cfg = Config::default();
+        base_cfg
+            .inbounds
+            .push(crate::inbound::InboundConfig::from_ebpf(
+                "ebpf-in".into(),
+                base.clone(),
+            ));
+        let mut dial_cfg = base_cfg.clone();
+        dial_cfg.ebpf_inbound_mut().dial_mode = "ip".into();
+        assert!(restart_required_fields(&base_cfg, &dial_cfg).is_empty());
+
+        let mutations: Vec<(&str, fn(&mut crate::inbound::EbpfInboundConfig))> = vec![
+            ("tag", |c| c.tag = "ebpf-alt".into()),
+            ("tproxy_port", |c| c.tproxy_port += 1),
+            ("tproxy_mark", |c| c.tproxy_mark += 1),
+            ("routing_mark", |c| c.routing_mark = 0x200),
+            ("bypass_mark", |c| c.bypass_mark = vec!["0x400".into()]),
+            ("disable_waiting_network", |c| {
+                c.disable_waiting_network = !c.disable_waiting_network
+            }),
+            ("lan_interface", |c| c.lan_interface = vec!["eth0".into()]),
+            ("wan_interface", |c| c.wan_interface = vec!["eth1".into()]),
+            ("auto_config_kernel_parameter", |c| {
+                c.auto_config_kernel_parameter = !c.auto_config_kernel_parameter
+            }),
+            ("nfqueue_enable", |c| c.nfqueue_enable = !c.nfqueue_enable),
+            ("vpn_server_bypass", |c| c.vpn_server_bypass.enabled = true),
+        ];
+        for (name, mutate) in mutations {
+            let mut next = base.clone();
+            mutate(&mut next);
+            assert!(
+                !base.structural_eq(&next),
+                "structural_eq must detect change to {name}"
+            );
+            let mut next_cfg = Config::default();
+            next_cfg
+                .inbounds
+                .push(crate::inbound::InboundConfig::from_ebpf(
+                    next.effective_tag().to_owned(),
+                    next,
+                ));
+            let paths: Vec<_> = restart_required_fields(&base_cfg, &next_cfg)
+                .into_iter()
+                .map(|f| f.path)
+                .collect();
+            assert_eq!(paths, vec!["inbounds.ebpf"], "field {name}");
+        }
+
+        // Adding or removing an all-default ebpf inbound must require restart.
+        let empty_cfg = Config::default();
+        let add_paths: Vec<_> = restart_required_fields(&empty_cfg, &base_cfg)
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(add_paths, vec!["inbounds.ebpf"]);
+        let remove_paths: Vec<_> = restart_required_fields(&base_cfg, &empty_cfg)
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(remove_paths, vec!["inbounds.ebpf"]);
+    }
 }
