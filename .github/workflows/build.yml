@@ -14,8 +14,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  LINUX_FEATURES: ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-  LINUX_SERVER_FEATURES: jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
+  # Shipped recipes are one capability superset minus platform-forbidden
+  # items (ebpf: linux/android only; jemalloc: not windows/android).
+  # v2ray_api is deliberately not shipped (#364); mcp ships everywhere.
+  # ci/check-shipped-recipes.py enforces these relationships.
+  LINUX_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+  LINUX_SERVER_FEATURES: jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
 jobs:
   build-ebpf:
@@ -182,8 +186,12 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
+            target/${{ matrix.target }}/release-perf/deps
+            target/${{ matrix.target }}/release-perf/build
             target/${{ matrix.target }}/release/deps
             target/${{ matrix.target }}/release/build
+            target/release-perf/deps
+            target/release-perf/build
             target/release/deps
             target/release/build
           key: musl-ebpf-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
@@ -191,21 +199,22 @@ jobs:
             musl-ebpf-${{ matrix.arch }}-
             musl-server-${{ matrix.arch }}-
 
-      - name: Build static musl honk-box
+      - name: Build static musl honk-box (release-perf)
         run: |
           set -euo pipefail
-          ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
+          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
 
       - name: Package Linux musl archive
         run: |
           set -euo pipefail
           pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release/honk-box" "dist/${pkg}/honk-box"
+          install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
+            echo "profile=release-perf"
             echo "features=${LINUX_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
           (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
@@ -306,7 +315,7 @@ jobs:
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
       CMAKE_GENERATOR: Ninja
-      FEATURES: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      FEATURES: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -412,7 +421,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
     steps:
