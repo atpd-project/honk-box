@@ -329,6 +329,7 @@ jobs:
       - name: Test Python CI scripts
         run: |
           set -euo pipefail
+          python3 ci/check-shipped-recipes.py
           python3 .github/ci/test-prepare-kernel-test-bins.py
           python3 ci/test-android-ebpf-object-report.py
           python3 ci/test-compare-reload-benchmark.py
