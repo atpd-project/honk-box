@@ -1,5 +1,4 @@
 #![recursion_limit = "256"]
-#![cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 
 //! `honk-core`: unified cross-platform proxy engine library.
 //!
