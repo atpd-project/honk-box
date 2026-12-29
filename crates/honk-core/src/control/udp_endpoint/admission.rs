@@ -308,6 +308,7 @@ pub(in crate::control) enum EndpointReservation {
     CapacityRejected,
     QueueFull,
     QueueClosed,
+    #[cfg_attr(not(feature = "ebpf"), allow(dead_code))]
     IdentityMismatch,
 }
 
