@@ -15,6 +15,7 @@ mod groups;
 mod handlers;
 pub(crate) mod logs;
 mod management;
+#[cfg(feature = "mcp")]
 mod mcp;
 pub(crate) mod observation;
 pub(crate) mod offline;
@@ -64,6 +65,7 @@ use types::*;
 /// Process-owned handles; constructing a router never starts observers or I/O.
 pub struct NativeState {
     settings: NativeApiConfig,
+    #[cfg(feature = "mcp")]
     pub(crate) mcp: Option<honk_config::experimental::McpServiceConfig>,
     security: Arc<security::Security>,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
@@ -180,6 +182,11 @@ impl NativeState {
                 honk_config::paths::state_dir_for(&config.runtime().data_dir),
             )
         };
+        #[cfg(not(feature = "mcp"))]
+        anyhow::ensure!(
+            !mcp.as_ref().is_some_and(|mcp| mcp.enabled),
+            "mcp is not included in this build, rebuild with --features mcp"
+        );
         for (api, secret) in [
             ("native_api", &settings.secret),
             ("clash_api", &clash_secret),
@@ -229,15 +236,17 @@ impl NativeState {
         observation.telemetry.discover().await;
         let phase = engine.observe_phase();
         observation.configuration.attach_phase(phase.clone());
+        let security = security::Security::new(&settings, listen);
+        #[cfg(feature = "mcp")]
+        let security = security.with_mcp(
+            mcp.as_ref()
+                .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
+        );
         Ok(Self {
-            security: Arc::new(
-                security::Security::new(&settings, listen).with_mcp(
-                    mcp.as_ref()
-                        .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
-                ),
-            ),
+            security: Arc::new(security),
             auth,
             settings,
+            #[cfg(feature = "mcp")]
             mcp,
             instance_id: observation.core.instance_id.clone(),
             observation,
@@ -323,6 +332,11 @@ impl NativeState {
                 honk_config::paths::state_dir_for(&config.runtime().data_dir),
             )
         };
+        #[cfg(not(feature = "mcp"))]
+        anyhow::ensure!(
+            !mcp.as_ref().is_some_and(|mcp| mcp.enabled),
+            "mcp is not included in this build, rebuild with --features mcp"
+        );
         for (api, secret) in [
             ("native_api", &settings.secret),
             ("clash_api", &clash_secret),
@@ -381,15 +395,17 @@ impl NativeState {
         observation.telemetry.discover().await;
         let phase = control.observe_phase();
         observation.configuration.attach_phase(phase.clone());
+        let security = security::Security::new(&settings, listen);
+        #[cfg(feature = "mcp")]
+        let security = security.with_mcp(
+            mcp.as_ref()
+                .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
+        );
         Ok(Self {
-            security: Arc::new(
-                security::Security::new(&settings, listen).with_mcp(
-                    mcp.as_ref()
-                        .filter(|mcp| mcp.enabled && mcp.listen.is_empty()),
-                ),
-            ),
+            security: Arc::new(security),
             auth,
             settings,
+            #[cfg(feature = "mcp")]
             mcp,
             instance_id: observation.core.instance_id.clone(),
             observation,
@@ -503,7 +519,9 @@ impl Peer {
 }
 
 pub fn router(state: Arc<NativeState>) -> Router {
+    #[cfg_attr(not(feature = "mcp"), allow(unused_mut))]
     let mut router = handlers::routes();
+    #[cfg(feature = "mcp")]
     if let Some(mcp_cfg) = state
         .mcp
         .as_ref()
@@ -529,6 +547,7 @@ pub fn router(state: Arc<NativeState>) -> Router {
 
 /// Standalone router exposing ONLY the configured MCP Streamable HTTP endpoint
 /// (used when `services[type="mcp"].listen` specifies a dedicated socket).
+#[cfg(feature = "mcp")]
 fn mcp_only_router(state: Arc<NativeState>, security: Arc<security::Security>) -> Router {
     let path = state
         .mcp

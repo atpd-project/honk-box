@@ -1,11 +1,8 @@
 //! Shared group selector & mode mutation types and locked execution for `EngineCore` and `ControlPlane`.
 
-#[cfg(feature = "native_api")]
 use honk_group::group::SelectorMember;
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 use honk_group::group::SelectorNetworks;
 
-#[cfg(feature = "native_api")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EnginePhase {
     Starting,
@@ -14,7 +11,6 @@ pub enum EnginePhase {
     Failed,
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
@@ -22,41 +18,32 @@ pub enum ModeRequest {
     ClashSelection(String),
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub enum SelectionRequest {
     #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
     Name { group: String, member: String },
-    #[cfg(feature = "native_api")]
     Native {
         group_id: String,
         member_id: String,
         networks: SelectorNetworks,
     },
-    #[cfg(feature = "native_api")]
     ClearOverride {
         group_id: String,
         networks: SelectorNetworks,
     },
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Debug)]
 pub struct SelectionResult {
-    #[cfg(feature = "native_api")]
     pub revision: u64,
-    #[cfg(feature = "native_api")]
     pub interrupted: bool,
     /// The group is automatic, so the choice is a runtime pin.
-    #[cfg(feature = "native_api")]
     pub overridden: bool,
     /// A cleared group's selections, read under the same reload lock as the
     /// clear so they match `revision`.
-    #[cfg(feature = "native_api")]
     pub selection: Option<serde_json::Value>,
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub enum ControlError {
     #[error("resource not found")]
@@ -71,7 +58,6 @@ pub enum ControlError {
     InterruptionFailed,
 }
 
-#[cfg(feature = "native_api")]
 fn native_group_name(
     catalog: &crate::observe::catalog::CatalogIdentity,
     group_id: &str,
@@ -84,7 +70,6 @@ fn native_group_name(
         .ok_or(ControlError::NotFound)
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     match error {
         honk_group::group::SelectorError::GroupNotFound => ControlError::NotFound,
@@ -94,7 +79,6 @@ fn selection_error(error: honk_group::group::SelectorError) -> ControlError {
     }
 }
 
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 impl super::EngineCore {
     /// Apply a group selector / override mutation while the caller already holds `reload_lock`.
     pub(crate) async fn apply_selector_locked(
@@ -103,7 +87,6 @@ impl super::EngineCore {
     ) -> Result<SelectionResult, ControlError> {
         let config = self.state.config.read().await;
         let manager = self.state.group_manager.read().clone();
-        #[cfg(feature = "native_api")]
         let native = self.state.native.read().clone();
         let (name, member, networks) = match request {
             #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
@@ -113,7 +96,6 @@ impl super::EngineCore {
                     .map_err(selection_error)?;
                 (group, Some(selected), SelectorNetworks::Both)
             }
-            #[cfg(feature = "native_api")]
             SelectionRequest::Native {
                 group_id,
                 member_id,
@@ -143,7 +125,6 @@ impl super::EngineCore {
                     .ok_or(ControlError::Unsupported)?;
                 (name, Some(selected), networks)
             }
-            #[cfg(feature = "native_api")]
             SelectionRequest::ClearOverride { group_id, networks } => {
                 let catalog = native
                     .as_ref()
@@ -160,7 +141,6 @@ impl super::EngineCore {
             .last()
             .ok_or(ControlError::NotFound)?;
         let group_id = group.id.to_string();
-        #[cfg(feature = "native_api")]
         let group_id = if let Some(obs) = &native {
             obs.catalog
                 .snapshot()
@@ -193,9 +173,7 @@ impl super::EngineCore {
             None => manager.clear_override(&name, networks),
         }
         .map_err(selection_error)?;
-        #[cfg(feature = "native_api")]
         let revision = update.revision;
-        #[cfg(feature = "native_api")]
         let selection = match (&member, &native) {
             (None, Some(obs)) => Some(crate::observe::catalog::runtime_selection(
                 &manager,
@@ -214,16 +192,12 @@ impl super::EngineCore {
             .flat_map(|(_, connections)| connections)
             .map(|connection| self.connection_tracker.start_close(connection).wait())
             .collect();
-        #[cfg(feature = "native_api")]
         let mut interrupted = false;
         let mut uncertain = false;
         while let Some(outcome) = pending.next().await {
             match outcome {
                 crate::connection_tracker::CloseOutcome::Closed => {
-                    #[cfg(feature = "native_api")]
-                    {
-                        interrupted = true;
-                    }
+                    interrupted = true;
                 }
                 crate::connection_tracker::CloseOutcome::Gone => {}
                 _ => uncertain = true,
@@ -233,13 +207,9 @@ impl super::EngineCore {
             return Err(ControlError::InterruptionFailed);
         }
         Ok(SelectionResult {
-            #[cfg(feature = "native_api")]
             revision,
-            #[cfg(feature = "native_api")]
             interrupted,
-            #[cfg(feature = "native_api")]
             overridden,
-            #[cfg(feature = "native_api")]
             selection,
         })
     }
@@ -265,7 +235,6 @@ impl super::EngineCore {
         let core = std::sync::Arc::clone(self);
         self.run_daemon_mutation(async move {
             let _reload = core.reload_lock.lock().await;
-            #[cfg(feature = "native_api")]
             if core.state.native.read().is_some() && *core.phase.borrow() != EnginePhase::Running {
                 return Err(ControlError::Unavailable);
             }

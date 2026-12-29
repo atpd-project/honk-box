@@ -1307,7 +1307,6 @@ async fn test_cp_with_backend(backend: MockEbpfBackend, nfqueue: bool) -> Contro
     control_plane
 }
 
-#[cfg(feature = "native_api")]
 fn source_update(content: &str) -> crate::configuration::SourceUpdate {
     let path = std::path::PathBuf::from("/private/config.json");
     crate::configuration::SourceUpdate {
@@ -1323,7 +1322,6 @@ fn source_update(content: &str) -> crate::configuration::SourceUpdate {
     }
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
@@ -1350,7 +1348,6 @@ async fn native_generation_is_reloading_until_the_activation_returns() {
     assert!(core.activated_at(generation).is_some());
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn group_patch_revision_rejects_same_named_provider_replacement_before_activation() {
     let provider = honk_config::subscription::Subscription {
@@ -1435,7 +1432,6 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     assert!(!current.nodes().any(|node| node.id == first.id));
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
@@ -1552,7 +1548,6 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     assert!(snapshot_sources().is_none());
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn first_subscription_publication_invalidates_source_revision() {
     let mut cp = test_cp().await;
@@ -1831,7 +1826,6 @@ async fn failed_reload_keeps_old_score_authority() {
 #[tokio::test]
 async fn post_publication_datapath_failure_is_committed_degraded() {
     let cp = test_cp_with_nfq(true).await;
-    #[cfg(feature = "native_api")]
     let (cp, core) = {
         let mut cp = cp;
         let config = cp.config.read().await.as_ref().clone();
@@ -1863,7 +1857,6 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     let drain = DrainTracker::new();
     let mut authorizations =
         honk_provider::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
-    #[cfg(feature = "native_api")]
     let sources = source_update(r#"{"_note":"committed even when admission cannot reopen"}"#);
     assert_eq!(
         cp.apply_sighup_config(
@@ -1871,9 +1864,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
             Vec::new(),
             &drain,
             &mut authorizations,
-            #[cfg(feature = "native_api")]
             Some(&sources),
-            #[cfg(feature = "native_api")]
             None,
         )
         .await
@@ -1883,7 +1874,6 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         }
     );
     assert_ne!(provider.current_generation(), before_dns);
-    #[cfg(feature = "native_api")]
     {
         let accepted = core.sources.accepted.read();
         let accepted = accepted.as_ref().unwrap();
@@ -1919,7 +1909,6 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     );
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     let cp = test_cp_with_nfq(true).await;
@@ -2130,11 +2119,8 @@ async fn reload_dispatch_assigns_worker_revision_and_accepts_only_that_revision(
         .dispatch(crate::configuration::ActivationRequest {
             candidate,
             diagnostics: Vec::new(),
-            #[cfg(feature = "native_api")]
             sources: None,
-            #[cfg(feature = "native_api")]
             expected_group_revision: None,
-            #[cfg(feature = "native_api")]
             deferred_provider: None,
         })
         .await
@@ -2220,9 +2206,7 @@ async fn applied_reload_with_dropped_supervisor_handoff_stops_dispatch() {
                 request_id: 2,
                 config: Box::new(candidate),
                 diagnostics: Vec::new(),
-                #[cfg(feature = "native_api")]
                 sources: None,
-                #[cfg(feature = "native_api")]
                 expected_group_revision: None,
                 result,
             },
@@ -2961,7 +2945,6 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
     .await?
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test(start_paused = true)]
 async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejection() {
     async fn observed_selection(
@@ -4500,9 +4483,6 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
     }
 
     for (selector, own_tasks) in [(false, false), (true, false), (false, true), (true, true)] {
-        if own_tasks && !cfg!(feature = "native_api") {
-            continue;
-        }
         let mut node = canonical_socks5("warm-release", "127.0.0.1:443", 443, None);
         node.outbound = honk_config::node::OutboundConfig::from_protocol(NodeProtocol::Hysteria2);
         node.id = node.derive_id();
@@ -4833,7 +4813,6 @@ async fn pname_routing_is_reported_only_while_an_applied_rule_uses_pname() {
                 &DrainTracker::new(),
                 honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                 None,
-                #[cfg(feature = "native_api")]
                 None,
             )
             .await
@@ -4868,7 +4847,6 @@ async fn quic_probe_is_reported_only_while_an_applied_score_group_needs_it() {
                 &DrainTracker::new(),
                 honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                 None,
-                #[cfg(feature = "native_api")]
                 None,
             )
             .await
@@ -4898,7 +4876,6 @@ async fn score_group_added_by_reload_reports_quic_probe_until_restart() {
                 &DrainTracker::new(),
                 honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                 None,
-                #[cfg(feature = "native_api")]
                 None,
             )
             .await
@@ -4908,7 +4885,6 @@ async fn score_group_added_by_reload_reports_quic_probe_until_restart() {
     }
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
     let native_config = |rules: usize| {
@@ -5170,7 +5146,6 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
             "203.0.113.53:53".parse().unwrap(),
             UdpDnsRoute::from_mark(mark).unwrap(),
             queue_now(),
-            #[cfg(feature = "native_api")]
             None,
         )
         .await
@@ -5423,7 +5398,6 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
             "203.0.113.53:53".parse().unwrap(),
             UdpDnsRoute::new(outbound, generation).unwrap(),
             queue_now(),
-            #[cfg(feature = "native_api")]
             None,
         )
         .await

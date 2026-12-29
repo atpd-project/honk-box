@@ -21,7 +21,6 @@ async fn udp_client_limit_cannot_consume_the_combined_query_ceiling() {
     drop((udp, tcp));
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn native_log_captures_transparent_udp_completion_with_full_source() {
     let query = query_with_txid("example.com", 0x1111);

@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+cargo build --release -p honk-box --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -381,7 +381,7 @@ OpenWrt 上改为在 LAN 区域开启 IP 动态伪装。以上 iptables 规则�
 
 把下面任意一种配置加入配置文件，然后重启 honk。这些示例只监听本机地址；其他字段和反向代理要求见 [experimental 参考](reference/experimental.md)。
 
-原生 API（`/api/v1/*` 与 MCP）可供外部面板或自动化客户端连接。使用启用了 `native_api` 的构建（例如 Linux 网关或 Android 发布版本）：
+原生 API（`/api/v1/*` 与 MCP）可供外部面板或自动化客户端连接。`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（listener 默认关闭，需在配置中启用）：
 
 ```json
 {
@@ -416,7 +416,7 @@ Clash 面板要通过 Clash API 访问。使用启用了 `clash_api` 的构建�
 
 `external_controller` 启用 Clash listener，`external_ui` 指定面板目录。首次启动时如果目录不存在或为空，honk 会下载 zashboard。打开 `http://127.0.0.1:9090/ui/`，在面板里填入配置的 `secret` 连接 API。API 用它认证，静态界面文件不需要认证就能访问。
 
-构建同时包含两种 API feature 时，两者可以一起运行，例如 Linux 网关发布版本。把 `native_api` 和 `clash_api` 并排写在同一个 `experimental` 小节里，各自使用不同的监听端口。
+构建包含 `clash_api` 时，两者可以一起运行（`native_api` 始终编译）。把 `native_api` 和 `clash_api` 并排写在同一个 `experimental` 小节里，各自使用不同的监听端口。
 
 ### 域名和 IP 列表的规则集
 
@@ -616,10 +616,10 @@ sudo bpftool map show
 sudo journalctl -u honk-box --since '5 minutes ago'
 ```
 
-使用带 `core` feature 的构建时，可执行一次只读 eBPF 诊断：
+使用带 `ebpf` feature 的构建时，可执行一次只读 eBPF 诊断：
 
 ```shell
-cargo build --release -p honk-box --features core,ebpf
+cargo build --release -p honk-box --features ebpf
 sudo ./target/release/honk-box api ebpf diagnose \
   --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
 ```
@@ -692,7 +692,7 @@ sudo systemctl stop honk-box
 ```
 
 ```shell
-cargo run --release -p honk-box --features core,ebpf -- \
+cargo run --release -p honk-box --features ebpf -- \
   --config /tmp/honk.json --mock-ebpf
 ```
 

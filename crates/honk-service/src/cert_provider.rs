@@ -13,7 +13,9 @@ use parking_lot::{Mutex, RwLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::{JoinHandle, JoinSet};
-use tracing::{debug, warn};
+use tracing::debug;
+#[cfg(feature = "acme")]
+use tracing::warn;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -332,9 +334,21 @@ impl CertificateProvider for LocalCertificateProvider {
                 if self.tag().trim().is_empty() {
                     anyhow::bail!("certificate_provider tag must not be empty");
                 }
+                #[cfg(not(feature = "acme"))]
+                if matches!(self.config, CertificateProviderConfig::Acme { .. }) {
+                    anyhow::bail!(
+                        "acme is not included in this build, rebuild with --features acme"
+                    );
+                }
                 Ok(())
             }
             StartStage::Start => {
+                #[cfg(not(feature = "acme"))]
+                if matches!(self.config, CertificateProviderConfig::Acme { .. }) {
+                    anyhow::bail!(
+                        "acme is not included in this build, rebuild with --features acme"
+                    );
+                }
                 #[cfg(feature = "acme")]
                 if let CertificateProviderConfig::Acme {
                     tag,
@@ -391,18 +405,13 @@ impl CertificateProvider for LocalCertificateProvider {
                     });
                 }
                 self.reload()?;
+                #[cfg(feature = "acme")]
                 if self.pair.read().is_none()
                     && matches!(self.config, CertificateProviderConfig::Acme { .. })
                 {
-                    #[cfg(feature = "acme")]
                     warn!(
                         provider = %self.tag(),
                         "ACME PEM files not found"
-                    );
-                    #[cfg(not(feature = "acme"))]
-                    warn!(
-                        provider = %self.tag(),
-                        "acme is not included in this build, rebuild with --features acme"
                     );
                 }
                 if let Some((cert_p, key_p)) = self.resolved_paths() {
@@ -510,5 +519,34 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"untouched");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(feature = "acme"))]
+    #[tokio::test]
+    async fn acme_fails_closed_without_acme_feature() {
+        let cfg = CertificateProviderConfig::Acme {
+            tag: "le".into(),
+            domain: vec!["example.com".into()],
+            email: None,
+            data_directory: None,
+            provider: None,
+            certificate_path: None,
+            key_path: None,
+            disable_http_challenge: false,
+            disable_tls_alpn_challenge: false,
+            alternative_http_port: None,
+            alternative_tls_port: None,
+            external_account: None,
+            dns01_challenge: None,
+        };
+        let provider = LocalCertificateProvider::new(cfg);
+        for stage in [StartStage::Initialize, StartStage::Start] {
+            let err = provider.start(stage).await.unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains("acme is not included in this build"),
+                "{stage:?}: {err}"
+            );
+        }
     }
 }

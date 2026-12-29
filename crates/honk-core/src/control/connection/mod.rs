@@ -40,7 +40,6 @@ mod context;
 mod reload_signal;
 pub(in crate::control) use reload_signal::dial_survives;
 
-#[cfg_attr(not(feature = "native_api"), path = "observation/inert.rs")]
 pub(in crate::control) mod observation;
 
 pub(super) use context::{ConnectionGuard, ControlPlaneHandle};

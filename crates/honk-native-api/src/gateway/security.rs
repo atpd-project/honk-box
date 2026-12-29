@@ -14,9 +14,9 @@ use axum::response::{IntoResponse, Response};
 use bytes::BytesMut;
 use futures::StreamExt;
 use futures::future::poll_fn;
-use honk_config::experimental::{
-    McpServiceConfig, NativeApiConfig, parse_native_authority, parse_native_origin,
-};
+#[cfg(feature = "mcp")]
+use honk_config::experimental::McpServiceConfig;
+use honk_config::experimental::{NativeApiConfig, parse_native_authority, parse_native_origin};
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -160,6 +160,7 @@ impl Security {
         }
     }
 
+    #[cfg(feature = "mcp")]
     pub(super) fn with_mcp(mut self, mcp: Option<&McpServiceConfig>) -> Self {
         self.mcp = mcp.map(|mcp| McpAccess {
             path: mcp.path.clone(),
@@ -171,6 +172,7 @@ impl Security {
 
     /// The boundary of a dedicated MCP listener: its own address and peer policy, the native
     /// credentials.
+    #[cfg(feature = "mcp")]
     pub(super) fn dedicated_mcp(
         config: &NativeApiConfig,
         mcp: &McpServiceConfig,

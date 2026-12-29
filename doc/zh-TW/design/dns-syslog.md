@@ -2,10 +2,7 @@
 
 用戶端 DNS TCP syslog 稽核在 `honk-box` 中一律編譯（原 `dns_syslog` Cargo feature 已移除），每筆被接受的用戶端 DNS 查詢會向 TCP syslog 接收端送出一筆稽核事件。
 
-這個 feature 預設關閉，`native_api` 不會自動帶上它。如果二進位檔
-沒編入這個 feature，又開啟了 DNS 稽核，啟動會報錯；稽核入口是空實作，不建立佇列，
-也不建立傳送任務。釋出版的 feature 清單保持不變，要用 DNS 稽核，得換成明確啟用
-該 feature 的建置。
+此功能在執行期預設關閉，且與 `native_api` 無關；在設定中啟用它不再需要額外的 Cargo feature。
 
 在 `global` 設定 TCP syslog 接收端：
 

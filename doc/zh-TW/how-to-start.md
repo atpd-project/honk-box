@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+cargo build --release -p honk-box --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -381,7 +381,7 @@ OpenWrt 上則改為在 LAN 區域開啟 IP 動態偽裝。以上 iptables 規�
 
 把下面任一組設定加入設定檔，然後重新啟動 honk。這些範例只監聽本機位址；其他欄位和反向代理要求見 [experimental 參考](reference/experimental.md)。
 
-原生 API（`/api/v1/*` 與 MCP）可供外部面板或自動化用戶端連線。使用啟用了 `native_api` 的建置（例如 Linux 閘道器或 Android 發行版本）：
+原生 API（`/api/v1/*` 與 MCP）可供外部面板或自動化用戶端連線。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（listener 預設關閉，需在設定中啟用）：
 
 ```json
 {
@@ -416,7 +416,7 @@ Clash 面板要透過 Clash API 存取。使用啟用了 `clash_api` 的建置�
 
 `external_controller` 啟用 Clash listener，`external_ui` 指定面板目錄。首次啟動時如果目錄不存在或是空的，honk 會下載 zashboard。開啟 `http://127.0.0.1:9090/ui/`，在面板裡填入設定的 `secret` 連線 API。API 用它驗證，靜態介面檔案不需要驗證就能存取。
 
-建置同時包含兩種 API feature 時，兩者可以一起執行，例如 Linux 閘道器發行版本。把 `native_api` 和 `clash_api` 並排寫在同一個 `experimental` 小節裡，各自使用不同的監聽連接埠。
+建置包含 `clash_api` 時，兩者可以一起執行（`native_api` 一律編譯）。把 `native_api` 和 `clash_api` 並排寫在同一個 `experimental` 小節裡，各自使用不同的監聽連接埠。
 
 ### 網域和 IP 清單的規則集
 
@@ -616,10 +616,10 @@ sudo bpftool map show
 sudo journalctl -u honk-box --since '5 minutes ago'
 ```
 
-使用帶 `core` feature 的建置時，可執行一次唯讀 eBPF 診斷：
+使用帶 `ebpf` feature 的建置時，可執行一次唯讀 eBPF 診斷：
 
 ```shell
-cargo build --release -p honk-box --features core,ebpf
+cargo build --release -p honk-box --features ebpf
 sudo ./target/release/honk-box api ebpf diagnose \
   --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
 ```
@@ -692,7 +692,7 @@ sudo systemctl stop honk-box
 ```
 
 ```shell
-cargo run --release -p honk-box --features core,ebpf -- \
+cargo run --release -p honk-box --features ebpf -- \
   --config /tmp/honk.json --mock-ebpf
 ```
 

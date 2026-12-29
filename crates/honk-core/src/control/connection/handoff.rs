@@ -1,4 +1,3 @@
-#[cfg(feature = "native_api")]
 use super::observation::ConnectionObservation;
 use super::routing::RoutingDecision;
 use crate::control::*;
@@ -152,13 +151,11 @@ pub(in crate::control) struct HandoffResult {
     pub(super) mac: [u8; 6],
     pub(super) pname: [u8; 16],
     pub(super) pid: u32,
-    #[cfg(feature = "native_api")]
     pub(super) trace_id: u32,
-    #[cfg(all(feature = "native_api", feature = "ebpf"))]
+    #[cfg(feature = "ebpf")]
     pub(super) capture: Option<honk_ebpf_runtime::kernel::CapturedKernelRoute>,
-    #[cfg(all(feature = "native_api", not(feature = "ebpf")))]
+    #[cfg(not(feature = "ebpf"))]
     pub(super) capture: Option<()>,
-    #[cfg(feature = "native_api")]
     pub(super) capture_gap: Option<&'static str>,
 }
 
@@ -174,11 +171,8 @@ impl From<RoutingHandoffEntry> for HandoffResult {
             mac: entry.result.mac,
             pname: entry.result.pname,
             pid: entry.result.pid,
-            #[cfg(feature = "native_api")]
             trace_id: entry.trace_id,
-            #[cfg(feature = "native_api")]
             capture: None,
-            #[cfg(feature = "native_api")]
             capture_gap: Some("kernel_trace_not_captured"),
         }
     }
@@ -189,14 +183,14 @@ impl HandoffResult {
         backend: &dyn honk_ebpf_runtime::ebpf::EbpfBackend,
         key: &TuplesKey,
         entry: RoutingHandoffEntry,
-        #[cfg(feature = "native_api")] observation: &ConnectionObservation,
+        observation: &ConnectionObservation,
     ) -> Self {
         let handoff = Self::from(entry);
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         if !observation.is_recording() {
             return handoff;
         }
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         let handoff = {
             let mut handoff = handoff;
             match backend.capture_kernel_route(key, (&entry).into()) {
@@ -227,10 +221,8 @@ impl HandoffResult {
             }
             handoff
         };
-        #[cfg(all(feature = "native_api", not(feature = "ebpf")))]
-        let _ = observation;
-        #[cfg(not(all(feature = "native_api", feature = "ebpf")))]
-        let _ = (backend, key);
+        #[cfg(not(feature = "ebpf"))]
+        let _ = (observation, backend, key);
         handoff
     }
     /// Convert the eBPF process name byte array to an optional string: bytes
@@ -561,7 +553,6 @@ impl Drop for TcpFlowGuard {
 pub(super) struct ModeDecision {
     pub(super) name: String,
     pub(super) constraint: crate::control::reload::OutboundConstraint,
-    #[cfg(feature = "native_api")]
     pub(super) group_id: Option<String>,
 }
 
@@ -574,10 +565,7 @@ impl ControlPlaneHandle {
         handoff: Option<&HandoffResult>,
     ) {
         let pid = handoff.map(|h| h.pid).unwrap_or(0);
-        #[cfg(feature = "native_api")]
         let want_uid_fallback = self.connection_tracker.native_enabled();
-        #[cfg(not(feature = "native_api"))]
-        let want_uid_fallback = false;
         let source_network = want_uid_fallback
             .then(|| self.connection_tracker.source_and_network(&conn_id))
             .flatten();
@@ -704,9 +692,7 @@ impl ControlPlaneHandle {
         constraint: OutboundConstraint,
     ) -> anyhow::Result<u8> {
         match constraint {
-            #[cfg(feature = "native_api")]
             OutboundConstraint::Node(_) => return Ok(OutboundIndex::ControlPlaneRouting as u8),
-            #[cfg(feature = "native_api")]
             OutboundConstraint::Unavailable => anyhow::bail!("UDP selection owner is unavailable"),
             OutboundConstraint::Any => match name {
                 "direct" => return Ok(OutboundIndex::Direct as u8),
@@ -744,7 +730,7 @@ impl ControlPlaneHandle {
         &self,
         tuples: &TuplesKey,
         owner: honk_ebpf_runtime::ebpf::UdpFlowOwner,
-        #[cfg(feature = "native_api")] observation: &ConnectionObservation,
+        observation: &ConnectionObservation,
     ) -> anyhow::Result<(Option<HandoffResult>, Option<UdpGroupProof>)> {
         let backend = self.ebpf.read().await;
         let (entry, cached_group) = backend.verify_udp_admission(tuples, owner)?;
@@ -772,13 +758,7 @@ impl ControlPlaneHandle {
         } else {
             None
         };
-        let handoff = HandoffResult::captured(
-            backend.as_ref(),
-            tuples,
-            entry,
-            #[cfg(feature = "native_api")]
-            observation,
-        );
+        let handoff = HandoffResult::captured(backend.as_ref(), tuples, entry, observation);
         Ok((Some(handoff), group))
     }
 
@@ -791,7 +771,7 @@ impl ControlPlaneHandle {
         &self,
         stream: TcpStream,
         tuples: TuplesKey,
-        #[cfg(feature = "native_api")] observation: &ConnectionObservation,
+        observation: &ConnectionObservation,
     ) -> anyhow::Result<(TcpFlowGuard, Option<HandoffResult>)> {
         use std::os::fd::AsFd;
         let mut retries = Self::CHILD_PROOF_RETRIES;
@@ -823,15 +803,9 @@ impl ControlPlaneHandle {
             Arc::clone(&self.retirement),
             adoption.pin,
         );
-        let handoff = adoption.handoff.map(|entry| {
-            HandoffResult::captured(
-                backend.as_ref(),
-                &tuples,
-                entry,
-                #[cfg(feature = "native_api")]
-                observation,
-            )
-        });
+        let handoff = adoption
+            .handoff
+            .map(|entry| HandoffResult::captured(backend.as_ref(), &tuples, entry, observation));
         Ok((flow, handoff))
     }
 
@@ -907,7 +881,6 @@ impl ControlPlaneHandle {
         let mut result = ModeDecision {
             name: outbound_name,
             constraint,
-            #[cfg(feature = "native_api")]
             group_id: None,
         };
         let Some(state) = mode else {
@@ -916,7 +889,6 @@ impl ControlPlaneHandle {
         if must || result.name == "block" {
             return result;
         }
-        #[cfg(feature = "native_api")]
         if state.is_native() {
             let config = self.config.read().await;
             // Native targets are validated against the config read under this lock.
@@ -979,7 +951,7 @@ impl ControlPlaneHandle {
 #[path = "tcp_flow_lifecycle_tests.rs"]
 mod tcp_flow_lifecycle_tests;
 
-#[cfg(all(test, feature = "native_api"))]
+#[cfg(test)]
 #[test]
 fn handoff_capture_follows_admission_without_changing_authority() {
     let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();

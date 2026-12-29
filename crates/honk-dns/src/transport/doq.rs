@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use quinn::{ClientConfig, Connection};
 
+#[cfg(feature = "quic")]
+use super::dns_quic_config;
 use super::framing::{
     force_dns_id_zero, read_length_prefixed, restore_dns_id, write_length_prefixed,
 };
 use super::lifecycle::{LifecycleSlot, SessionFailure, SessionObservation};
 use super::quic::{QuicEndpoint, with_packet_cause};
-use super::{
-    DialContext, RouteExchange, SharedQuicEndpoint, dns_quic_config, quic_connect_endpoint,
-};
+use super::{DialContext, RouteExchange, SharedQuicEndpoint, quic_connect_endpoint};
 
 /// One physical DoQ connection and its socket/driver owner.
 struct DoqConnection {
@@ -43,20 +43,28 @@ pub struct DoqClient {
 
 impl DoqClient {
     pub async fn new(dial: DialContext) -> anyhow::Result<Arc<Self>> {
-        let custom_alpn: Vec<&[u8]> = dial
-            .endpoint
-            .tls_alpn
-            .iter()
-            .map(|s| s.trim().as_bytes())
-            .filter(|b| !b.is_empty())
-            .collect();
-        let alpn: &[&[u8]] = if custom_alpn.is_empty() {
-            &[b"doq"]
-        } else {
-            &custom_alpn
-        };
-        let quic_config = dns_quic_config(alpn, dial.endpoint.tls_insecure).await?;
-        Ok(Self::with_quic_config(dial, quic_config))
+        #[cfg(not(feature = "quic"))]
+        {
+            let _ = dial;
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
+        }
+        #[cfg(feature = "quic")]
+        {
+            let custom_alpn: Vec<&[u8]> = dial
+                .endpoint
+                .tls_alpn
+                .iter()
+                .map(|s| s.trim().as_bytes())
+                .filter(|b| !b.is_empty())
+                .collect();
+            let alpn: &[&[u8]] = if custom_alpn.is_empty() {
+                &[b"doq"]
+            } else {
+                &custom_alpn
+            };
+            let quic_config = dns_quic_config(alpn, dial.endpoint.tls_insecure).await?;
+            Ok(Self::with_quic_config(dial, quic_config))
+        }
     }
 
     pub(super) fn with_quic_config(dial: DialContext, quic_config: ClientConfig) -> Arc<Self> {

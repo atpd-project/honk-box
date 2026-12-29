@@ -70,10 +70,7 @@ impl FlowRouter {
         if chain.is_empty() || self.enabled_tracker().is_none() {
             return Vec::new();
         }
-        #[cfg(feature = "native_api")]
         let ids = s.native_catalog.as_ref().map(|c| &c.groups);
-        #[cfg(not(feature = "native_api"))]
-        let ids = None;
         captured_groups(
             chain,
             chain.last().map_or("", String::as_str),

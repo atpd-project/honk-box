@@ -149,14 +149,14 @@ jobs:
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
               --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
           else
             cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
             cp "target/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" -p honk-box --bin honk-box \
               --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
@@ -310,14 +310,14 @@ jobs:
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
               --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
             cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
           else
             cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
             cp "target/$profile/honk-box" target/release/honk-core
             cargo build --profile "$profile" -p honk-box --bin honk-box \
               --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme

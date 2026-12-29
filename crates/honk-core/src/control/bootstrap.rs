@@ -127,12 +127,7 @@ impl PreparedControlPlane {
         );
         let outbound_runtime = runtime_registry.read().clone();
         dns_upstream_pool.set_runtime_generation(Arc::clone(&outbound_runtime))?;
-        install_url_member_resolver(
-            &alive_set,
-            group_manager.clone(),
-            #[cfg(feature = "native_api")]
-            None,
-        );
+        install_url_member_resolver(&alive_set, group_manager.clone(), None);
         let (pinned_router, pinned_groups) =
             (Arc::new(router.clone()), group_manager.read().clone());
         dns_upstream_pool.set_group_manager_snapshot(Arc::clone(&pinned_groups));
@@ -444,14 +439,10 @@ impl ControlPlane {
             #[cfg(feature = "ebpf")]
             nfqueue_prebind: None,
             datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            #[cfg(feature = "native_api")]
             phase: None,
-            #[cfg(feature = "native_api")]
             configuration: None,
             native: None,
-            #[cfg(feature = "native_api")]
             native_owner: None,
-            #[cfg(feature = "native_api")]
             subscriptions: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "clash_api")]
@@ -479,7 +470,6 @@ impl ControlPlane {
             &cp.connection_tracker,
             &cp.diagnostics,
             0,
-            #[cfg(feature = "native_api")]
             None,
         );
         install_selector_warm_callback(
@@ -531,7 +521,6 @@ impl ControlPlane {
     }
 
     /// Makes the engine record into `native`; runs before the engine serves traffic.
-    #[cfg(feature = "native_api")]
     pub async fn attach_observation(
         &mut self,
         native: Arc<crate::observe::Observation>,
@@ -545,7 +534,7 @@ impl ControlPlane {
         );
         let config = Arc::clone(&*self.config.read().await);
         let provider = self.dns_controller.runtime_provider();
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         {
             let plan = Arc::clone(&self.active_routing_plan.read().plan);
             let trace_config = config_with_s1_trace_groups(&config, &plan);

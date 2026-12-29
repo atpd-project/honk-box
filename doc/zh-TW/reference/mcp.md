@@ -70,6 +70,8 @@ Windows 以及所有不含 `core` 功能的建置也提供此端點，支援 43 
 
 ### 內建 Streamable HTTP（`POST /mcp`）
 
+stdio 橋接（`service/mcp` 與 `mcp` CLI 子命令）和內建 HTTP 端點（`honk-native-api` 中的 `POST /mcp`）都由按需啟用的 `mcp` Cargo feature 門控。未編譯 `mcp` 時，啟用 `services[type="mcp"]` 會 fail-closed 報錯 `"mcp is not included in this build, rebuild with --features mcp"`。
+
 在 `honk` 的 JSON 設定中啟用 `mcp` 服務：
 
 ```json

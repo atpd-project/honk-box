@@ -41,6 +41,11 @@ impl NativeRuntime {
         let (listen, mcp) = {
             let config = control_plane.config_handle();
             let config = config.read().await;
+            #[cfg(not(feature = "mcp"))]
+            anyhow::ensure!(
+                !config.mcp().is_some_and(|m| m.enabled),
+                "mcp is not included in this build, rebuild with --features mcp"
+            );
             let mcp = config.mcp().filter(|m| m.enabled && !m.listen.is_empty());
             (config.experimental.native_api.listen.clone(), mcp.cloned())
         };
@@ -49,6 +54,7 @@ impl NativeRuntime {
             .map_err(|_| anyhow::anyhow!("native API listener bind failed"))?;
         let listen = listener.local_addr()?;
         // Bound before anything is served, so a failure leaves no listener behind.
+        #[cfg(feature = "mcp")]
         let mcp = match mcp {
             Some(mcp) => {
                 let listener = tokio::net::TcpListener::bind(&mcp.listen)
@@ -58,6 +64,8 @@ impl NativeRuntime {
             }
             None => None,
         };
+        #[cfg(not(feature = "mcp"))]
+        let _ = mcp;
         let state = NativeState::with_observation(
             control_plane,
             Arc::clone(&observation),
@@ -71,6 +79,7 @@ impl NativeRuntime {
         log_binding.bind(Arc::downgrade(logs));
         let state = Arc::new(state);
         let server = NativeServer::start(listener, Arc::clone(&state));
+        #[cfg(feature = "mcp")]
         let mcp_server = if let Some((mcp_listener, mcp_cfg)) = mcp {
             let mcp_addr = mcp_listener.local_addr()?;
             let srv = NativeServer::start_mcp(mcp_listener, Arc::clone(&state), &mcp_cfg)?;
@@ -85,6 +94,8 @@ impl NativeRuntime {
         } else {
             None
         };
+        #[cfg(not(feature = "mcp"))]
+        let mcp_server = None;
         info!(target: "honk_core", %listen, message = "native API listener ready");
         Ok(Self {
             server,
@@ -324,6 +335,7 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "mcp")]
     #[tokio::test]
     async fn a_failed_mcp_bind_leaves_no_native_listener() {
         let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

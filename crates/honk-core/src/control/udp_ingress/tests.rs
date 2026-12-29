@@ -184,7 +184,6 @@ fn udp_original_dst_does_not_rewrite_non_exact_dns_payloads() {
     }
 }
 
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
     let mut config = honk_config::Config::default();

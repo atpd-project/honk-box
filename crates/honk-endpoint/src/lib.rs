@@ -83,7 +83,7 @@ pub fn prevalidate(cfg: &EndpointConfig) -> anyhow::Result<()> {
             {
                 let _ = mq;
                 anyhow::bail!(
-                    "wireguard is not included in this build, rebuild with --features wireguard"
+                    "masque is not included in this build (shares the wireguard feature for the netstack/Noise engine), rebuild with --features wireguard"
                 )
             }
         }
@@ -157,7 +157,7 @@ impl EndpointManager {
                     {
                         let _ = mq;
                         anyhow::bail!(
-                            "wireguard is not included in this build, rebuild with --features wireguard"
+                            "masque is not included in this build (shares the wireguard feature for the netstack/Noise engine), rebuild with --features wireguard"
                         );
                     }
                 }

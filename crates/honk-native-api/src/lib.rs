@@ -13,6 +13,7 @@ mod dns_rule_text;
 pub mod gateway;
 mod geodata;
 mod limits;
+#[cfg(feature = "mcp")]
 mod mcp;
 
 pub use gateway::UnifiedNativeApiComponent;

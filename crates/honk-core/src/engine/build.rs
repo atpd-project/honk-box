@@ -169,13 +169,11 @@ pub(crate) fn dns_resolve_hook(service: &DnsService, fallback: bool) -> ResolveH
 pub(crate) fn install_url_member_resolver(
     alive_set: &AliveDialerSet,
     group_manager: SharedGroupManager,
-    #[cfg(feature = "native_api")] native: Option<Arc<crate::observe::Observation>>,
+    native: Option<Arc<crate::observe::Observation>>,
 ) {
-    #[cfg(feature = "native_api")]
     use honk_group::group::GroupMember as Gm;
     alive_set.set_url_member_resolver(Some(Arc::new(move |group: &str| {
         let manager = group_manager.read();
-        #[cfg(feature = "native_api")]
         if let Some(native) = &native {
             let id = native.catalog.snapshot();
             let parse = |g: &str| id.groups.get(g).and_then(|s| uuid::Uuid::parse_str(s).ok());
@@ -258,7 +256,6 @@ impl EngineCore {
         install_url_member_resolver(
             alive,
             Arc::new(parking_lot::RwLock::new(Arc::clone(groups))),
-            #[cfg(feature = "native_api")]
             self.state.native.read().clone(),
         );
         if groups.has_interrupt_connections() {
@@ -410,7 +407,6 @@ pub(crate) struct BuiltGeneration {
     pub(crate) dns_runtime: Arc<DnsRuntime>,
     pub(crate) dns_pool: Arc<UpstreamPool>,
     pub(crate) generation: u64,
-    #[cfg(feature = "native_api")]
     pub(crate) prepared_catalog: Option<Arc<crate::observe::catalog::CatalogIdentity>>,
 }
 
@@ -424,7 +420,6 @@ pub(crate) struct PrevGeneration<'a> {
     pub(crate) generation: u64,
     #[cfg(feature = "tailscale")]
     pub(crate) tailscale: Option<Arc<crate::tailscale::TailscaleManager>>,
-    #[cfg(feature = "native_api")]
     pub(crate) native: Option<&'a Arc<crate::observe::Observation>>,
 }
 
@@ -545,7 +540,6 @@ pub(crate) fn build_generation(
         outbound_runtime: Some(Arc::clone(&runtimes)),
         transport: Arc::clone(&dns_pool) as Arc<dyn honk_dns::runtime::RuntimeTransport>,
     });
-    #[cfg(feature = "native_api")]
     let prepared_catalog = prev.and_then(|p| p.native).map(|n| n.catalog.prepare(cfg));
     Ok(BuiltGeneration {
         cfg_nodes,
@@ -558,7 +552,6 @@ pub(crate) fn build_generation(
         dns_runtime,
         dns_pool,
         generation,
-        #[cfg(feature = "native_api")]
         prepared_catalog,
     })
 }
@@ -611,15 +604,12 @@ fn open_state_and_store(
     }
 }
 
-#[cfg(feature = "native_api")]
 struct NoopEvents;
-#[cfg(feature = "native_api")]
 impl crate::observe::Events for NoopEvents {
     fn publish(&self, _: &'static str, _: serde_json::Value, _: Option<&str>) {}
     fn flow_updated(&self, _: &str, _: u64) {}
 }
 
-#[cfg(feature = "native_api")]
 fn build_observation(cfg: &Config) -> Option<Arc<crate::observe::Observation>> {
     cfg.experimental.native_api.enabled.then(|| {
         let id = uuid::Uuid::new_v4().to_string();
@@ -660,7 +650,6 @@ impl EngineCore {
             reporter,
             instance_locked,
             legacy_config_dir,
-            #[cfg(feature = "native_api")]
             None,
         )
     }
@@ -673,7 +662,7 @@ impl EngineCore {
         reporter: Option<DegradationReporter>,
         instance_locked: bool,
         legacy_config_dir: Option<&Path>,
-        #[cfg(feature = "native_api")] observation: Option<Arc<crate::observe::Observation>>,
+        observation: Option<Arc<crate::observe::Observation>>,
     ) -> anyhow::Result<Arc<Self>> {
         let resource_budget = ResourceBudget::for_host();
         let dns_socket_budget = DnsSocketBudget::new(resource_budget.dns_sockets);
@@ -737,9 +726,7 @@ impl EngineCore {
             legacy_cache.as_ref(),
             reporter.as_ref(),
         );
-        #[cfg(feature = "native_api")]
         let native = observation.or_else(|| build_observation(&active_cfg));
-        #[cfg(feature = "native_api")]
         if let Some(obs) = &native {
             alive_set.enable_health_history();
             dns_provider
@@ -748,9 +735,7 @@ impl EngineCore {
             dns_provider.enable_lifecycle();
             dns_service.attach_observer(Arc::downgrade(&obs.dns));
         }
-        #[cfg_attr(not(feature = "native_api"), allow(unused_mut))]
         let mut mode_controller = ModeController::new(&active_cfg, mode_db);
-        #[cfg(feature = "native_api")]
         if let Some(obs) = &native {
             mode_controller = mode_controller.with_observation(Arc::clone(obs));
         }
@@ -777,7 +762,6 @@ impl EngineCore {
             mode_controller,
             outbound_override: outbound_override.map(str::to_owned),
             process_lookup,
-            #[cfg(feature = "native_api")]
             native,
             resource_budget,
             dns_socket_budget,
@@ -823,7 +807,6 @@ struct CoreAssembleParts {
     mode_controller: Arc<ModeController>,
     outbound_override: Option<String>,
     process_lookup: Option<ProcessLookupFn>,
-    #[cfg(feature = "native_api")]
     native: Option<Arc<crate::observe::Observation>>,
     resource_budget: ResourceBudget,
     dns_socket_budget: DnsSocketBudget,
@@ -870,7 +853,6 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         os_resolver: Arc::new(parking_lot::RwLock::new(None)),
         outbound_override: parking_lot::RwLock::new(p.outbound_override),
         system_resolver: FlowDns::default_system_resolver(),
-        #[cfg(feature = "native_api")]
         native: parking_lot::RwLock::new(p.native),
         has_ebpf_inbound,
         raw_default_dns: Arc::new(AtomicBool::new(
@@ -918,7 +900,6 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         delivered_subscriptions: parking_lot::Mutex::new(HashSet::new()),
         generation: AtomicU64::new(p.generation),
         flow_router,
-        #[cfg(feature = "native_api")]
         phase: tokio::sync::watch::channel(super::EnginePhase::Starting).0,
     })
 }
@@ -972,7 +953,6 @@ impl EngineCore {
             mode_controller,
             outbound_override: None,
             process_lookup: None,
-            #[cfg(feature = "native_api")]
             native: None,
             resource_budget: p.resource_budget,
             dns_socket_budget: p.dns_socket_budget,

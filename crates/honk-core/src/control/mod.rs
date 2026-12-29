@@ -99,16 +99,15 @@ pub use commands::{ControlCommand, ReloadReply};
 use connection::*;
 use honk_adapter::ReloadOutcome;
 use probers::*;
-#[cfg(feature = "native_api")]
 pub use reload::restart_required_fields;
 use reload::*;
 pub use reload::{LogFiles, StartupDowngrades};
 pub(crate) use resource_budget::{MAX_EFFECTIVE_NOFILE, ResourceBudget};
 use sockets::*;
-#[cfg(all(any(test, feature = "test_support"), feature = "native_api"))]
+#[cfg(any(test, feature = "test_support"))]
 #[path = "tests/reload_harness.rs"]
 mod reload_harness;
-#[cfg(all(any(test, feature = "test_support"), feature = "native_api"))]
+#[cfg(any(test, feature = "test_support"))]
 pub use reload_harness::ReloadBehavior;
 
 /// Re-send `NetworkChanged` with bounded backoff after a rejected refresh.
@@ -147,7 +146,6 @@ impl Drop for ClashPublicationPause {
     }
 }
 
-#[cfg(feature = "native_api")]
 pub use crate::engine::EnginePhase;
 
 /// The main control plane.
@@ -233,14 +231,10 @@ pub struct ControlPlane {
         std::thread::JoinHandle<Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>>,
     >,
     datapath_healthy: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(feature = "native_api")]
     phase: Option<tokio::sync::watch::Sender<EnginePhase>>,
-    #[cfg(feature = "native_api")]
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
     native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native_api")]
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
-    #[cfg(feature = "native_api")]
     subscriptions: Option<honk_provider::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash_api")]
@@ -266,14 +260,12 @@ pub struct ControlPlane {
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
 impl ControlPlane {
-    #[cfg(feature = "native_api")]
     pub fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase
             .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
             .subscribe()
     }
 
-    #[cfg(feature = "native_api")]
     pub(crate) fn phase_notifier(
         &self,
     ) -> (
@@ -283,7 +275,6 @@ impl ControlPlane {
         (self.phase.clone(), self.native.clone())
     }
 
-    #[cfg(feature = "native_api")]
     pub fn publish_phase(&self, phase: EnginePhase) {
         if let Some(native) = &self.native
             && phase == EnginePhase::Running
@@ -300,17 +291,14 @@ impl ControlPlane {
         }
     }
 
-    #[cfg(feature = "native_api")]
     pub fn degradations_handle(&self) -> Arc<honk_ebpf_runtime::degradations::Degradations> {
         Arc::clone(&self.degradations)
     }
 
-    #[cfg(feature = "native_api")]
     pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
         Arc::clone(&self.datapath_healthy)
     }
 
-    #[cfg(feature = "native_api")]
     pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
         Arc::clone(&self.janitor_telemetry)
     }
@@ -399,7 +387,6 @@ impl ControlPlane {
     pub fn config_handle(&self) -> Arc<RwLock<Arc<Config>>> {
         self.config.clone()
     }
-    #[cfg(feature = "native_api")]
     pub fn log_files(&self) -> LogFiles {
         self.log_files.clone()
     }
@@ -531,7 +518,6 @@ impl ControlPlane {
             .inject_routing_fault(phase, countdown)
     }
 
-    #[cfg(feature = "native_api")]
     pub fn attach_subscriptions(
         &mut self,
         subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
@@ -715,7 +701,7 @@ pub(in crate::control) fn compute_s1_slot_owners(
 
 /// Borrow `config`, or clone it with temporary 1-node synthetic groups for S1 slots
 /// when constructing a kernel flow-trace dictionary (never mutating runtime `Config`).
-#[cfg(all(feature = "native_api", feature = "ebpf"))]
+#[cfg(feature = "ebpf")]
 pub(in crate::control) fn config_with_s1_trace_groups<'a>(
     config: &'a Config,
     plan: &routing_matcher::RoutingPushPlan,
@@ -804,12 +790,12 @@ impl ControlPlane {
             routing_matcher::RoutingPushPlan::compile(router, &outbound_name_to_id, dial_mode)?;
         plan.group_slots = slots;
         plan.enable_trace(
-            cfg!(all(feature = "native_api", feature = "ebpf"))
+            cfg!(feature = "ebpf")
                 && config.experimental.native_api.enabled
                 && config.experimental.native_api.record_flows,
         );
         // Witnesses of a policy without a dictionary could not be decoded.
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         if plan.trace_enabled() {
             let trace_config = config_with_s1_trace_groups(config, &plan);
             if !honk_ebpf_runtime::kernel::KernelTraceDictionary::fits(router, &trace_config, &plan)

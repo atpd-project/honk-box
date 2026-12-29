@@ -180,7 +180,6 @@ impl ControlPlane {
     pub(crate) fn mark_failed(&self) {
         self.datapath_healthy
             .store(false, std::sync::atomic::Ordering::Release);
-        #[cfg(feature = "native_api")]
         self.publish_phase(EnginePhase::Failed);
     }
 
@@ -194,7 +193,6 @@ impl ControlPlane {
         if fatal.is_some() {
             self.mark_failed();
         } else {
-            #[cfg(feature = "native_api")]
             self.publish_phase(EnginePhase::Draining);
         }
         retain_error(&mut fatal, self.fence_runtime().await);
@@ -224,7 +222,6 @@ impl ControlPlane {
             );
         }
         retain_error(&mut fatal, joined(&mut self.health_task).await);
-        #[cfg(feature = "native_api")]
         if let Some(owner) = &self.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }

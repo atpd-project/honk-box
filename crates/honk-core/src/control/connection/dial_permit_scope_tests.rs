@@ -35,9 +35,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
     ));
     let candidate = OwnedTarget::node(node.clone());
     let candidates = [&candidate];
-    #[cfg(feature = "native_api")]
     let selection_chains = HashMap::new();
-    #[cfg(feature = "native_api")]
     let observation = ConnectionObservation::default();
     let score_group = honk_config::group::Group {
         name: "score".into(),
@@ -73,9 +71,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
             Default::default(),
             &feedback,
             false,
-            #[cfg(feature = "native_api")]
             &selection_chains,
-            #[cfg(feature = "native_api")]
             &observation,
         ),
         async {
@@ -249,9 +245,7 @@ async fn feedback_does_not_start_while_waiting_for_dial_admission() {
                 Default::default(),
                 &feedback,
                 false,
-                #[cfg(feature = "native_api")]
                 &HashMap::new(),
-                #[cfg(feature = "native_api")]
                 &ConnectionObservation::default(),
             )
             .await;
@@ -470,9 +464,7 @@ async fn direct_race_preserves_per_flow_marks() {
                     Default::default(),
                     &HashMap::new(),
                     false,
-                    #[cfg(feature = "native_api")]
                     &HashMap::new(),
-                    #[cfg(feature = "native_api")]
                     &ConnectionObservation::default(),
                 )
                 .await

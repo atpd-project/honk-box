@@ -14,7 +14,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  LINUX_FEATURES: ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+  LINUX_FEATURES: ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
   LINUX_SERVER_FEATURES: jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
 
 jobs:
@@ -311,7 +311,7 @@ jobs:
           - variant: client
             name: Build Windows x86_64 (embedded wintun.dll, no eBPF)
             cache_key: release-windows-x86_64
-            features: clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+            features: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
             build_label: "Build single-binary honk-box.exe (client + inherent server, no eBPF)"
             pkg: honk-box-windows-x86_64
             exe: honk-box.exe
@@ -448,7 +448,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
-      HONK_ANDROID_FEATURES: ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
     steps:

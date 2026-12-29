@@ -6,6 +6,7 @@ mod auto_redirect;
 #[cfg(feature = "cloudflared")]
 mod cloudflared;
 mod direct;
+#[cfg(feature = "quic")]
 mod h3_stop;
 #[cfg(feature = "quic")]
 mod hysteria2;
@@ -74,6 +75,7 @@ mod tproxy;
 mod transport;
 mod trojan;
 mod trusttunnel;
+#[cfg(feature = "quic")]
 mod trusttunnel_h3;
 #[cfg(feature = "quic")]
 mod tuic;
@@ -82,6 +84,7 @@ mod udp_sessions;
 mod uot;
 mod vless;
 mod vmess;
+#[cfg(feature = "quic")]
 mod xhttp_h3;
 mod xhttp_session;
 
@@ -337,11 +340,17 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
         InboundConfig::TrustTunnel(c) => {
             let _ = tls::ServerTlsAcceptor::from_tls_config(c.tls.as_ref(), "trusttunnel")?;
             if c.http3 {
-                let h3_tls = c.tls.clone().map(|mut t| {
-                    t.alpn = vec!["h3".to_owned()];
-                    t
-                });
-                let _ = tls::build_quic_server_config(h3_tls.as_ref(), "trusttunnel", &[b"h3"])?;
+                #[cfg(feature = "quic")]
+                {
+                    let h3_tls = c.tls.clone().map(|mut t| {
+                        t.alpn = vec!["h3".to_owned()];
+                        t
+                    });
+                    let _ =
+                        tls::build_quic_server_config(h3_tls.as_ref(), "trusttunnel", &[b"h3"])?;
+                }
+                #[cfg(not(feature = "quic"))]
+                anyhow::bail!("quic is not included in this build, rebuild with --features quic");
             }
         }
         InboundConfig::Snell(c) => {

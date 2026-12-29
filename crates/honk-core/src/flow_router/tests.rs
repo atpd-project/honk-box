@@ -88,7 +88,6 @@ struct TestGeneration {
     bridges: Arc<Bridges>,
     dns: FlowDns,
     mode: ModeState,
-    #[cfg(feature = "native_api")]
     native_catalog: Option<Arc<crate::observe::catalog::CatalogIdentity>>,
 }
 
@@ -115,7 +114,6 @@ impl TestGeneration {
             bridges,
             dns,
             mode,
-            #[cfg(feature = "native_api")]
             native_catalog: None,
         }
     }
@@ -134,9 +132,7 @@ impl TestGeneration {
             bridges: Arc::clone(&self.bridges),
             dns: self.dns.clone(),
             mode: self.mode.clone(),
-            #[cfg(feature = "native_api")]
             native: None,
-            #[cfg(feature = "native_api")]
             native_catalog: self.native_catalog.clone(),
             os_resolver: None,
             outbound_override: None,
@@ -336,11 +332,7 @@ async fn clash_and_native_mode_override_honours_global_direct_and_must_rules() {
         let dns = dns.clone();
         let target = target.clone();
         async move {
-            #[cfg(feature = "native_api")]
             let mut generation = TestGeneration::build(config, None, dns, mode);
-            #[cfg(not(feature = "native_api"))]
-            let generation = TestGeneration::build(config, None, dns, mode);
-            #[cfg(feature = "native_api")]
             {
                 generation.native_catalog =
                     Some(Arc::new(crate::observe::catalog::CatalogIdentity {
@@ -395,7 +387,6 @@ async fn clash_and_native_mode_override_honours_global_direct_and_must_rules() {
     let (r, _, _) = run_mode(ModeState::new("Global", "missing")).await;
     assert!(matches!(r, ResolvedOutbound::Direct));
 
-    #[cfg(feature = "native_api")]
     {
         use crate::mode::{ModeTarget, Selection};
         let node_a = config.nodes().find(|n| n.name == "node-a").unwrap();
@@ -1504,7 +1495,6 @@ async fn inbound_udp_crosses_every_hop_of_its_outbound() {
             bridges,
             dns: flow_dns(None, None, false, FlowDns::default_system_resolver()),
             mode: ModeState::new("Rule", ""),
-            #[cfg(feature = "native_api")]
             native_catalog: None,
         };
         let router = make_router(TestSource::new(generation));

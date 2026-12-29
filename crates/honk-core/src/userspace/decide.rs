@@ -46,7 +46,6 @@ impl UserspaceRouter {
         let snap = self.core.flow_snapshot_sync(&self.view());
         match snap.mode_override(action, matched) {
             OverrideSelection::Name(name) => name,
-            #[cfg(feature = "native_api")]
             OverrideSelection::Node(id) => snap
                 .config
                 .nodes()

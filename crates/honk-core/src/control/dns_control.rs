@@ -299,15 +299,11 @@ impl DnsController {
         metadata: DnsRequestMeta,
         ingress: IngressProfile,
     ) -> Option<DnsClientAnswer> {
-        #[cfg(feature = "native_api")]
         let mut observed_route = self
             .dns_service
             .observation_enabled()
             .then(honk_dns::outcome::RouteSource::default);
-        #[cfg(feature = "native_api")]
         let evidence = observed_route.as_mut();
-        #[cfg(not(feature = "native_api"))]
-        let evidence = None;
         let outcome = match self
             .dns_service
             .try_resolve_client_outcome_local_with_runtime(
@@ -334,15 +330,11 @@ impl DnsController {
         metadata: DnsRequestMeta,
         ingress: IngressProfile,
     ) -> DnsClientAnswer {
-        #[cfg(feature = "native_api")]
         let mut observed_route = self
             .dns_service
             .observation_enabled()
             .then(honk_dns::outcome::RouteSource::default);
-        #[cfg(feature = "native_api")]
         let evidence = observed_route.as_mut();
-        #[cfg(not(feature = "native_api"))]
-        let evidence = None;
         // The match ends and the outcome moves into `project_answer` before
         // its await, so the answer future stores no second outcome.
         let response = 'failed: {
@@ -389,7 +381,6 @@ impl DnsController {
                 }
             }
         };
-        #[cfg(feature = "native_api")]
         if let Some(source) = observed_route {
             return DnsClientAnswer(honk_dns::outcome::DnsOutcome::client_error(
                 data, ingress, response, source,

@@ -76,7 +76,7 @@ flowchart LR
 - `src/share_link.rs` 是唯一的 `Node::from_share_link` 解析器。`src/share_link/options.rs` 把 URI 封包編碼和獨立的多工控制項歸入規範協定模型，先正規化和驗證，再衍生身分，不保留第二套 VLESS 模式模型。
 - `src/node/wire.rs` 是唯一的扁平 serde 配接器。VLESS 輸入只要含有已移除的舊欄位，即使值為 `null`，也會被拒絕。同一欄位在非 VLESS 輸入上僅為相容而保留。`VlessConfig.network`、`udp_encoding` 與 `multiplex` 參與身分衍生，因此切換規範模型會改變 VLESS `Node.id`，但不會改變 VMess 的行為或身分。
 - 行為概要見[出站設計](./outbound.md#vless-wire-契約)，欄位語法見[節點參考](../reference/nodes.md)。
-- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生設定嚴格驗證、獨立啟用，而且都需要重啟。`native_api` 要明確編譯，可用 `--features native_api` 建置，Linux 閘道器與 Android 發行產物都包含它。它提供使用者態觀測、有界歷史、由原始檔管理的群組 PATCH 和主檔案條目管理，以及已驗證 geodata 的啟用。listener 仍預設關閉。JSON 是唯一的設定權威。原文揭露與寫入權限彼此獨立。帶憑證的來源只讀。介面返回正文時會遮蔽 listener secret 的值，而不是省略整段正文。按網路的自動策略 pin/clear 已啟用；pin 歸屬於當前 `GroupManager`，啟用後失效。原生 mode 與完整核心透明仍未開放。JSON 設定在 `experimental` 下明確允許 `clash_api` 和 `cache_file` 這兩個巢狀物件。舊的 `udp_nfqueue` 只作為遷移輸入：解析時發出 warning，且只在沒有設定 `global.nfqueue_enable` 時，把 `enabled` 複製到 `GlobalConfig::nfqueue_enable`。
+- `src/experimental.rs`：`ExperimentalConfig` 持有 `clash_api: ClashApiConfig`、`cache_file: CacheFileConfig` 和 `native_api`。原生設定嚴格驗證、獨立啟用，而且都需要重啟。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（原 Cargo feature 已移除）。它提供使用者態觀測、有界歷史、由原始檔管理的群組 PATCH 和主檔案條目管理，以及已驗證 geodata 的啟用。listener 仍預設關閉。JSON 是唯一的設定權威。原文揭露與寫入權限彼此獨立。帶憑證的來源只讀。介面返回正文時會遮蔽 listener secret 的值，而不是省略整段正文。按網路的自動策略 pin/clear 已啟用；pin 歸屬於當前 `GroupManager`，啟用後失效。原生 mode 與完整核心透明仍未開放。JSON 設定在 `experimental` 下明確允許 `clash_api` 和 `cache_file` 這兩個巢狀物件。舊的 `udp_nfqueue` 只作為遷移輸入：解析時發出 warning，且只在沒有設定 `global.nfqueue_enable` 時，把 `enabled` 複製到 `GlobalConfig::nfqueue_enable`。
 - `src/subscription.rs`、`src/types.rs`、`src/error.rs`。`src/types.rs` 裡 `NodeProtocol` 的 `Direct` 和 `Block` 留給內建節點，`Chain` 用於鏈式節點。`DialMode` 為 `ip`、`domain`、`domain+` 或 `domain++`。該檔案也定義 `SubscriptionType`、`DnsProtocol` 以及共享的 `default_true`/`parse_duration_secs` helper。`src/error.rs` 定義 `ConfigError`。
 
 ## 高層資料路徑
@@ -135,42 +135,51 @@ flowchart TB
 
 `honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯，由設定（`inbounds[]` / `outbounds[]`）決定啟用哪些功能。
 
-下表列出 `honk-box` 的 14 個面向使用者的 Cargo feature。`honk-box` 採用按需啟用（opt-in）的預設值（`default = []`，與 sing-box 對齊）：直接執行 `cargo build` 只會編譯自適應輕量協定的用戶端與伺服器端，不含任何可選重型能力，也不含 `jemalloc`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。
+下表列出 `honk-box` 的 13 個面向使用者的 Cargo feature（另含臨時過渡 feature `core = ["ebpf"]`，計劃在 4e 移除）。`honk-box` 採用按需啟用（opt-in）的預設值（`default = []`，與 sing-box 對齊）：直接執行 `cargo build` 只會編譯自適應輕量協定的用戶端與伺服器端，不含任何可選重型能力，也不含 `jemalloc`。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（listener 仍由 `experimental.native_api.enabled` 控制，預設關閉）。裸建置仍會傳遞性攜帶共享型別與原語/測試所需的 `honk-ebpf-common`/`aya` 與 `quinn`/`h3`/`h3-quinn`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。`jemalloc` 僅支援 Unix；在 Windows/非 Unix 上明確啟用會觸發編譯期錯誤。
 
 | Feature | 預設 | 作用 |
 | --- | --- | --- |
-| `acme` | 否 | 啟用 ACME 憑證簽發與續期服務。 |
-| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
+| `acme` | 否 | 啟用 ACME 憑證簽發與續期服務。關閉時啟用 ACME 會 fail-closed 報錯 `"acme is not included in this build, rebuild with --features acme"`。 |
+| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。關閉時，`experimental.clash_api` 下任何非預設欄位都會 fail-closed 報錯 `"clash_api is not included in this build, rebuild with --features clash_api"`。 |
 | `cloudflared` | 否 | 啟用 Cloudflare Tunnel（`cloudflared`）整合。 |
 | `ebpf` | 否 | 僅限 Linux/Android（在 macOS/Windows 上會觸發編譯期錯誤）。引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
-| `grpc` | 否 | 啟用 gRPC 串流傳輸支援。 |
-| `jemalloc` | 否 | 引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
-| `mcp` | 否 | 啟用 MCP stdio 服務與端點支援。 |
+| `grpc` | 否 | 同時門控出站與入站 gRPC 串流傳輸（無輕量回退實作；發行配方明確包含 `grpc`）。 |
+| `jemalloc` | 否 | 僅限 Unix（在 Windows/非 Unix 上會觸發編譯期錯誤）。引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
+| `mcp` | 否 | 同時門控 stdio（`service/mcp` 與 `mcp` CLI 子命令）和 HTTP MCP 端點（`honk-native-api` 中的 `POST /mcp`）。關閉時啟用 `services[type="mcp"]` 會 fail-closed 報錯 `"mcp is not included in this build, rebuild with --features mcp"`。 |
 | `naive_outbound` | 否 | 僅門控 NaiveProxy 出站用戶端；naive 入站一律編譯。 |
-| `native_api` | 否 | 獨立的 HTTP/1.1 原生觀測、可選歷史、管理已接受來源的 reload API，以及本機目錄 UI。連線有界並由它管理生命週期，嚴格驗證 bearer/Host/Origin，不依賴 Clash。 |
-| `quic` | 否 | 啟用基於 QUIC 的傳輸與協定（Hysteria2、TUIC、DoQ/DoH3）。 |
-| `reality` | 否 | 啟用 REALITY TLS 交握支援。 |
+| `quic` | 否 | 門控 Hysteria2/TUIC 入站與出站、DoQ/DoH3 DNS 傳輸以及 TrustTunnel/XHTTP H3 入站。（因共享 QUIC 原語/測試無條件編譯，`quinn`/`h3`/`h3-quinn` 仍保留在 crate 相依中。） |
+| `reality` | 否 | 門控 REALITY TLS 傳輸/入站/出站（僅 cfg 門控；BoringSSL uTLS 指紋獨立於 `reality` 一律可用）。 |
 | `tailscale` | 否 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |
-| `v2ray_api` | 否 | 啟用 V2Ray stats gRPC API；已與 `clash_api` 解耦。 |
-| `wireguard` | 否 | 啟用 WireGuard 出站與端點支援。 |
+| `v2ray_api` | 否 | 啟用 V2Ray stats gRPC API（`services[type="api"]`）；在使用者態與 Unix eBPF 閘道器中均已與 `clash_api` 解耦。 |
+| `wireguard` | 否 | 門控 WireGuard 出站/端點與 MASQUE 出站/端點（共享 `honk-tailscale` netstack/Noise 引擎；MASQUE 錯誤訊息明確說明該相依）。 |
 
-各平台發行配方明確指定的 feature 集合（不做靜默精簡；因 honk 沒有輕量 gRPC 回退實作，`grpc` 繼續保留在發行配方中）：
+各平台發行配方明確指定的 feature 集合（不做靜默精簡；`native_api` 一律編譯）：
 
-| 發行目標 | `--features` |
-| --- | --- |
-| Linux eBPF (`build-linux`) | `ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
-| Linux Server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` |
-| Android (`build-android`) | `ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
-| Windows (`build-windows` client) | `clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
+| 發行目標 | `--features` | 數量 |
+| --- | --- | --- |
+| Linux gateway (`build-linux`) | `ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 11 |
+| Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
+| Linux server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 10 |
+| Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 10 |
+| Windows client (`build-windows` client) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
+| Windows server | `quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 7 |
+
+與 sing-box 的有意差異：
+- Linux/Android 發行配方包含 `ebpf`（sing-box 發行版本不包含 `with_ebpf`）。
+- 所有發行配方均包含 `naive_outbound`（sing-box 的 `OTHERS` 省略 `with_naive_outbound`）。
+- 所有發行配方均包含 `grpc` 且無輕量回退（sing-box 發行版本省略 `with_grpc` 並使用 `v2raygrpclite`）。
+- `jemalloc` 和 `mcp` 為 honk 特有；honk 不提供 `dhcp`、`usbip`、`openvpn`、`openconnect`、`ikev2`、`sstp`。
+- 臨時 `core = ["ebpf"]` 計劃在 4e 移除；Windows 雙包（client/server）計劃在 4f 處理。
 
 已刪除與變更的 Cargo feature：
 
 | 舊 feature | 狀態 | 替代方案 |
 | --- | --- | --- |
+| `native_api` | 已刪除 | 在 `honk-box` / `honk-core` 中一律開啟；從 `--features` 中移除。listener 仍由 `experimental.native_api.enabled` 控制（預設關閉）。 |
 | `server_inbounds`、`server`、`userspace`、`rprx`、`dns_syslog` | 已刪除 | 一律開啟；從 `--features` 中移除。 |
-| `native_api_ebpf` | 已刪除 | 改用 `--features native_api,ebpf`。 |
+| `native_api_ebpf` | 已刪除 | 改用 `--features ebpf`。 |
 | `with_*` 字首 | 已移除 | 使用無字首 feature 名（無別名）。 |
-| `v2ray_api` | 已變更 | 已與 `clash_api` 解耦。 |
+| `v2ray_api` | 已變更 | 在使用者態與 Unix eBPF 閘道器中均已與 `clash_api` 解耦。 |
 | `naive_outbound` | 已變更 | 僅門控出站用戶端；naive 入站一律開啟。 |
 
 `mock-ebpf` 不是 Cargo feature。不帶 `ebpf` 的建置使用 `MockEbpfBackend`，`--mock-ebpf` 則明確選擇無特權開發路徑。沒有 `ebpf` 入站的設定也使用它，且不開啟 TPROXY 監聽。若請求 `global.nfqueue_enable = true`，啟動會記錄 warning，僅在本行程關閉 NFQUEUE 暫存，設定檔保持不變。

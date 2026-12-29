@@ -89,7 +89,7 @@ honk-box --mock-ebpf
 honk-box --store db --data-dir /var/lib/honk
 ```
 
-`db` 从 `<data-dir>/state/honk.db` 里的修订版本加载配置，数据库为空时导入 `-c`。构建时需要包含 `native_api`。见[配置数据库](./api.md#配置数据库--store-db)。
+`db` 从 `<data-dir>/state/honk.db` 里的修订版本加载配置，数据库为空时导入 `-c`。见[配置数据库](./api.md#配置数据库--store-db)。
 
 ### --data-dir
 
@@ -137,7 +137,7 @@ honk-box --store db --data-dir /var/lib/honk
 | `admin reset` | 从状态数据库删除密码模式管理员。见 [`admin reset`](#admin-reset)。 |
 | `delay` | 测量到节点的直连 TCP 耗时。见 [`delay`](#delay)。 |
 
-用 `--store db` 时，`proxy` 和 `delay` 读当前修订版本，构建时需要包含 `native_api`；`mode` 会拒绝执行。
+用 `--store db` 时，`proxy` 和 `delay` 读当前修订版本；`mode` 会拒绝执行。
 
 #### android-check
 
@@ -217,7 +217,7 @@ honk-box proxy <group> <node>
 honk-box config export --out PATH [--without-secrets]
 ```
 
-构建时需要包含 `native_api`。把配置数据库当前的修订版本写成一份 JSON 文件；没给 `--without-secrets` 时，把 listener secret 补回去。
+把配置数据库当前的修订版本写成一份 JSON 文件；没给 `--without-secrets` 时，把 listener secret 补回去。
 
 不管守护进程是否在运行，都通过一个以读写方式打开的 query-only 连接读数据库。关闭这个连接不会执行检查点，也不会删除 `honk.db-wal`；除了 SQLite 可能创建的 `-shm` 索引，唯一可能的写入是回滚崩溃遗留的日志。
 

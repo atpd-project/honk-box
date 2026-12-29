@@ -22,6 +22,7 @@ pub fn admit_protocol_features(config: &Config) -> anyhow::Result<()> {
         config,
         cfg!(feature = "quic"),
         cfg!(feature = "naive_outbound"),
+        cfg!(feature = "acme"),
     )
 }
 
@@ -29,6 +30,7 @@ pub(crate) fn admit_protocol_features_with(
     config: &Config,
     quic: bool,
     naive_outbound: bool,
+    acme: bool,
 ) -> anyhow::Result<()> {
     for inbound in &config.inbounds {
         if matches!(
@@ -63,6 +65,17 @@ pub(crate) fn admit_protocol_features_with(
                 );
             }
             _ => {}
+        }
+    }
+    for cp in &config.certificate_providers {
+        if matches!(
+            cp,
+            honk_config::experimental::CertificateProviderConfig::Acme { .. }
+        ) {
+            anyhow::ensure!(
+                acme,
+                "acme is not included in this build, rebuild with --features acme"
+            );
         }
     }
     Ok(())
@@ -160,18 +173,30 @@ impl BoxRuntime {
             })?;
         }
         for cp in &cfg.certificate_providers {
+            #[cfg(not(feature = "acme"))]
+            if matches!(
+                cp,
+                honk_config::experimental::CertificateProviderConfig::Acme { .. }
+            ) {
+                anyhow::bail!("acme is not included in this build, rebuild with --features acme");
+            }
             rt.certificate_providers
                 .register(honk_service::cert_provider::build_provider(cp.clone()))?;
         }
         for svc in &cfg.services {
             match svc {
+                #[cfg(feature = "mcp")]
                 honk_config::experimental::SystemServiceConfig::Mcp(_) => {}
-                // The Clash API component runs it.
-                #[cfg(feature = "clash_api")]
+                #[cfg(not(feature = "mcp"))]
+                honk_config::experimental::SystemServiceConfig::Mcp(_) => {
+                    anyhow::bail!("mcp is not included in this build, rebuild with --features mcp")
+                }
+                // The Clash API or v2ray API component runs it.
+                #[cfg(feature = "v2ray_api")]
                 honk_config::experimental::SystemServiceConfig::Api(_) => {}
-                #[cfg(not(feature = "clash_api"))]
+                #[cfg(not(feature = "v2ray_api"))]
                 honk_config::experimental::SystemServiceConfig::Api(_) => anyhow::bail!(
-                    "services has an entry of type 'api', but this build was compiled without the clash-api feature"
+                    "v2ray_api is not included in this build, rebuild with --features v2ray_api"
                 ),
                 honk_config::experimental::SystemServiceConfig::OomKiller {
                     tag,

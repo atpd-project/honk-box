@@ -14,14 +14,16 @@ use quinn::ClientConfig;
 use tokio::sync::Mutex;
 use tracing::debug;
 
+#[cfg(feature = "quic")]
+use super::dns_quic_config;
 use super::framing::force_dns_id_zero;
 use super::lifecycle::{LifecycleSlot, SessionFailure, SessionObservation};
 use super::owned_task::OwnedTask;
 use super::quic::{QuicEndpoint, with_packet_cause};
 use super::{DialContext, RouteExchange};
 use super::{
-    DnsMessageBody, SharedQuicEndpoint, build_doh_request, check_doh_status, dns_quic_config,
-    doh_content_length, finish_doh_response, quic_connect_endpoint,
+    DnsMessageBody, SharedQuicEndpoint, build_doh_request, check_doh_status, doh_content_length,
+    finish_doh_response, quic_connect_endpoint,
 };
 
 type H3Sender = SendRequest<h3_quinn::OpenStreams, Bytes>;
@@ -66,20 +68,28 @@ impl Doh3Client {
         dial: DialContext,
         active_tasks: Arc<AtomicUsize>,
     ) -> anyhow::Result<Arc<Self>> {
-        let custom_alpn: Vec<&[u8]> = dial
-            .endpoint
-            .tls_alpn
-            .iter()
-            .map(|s| s.trim().as_bytes())
-            .filter(|b| !b.is_empty())
-            .collect();
-        let alpn: &[&[u8]] = if custom_alpn.is_empty() {
-            &[b"h3"]
-        } else {
-            &custom_alpn
-        };
-        let quic_config = dns_quic_config(alpn, dial.endpoint.tls_insecure).await?;
-        Ok(Self::with_quic_config(dial, quic_config, active_tasks))
+        #[cfg(not(feature = "quic"))]
+        {
+            let _ = (dial, active_tasks);
+            anyhow::bail!("quic is not included in this build, rebuild with --features quic");
+        }
+        #[cfg(feature = "quic")]
+        {
+            let custom_alpn: Vec<&[u8]> = dial
+                .endpoint
+                .tls_alpn
+                .iter()
+                .map(|s| s.trim().as_bytes())
+                .filter(|b| !b.is_empty())
+                .collect();
+            let alpn: &[&[u8]] = if custom_alpn.is_empty() {
+                &[b"h3"]
+            } else {
+                &custom_alpn
+            };
+            let quic_config = dns_quic_config(alpn, dial.endpoint.tls_insecure).await?;
+            Ok(Self::with_quic_config(dial, quic_config, active_tasks))
+        }
     }
 
     pub(super) fn with_quic_config(

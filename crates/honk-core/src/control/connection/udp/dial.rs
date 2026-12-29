@@ -11,7 +11,6 @@ pub(super) struct PreparedEndpoint {
     pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) chain: Vec<String>,
     pub(super) evidence: Option<Arc<UdpTrafficEvidence>>,
-    #[cfg(feature = "native_api")]
     pub(super) attempt: Option<super::super::observation::ConnectionAttempt>,
 }
 
@@ -79,7 +78,7 @@ impl ControlPlaneHandle {
         transport_deadline: tokio::time::Instant,
         runtime_generation: &Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
         selection_manager: &Arc<GroupManager>,
-        #[cfg(feature = "native_api")] observation: &ConnectionObservation,
+        observation: &ConnectionObservation,
     ) -> anyhow::Result<Option<(OwnedTarget, PreparedEndpoint)>> {
         let ResolvedScorePlan {
             mode: plan_mode,
@@ -111,7 +110,6 @@ impl ControlPlaneHandle {
             let alive_set = Arc::clone(&self.alive_set);
             let manager = Arc::clone(selection_manager);
             let target_domain = target_domain.clone();
-            #[cfg(feature = "native_api")]
             let native = observation.shared();
             Arc::new(move |_, (index, target)| {
                 let registry = registry.clone();
@@ -124,7 +122,6 @@ impl ControlPlaneHandle {
                 let udp_pool = Arc::clone(&udp_pool);
                 let alive_set = Arc::clone(&alive_set);
                 let target_domain = target_domain.clone();
-                #[cfg(feature = "native_api")]
                 let native = native.clone();
                 Box::pin(async move {
                     let node = &target.node;
@@ -151,7 +148,6 @@ impl ControlPlaneHandle {
                         )
                     }
                     .map(Arc::new);
-                    #[cfg(feature = "native_api")]
                     let mut native_attempt = native.as_ref().and_then(|observation| {
                         observation.attempt(&selection_chain, &target, target_domain.as_deref())
                     });
@@ -161,7 +157,6 @@ impl ControlPlaneHandle {
                         .transpose()
                         .map_err(|error| {
                             let error: anyhow::Error = error.into();
-                            #[cfg(feature = "native_api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), node);
                             }
@@ -293,7 +288,6 @@ impl ControlPlaneHandle {
                             flow_transport.await
                         }
                     };
-                    #[cfg(feature = "native_api")]
                     let result = match native_attempt
                         .as_ref()
                         .and_then(|attempt| attempt.observer())
@@ -301,12 +295,9 @@ impl ControlPlaneHandle {
                         Some(observer) => observer.scope(operation).await,
                         None => operation.await,
                     };
-                    #[cfg(not(feature = "native_api"))]
-                    let result = operation.await;
                     stats.record_udp_dial_latency(dial_started_at.elapsed());
                     match result {
                         Ok(transport) => {
-                            #[cfg(feature = "native_api")]
                             if let Some(attempt) = &native_attempt {
                                 attempt.udp_prepared();
                             }
@@ -315,12 +306,10 @@ impl ControlPlaneHandle {
                                 reporter,
                                 chain: selection_chain,
                                 evidence,
-                                #[cfg(feature = "native_api")]
                                 attempt: native_attempt,
                             })
                         }
                         Err(error) => {
-                            #[cfg(feature = "native_api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), node);
                             }

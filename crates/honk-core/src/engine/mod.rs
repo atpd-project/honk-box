@@ -43,9 +43,7 @@ use honk_provider::{
     },
 };
 use honk_router::{CompiledPredicate, Router};
-#[cfg(feature = "native_api")]
 pub use selector::EnginePhase;
-#[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
 pub use selector::{ControlError, ModeRequest, SelectionRequest, SelectionResult};
 use std::{
     collections::HashSet,
@@ -90,7 +88,6 @@ pub enum ControlMutationCommand {
         selection: String,
         result: oneshot::Sender<Result<ModeState, ModeMutationError>>,
     },
-    #[cfg(any(feature = "native_api", feature = "clash_api", feature = "v2ray_api"))]
     SelectGroup {
         request: SelectionRequest,
         result: oneshot::Sender<Result<SelectionResult, ControlError>>,
@@ -153,7 +150,6 @@ pub(crate) struct EngineStateHandles {
     pub(crate) os_resolver: Arc<parking_lot::RwLock<Option<IpAddr>>>,
     pub(crate) outbound_override: parking_lot::RwLock<Option<String>>,
     pub(crate) system_resolver: Arc<dyn SystemResolver>,
-    #[cfg(feature = "native_api")]
     pub(crate) native: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
     pub(crate) has_ebpf_inbound: bool,
     pub(crate) raw_default_dns: Arc<AtomicBool>,
@@ -192,7 +188,6 @@ pub struct EngineCore {
     pub(crate) delivered_subscriptions: parking_lot::Mutex<HashSet<uuid::Uuid>>,
     pub(crate) generation: AtomicU64,
     pub(crate) flow_router: Arc<FlowRouter>,
-    #[cfg(feature = "native_api")]
     pub(crate) phase: tokio::sync::watch::Sender<EnginePhase>,
 }
 
@@ -254,15 +249,12 @@ impl EngineCore {
     pub fn supervisor_handle(&self) -> Option<SubscriptionSupervisorHandle> {
         self.supervisor_handle.read().clone()
     }
-    #[cfg(feature = "native_api")]
     pub fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
         self.state.native.read().clone()
     }
-    #[cfg(feature = "native_api")]
     pub fn observe_phase(&self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase.subscribe()
     }
-    #[cfg(feature = "native_api")]
     pub fn set_phase(&self, phase: EnginePhase) {
         let _ = self.phase.send(phase);
     }

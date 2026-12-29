@@ -4,13 +4,10 @@ use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
 use super::*;
 use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 
-#[cfg(all(feature = "native_api", feature = "ebpf"))]
+#[cfg(feature = "ebpf")]
 pub(in crate::control) type PacketRoute =
     Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
-#[cfg(all(
-    feature = "native_api",
-    not(all(feature = "native_api", feature = "ebpf"))
-))]
+#[cfg(not(feature = "ebpf"))]
 pub(in crate::control) type PacketRoute = Result<(), &'static str>;
 
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +51,6 @@ pub(super) enum UdpSlowPathWork {
         expected_epoch: u64,
         enqueued_at: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
-        #[cfg(feature = "native_api")]
         packet_route: Option<PacketRoute>,
     },
     Dns {
@@ -62,7 +58,6 @@ pub(super) enum UdpSlowPathWork {
         data: Bytes,
         validated: ValidatedDnsQuery,
         audit: Option<honk_dns::audit::DnsAuditQuery>,
-        #[cfg(feature = "native_api")]
         packet_route: Option<PacketRoute>,
     },
     DnsRefused {
@@ -70,17 +65,13 @@ pub(super) enum UdpSlowPathWork {
         udp_permit: tokio::sync::OwnedSemaphorePermit,
         response: Vec<u8>,
         audit: Option<honk_dns::audit::DnsAuditQuery>,
-        #[cfg(feature = "native_api")]
         query: Bytes,
-        #[cfg(feature = "native_api")]
         ingress: honk_dns::query::IngressProfile,
-        #[cfg(feature = "native_api")]
         packet_route: Option<PacketRoute>,
     },
     Done,
 }
 
-#[cfg(feature = "native_api")]
 impl UdpSlowPathWork {
     fn with_packet_route(mut self, capture: Option<PacketRoute>) -> Self {
         match &mut self {
@@ -199,11 +190,8 @@ fn begin_udp_dns_query(
                     udp_permit,
                     response: honk_dns::response::build_dns_refused(data.as_slice()),
                     audit,
-                    #[cfg(feature = "native_api")]
                     query: data.into_bytes(),
-                    #[cfg(feature = "native_api")]
                     ingress: validated.ingress(),
-                    #[cfg(feature = "native_api")]
                     packet_route: None,
                 };
             }
@@ -219,7 +207,6 @@ fn begin_udp_dns_query(
         data: data.into_bytes(),
         validated,
         audit,
-        #[cfg(feature = "native_api")]
         packet_route: None,
     }
 }
@@ -295,7 +282,6 @@ impl UdpLoopState {
                 original_dst,
                 route,
                 enqueued_at,
-                #[cfg(feature = "native_api")]
                 recv_meta.packet_priority,
             )
             .await
@@ -318,7 +304,6 @@ impl UdpLoopState {
             )
             .await
         };
-        #[cfg(feature = "native_api")]
         let work = {
             let mut work = work;
             if let UdpSlowPathWork::Initialize(lease) = &mut work {
@@ -335,11 +320,9 @@ impl UdpLoopState {
             data,
             validated,
             audit,
-            #[cfg(feature = "native_api")]
             packet_route,
         } = work
         {
-            #[cfg(feature = "native_api")]
             let mut observation =
                 crate::control::connection::observation::ConnectionObservation::begin(
                     self.handle.native.as_deref(),
@@ -347,24 +330,15 @@ impl UdpLoopState {
                     src_addr,
                     original_dst,
                 );
-            #[cfg(feature = "native_api")]
-            #[cfg_attr(
-                not(all(feature = "native_api", feature = "ebpf")),
-                allow(clippy::clone_on_copy)
-            )]
+            #[cfg_attr(not(feature = "ebpf"), allow(clippy::clone_on_copy))]
             if let Some(capture) = packet_route.clone() {
                 observation.packet_route(capture);
             }
-            #[cfg(feature = "native_api")]
             let observer =
                 observation.observer(|| self.handle.diagnostics.read().generation, "client_dns");
-            #[cfg(feature = "native_api")]
             let inline_allowed = observer.is_none();
-            #[cfg(not(feature = "native_api"))]
-            let inline_allowed = true;
 
             if inline_allowed {
-                #[cfg(feature = "native_api")]
                 let started = std::time::Instant::now();
                 let metadata =
                     honk_dns::query::DnsRequestMeta::new(Some(src_addr.ip()), Some(original_dst));
@@ -392,7 +366,6 @@ impl UdpLoopState {
                         |length| *length == response.wire().len(),
                         "client_send_failed",
                     );
-                    #[cfg(feature = "native_api")]
                     {
                         self.dns_controller.dns_service().observer.observe_client(
                             &data,
@@ -418,7 +391,6 @@ impl UdpLoopState {
                     data,
                     validated,
                     audit,
-                    #[cfg(feature = "native_api")]
                     packet_route,
                 },
             );
@@ -434,7 +406,7 @@ impl UdpLoopState {
         original_dst: SocketAddr,
         route: UdpDnsRoute,
         enqueued_at: u32,
-        #[cfg(feature = "native_api")] packet_priority: Option<u32>,
+        packet_priority: Option<u32>,
     ) -> UdpSlowPathWork {
         if original_dst.port() != 53 {
             return UdpSlowPathWork::Done;
@@ -481,7 +453,7 @@ impl UdpLoopState {
         if udp_ingress_excluded(src_addr, original_dst) {
             return UdpSlowPathWork::Done;
         }
-        #[cfg(all(feature = "native_api", feature = "ebpf"))]
+        #[cfg(feature = "ebpf")]
         let packet_route = self
             .handle
             .native
@@ -507,10 +479,7 @@ impl UdpLoopState {
                 ),
                 None => Err("receive_metadata_unavailable"),
             });
-        #[cfg(all(
-            feature = "native_api",
-            not(all(feature = "native_api", feature = "ebpf"))
-        ))]
+        #[cfg(not(feature = "ebpf"))]
         let packet_route: Option<PacketRoute> = {
             let _ = packet_priority;
             None
@@ -525,7 +494,6 @@ impl UdpLoopState {
         if let Some(validated) = validated_dns {
             let work =
                 begin_udp_dns_query(&self.dns_controller, &self.stats, data, validated, src_addr);
-            #[cfg(feature = "native_api")]
             let work = work.with_packet_route(packet_route);
             return work;
         }
@@ -577,14 +545,12 @@ impl UdpLoopState {
                     expected_epoch,
                     enqueued_at,
                     permit,
-                    #[cfg(feature = "native_api")]
                     packet_route: None,
                 }
             }
             #[cfg(all(test, not(feature = "ebpf")))]
             DatagramPayload::Owned(_) => unreachable!("queued DNS requires NFQUEUE"),
         };
-        #[cfg(feature = "native_api")]
         let work = work.with_packet_route(packet_route);
         drop(config);
         work
@@ -678,7 +644,6 @@ impl UdpLoopState {
                 expected_epoch,
                 enqueued_at,
                 permit,
-                #[cfg(feature = "native_api")]
                 packet_route,
             } => {
                 if self.drain.should_reject()
@@ -700,9 +665,7 @@ impl UdpLoopState {
                         &self.stats,
                     )
                 {
-                    #[cfg(feature = "native_api")]
                     let mut lease = lease;
-                    #[cfg(feature = "native_api")]
                     lease.set_packet_route(packet_route);
                     self.spawn_work(src_addr, original_dst, UdpSlowPathWork::Initialize(lease));
                 }
@@ -722,12 +685,10 @@ impl UdpLoopState {
                 data,
                 validated,
                 audit,
-                #[cfg(feature = "native_api")]
                 packet_route,
             } => {
                 let guard = ConnectionGuard::new(Arc::clone(&self.drain));
                 let dns_controller = Arc::clone(&self.dns_controller);
-                #[cfg(feature = "native_api")]
                 let mut observation =
                     crate::control::connection::observation::ConnectionObservation::begin(
                         self.handle.native.as_deref(),
@@ -735,11 +696,9 @@ impl UdpLoopState {
                         src_addr,
                         original_dst,
                     );
-                #[cfg(feature = "native_api")]
                 if let Some(capture) = packet_route {
                     observation.packet_route(capture);
                 }
-                #[cfg(feature = "native_api")]
                 let observer = observation
                     .observer(|| self.handle.diagnostics.read().generation, "client_dns");
                 self.udp_pool.spawn_slow_path(async move {
@@ -756,7 +715,6 @@ impl UdpLoopState {
                             )
                             .await;
                     };
-                    #[cfg(feature = "native_api")]
                     {
                         match observer {
                             Some(observer) => observer.scope(operation).await,
@@ -767,8 +725,6 @@ impl UdpLoopState {
                             "dns_query_completed",
                         );
                     }
-                    #[cfg(not(feature = "native_api"))]
-                    operation.await;
                 });
             }
             UdpSlowPathWork::DnsRefused {
@@ -776,17 +732,12 @@ impl UdpLoopState {
                 udp_permit,
                 response,
                 audit,
-                #[cfg(feature = "native_api")]
                 query,
-                #[cfg(feature = "native_api")]
                 ingress,
-                #[cfg(feature = "native_api")]
                 packet_route,
             } => {
                 let guard = ConnectionGuard::new(Arc::clone(&self.drain));
-                #[cfg(feature = "native_api")]
                 let dns_controller = Arc::clone(&self.dns_controller);
-                #[cfg(feature = "native_api")]
                 let mut observation =
                     crate::control::connection::observation::ConnectionObservation::begin(
                         self.handle.native.as_deref(),
@@ -794,11 +745,9 @@ impl UdpLoopState {
                         src_addr,
                         original_dst,
                     );
-                #[cfg(feature = "native_api")]
                 if let Some(capture) = packet_route {
                     observation.packet_route(capture);
                 }
-                #[cfg(feature = "native_api")]
                 let observer = observation
                     .observer(|| self.handle.diagnostics.read().generation, "client_dns");
                 if let Some(audit) = audit {
@@ -807,7 +756,6 @@ impl UdpLoopState {
                 self.udp_pool.spawn_slow_path(async move {
                     let _guard = guard;
                     let _permit = udp_permit;
-                    #[cfg(feature = "native_api")]
                     let started = std::time::Instant::now();
                     let operation = async {
                         crate::observe::flows::dns::decision("rejected", Some("admission_refused"));
@@ -824,7 +772,6 @@ impl UdpLoopState {
                             "client_send_failed",
                         );
                     };
-                    #[cfg(feature = "native_api")]
                     {
                         let operation = std::pin::pin!(operation);
                         let operation = crate::observe::flows::dns::client_scope(
@@ -853,8 +800,6 @@ impl UdpLoopState {
                             started.elapsed(),
                         );
                     }
-                    #[cfg(not(feature = "native_api"))]
-                    operation.await;
                 });
             }
         }

@@ -2,7 +2,7 @@
 
 `endpoints` 中 `"type": "tailscale"` 的項目以 JSON 設定純 Rust、零 TUN 的 Tailscale 與 Headscale 用戶端執行個體，`tag` 是執行個體名稱。每個執行個體完全在 honk 使用者空間執行（`honk-tailscale`：`ts2021` Noise over HTTP/2 控制面、DERP 中繼、STUN/Disco 打洞、混合 ML-KEM-768 / 經典 WireGuard 與 safe-Rust 分片使用者空間協定堆疊），不建立核心 `tailscale0` TUN 介面，也不修改主機路由表。
 
-`honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯（原 `server` 與 `server_inbounds` feature 已移除），啟用預設開啟的 `tailscale` feature 時，所有入站類型都可與 Tailscale 端點共存。honk 在變更 `dae0` 或任何 eBPF 狀態之前完成這項檢查。
+`honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯（原 `server` 與 `server_inbounds` feature 已移除），啟用按需開啟的 `tailscale` feature 時（發行配方中明確包含），所有入站類型都可與 Tailscale 端點共存。honk 在變更 `dae0` 或任何 eBPF 狀態之前完成這項檢查。
 
 Windows 用戶端包含 Tailscale。它把登入 URL 寫入主控台日誌，並把節點身分儲存在 `data_dir`。它的原生 API 沒有 Tailscale 路由，因此修改 `exit_node` 需要重新啟動。TUN 接管預設路由時，引擎的 socket 使用實體網路卡，主機切換網路後會在 10 秒內跟隨；只能經第二張網路卡到達的對端此時可能一直走 DERP 中繼。群組會跳過尚未登入的端點，但不會跳過 exit node 離線的端點。要存取 tailnet，把它的位址和名稱路由到該端點，例如 `{ "ip_cidr": ["100.64.0.0/10", "fd7a:115c:a1e0::/48"], "outbound": "<tag>" }`。
 

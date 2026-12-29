@@ -589,8 +589,6 @@ fn cmd_version(args: &[String]) {
         "clash_api",
         #[cfg(feature = "v2ray_api")]
         "v2ray_api",
-        #[cfg(feature = "native_api")]
-        "native_api",
         #[cfg(feature = "tailscale")]
         "tailscale",
         #[cfg(feature = "mcp")]

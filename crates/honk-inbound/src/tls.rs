@@ -355,6 +355,7 @@ impl ServerTlsAcceptor {
     }
 }
 
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub(crate) fn build_quic_server_config(
     tls: Option<&InboundTlsConfig>,
     label: &str,
@@ -363,6 +364,7 @@ pub(crate) fn build_quic_server_config(
     build_quic_server_config_with_reloader(tls, label, default_alpn).map(|(cfg, _)| cfg)
 }
 
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub(crate) fn build_quic_server_config_with_reloader(
     tls: Option<&InboundTlsConfig>,
     label: &str,

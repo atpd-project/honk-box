@@ -5,7 +5,6 @@ use honk_inbound::TargetAddr;
 use honk_outbound::proxy::{AsyncReadWrite, PacketTransport};
 use std::{io, net::SocketAddr, sync::Arc};
 
-#[cfg(feature = "native_api")]
 mod active {
     use super::*;
     use crate::observe::{
@@ -292,40 +291,6 @@ mod active {
                 let _ = self.guard.first_reply();
             }
             res
-        }
-    }
-}
-
-#[cfg(not(feature = "native_api"))]
-mod active {
-    use super::*;
-
-    pub(crate) struct FlowRecord;
-
-    impl FlowRecord {
-        #[cfg(test)]
-        pub(crate) fn none() -> Self {
-            Self
-        }
-
-        pub(crate) fn begin(
-            _snap: &FlowSnapshot,
-            _udp: bool,
-            _src: SocketAddr,
-            _target: &TargetAddr,
-        ) -> Self {
-            Self
-        }
-        pub(crate) fn record_decision(&self, _dec: &FlowDecision, _proxy: &str) {}
-        pub(crate) fn finish_err(&mut self, _err: &io::Error) {}
-        pub(crate) fn wrap_stream(self, inner: Box<dyn AsyncReadWrite>) -> Box<dyn AsyncReadWrite> {
-            inner
-        }
-        pub(crate) fn wrap_packets(
-            self,
-            inner: Arc<dyn PacketTransport>,
-        ) -> Arc<dyn PacketTransport> {
-            inner
         }
     }
 }

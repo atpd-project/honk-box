@@ -543,9 +543,12 @@ async fn native_and_clash_tokens_do_not_cross_authorize() {
     app.shutdown().await;
 }
 
+#[cfg(feature = "mcp")]
 const MCP_SECRET: &str = "mcp-test-only-secret";
+#[cfg(feature = "mcp")]
 const VERSION: &str = "/api/v1/version";
 
+#[cfg(feature = "mcp")]
 fn mcp(secret: &str, listen: &str) -> McpServiceConfig {
     McpServiceConfig {
         enabled: true,
@@ -556,6 +559,7 @@ fn mcp(secret: &str, listen: &str) -> McpServiceConfig {
 }
 
 /// The status for `path` with no credential, the native secret, the MCP secret and a wrong one.
+#[cfg(feature = "mcp")]
 async fn statuses(app: &TestApp, url: &str) -> [u16; 4] {
     let client = &app.client.0;
     let mut statuses = [0; 4];
@@ -575,6 +579,7 @@ async fn statuses(app: &TestApp, url: &str) -> [u16; 4] {
     statuses
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test]
 async fn mounted_mcp_admits_its_own_secret_or_the_native_credential() {
     for (native, secret, mcp_path, api) in [
@@ -611,6 +616,7 @@ async fn mounted_mcp_admits_its_own_secret_or_the_native_credential() {
     }
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test(flavor = "multi_thread")]
 async fn password_login_also_protects_the_mcp_endpoint() {
     for (secret, expected) in [
@@ -634,6 +640,7 @@ async fn password_login_also_protects_the_mcp_endpoint() {
     }
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test]
 async fn a_dedicated_mcp_listener_serves_only_mcp_beside_the_native_one() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -662,6 +669,7 @@ async fn a_dedicated_mcp_listener_serves_only_mcp_beside_the_native_one() {
     app.shutdown().await;
 }
 
+#[cfg(feature = "mcp")]
 #[tokio::test]
 async fn anonymous_mcp_callers_cannot_send_dns_queries_or_use_shared_quotas() {
     let app = TestApp::new(|config| {

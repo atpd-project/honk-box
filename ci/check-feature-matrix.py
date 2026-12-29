@@ -19,15 +19,32 @@ import time
 
 EXPECTED_DEFAULT: list[str] = []
 
+EXPECTED_USER_FEATURES: list[str] = [
+    "acme",
+    "clash_api",
+    "cloudflared",
+    "ebpf",
+    "grpc",
+    "jemalloc",
+    "mcp",
+    "naive_outbound",
+    "quic",
+    "reality",
+    "tailscale",
+    "v2ray_api",
+    "wireguard",
+]
+
 EXCLUDED_FROM_MATRIX = {"core", "default"}
 
 KEY_PAIRS = [
-    ("clash_api", "native_api"),
-    ("native_api", "mcp"),
+    ("ebpf", "mcp"),
     ("clash_api", "v2ray_api"),
-    ("ebpf", "native_api"),
+    ("ebpf", "clash_api"),
+    ("ebpf", "v2ray_api"),
     ("tailscale", "wireguard"),
     ("quic", "naive_outbound"),
+    ("acme", "reality"),
     ("grpc", "reality"),
 ]
 
@@ -42,16 +59,14 @@ EMPTY_FORBIDDEN_DEPS = [
     "honk-proto-hysteria2",
     "honk-proto-tuic",
     "honk-clash-api",
-    "honk-native-api",
     "honk-mcp",
     "tikv-jemallocator",
     "instant-acme",
     "prost",
 ]
 # Note: `aya` (and its transitive `aya-obj`) is pulled unconditionally by protected
-# `honk-ebpf-common` on Linux/Android; `honk-nfqueue` is pulled unconditionally by
-# always-on `honk-tun` (Linux masquerade bridge); `honk-proto-trusttunnel` is pulled
-# unconditionally by `honk-outbound` (lightweight protocol).
+# `honk-ebpf-common` on Linux/Android; `honk-native-api` is always-on;
+# `honk-proto-trusttunnel` is pulled unconditionally by `honk-outbound` (lightweight protocol).
 
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -86,8 +101,10 @@ def check_metadata() -> list[str]:
                 feat for feat in features if feat not in EXCLUDED_FROM_MATRIX
             )
 
-    if not honk_box_features:
-        errors.append("failed to discover honk-box user-facing features")
+    if honk_box_features != EXPECTED_USER_FEATURES:
+        errors.append(
+            f"honk-box user-facing features mismatch: actual={honk_box_features} expected={EXPECTED_USER_FEATURES}"
+        )
     if errors:
         for err in errors:
             print(f"ERROR: {err}", file=sys.stderr)
@@ -138,40 +155,60 @@ def check_dependency_trees() -> None:
     if leaked:
         print(f"ERROR: --no-default-features leaked forbidden deps: {leaked}", file=sys.stderr)
         sys.exit(1)
-    print(f"Tree OK (empty): none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present")
+    if "honk-native-api" not in empty_pkgs:
+        print("ERROR: --no-default-features missing always-on honk-native-api", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"Tree OK (empty): has honk-native-api, none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present"
+    )
 
     default_pkgs = tree_packages("", no_default_features=False)
     default_leaked = sorted(dep for dep in EMPTY_FORBIDDEN_DEPS if dep in default_pkgs)
     if default_leaked:
         print(f"ERROR: bare default cargo tree leaked forbidden deps: {default_leaked}", file=sys.stderr)
         sys.exit(1)
-    print(f"Tree OK (bare default): none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present")
-
-    ebpf_only = tree_packages("ebpf")
-    if "honk-native-api" in ebpf_only:
-        print("ERROR: --features ebpf unexpectedly pulled honk-native-api", file=sys.stderr)
+    if "honk-native-api" not in default_pkgs:
+        print("ERROR: bare default cargo tree missing always-on honk-native-api", file=sys.stderr)
         sys.exit(1)
-    if "honk-ebpf-runtime" not in ebpf_only:
-        print("ERROR: --features ebpf missing honk-ebpf-runtime", file=sys.stderr)
-        sys.exit(1)
-    print("Tree OK (ebpf only): has honk-ebpf-runtime, no honk-native-api")
+    print(
+        f"Tree OK (bare default): has honk-native-api, none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present"
+    )
 
-    native_only = tree_packages("native_api")
-    for dep in ("honk-ebpf-runtime", "aya-log"):
-        if dep in native_only:
-            print(f"ERROR: --features native_api unexpectedly pulled {dep}", file=sys.stderr)
-            sys.exit(1)
-    if "honk-native-api" not in native_only:
-        print("ERROR: --features native_api missing honk-native-api", file=sys.stderr)
-        sys.exit(1)
-    print("Tree OK (native_api only): has honk-native-api, no honk-ebpf-runtime/aya-log")
-
-    both = tree_packages("native_api,ebpf")
+    ebpf_pkgs = tree_packages("ebpf")
     for dep in ("honk-native-api", "honk-ebpf-runtime"):
-        if dep not in both:
-            print(f"ERROR: --features native_api,ebpf missing {dep}", file=sys.stderr)
+        if dep not in ebpf_pkgs:
+            print(f"ERROR: --features ebpf missing {dep}", file=sys.stderr)
             sys.exit(1)
-    print("Tree OK (native_api,ebpf): has both honk-native-api and honk-ebpf-runtime")
+    ebpf_inv = run(
+        [
+            "cargo",
+            "tree",
+            "--locked",
+            "-p",
+            "honk-box",
+            "-e",
+            "features",
+            "-i",
+            "honk-ebpf-runtime",
+            "--no-default-features",
+            "--prefix",
+            "none",
+            "--features",
+            "ebpf",
+        ]
+    )
+    if ebpf_inv.returncode != 0:
+        sys.stderr.write(ebpf_inv.stderr)
+        sys.exit(ebpf_inv.returncode)
+    if 'honk-ebpf-runtime feature "native_api"' not in {
+        line.strip() for line in ebpf_inv.stdout.splitlines() if line.strip()
+    }:
+        print(
+            'ERROR: --features ebpf did not enable honk-ebpf-runtime feature "native_api"',
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    print("Tree OK (ebpf): has honk-native-api, honk-ebpf-runtime, and honk-ebpf-runtime/native_api")
 
     clash_only = tree_packages("clash_api")
     if "honk-clash-api" not in clash_only:

@@ -504,9 +504,7 @@ async fn subscription_merge_enforces_250_slot_limit_and_operator_reload_rejects_
             Vec::new(),
             &DrainTracker::new(),
             &mut auth,
-            #[cfg(feature = "native_api")]
             None,
-            #[cfg(feature = "native_api")]
             None,
         )
         .await
@@ -527,9 +525,7 @@ async fn subscription_merge_enforces_250_slot_limit_and_operator_reload_rejects_
             Vec::new(),
             &DrainTracker::new(),
             &mut auth,
-            #[cfg(feature = "native_api")]
             None,
-            #[cfg(feature = "native_api")]
             None,
         )
         .await

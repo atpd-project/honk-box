@@ -22,6 +22,8 @@ use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::h3_stop::{self, Stopped};
+#[cfg(test)]
+use crate::transport::wants_xhttp_h3;
 use crate::transport::{ServerTransport, check_path_match};
 use crate::xhttp_session::{
     Bridge, ClientGone, DownloadBody, GRACE, Sessions, UploadBody, run_session, send_download,
@@ -37,24 +39,6 @@ pub(crate) type H3StreamHandler = Arc<
         + Sync,
 >;
 type H3Stream = h3::server::RequestStream<h3_stop::RequestStream, Bytes>;
-
-/// Returns the normalized XHTTP path when the inbound should also serve XHTTP over HTTP/3.
-pub(crate) fn wants_xhttp_h3<'a>(
-    transport: &'a ServerTransport,
-    tls: Option<&InboundTlsConfig>,
-) -> Option<&'a str> {
-    let ServerTransport::Xhttp { path, .. } = transport else {
-        return None;
-    };
-    let tls = tls?;
-    if !tls.is_active() || tls.is_reality() {
-        return None;
-    }
-    tls.alpn
-        .iter()
-        .any(|alpn| alpn.eq_ignore_ascii_case("h3"))
-        .then_some(path.as_str())
-}
 
 /// Spawns XHTTP over HTTP/3 on UDP `listen`, returning the tracked accept loop
 /// handle and its [`quinn::Endpoint`] so reload close drains deterministically.

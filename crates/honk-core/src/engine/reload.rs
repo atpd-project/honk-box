@@ -547,7 +547,6 @@ impl EngineCore {
         let modes = self.state.mode_controller.snapshot().modes().to_vec();
         #[cfg(feature = "tailscale")]
         let ts = self.tailscale.read().clone();
-        #[cfg(feature = "native_api")]
         let native_obs = self.state.native.read().clone();
         let built = build_generation(
             &next_cfg,
@@ -568,7 +567,6 @@ impl EngineCore {
                 generation: self.generation(),
                 #[cfg(feature = "tailscale")]
                 tailscale: ts,
-                #[cfg(feature = "native_api")]
                 native: native_obs.as_ref(),
             }),
         )
@@ -604,7 +602,6 @@ impl EngineCore {
             let endpoints_guard = self.state.endpoints.write();
             let mut published_guard = self.state.published_view.write();
             let prev_gen = self.generation.swap(b.generation, Ordering::Relaxed);
-            #[cfg(feature = "native_api")]
             if let Some(identity) = &b.prepared_catalog {
                 b.dns_runtime.bind_flow_catalog(Arc::clone(identity));
             }
@@ -648,12 +645,9 @@ impl EngineCore {
                 Some(b.generation),
                 diagnostic_update,
             );
-            #[cfg(feature = "native_api")]
             if let (Some(native), Some(identity)) = (&native_obs, b.prepared_catalog) {
                 native.committed(identity, prev_gen, b.generation);
             }
-            #[cfg(not(feature = "native_api"))]
-            let _ = prev_gen;
             let mode_reset_failed = mode_pub.commit().is_err();
             self.publish_sync_view(
                 &mut published_guard,

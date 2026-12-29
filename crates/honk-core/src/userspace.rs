@@ -87,7 +87,6 @@ impl UserspaceRouter {
             )?,
         })
     }
-    #[cfg(feature = "native_api")]
     pub fn from_config_with_observation(
         cfg: &Config,
         outbound_override: Option<&str>,

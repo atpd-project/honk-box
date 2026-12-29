@@ -1,10 +1,8 @@
 //! Shared command client for state changes that must serialize with reload.
 
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
 pub use crate::engine::selector::{ControlError, ModeRequest, SelectionRequest, SelectionResult};
 use std::sync::Arc;
 use tokio::sync::mpsc;
-#[cfg(any(feature = "native_api", feature = "clash_api"))]
 use tokio::sync::oneshot;
 
 #[derive(Clone)]
@@ -23,7 +21,6 @@ impl ControlClient {
         Self { sender }
     }
 
-    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub async fn select(&self, request: SelectionRequest) -> Result<SelectionResult, ControlError> {
         const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         let (reply, response) = oneshot::channel();
@@ -36,7 +33,6 @@ impl ControlClient {
             .map_err(|_| ControlError::Unavailable)?
     }
 
-    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub async fn mode(&self, request: ModeRequest) -> Result<crate::mode::ModeState, ControlError> {
         const CONTROL_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
         let (reply, response) = oneshot::channel();
@@ -71,13 +67,11 @@ impl super::ControlPlane {
         }
         Ok(())
     }
-    #[cfg(any(feature = "native_api", feature = "clash_api"))]
     pub(super) async fn apply_selector_request(
         &self,
         request: SelectionRequest,
     ) -> Result<SelectionResult, ControlError> {
         let _reload = self.reload_lock.lock().await;
-        #[cfg(feature = "native_api")]
         if self.native.is_some() {
             match self.phase.as_ref().map(|phase| *phase.borrow()) {
                 Some(super::EnginePhase::Running) if self.is_datapath_healthy() => {}
