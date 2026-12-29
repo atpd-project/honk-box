@@ -1,7 +1,7 @@
 //! Share-link parsing: build a [`Node`] from a proxy share URI.
 //!
 //! Supports the common `scheme://` share-link formats (socks5, ss,
-//! trojan, anytls, vmess, vless, hysteria2/hy2, tuic, juicity).
+//! trojan, anytls, vmess, vless, hysteria2/hy2, tuic).
 //! Shadowsocks links follow SIP002: the userinfo is either
 //! `base64(method:password)` or plain `method:password` (the method itself
 //! may still be base64-encoded), the whole `method:password@host:port`
@@ -26,6 +26,7 @@ use crate::error::{ConfigError, DetailedConfigError, ErrorCategory};
 use crate::node::{Node, OutboundConfig, ShadowsocksConfig};
 use crate::options::vocab::{optional_text, vmess_cipher, xhttp_stream_transport};
 
+mod ech;
 mod options;
 mod xhttp;
 
@@ -117,7 +118,7 @@ impl Node {
         source: &crate::diagnostic::SourceRef,
         emit: &mut impl FnMut(crate::diagnostic::DetailedDiagnostic),
     ) -> Result<Node, DetailedConfigError> {
-        let legacy = |error| DetailedConfigError::from_legacy(error, source.clone());
+        let legacy = |error| DetailedConfigError::from_config_error(error, source.clone());
         let first = link.split("->").next().unwrap_or("").trim();
         let mut ss_config = None;
         let (decoded, shadowrocket) = match first.split_once("://") {
@@ -183,7 +184,15 @@ fn invalid_link(source: &SourceRef) -> DetailedConfigError {
 
 fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedConfigError> {
     let outbound = match url.scheme() {
-        "socks5" | "socks4" | "socks4a" => OutboundConfig::Socks5(Default::default()),
+        "socks5" => OutboundConfig::Socks5(Default::default()),
+        "socks4" => OutboundConfig::Socks5(crate::node::Socks5Config {
+            version: crate::node::SocksVersion::V4,
+            ..Default::default()
+        }),
+        "socks4a" => OutboundConfig::Socks5(crate::node::Socks5Config {
+            version: crate::node::SocksVersion::V4a,
+            ..Default::default()
+        }),
         "ss" => OutboundConfig::Shadowsocks(Default::default()),
         "trojan" => OutboundConfig::Trojan(Default::default()),
         "anytls" => OutboundConfig::AnyTls(Default::default()),
@@ -191,14 +200,49 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
         "vless" => OutboundConfig::Vless(Default::default()),
         "hysteria2" | "hysteria" | "hy2" => OutboundConfig::Hysteria2(Default::default()),
         "tuic" => OutboundConfig::Tuic(Default::default()),
-        "juicity" => OutboundConfig::Juicity(Default::default()),
+        "http" => OutboundConfig::Http(Default::default()),
+        "https" => OutboundConfig::Http(crate::node::HttpConfig {
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        "naive" | "naive+https" => OutboundConfig::Naive(crate::node::NaiveConfig {
+            tls: crate::node::TlsOptions {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        "tt" | "trusttunnel" | "trust-tunnel" => {
+            OutboundConfig::TrustTunnel(crate::node::TrustTunnelConfig {
+                tls: crate::node::TlsOptions {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
+        "snell" => OutboundConfig::Snell(Default::default()),
+        "masque" => {
+            let path = url.path();
+            OutboundConfig::Masque(crate::node::MasqueConfig {
+                path: (!path.is_empty()).then(|| path.to_owned()),
+                tls: crate::node::TlsOptions {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        }
         _ => {
             return Err(DetailedConfigError::new(
                 ErrorCategory::UnknownProtocol,
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic or juicity",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https, tt, trusttunnel or masque",
             ));
         }
     };
@@ -209,6 +253,7 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
     let port = match url.port() {
         Some(0) => return Err(invalid_link(source)),
         Some(port) => port,
+        None if url.scheme() == "http" => 80,
         None => 443,
     };
     let mut node = Node {
@@ -234,6 +279,22 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.username = username()?;
                 config.password = password()?;
             }
+            OutboundConfig::Http(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::Naive(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::TrustTunnel(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
+            OutboundConfig::Masque(config) => {
+                config.username = username()?;
+                config.password = password()?;
+            }
             OutboundConfig::Trojan(config) => config.password = single()?,
             OutboundConfig::Vless(config) => config.uuid = single()?,
             OutboundConfig::Hysteria2(config) => {
@@ -247,19 +308,20 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 config.uuid = username()?;
                 config.password = password()?;
             }
-            OutboundConfig::Juicity(config) => {
-                config.uuid = username()?;
-                config.password = password()?;
-            }
             OutboundConfig::AnyTls(config) => config.password = single()?,
+            OutboundConfig::Snell(config) => config.psk = single()?,
             OutboundConfig::Vmess(config) => {
                 config.uuid = single()?;
                 config.encryption = Some("auto".into());
             }
             OutboundConfig::Shadowsocks(_)
+            | OutboundConfig::ShadowTls(_)
+            | OutboundConfig::WireGuard(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
-            | OutboundConfig::Chain(_) => {}
+            | OutboundConfig::Chain(_)
+            | OutboundConfig::Bridge(_)
+            | OutboundConfig::Tailscale => {}
         }
     }
     Ok(node)
@@ -311,6 +373,8 @@ struct VmessLinkJson {
     security: Option<String>,
     /// Transport: tcp / ws / grpc / xhttp / splithttp.
     net: Option<String>,
+    #[serde(default)]
+    udp_over_tcp: bool,
     /// Legacy header type; XHTTP exporters use this field for the mode.
     r#type: Option<String>,
     /// HTTP host for WS/XHTTP; lower-priority TLS SNI on other transports.
@@ -376,7 +440,7 @@ impl VmessLinkJson {
         let sni_claim = optional_text([self.sni.as_deref()])
             .map_err(|_| ConfigError::Parse("invalid VMess TLS server name".into()))?;
         if let Some(value) = host_claim.as_deref() {
-            if transport_kind == "ws" {
+            if matches!(transport_kind, "ws" | "httpupgrade") {
                 stream.ws_host = Some(value.to_string());
             } else if !stream.is_xhttp()
                 && let Some(value) = host_sni_claim
@@ -389,7 +453,13 @@ impl VmessLinkJson {
         }
         if let Some(value) = self.path.filter(|value| !value.is_empty()) {
             match transport_kind {
-                "ws" => stream.ws_path = Some(value),
+                "ws" => {
+                    stream.ws_path = Some(value);
+                    stream
+                        .extract_ws_ed_query()
+                        .map_err(|msg| ConfigError::Parse(msg.into()))?;
+                }
+                "httpupgrade" => stream.ws_path = Some(value),
                 "grpc" => stream.grpc_service = Some(value),
                 _ => {}
             }
@@ -413,8 +483,11 @@ impl VmessLinkJson {
                 .map_err(|reason| ConfigError::Parse(reason.into()))?
                 .map(str::to_owned),
                 network: None,
+                udp_over_tcp: self.udp_over_tcp,
+                packet_encoding: None,
                 transport: stream,
                 tls,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -708,11 +781,24 @@ fn percent_decode_credential(
         .transpose()
 }
 
+fn form_decode_bytes(s: &str) -> Vec<u8> {
+    decode_uri_bytes(s, true)
+}
+
 fn percent_decode_bytes(s: &str) -> Vec<u8> {
+    decode_uri_bytes(s, false)
+}
+
+fn decode_uri_bytes(s: &str, plus_as_space: bool) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
+        if plus_as_space && bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
         if bytes[i] == b'%'
             && i + 2 < bytes.len()
             && let Ok(decoded) = hex_to_byte(bytes[i + 1], bytes[i + 2])

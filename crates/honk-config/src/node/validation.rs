@@ -6,6 +6,7 @@ use crate::node::{Node, OutboundConfig};
 use crate::options::vocab::{
     optional_flow, packet_network, parse_port_hopping, vmess_cipher, xhttp_stream_transport,
 };
+use crate::types::NodeProtocol;
 /// Bound chain length to limit per-connection handshake work.
 pub const MAX_CHAIN_HOPS: usize = 4;
 
@@ -110,6 +111,9 @@ impl Node {
 
     fn validate_inner(&self) -> Result<(), ValidationFailure> {
         let invalid = ValidationFailure::new;
+        // Before the builtin/tailscale/chain early returns: parse-only dial
+        // fields must fail closed on every outbound shape, not just dialers.
+        self.dialer.validate()?;
         if matches!(
             self.outbound,
             OutboundConfig::Direct | OutboundConfig::Block
@@ -135,8 +139,24 @@ impl Node {
         if self.name.is_empty() {
             return Err(invalid(Some("name"), "node name must not be empty"));
         }
+        // A tailscale node stands for its instance, which owns endpoints and dialing.
+        if matches!(self.outbound, OutboundConfig::Tailscale) {
+            return Ok(());
+        }
         if let Some(hops) = self.chain_hops() {
             return self.validate_chain(hops);
+        }
+        if let OutboundConfig::Bridge(bridge) = &self.outbound {
+            return if !self.host.is_empty() || self.port != 0 {
+                Err(invalid(Some("server"), "a bridge outbound has no server"))
+            } else if self.dialer.detour.is_some() {
+                Err(invalid(
+                    Some("detour"),
+                    "detour is not supported on this outbound type",
+                ))
+            } else {
+                bridge.check()
+            };
         }
         if self.host().trim().is_empty()
             || self.port == 0
@@ -156,6 +176,20 @@ impl Node {
                 .and_then(|network| network.ok_or("invalid packet network"))
                 .map_err(|message| invalid(Some("network"), message))?;
         }
+        if self.dialer.detour.is_some()
+            && matches!(
+                self.protocol(),
+                NodeProtocol::Direct
+                    | NodeProtocol::Block
+                    | NodeProtocol::Chain
+                    | NodeProtocol::Tailscale
+            )
+        {
+            return Err(invalid(
+                Some("detour"),
+                "detour is not supported on this outbound type",
+            ));
+        }
         if self
             .tls()
             .is_some_and(|tls| tls.sni.as_deref().is_some_and(|sni| sni.trim().is_empty()))
@@ -171,6 +205,35 @@ impl Node {
                     vmess_cipher(config.encryption.as_deref())
                         .and_then(|cipher| cipher.ok_or("unsupported VMess cipher"))
                         .map_err(|message| invalid(Some("encryption"), message))?;
+                }
+                if config.packet_encoding.is_some() {
+                    if config.udp_over_tcp {
+                        return Err(invalid(
+                            Some("packet_encoding"),
+                            "VMess packet_encoding conflicts with udp_over_tcp",
+                        ));
+                    }
+                    crate::options::vocab::vmess_packet_encoding(config.packet_encoding.as_deref())
+                        .and_then(|encoding| encoding.ok_or("unsupported VMess packet encoding"))
+                        .map_err(|message| invalid(Some("packet_encoding"), message))?;
+                }
+                if config.multiplex.enabled && config.udp_over_tcp {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess multiplex and udp_over_tcp cannot both be enabled",
+                    ));
+                }
+                if config.multiplex.enabled && config.packet_encoding.as_deref() == Some("xudp") {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess XUDP cannot combine with multiplex",
+                    ));
+                }
+                if config.multiplex.enabled && config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "VMess XHTTP cannot combine with multiplex",
+                    ));
                 }
                 config.uuid.as_deref()
             }
@@ -196,8 +259,64 @@ impl Node {
                 }
                 config.uuid.as_deref()
             }
+            OutboundConfig::Trojan(config) => {
+                if let Some(ss) = &config.shadowsocks {
+                    ss.validate()
+                        .map_err(|message| invalid(Some("trojan_ss_method"), message))?;
+                }
+                if config.multiplex.enabled && config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "Trojan XHTTP cannot combine with multiplex",
+                    ));
+                }
+                return self.validate_protocol_inner();
+            }
             OutboundConfig::Tuic(config) => config.uuid.as_deref(),
-            OutboundConfig::Juicity(config) => config.uuid.as_deref(),
+            OutboundConfig::Shadowsocks(config) => {
+                config
+                    .validate_plugin()
+                    .map_err(|message| invalid(Some("plugin_opts"), message))?;
+                if config.transport.is_xhttp() {
+                    return Err(invalid(
+                        Some("transport"),
+                        "Shadowsocks does not support XHTTP transport",
+                    ));
+                }
+                if config.plugin.is_some()
+                    && (config.tls.enabled
+                        || !matches!(config.transport.transport.as_str(), "" | "tcp"))
+                {
+                    return Err(invalid(
+                        Some("plugin"),
+                        "Shadowsocks legacy plugin cannot combine with TLS or stream transport",
+                    ));
+                }
+                if config.udp_over_tcp && config.multiplex.enabled {
+                    return Err(invalid(
+                        Some("multiplex"),
+                        "Shadowsocks multiplex and udp_over_tcp cannot both be enabled",
+                    ));
+                }
+                return self.validate_protocol_inner();
+            }
+            OutboundConfig::Socks5(config) => {
+                if !config.version.is_v5() && config.udp_over_tcp {
+                    return Err(invalid(
+                        Some("udp_over_tcp"),
+                        "SOCKS4/4a does not support udp_over_tcp",
+                    ));
+                }
+                if !config.version.is_v5()
+                    && config.password.as_deref().is_some_and(|p| !p.is_empty())
+                {
+                    return Err(invalid(
+                        Some("password"),
+                        "SOCKS4/4a supports username/userid only",
+                    ));
+                }
+                return self.validate_protocol_inner();
+            }
             OutboundConfig::Hysteria2(config) => {
                 if config
                     .port_hopping
@@ -207,6 +326,141 @@ impl Node {
                     return Err(invalid(
                         Some("hy2_port_hopping"),
                         "hopping ports must be nonzero, valid ranges, and nonrepeating",
+                    ));
+                }
+                if let Some(max) = config.hop_interval_max {
+                    let min = config.hop_interval.unwrap_or(5);
+                    if max < min {
+                        return Err(invalid(
+                            Some("hy2_hop_interval_max"),
+                            "hop_interval_max must not be less than hop_interval",
+                        ));
+                    }
+                }
+                if let Some(kind) = config.obfs_kind() {
+                    if !kind.eq_ignore_ascii_case("salamander")
+                        && !kind.eq_ignore_ascii_case("gecko")
+                    {
+                        return Err(invalid(
+                            Some("obfs"),
+                            "hysteria2 obfs type must be salamander or gecko",
+                        ));
+                    }
+                    if config
+                        .obfs
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(str::is_empty)
+                    {
+                        return Err(invalid(
+                            Some("obfs"),
+                            "hysteria2 obfs password must not be empty",
+                        ));
+                    }
+                    if kind.eq_ignore_ascii_case("gecko") {
+                        let min_sz = config.obfs_gecko_min_packet_size.unwrap_or(512);
+                        let max_sz = config.obfs_gecko_max_packet_size.unwrap_or(1200);
+                        if min_sz == 0 || min_sz > max_sz || max_sz > 2048 {
+                            return Err(invalid(
+                                Some("obfs"),
+                                "hysteria2 gecko packet size range is invalid",
+                            ));
+                        }
+                    }
+                }
+                if let Some(profile) = config.bbr_profile.as_deref() {
+                    crate::options::vocab::hysteria2_bbr_profile(Some(profile))
+                        .map_err(|msg| invalid(Some("bbr_profile"), msg))?;
+                }
+                return self.validate_protocol_inner();
+            }
+            OutboundConfig::Snell(config) => {
+                let psk = config.psk.as_deref().unwrap_or("");
+                if psk.trim().is_empty() {
+                    return Err(invalid(Some("snell_psk"), "snell: psk is required"));
+                }
+                if let Some(v) = config.version
+                    && !(3..=6).contains(&v)
+                {
+                    return Err(invalid(
+                        Some("snell_version"),
+                        "snell: version must be 3, 4, 5, or 6",
+                    ));
+                }
+                if let Some(cipher) = &config.cipher {
+                    crate::options::vocab::snell_cipher([cipher.as_str()])
+                        .and_then(|normalized| normalized.ok_or("snell: cipher must not be empty"))
+                        .map_err(|msg| invalid(Some("snell_cipher"), msg))?;
+                    if config.version != Some(3) {
+                        return Err(invalid(
+                            Some("snell_cipher"),
+                            "snell: cipher is only supported with version 3",
+                        ));
+                    }
+                }
+                if let Some(userkey) = &config.userkey
+                    && (userkey.is_empty() || userkey.len() > 255)
+                {
+                    return Err(invalid(
+                        Some("snell_userkey"),
+                        "snell: userkey must be 1..=255 bytes",
+                    ));
+                }
+                if config.mode.is_some() && config.version != Some(6) {
+                    return Err(invalid(
+                        Some("snell_mode"),
+                        "snell: mode is only supported with version 6",
+                    ));
+                }
+                if config.version.unwrap_or(4) == 3 && config.reuse == Some(true) {
+                    return Err(invalid(
+                        Some("snell_reuse"),
+                        "snell: connection reuse requires version 4 or later",
+                    ));
+                }
+                if let Some(obfs) = &config.obfs {
+                    if !matches!(obfs.as_str(), "http" | "tls") {
+                        return Err(invalid(
+                            Some("snell_obfs"),
+                            "snell: obfs mode must be http or tls",
+                        ));
+                    }
+                    if config.version.unwrap_or(4) == 6 {
+                        return Err(invalid(
+                            Some("snell_obfs"),
+                            "snell: obfs is not supported by snell v6",
+                        ));
+                    }
+                }
+                if config.obfs_host.is_some() && config.obfs.is_none() {
+                    return Err(invalid(
+                        Some("snell_obfs_host"),
+                        "snell: obfs_host requires obfs",
+                    ));
+                }
+                if let Some(host) = &config.obfs_host
+                    && !super::is_valid_obfs_host(host)
+                {
+                    return Err(invalid(Some("snell_obfs_host"), "snell: invalid obfs host"));
+                }
+                if let Some(uri) = &config.obfs_uri {
+                    if config.obfs.as_deref() != Some("http") {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: obfs_uri requires obfs = http",
+                        ));
+                    }
+                    if !super::is_valid_obfs_uri(uri) {
+                        return Err(invalid(
+                            Some("snell_obfs_uri"),
+                            "snell: invalid obfs URI (must start with '/' and omit control/whitespace)",
+                        ));
+                    }
+                }
+                if config.quic_proxy && config.version.unwrap_or(4) < 5 {
+                    return Err(invalid(
+                        Some("snell_quic_proxy"),
+                        "snell: quic_proxy requires version 5 or above",
                     ));
                 }
                 return self.validate_protocol_inner();
@@ -243,6 +497,10 @@ impl Node {
     }
 
     fn validate_protocol_inner(&self) -> Result<(), ValidationFailure> {
+        if let Some(mux) = self.multiplex() {
+            mux.validate()
+                .map_err(|message| ValidationFailure::new(Some("multiplex"), message))?;
+        }
         if let Some(transport) = self.transport() {
             transport
                 .check()
@@ -251,23 +509,226 @@ impl Node {
         if let Some(config) = self.vless() {
             config.validate_fields()?;
         }
+        if let OutboundConfig::Tuic(config) = &self.outbound {
+            if config.udp_over_stream && config.udp_relay_mode.is_some() {
+                return Err(ValidationFailure::new(
+                    Some("tuic_udp_over_stream"),
+                    "tuic: udp_over_stream cannot combine with udp_relay_mode",
+                ));
+            }
+            if let Some(mode) = config.udp_relay_mode.as_deref()
+                && !matches!(mode, "native" | "quic")
+            {
+                return Err(ValidationFailure::new(
+                    Some("tuic_udp_relay_mode"),
+                    "tuic: udp_relay_mode must be native or quic",
+                ));
+            }
+            if config.heartbeat_interval == Some(0) {
+                return Err(ValidationFailure::new(
+                    Some("tuic_heartbeat_interval"),
+                    "tuic: heartbeat interval must be positive",
+                ));
+            }
+        }
+        if let OutboundConfig::AnyTls(config) = &self.outbound
+            && let Some(scheme) = config.padding_scheme.as_deref()
+        {
+            validate_anytls_padding_scheme(scheme)
+                .map_err(|msg| ValidationFailure::new(Some("anytls_padding_scheme"), msg))?;
+        }
+        if let OutboundConfig::Http(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::Naive(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::TrustTunnel(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::ShadowTls(config) = &self.outbound {
+            if config.effective_version() != 3 {
+                return Err(ValidationFailure::new(
+                    Some("shadowtls_version"),
+                    "only ShadowTLS version 3 is supported",
+                ));
+            }
+            if config
+                .password
+                .as_deref()
+                .is_none_or(|password| password.trim().is_empty())
+            {
+                return Err(ValidationFailure::new(
+                    Some("password"),
+                    "ShadowTLS requires non-empty password",
+                ));
+            }
+        }
+        if let OutboundConfig::WireGuard(config) = &self.outbound {
+            if config
+                .private_key
+                .as_deref()
+                .and_then(super::decode_wireguard_key)
+                .is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_private_key"),
+                    "WireGuard requires a valid 32-byte base64 private_key",
+                ));
+            }
+            if config
+                .public_key
+                .as_deref()
+                .and_then(super::decode_wireguard_key)
+                .is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_public_key"),
+                    "WireGuard requires a valid 32-byte base64 peer public_key",
+                ));
+            }
+            if let Some(psk) = config.preshared_key.as_deref()
+                && super::decode_wireguard_key(psk).is_none()
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_preshared_key"),
+                    "WireGuard preshared_key must decode to 32 bytes",
+                ));
+            }
+            if config.local_address.is_empty()
+                || config
+                    .local_address
+                    .iter()
+                    .any(|addr| super::parse_wireguard_local_ip(addr).is_none())
+            {
+                return Err(ValidationFailure::new(
+                    Some("wg_local_address"),
+                    "WireGuard requires at least one valid local_address IP/CIDR",
+                ));
+            }
+            if config.mtu.is_some_and(|mtu| mtu < 576) {
+                return Err(ValidationFailure::new(
+                    Some("wg_mtu"),
+                    "WireGuard mtu must be at least 576",
+                ));
+            }
+        }
+        if let OutboundConfig::Masque(config) = &self.outbound {
+            config
+                .check()
+                .map_err(|(field, message)| ValidationFailure::new(Some(field), message))?;
+        }
+        if let OutboundConfig::Shadowsocks(config) = &self.outbound
+            && matches!(
+                config.resolve_plugin(),
+                Ok(super::ShadowsocksPlugin::ShadowTls(_))
+            )
+            && (config.tls.enabled || !matches!(config.transport.transport.as_str(), "" | "tcp"))
+        {
+            return Err(ValidationFailure::new(
+                Some("plugin"),
+                "Shadowsocks shadow-tls plugin cannot combine with TLS or non-tcp transport",
+            ));
+        }
+        let quic_stream = self
+            .transport()
+            .is_some_and(|transport| transport.transport == "quic");
+        if quic_stream {
+            if self.vless().is_some_and(|vless| vless.is_vision()) {
+                return Err(ValidationFailure::new(
+                    Some("transport"),
+                    "VLESS Vision cannot combine with QUIC transport",
+                ));
+            }
+            if let OutboundConfig::Shadowsocks(config) = &self.outbound
+                && !matches!(config.resolve_plugin(), Ok(super::ShadowsocksPlugin::None))
+            {
+                return Err(ValidationFailure::new(
+                    Some("plugin"),
+                    "Shadowsocks plugins cannot combine with QUIC transport",
+                ));
+            }
+        }
         let Some(tls) = self.tls() else { return Ok(()) };
         tls.validate_alpn()?;
+        tls.validate_key_exchange_groups()?;
+        tls.validate_fragment()?;
+        tls.validate_client_options()?;
         let reality = tls
             .effective_reality_public_key()
             .map_err(|message| ValidationFailure::new(Some("reality_public_key"), message))?
             .is_some();
+        if quic_stream && reality {
+            return Err(ValidationFailure::new(
+                Some("reality_public_key"),
+                "QUIC transport cannot combine with REALITY",
+            ));
+        }
+        if !tls.key_exchange_groups.is_empty() {
+            if reality || (!self.uses_tls() && !self.uses_quic_transport()) {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "TLS key_exchange_groups requires enabled non-REALITY TLS or QUIC",
+                ));
+            }
+            if tls.requires_hybrid_key_exchange()
+                && self.vless().is_some_and(|vless| vless.is_vision())
+            {
+                return Err(ValidationFailure::new(
+                    Some("tls_key_exchange_groups"),
+                    "hybrid-only TLS key_exchange_groups cannot combine with VLESS Vision",
+                ));
+            }
+        }
+        if reality
+            && matches!(
+                self.protocol(),
+                NodeProtocol::SS
+                    | NodeProtocol::Http
+                    | NodeProtocol::Naive
+                    | NodeProtocol::TrustTunnel
+                    | NodeProtocol::ShadowTls
+                    | NodeProtocol::Masque
+            )
+        {
+            return Err(ValidationFailure::new(
+                Some("reality_public_key"),
+                "this protocol does not support REALITY",
+            ));
+        }
+        tls.validate_reality()?;
+        if !self.uses_tls()
+            && !reality
+            && (tls.ech_enabled || tls.ech_config.is_some() || tls.ech_config_path.is_some())
+        {
+            return Err(ValidationFailure::new(
+                Some("ech_config"),
+                "ECH requires enabled TLS",
+            ));
+        }
+        if let Some(encoded) = tls.ech_config.as_deref() {
+            super::decode_and_validate_ech_config_list(encoded)
+                .map_err(|msg| ValidationFailure::new(Some("ech_config"), msg))?;
+        }
         if self.is_xhttp() {
             if let Some(view) = self.xhttp_download_view() {
-                // REALITY's auto mode would also need Xray's stream-up switch for download peers.
-                if reality {
-                    return Err(ValidationFailure::new(
-                        Some("xhttp"),
-                        "XHTTP download settings require a non-REALITY upload",
-                    ));
-                }
                 view.validate_inner()
                     .map_err(|failure| ValidationFailure::new(Some("xhttp"), failure.message))?;
+            }
+            if tls.alpn.is_empty() {
+                return Ok(());
+            }
+            if tls.alpn.iter().any(|protocol| protocol == "h3") && (!tls.enabled || reality) {
+                return Err(ValidationFailure::new(
+                    Some("tls_alpn"),
+                    "XHTTP H3 requires enabled non-REALITY TLS",
+                ));
             }
             return tls
                 .check_xhttp_alpn()
@@ -277,17 +738,63 @@ impl Node {
             return Ok(());
         }
         let raw_tcp = self.anytls().is_some()
-            || self
-                .transport()
-                .is_some_and(|transport| matches!(transport.transport.as_str(), "" | "tcp"));
-        if !tls.enabled || reality || !raw_tcp {
+            || self.http().is_some()
+            || self.naive().is_some()
+            || self.trust_tunnel().is_some()
+            || self.shadow_tls().is_some()
+            || self.masque().is_some()
+            || self.transport().is_some_and(|transport| {
+                matches!(transport.transport.as_str(), "" | "tcp" | "quic")
+            });
+        if (!tls.enabled && !quic_stream) || reality || !raw_tcp {
             return Err(ValidationFailure::new(
                 Some("tls_alpn"),
                 "TLS ALPN requires enabled non-REALITY raw TCP TLS",
             ));
         }
+        if self.masque().is_some()
+            && !tls
+                .alpn
+                .iter()
+                .all(|protocol| matches!(protocol.as_str(), "h3" | "h2" | "http/1.1"))
+        {
+            return Err(ValidationFailure::new(
+                Some("tls_alpn"),
+                "MASQUE tls_alpn entries must be h3, h2, or http/1.1",
+            ));
+        }
         Ok(())
     }
+}
+
+fn validate_anytls_padding_scheme(raw: &str) -> Result<(), &'static str> {
+    let mut stop = None;
+    let mut packet0 = None;
+    for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((key, value)) = line.split_once('=') else {
+            return Err("anytls: padding_scheme lines must be key=value");
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if key == "stop" {
+            stop = Some(match value.parse::<i64>() {
+                Ok(-1) => u32::MAX,
+                Ok(n) => u32::try_from(n)
+                    .map_err(|_| "anytls: padding_scheme stop must be an unsigned integer or -1")?,
+                Err(_) => {
+                    return Err("anytls: padding_scheme stop must be an unsigned integer or -1");
+                }
+            });
+        } else if key == "0" {
+            packet0 = Some(value);
+        }
+    }
+    if stop.is_none() {
+        return Err("anytls: padding_scheme requires stop=<count>");
+    }
+    if packet0.is_some_and(|v| v.split(',').next().is_some_and(|p| p.trim() == "c")) {
+        return Err("anytls: padding_scheme packet 0 cannot start with check mark");
+    }
+    Ok(())
 }
 
 fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
@@ -308,9 +815,10 @@ fn validate_chain_length(length: usize) -> Result<(), ValidationFailure> {
 
 fn validate_chain_hop_target(node: &Node, index: usize) -> Result<(), &'static str> {
     match node.outbound {
-        OutboundConfig::Direct | OutboundConfig::Block => {
-            Err("chain hop must be a proxy node, not a builtin")
-        }
+        OutboundConfig::Direct
+        | OutboundConfig::Block
+        | OutboundConfig::Bridge(_)
+        | OutboundConfig::Tailscale => Err("chain hop must be a proxy node, not a builtin"),
         OutboundConfig::Chain(_) => Err("chain hop must not be another chain"),
         _ if index > 0 && !node.supports_tunneled_dial() => {
             Err("chain hop after the first must support tunneled dial")
@@ -376,7 +884,10 @@ fn validate_node_declarations(nodes: &[Node]) -> Result<(), DetailedConfigError>
     for (index, node) in nodes.iter().enumerate() {
         if matches!(
             node.outbound,
-            OutboundConfig::Direct | OutboundConfig::Block | OutboundConfig::Chain(_)
+            OutboundConfig::Direct
+                | OutboundConfig::Block
+                | OutboundConfig::Chain(_)
+                | OutboundConfig::Tailscale
         ) {
             continue;
         }
@@ -442,11 +953,22 @@ pub fn validate_node_collection(nodes: &[Node]) -> Result<(), DetailedConfigErro
         }
         Ok(())
     })?;
+    visit_resolved_detours(nodes, |index, hops| {
+        let node = &nodes[index];
+        if node.resolved_detour_hops() != Some(hops) {
+            return Err(collection_error(
+                index,
+                "invalid-detour-binding",
+                "detour binding does not match the assembled hops",
+            ));
+        }
+        Ok(())
+    })?;
     validate_unique_node_ids(nodes, true)
 }
 
 /// Bind the final IDs and return the previous IDs of changed chains, in node order.
-pub(crate) fn bind_node_collection(
+pub fn bind_node_collection(
     nodes: &mut [Node],
 ) -> Result<Vec<(usize, uuid::Uuid)>, DetailedConfigError> {
     validate_node_declarations(nodes)?;
@@ -455,6 +977,13 @@ pub(crate) fn bind_node_collection(
         let node = &nodes[index];
         if node.resolved_chain_hops() != Some(hops) || node.id != node.derive_id() {
             bindings.push((index, std::sync::Arc::from(hops)));
+        }
+        Ok(())
+    })?;
+    let mut detour_bindings = Vec::new();
+    visit_resolved_detours(nodes, |index, hops| {
+        if nodes[index].resolved_detour_hops() != Some(hops) {
+            detour_bindings.push((index, std::sync::Arc::from(hops)));
         }
         Ok(())
     })?;
@@ -467,8 +996,127 @@ pub(crate) fn bind_node_collection(
             (previous != node.id).then_some((index, previous))
         })
         .collect();
+    for (index, hops) in detour_bindings {
+        nodes[index].bind_detour(hops);
+    }
     validate_unique_node_ids(nodes, true)?;
     Ok(changed)
+}
+
+fn detour_error(index: usize, code: &'static str, message: &'static str) -> DetailedConfigError {
+    let mut error = collection_error(index, code, message);
+    error.diagnostic.setting = SettingPath::new("nodes").index(index + 1).field("detour");
+    error
+}
+
+fn visit_resolved_detours(
+    nodes: &[Node],
+    mut visit: impl FnMut(usize, &[uuid::Uuid]) -> Result<(), DetailedConfigError>,
+) -> Result<(), DetailedConfigError> {
+    let mut with_detour = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.dialer.detour.is_some())
+        .peekable();
+    if with_detour.peek().is_none() {
+        return Ok(());
+    }
+    let mut by_name: HashMap<&str, Option<usize>> = HashMap::with_capacity(nodes.len());
+    for (index, node) in nodes.iter().enumerate() {
+        by_name
+            .entry(node.name.as_str())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(index));
+    }
+    for (start_index, start_node) in with_detour {
+        if !start_node.supports_tunneled_dial() {
+            return Err(detour_error(
+                start_index,
+                "unsupported-detour-target",
+                "node with detour must support tunneled dial",
+            ));
+        }
+        let mut chain_rev = [uuid::Uuid::nil(); MAX_CHAIN_HOPS];
+        let mut len = 0usize;
+        let mut visited = vec![start_index];
+        let mut cur_index = start_index;
+        while let Some(detour_name) = nodes[cur_index].dialer.detour.as_deref() {
+            let target_idx = match by_name.get(detour_name) {
+                Some(Some(idx)) => *idx,
+                None if matches!(
+                    detour_name,
+                    crate::Config::BUILTIN_DIRECT_NODE | crate::Config::BUILTIN_BLOCK_NODE
+                ) =>
+                {
+                    return Err(detour_error(
+                        start_index,
+                        "unsupported-detour-target",
+                        "detour must name a proxy node, not a builtin",
+                    ));
+                }
+                None => {
+                    return Err(detour_error(
+                        start_index,
+                        "invalid-detour-reference",
+                        "detour outbound is not an assembled node",
+                    ));
+                }
+                Some(None) => {
+                    return Err(detour_error(
+                        start_index,
+                        "ambiguous-detour-reference",
+                        "detour name matches several assembled nodes",
+                    ));
+                }
+            };
+            if visited.contains(&target_idx) {
+                return Err(detour_error(
+                    start_index,
+                    "detour-cycle",
+                    "detour reference forms a cycle",
+                ));
+            }
+            visited.push(target_idx);
+            let target = &nodes[target_idx];
+            if len + 1 >= MAX_CHAIN_HOPS {
+                return Err(detour_error(
+                    start_index,
+                    "detour-too-deep",
+                    "detour chain exceeds maximum hop depth",
+                ));
+            }
+            if matches!(
+                target.outbound,
+                OutboundConfig::Direct
+                    | OutboundConfig::Block
+                    | OutboundConfig::Bridge(_)
+                    | OutboundConfig::Tailscale
+                    | OutboundConfig::Chain(_)
+            ) {
+                return Err(detour_error(
+                    start_index,
+                    "unsupported-detour-target",
+                    "detour target must be a proxy node, not a builtin or chain",
+                ));
+            }
+            if target.dialer.detour.is_none() {
+                // Outermost hop sits first; deeper upstream hops must support tunneled dial.
+            } else if !target.supports_tunneled_dial() {
+                return Err(detour_error(
+                    start_index,
+                    "unsupported-detour-target",
+                    "intermediate detour hop must support tunneled dial",
+                ));
+            }
+            chain_rev[len] = target.id;
+            len += 1;
+            cur_index = target_idx;
+        }
+        let hops = &mut chain_rev[..len];
+        hops.reverse();
+        visit(start_index, hops)?;
+    }
+    Ok(())
 }
 
 fn visit_resolved_chains(

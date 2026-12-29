@@ -1,22 +1,30 @@
 use std::borrow::Cow;
+use std::net::Ipv6Addr;
 
 use serde::{Deserialize, Serialize};
 
-mod headers;
+mod ech;
+pub(crate) mod headers;
 mod protocol;
 mod validation;
 mod vless;
-mod wire;
+pub(crate) mod wire;
 mod xhttp;
 
+pub use ech::{
+    MAX_ECH_CONFIG_BASE64_LEN, decode_and_validate_ech_config_list, ech_config_list_is_usable,
+    validate_ech_config_list,
+};
 pub use protocol::*;
-pub(crate) use validation::bind_node_collection;
-pub use validation::{MAX_CHAIN_HOPS, validate_node_collection, validate_partial_node_collection};
+pub use validation::{
+    MAX_CHAIN_HOPS, bind_node_collection, validate_node_collection,
+    validate_partial_node_collection,
+};
 pub use vless::*;
 pub use wire::NodeSeed;
 pub(crate) use wire::RawNodeSeed;
 pub use xhttp::{
-    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode,
+    DefaultXmux, XhttpDownload, XhttpMode, XhttpOptions, XhttpRange, XhttpResolvedMode, XhttpXmux,
     XrayDownload,
 };
 pub(crate) use xhttp::{XrayExtra, deserialize_xray_extra, present_option};
@@ -69,16 +77,13 @@ pub struct Node {
     pub host: String,
     pub port: u16,
     pub outbound: OutboundConfig,
+    pub dialer: DialerOptions,
     pub mark: Option<u32>,
     pub tags: Vec<String>,
     pub subscription_id: Option<uuid::Uuid>,
     pub group_id: Option<uuid::Uuid>,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-}
-
-pub(super) fn default_transport() -> String {
-    "tcp".to_string()
+    pub created_at: jiff::Timestamp,
+    pub updated_at: jiff::Timestamp,
 }
 
 impl Default for Node {
@@ -90,12 +95,13 @@ impl Default for Node {
             host: String::new(),
             port: 0,
             outbound: OutboundConfig::default(),
+            dialer: DialerOptions::default(),
             mark: None,
             tags: Vec::new(),
             subscription_id: None,
             group_id: None,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
+            updated_at: jiff::Timestamp::now(),
         }
     }
 }
@@ -135,20 +141,59 @@ impl Node {
         self.id = self.derive_id();
     }
 
+    /// Upstream detour hop IDs bound during snapshot assembly, entry first.
+    pub fn resolved_detour_hops(&self) -> Option<&[uuid::Uuid]> {
+        self.dialer.resolved_detour.as_deref()
+    }
+
+    /// Whether other nodes carry this node's dials: a chain, or a node with a
+    /// `detour`. Its own address is then not something to connect to directly.
+    pub fn dials_through_hops(&self) -> bool {
+        self.chain_hops().is_some() || self.dialer.detour.is_some()
+    }
+
+    /// Whether this is a `bridge` without options, whose connections are those of `direct`.
+    pub fn is_plain_bridge(&self) -> bool {
+        self.protocol() == NodeProtocol::Bridge
+            && self.dialer.uses_plain_socket()
+            && self.mark.is_none()
+    }
+
+    /// Whether honk can connect to its address from where it runs.
+    pub fn has_raw_address(&self) -> bool {
+        !self.dials_through_hops()
+            && self.dialer.netns.is_none()
+            && !matches!(self.outbound, OutboundConfig::Bridge(_))
+    }
+
+    pub(crate) fn bind_detour(&mut self, hops: std::sync::Arc<[uuid::Uuid]>) {
+        self.dialer.resolved_detour = Some(hops);
+    }
+
     /// Whether this node can handshake over an earlier hop's carrier.
     /// Later hops require this capability. Domain-based TLS ECH discovery
     /// needs a local DNS lookup, which the tunneled path refuses.
     pub fn supports_tunneled_dial(&self) -> bool {
-        if let Some(tls) = self.tls()
-            && tls.enabled
-            && tls.uses_ech_discovery()
-            && matches!(tls.effective_reality_public_key(), Ok(None))
+        if self.multiplex().is_some_and(|mux| mux.enabled)
+            || self
+                .transport()
+                .is_some_and(|transport| transport.transport == "quic")
+        {
+            return false;
+        }
+        if self.uses_tls()
+            && self.tls().is_some_and(TlsOptions::uses_ech_discovery)
             && ech_discovery_name(&self.tls_server_name()).is_some()
         {
             return false;
         }
         match &self.outbound {
-            OutboundConfig::Socks5(_) | OutboundConfig::Shadowsocks(_) => true,
+            OutboundConfig::Socks5(_)
+            | OutboundConfig::Http(_)
+            | OutboundConfig::Naive(_)
+            | OutboundConfig::ShadowTls(_)
+            | OutboundConfig::Snell(_) => true,
+            OutboundConfig::Shadowsocks(_) => !self.is_xhttp(),
             OutboundConfig::Trojan(_) | OutboundConfig::Vmess(_) => !self.is_xhttp(),
             OutboundConfig::Vless(config) => {
                 !self.is_xhttp()
@@ -158,11 +203,15 @@ impl Node {
             }
             OutboundConfig::Hysteria2(_)
             | OutboundConfig::Tuic(_)
-            | OutboundConfig::Juicity(_)
             | OutboundConfig::AnyTls(_)
+            | OutboundConfig::TrustTunnel(_)
+            | OutboundConfig::WireGuard(_)
+            | OutboundConfig::Masque(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
-            | OutboundConfig::Chain(_) => false,
+            | OutboundConfig::Chain(_)
+            | OutboundConfig::Bridge(_)
+            | OutboundConfig::Tailscale => false,
         }
     }
 
@@ -171,18 +220,28 @@ impl Node {
     /// stream and cannot open an XUDP session. Multiplexing is ineligible.
     pub fn supports_tunneled_udp(&self) -> bool {
         let can_frame = match &self.outbound {
-            OutboundConfig::Trojan(_) => self.network().is_none_or(|network| {
-                matches!(
-                    crate::options::vocab::packet_network(network),
-                    Ok(Some(true))
-                )
-            }),
+            OutboundConfig::Trojan(config) => {
+                !config.multiplex.enabled
+                    && self.network().is_none_or(|network| {
+                        matches!(
+                            crate::options::vocab::packet_network(network),
+                            Ok(Some(true))
+                        )
+                    })
+            }
+            OutboundConfig::Vmess(config) => {
+                !config.multiplex.enabled
+                    && config.udp_enabled()
+                    && config.packet_encoding.as_deref() != Some("xudp")
+            }
             OutboundConfig::Vless(config) => {
                 config.multiplex == VlessMultiplex::Off
                     && config.udp_enabled()
                     && matches!(
                         config.udp_encoding,
-                        VlessUdpEncoding::Auto | VlessUdpEncoding::Native
+                        VlessUdpEncoding::Auto
+                            | VlessUdpEncoding::Native
+                            | VlessUdpEncoding::PacketAddr
                     )
             }
             _ => false,
@@ -195,22 +254,24 @@ impl Node {
         if let Some(sni) = self.tls().and_then(|tls| tls.sni.as_deref()) {
             return Cow::Borrowed(sni);
         }
-        if let Some(authority) = self
+        if let Some(host) = self
             .transport()
-            .filter(|transport| transport.transport == "ws")
+            .filter(|transport| matches!(transport.transport.as_str(), "ws" | "httpupgrade"))
             .and_then(|transport| transport.ws_host.as_deref())
-            .and_then(|host| host.parse::<http::uri::Authority>().ok())
         {
-            // The TLS connector recognizes an IPv6 literal only without brackets.
-            return Cow::Owned(
-                authority
-                    .host()
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .to_owned(),
-            );
+            if host.parse::<Ipv6Addr>().is_ok() {
+                return Cow::Borrowed(host);
+            }
+            if let Ok(authority) = host.parse::<http::uri::Authority>() {
+                return Cow::Owned(authority.host().trim_matches(['[', ']']).to_owned());
+            }
         }
-        Cow::Borrowed(self.host())
+        let host = self.host();
+        let ipv6 = host
+            .strip_prefix('[')
+            .and_then(|name| name.strip_suffix(']'))
+            .filter(|name| name.parse::<Ipv6Addr>().is_ok());
+        Cow::Borrowed(ipv6.unwrap_or(host))
     }
 
     pub fn is_xhttp(&self) -> bool {
@@ -221,8 +282,22 @@ impl Node {
     /// Canonicalize stream transports at every adapter boundary before
     /// deriving identity.
     pub fn normalize_stream_transport(&mut self) -> Result<(), (&'static str, &'static str)> {
+        if let Some(tls) = self.tls_mut() {
+            tls.normalize_reality();
+            tls.normalize_key_exchange_groups();
+            tls.normalize_client_options();
+        }
         if let Some(transport) = self.transport_mut() {
             transport.normalize()?;
+        }
+        if let Some(http) = self.http_mut() {
+            http.normalize()?;
+        }
+        if let Some(naive) = self.naive_mut() {
+            naive.normalize()?;
+        }
+        if let Some(masque) = self.masque_mut() {
+            masque.normalize()?;
         }
         if self.is_xhttp() {
             let tls = self.tls_mut().expect("stream transports have TLS options");
@@ -240,9 +315,7 @@ impl Node {
         self.transport()?.xhttp.as_ref()?.download.as_deref()
     }
 
-    /// The XHTTP download peer as its own dial target. Only protocol
-    /// credentials and upload-only request options carry over; TLS is rebuilt
-    /// so upload pins, insecure verification, ECH and REALITY never apply.
+    /// The XHTTP download peer as its own dial target.
     pub fn xhttp_download_view(&self) -> Option<Node> {
         self.xhttp_download()?;
         let mut view = self.clone();
@@ -252,14 +325,41 @@ impl Node {
         options.host = download.host;
         options.headers.clear();
         options.x_padding_bytes = download.x_padding_bytes;
-        view.address = format!("{}:{}", download.address, download.port);
+        view.address = match download.address.parse::<Ipv6Addr>() {
+            Ok(ip) => format!("[{ip}]:{}", download.port),
+            Err(_) => format!("{}:{}", download.address, download.port),
+        };
         view.host = download.address;
         view.port = download.port;
-        *view.tls_mut()? = TlsOptions {
-            enabled: true,
-            sni: download.server_name,
-            alpn: vec!["h2".into()],
-            ..TlsOptions::default()
+        let alpn = if download.alpn.is_empty() {
+            vec!["h2".into()]
+        } else {
+            download.alpn
+        };
+        let security = download.security.as_deref();
+        *view.tls_mut()? = match security {
+            Some("none") => TlsOptions {
+                enabled: false,
+                alpn,
+                ..TlsOptions::default()
+            },
+            Some("reality") => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                // An empty key fails validation; `None` would mean plain TLS.
+                reality_public_key: Some(download.reality_public_key.unwrap_or_default()),
+                reality_short_id: download.reality_short_id,
+                reality_spider_x: download.reality_spider_x,
+                reality_mldsa65_verify: download.reality_mldsa65_verify,
+                alpn,
+                ..TlsOptions::default()
+            },
+            _ => TlsOptions {
+                enabled: true,
+                sni: download.server_name,
+                alpn,
+                ..TlsOptions::default()
+            },
         };
         Some(view)
     }
@@ -365,20 +465,6 @@ impl Node {
         }
     }
 
-    pub fn juicity(&self) -> Option<&JuicityConfig> {
-        match &self.outbound {
-            OutboundConfig::Juicity(config) => Some(config),
-            _ => None,
-        }
-    }
-
-    pub fn juicity_mut(&mut self) -> Option<&mut JuicityConfig> {
-        match &mut self.outbound {
-            OutboundConfig::Juicity(config) => Some(config),
-            _ => None,
-        }
-    }
-
     pub fn anytls(&self) -> Option<&AnyTlsConfig> {
         match &self.outbound {
             OutboundConfig::AnyTls(config) => Some(config),
@@ -393,12 +479,151 @@ impl Node {
         }
     }
 
+    pub fn snell(&self) -> Option<&SnellConfig> {
+        self.outbound.snell()
+    }
+
+    pub fn snell_mut(&mut self) -> Option<&mut SnellConfig> {
+        self.outbound.snell_mut()
+    }
+
+    pub fn http(&self) -> Option<&HttpConfig> {
+        match &self.outbound {
+            OutboundConfig::Http(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn http_mut(&mut self) -> Option<&mut HttpConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Http(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn naive(&self) -> Option<&NaiveConfig> {
+        match &self.outbound {
+            OutboundConfig::Naive(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn naive_mut(&mut self) -> Option<&mut NaiveConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Naive(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn trust_tunnel(&self) -> Option<&TrustTunnelConfig> {
+        match &self.outbound {
+            OutboundConfig::TrustTunnel(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn trust_tunnel_mut(&mut self) -> Option<&mut TrustTunnelConfig> {
+        match &mut self.outbound {
+            OutboundConfig::TrustTunnel(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn shadow_tls(&self) -> Option<&ShadowTlsConfig> {
+        match &self.outbound {
+            OutboundConfig::ShadowTls(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn shadow_tls_mut(&mut self) -> Option<&mut ShadowTlsConfig> {
+        match &mut self.outbound {
+            OutboundConfig::ShadowTls(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard(&self) -> Option<&WireGuardConfig> {
+        match &self.outbound {
+            OutboundConfig::WireGuard(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn wireguard_mut(&mut self) -> Option<&mut WireGuardConfig> {
+        match &mut self.outbound {
+            OutboundConfig::WireGuard(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn masque(&self) -> Option<&MasqueConfig> {
+        match &self.outbound {
+            OutboundConfig::Masque(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn masque_mut(&mut self) -> Option<&mut MasqueConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Masque(config) => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn tls(&self) -> Option<&TlsOptions> {
         self.outbound.tls()
     }
 
     pub fn tls_mut(&mut self) -> Option<&mut TlsOptions> {
         self.outbound.tls_mut()
+    }
+
+    pub fn quic(&self) -> Option<&QuicOptions> {
+        self.outbound.quic()
+    }
+
+    pub fn quic_mut(&mut self) -> Option<&mut QuicOptions> {
+        self.outbound.quic_mut()
+    }
+
+    /// Whether this node runs an ordinary (non-REALITY) TLS or QUIC TLS handshake.
+    /// QUIC and AnyTLS always dial TLS even when `tls.enabled` is left `false`;
+    /// REALITY runs its own handshake and ignores ordinary TLS pins and ECH.
+    pub fn uses_quic_transport(&self) -> bool {
+        self.quic().is_some()
+            || self
+                .transport()
+                .is_some_and(|transport| transport.transport == "quic")
+    }
+
+    /// Whether the server listens on TCP, so a plain connect can tell if it is up.
+    pub fn accepts_tcp(&self) -> bool {
+        match &self.outbound {
+            OutboundConfig::WireGuard(_) => false,
+            OutboundConfig::Masque(config) => config.effective_version() != 3,
+            OutboundConfig::Naive(config) => !config.quic,
+            OutboundConfig::TrustTunnel(config) => !config.quic,
+            OutboundConfig::Http(config) => config.http_version.as_deref() != Some("h3"),
+            _ => {
+                let xhttp_h3 = self.is_xhttp()
+                    && self.tls().is_some_and(|tls| {
+                        tls.enabled && !tls.has_reality_fields() && tls.alpn == ["h3"]
+                    });
+                !xhttp_h3 && !self.uses_quic_transport()
+            }
+        }
+    }
+
+    pub fn uses_tls(&self) -> bool {
+        self.quic().is_some()
+            || self.anytls().is_some()
+            || self.naive().is_some()
+            || self.trust_tunnel().is_some()
+            || self.shadow_tls().is_some()
+            || self.tls().is_some_and(|tls| {
+                tls.enabled && matches!(tls.effective_reality_public_key(), Ok(None))
+            })
     }
 
     pub fn transport(&self) -> Option<&StreamTransportOptions> {
@@ -409,15 +634,28 @@ impl Node {
         self.outbound.transport_mut()
     }
 
+    pub fn multiplex(&self) -> Option<&MultiplexOptions> {
+        self.outbound.multiplex()
+    }
+
+    pub fn multiplex_mut(&mut self) -> Option<&mut MultiplexOptions> {
+        self.outbound.multiplex_mut()
+    }
+
     pub fn network(&self) -> Option<&str> {
         self.outbound.network()
     }
 
     pub(crate) fn identity_material(&self) -> String {
+        // A bridge has no server: only its tag tells two of them apart.
+        let host = match self.outbound {
+            OutboundConfig::Bridge(_) => &self.name,
+            _ => self.host(),
+        };
         format!(
             "{}|{}|{}|{}|{}",
             self.protocol().as_str(),
-            identity_field(self.host()),
+            identity_field(host),
             self.port,
             self.outbound.credential_fingerprint(),
             self.outbound.dial_shape_fingerprint()
@@ -446,14 +684,73 @@ impl Node {
             );
         }
         let material = self.identity_material();
-        let legacy_id = uuid::Uuid::new_v5(&NODE_ID_NAMESPACE, material.as_bytes());
+        let mut id = uuid::Uuid::new_v5(&NODE_ID_NAMESPACE, material.as_bytes());
         if let Some(tls) = self.tls().filter(|tls| !tls.alpn.is_empty()) {
             let alpn = serde_json::to_vec(&("tls-alpn", &tls.alpn))
                 .expect("TLS ALPN strings are JSON serializable");
-            uuid::Uuid::new_v5(&legacy_id, &alpn)
-        } else {
-            legacy_id
+            id = uuid::Uuid::new_v5(&id, &alpn);
         }
+        if let Some(tls) = self.tls().filter(|tls| !tls.key_exchange_groups.is_empty()) {
+            let kx = serde_json::to_vec(&("tls-kx", &tls.key_exchange_groups))
+                .expect("TLS key exchange group strings are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &kx);
+        }
+        if let Some(tls) = self.tls().filter(|tls| {
+            tls.fragment || tls.record_fragment || tls.fragment_fallback_delay.is_some()
+        }) {
+            let delay_ms = tls.fragment_fallback_delay.as_deref().and_then(|raw| {
+                crate::node::parse_tls_fragment_fallback_delay_ms(raw)
+                    .ok()
+                    .flatten()
+            });
+            let frag =
+                serde_json::to_vec(&("tls-fragment", tls.fragment, delay_ms, tls.record_fragment))
+                    .expect("TLS fragment options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &frag);
+        }
+        if let Some(tls) = self.tls().filter(|tls| tls.has_client_options()) {
+            let client = serde_json::to_vec(&(
+                "tls-client",
+                tls.disable_sni,
+                &tls.min_version,
+                &tls.max_version,
+                &tls.cipher_suites,
+                &tls.certificate,
+                &tls.certificate_path,
+                &tls.client_certificate,
+                &tls.client_certificate_path,
+                &tls.client_key,
+                &tls.client_key_path,
+                &tls.utls_fingerprint,
+            ))
+            .expect("TLS client options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &client);
+        }
+        if !self.dialer.is_empty() {
+            let dialer = serde_json::to_vec(&(
+                "dialer",
+                &self.dialer.detour,
+                &self.dialer.bind_interface,
+                self.dialer.inet4_bind_address,
+                self.dialer.inet6_bind_address,
+                self.dialer.routing_mark,
+                self.dialer.connect_timeout_ms(),
+                self.dialer.tcp_fast_open,
+                self.dialer.tcp_multi_path,
+                self.dialer.udp_fragment,
+            ))
+            .expect("Dialer options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &dialer);
+        }
+        if let Some(resolver) = self.dialer.domain_resolver() {
+            let resolver = serde_json::to_vec(&("domain-resolver", resolver))
+                .expect("Domain resolver options are JSON serializable");
+            id = uuid::Uuid::new_v5(&id, &resolver);
+        }
+        if let Some(netns) = &self.dialer.netns {
+            id = uuid::Uuid::new_v5(&id, format!("netns|{netns}").as_bytes());
+        }
+        id
     }
 }
 
@@ -489,10 +786,20 @@ pub struct Group {
     pub icon: Option<String>,
     /// Group selection policy.
     pub policy: GroupPolicy,
+    /// Load-balance selection strategy (used when `policy == GroupPolicy::LoadBalance`).
+    pub strategy: LoadBalanceStrategy,
     /// Node UUIDs that belong to this group.
     pub nodes: Vec<uuid::Uuid>,
-    /// Filter expressions for member resolution.
-    pub filters: Vec<String>,
+    /// Explicit outbound/node member tags (or UUID strings).
+    pub outbounds: Vec<String>,
+    /// Optional regex matched against node names to include matching nodes.
+    pub filter: Option<String>,
+    /// Optional regex matched against node names to exclude matching nodes.
+    pub exclude_filter: Option<String>,
+    /// Optional subscription/provider tags to include nodes from.
+    pub providers: Vec<String>,
+    /// Include nodes from all configured subscriptions/providers (`sing-box` `use_all_providers`).
+    pub use_all_providers: bool,
     /// Tags of nested sub-groups (sing-box style nested outbounds): each
     /// tag names another group whose current selection becomes a member
     /// candidate of this group. Cycles are broken at GroupManager
@@ -512,7 +819,8 @@ pub struct Group {
     pub exit: Option<String>,
     /// URL for health checks (overrides global tcp_check_url).
     pub check_url: Option<String>,
-    /// Retained interval metadata; runtime checks use the global interval.
+    /// Seconds between health checks of the members; `None` or zero uses the
+    /// global interval. A Score group always does.
     pub check_interval: Option<u64>,
     /// Minimum latency difference (ms) before switching the URLTest selection.
     /// Default: 50; the runtime applies a minimum of one millisecond.
@@ -530,7 +838,7 @@ pub struct Group {
     /// Source metadata used when resolving group defaults.
     #[serde(skip)]
     pub own: OwnOptions,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 impl Default for Group {
@@ -540,8 +848,13 @@ impl Default for Group {
             name: String::new(),
             icon: None,
             policy: GroupPolicy::default(),
+            strategy: LoadBalanceStrategy::default(),
             nodes: Vec::new(),
-            filters: Vec::new(),
+            outbounds: Vec::new(),
+            filter: None,
+            exclude_filter: None,
+            providers: Vec::new(),
+            use_all_providers: false,
             groups: Vec::new(),
             default: None,
             final_outbound: None,
@@ -552,7 +865,7 @@ impl Default for Group {
             idle_timeout: None,
             interrupt_connections: false,
             own: OwnOptions::default(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         }
     }
 }
@@ -571,20 +884,75 @@ impl Serialize for Group {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct Wire<'a> {
-            #[serde(flatten, serialize_with = "Group::serialize")]
-            group: &'a Group,
+            #[serde(skip_serializing_if = "uuid::Uuid::is_nil")]
+            id: uuid::Uuid,
+            #[serde(rename = "type")]
+            policy: GroupPolicy,
+            #[serde(skip_serializing_if = "is_default_lb_strategy")]
+            strategy: LoadBalanceStrategy,
+            tag: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            icon: Option<&'a str>,
+            #[serde(skip_serializing_if = "<[uuid::Uuid]>::is_empty")]
+            nodes: &'a [uuid::Uuid],
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            outbounds: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            filter: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exclude_filter: Option<&'a str>,
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            providers: &'a [String],
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            use_all_providers: bool,
+            #[serde(skip_serializing_if = "<[String]>::is_empty")]
+            groups: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            default: Option<&'a str>,
+            #[serde(rename = "final", skip_serializing_if = "Option::is_none")]
+            final_outbound: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            exit: Option<&'a str>,
+            #[serde(rename = "url", skip_serializing_if = "Option::is_none")]
+            check_url: Option<&'a str>,
+            #[serde(rename = "interval", skip_serializing_if = "Option::is_none")]
+            check_interval: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             tolerance: Option<u64>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            idle_timeout: Option<u64>,
+            #[serde(
+                rename = "interrupt_exist_connections",
+                skip_serializing_if = "Option::is_none"
+            )]
             interrupt_connections: Option<bool>,
+            created_at: jiff::Timestamp,
         }
         Wire {
-            group: self,
+            id: self.id,
+            policy: self.policy,
+            strategy: self.strategy,
+            tag: &self.name,
+            icon: self.icon.as_deref(),
+            nodes: &self.nodes,
+            outbounds: &self.outbounds,
+            filter: self.filter.as_deref(),
+            exclude_filter: self.exclude_filter.as_deref(),
+            providers: &self.providers,
+            use_all_providers: self.use_all_providers,
+            groups: &self.groups,
+            default: self.default.as_deref(),
+            final_outbound: self.final_outbound.as_deref(),
+            exit: self.exit.as_deref(),
+            check_url: self.check_url.as_deref(),
+            check_interval: self.check_interval,
             tolerance: self.own.tolerance.then_some(self.tolerance),
+            idle_timeout: self.idle_timeout,
             interrupt_connections: self
                 .own
                 .interrupt_connections
                 .then_some(self.interrupt_connections),
+            created_at: self.created_at,
         }
         .serialize(serializer)
     }
@@ -592,50 +960,68 @@ impl Serialize for Group {
 
 impl<'de> Deserialize<'de> for Group {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The two options are `Option` here so that which ones the source set is recorded.
         #[derive(Deserialize)]
         #[serde(rename = "Group")]
         struct Wire {
             #[serde(default = "uuid::Uuid::new_v4")]
             id: uuid::Uuid,
-            name: String,
+            tag: String,
             #[serde(default)]
             icon: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "type", default)]
             policy: GroupPolicy,
+            #[serde(default)]
+            strategy: LoadBalanceStrategy,
             #[serde(default)]
             nodes: Vec<uuid::Uuid>,
             #[serde(default)]
-            filters: Vec<String>,
+            outbounds: Vec<String>,
+            #[serde(default, alias = "include")]
+            filter: Option<String>,
+            #[serde(default, alias = "exclude")]
+            exclude_filter: Option<String>,
+            #[serde(default)]
+            providers: Vec<String>,
+            #[serde(default)]
+            use_all_providers: bool,
             #[serde(default, deserialize_with = "deserialize_group_tags")]
             groups: Vec<String>,
             #[serde(default)]
             default: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "final", default)]
             final_outbound: Option<String>,
             #[serde(default)]
             exit: Option<String>,
-            #[serde(default)]
+            #[serde(rename = "url", default)]
             check_url: Option<String>,
-            #[serde(default)]
+            #[serde(
+                rename = "interval",
+                default,
+                deserialize_with = "deserialize_opt_duration"
+            )]
             check_interval: Option<u64>,
             #[serde(default)]
             tolerance: Option<u64>,
-            #[serde(default)]
+            #[serde(default, deserialize_with = "deserialize_opt_duration")]
             idle_timeout: Option<u64>,
-            #[serde(default)]
+            #[serde(rename = "interrupt_exist_connections", default)]
             interrupt_connections: Option<bool>,
-            #[serde(default = "chrono::Utc::now")]
-            created_at: chrono::DateTime<chrono::Utc>,
+            #[serde(default = "jiff::Timestamp::now")]
+            created_at: jiff::Timestamp,
         }
         let wire = Wire::deserialize(deserializer)?;
         Ok(Group {
             id: wire.id,
-            name: wire.name,
+            name: wire.tag,
             icon: wire.icon,
             policy: wire.policy,
+            strategy: wire.strategy,
             nodes: wire.nodes,
-            filters: wire.filters,
+            outbounds: wire.outbounds,
+            filter: wire.filter,
+            exclude_filter: wire.exclude_filter,
+            providers: wire.providers,
+            use_all_providers: wire.use_all_providers,
             groups: wire.groups,
             default: wire.default,
             final_outbound: wire.final_outbound,
@@ -652,6 +1038,24 @@ impl<'de> Deserialize<'de> for Group {
             },
             created_at: wire.created_at,
         })
+    }
+}
+
+pub(crate) fn deserialize_opt_duration<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    use serde::de::Error as _;
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match val {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("duration must be a non-negative integer")),
+        Some(serde_json::Value::String(s)) => crate::types::parse_duration_secs(&s)
+            .map(Some)
+            .ok_or_else(|| D::Error::custom("invalid duration string")),
+        _ => Err(D::Error::custom("duration must be an integer or string")),
     }
 }
 
@@ -686,6 +1090,33 @@ impl Group {
 
 fn default_tolerance() -> u64 {
     50
+}
+
+fn is_default_lb_strategy(strategy: &LoadBalanceStrategy) -> bool {
+    *strategy == LoadBalanceStrategy::default()
+}
+
+/// Selection strategy for [`GroupPolicy::LoadBalance`] groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoadBalanceStrategy {
+    /// Rotate across alive candidates in member order (default).
+    #[default]
+    #[serde(alias = "round_robin")]
+    RoundRobin,
+    /// Jump-consistent-hash over the target's registrable domain or IP.
+    #[serde(alias = "consistent_hashing")]
+    ConsistentHashing,
+}
+
+impl LoadBalanceStrategy {
+    /// Serde wire name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RoundRobin => "round-robin",
+            Self::ConsistentHashing => "consistent-hashing",
+        }
+    }
 }
 
 /// Group policy for node selection — matches sing-box's outbound group types.

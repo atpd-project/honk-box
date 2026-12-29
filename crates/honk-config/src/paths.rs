@@ -8,18 +8,55 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// Default home for generated state and runtime-supplied assets.
+#[cfg(not(any(target_os = "android", windows)))]
 pub const DEFAULT_DATA_DIR: &str = "/var/lib/honk";
+/// Default home for generated state and runtime-supplied assets.
+#[cfg(target_os = "android")]
+pub const DEFAULT_DATA_DIR: &str = "/data/adb/honk";
+
+/// The data directory used when the configuration names none.
+#[cfg(not(windows))]
+pub fn default_data_dir() -> PathBuf {
+    PathBuf::from(DEFAULT_DATA_DIR)
+}
+
+/// The data directory used when the configuration names none. `%LOCALAPPDATA%` is
+/// writable without elevation and, unlike `C:\ProgramData`, closed to other users.
+#[cfg(windows)]
+pub fn default_data_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+        .join("honk")
+}
 
 /// Previous default home retained for existing runtime state and assets.
 pub const LEGACY_DATA_DIR: &str = "/var/share/honk";
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static INSTALLED: OnceLock<()> = OnceLock::new();
 
 /// Return the configured process-wide runtime data directory.
 pub fn data_dir() -> &'static Path {
-    DATA_DIR
-        .get_or_init(|| PathBuf::from(DEFAULT_DATA_DIR))
-        .as_path()
+    DATA_DIR.get_or_init(default_data_dir).as_path()
+}
+
+/// The directory for generated state of an instance whose configuration says `configured`.
+///
+/// The installed directory wins, because `--data-dir` or the fallback for an unusable
+/// directory may have replaced the configured one.
+pub fn state_dir_for(configured: &str) -> PathBuf {
+    let installed = INSTALLED.get().map(|()| data_dir());
+    state_dir_from(installed, configured)
+}
+
+fn state_dir_from(installed: Option<&Path>, configured: &str) -> PathBuf {
+    match (installed, configured.trim()) {
+        (Some(installed), _) => installed.to_path_buf(),
+        (None, "") => data_dir().to_path_buf(),
+        (None, configured) => PathBuf::from(configured),
+    }
 }
 
 /// Install the process-wide runtime data directory.
@@ -29,18 +66,11 @@ pub fn data_dir() -> &'static Path {
 /// have started.
 pub fn set_data_dir(path: impl Into<PathBuf>) -> Result<(), PathBuf> {
     let requested = path.into();
-    if let Some(configured) = DATA_DIR.get() {
-        return if configured == &requested {
-            Ok(())
-        } else {
-            Err(requested)
-        };
+    if DATA_DIR.get_or_init(|| requested.clone()) != &requested {
+        return Err(requested);
     }
-    match DATA_DIR.set(requested) {
-        Ok(()) => Ok(()),
-        Err(requested) if DATA_DIR.get() == Some(&requested) => Ok(()),
-        Err(requested) => Err(requested),
-    }
+    INSTALLED.get_or_init(|| ());
+    Ok(())
 }
 
 /// Resolve an artifact path for creation or mutation.
@@ -126,6 +156,26 @@ pub fn resolve_dependency_path_from(path: impl AsRef<Path>, data_dir: &Path) -> 
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_default_is_in_the_users_application_data() {
+        let expected = Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("honk");
+        assert_eq!(default_data_dir(), expected);
+        let config = crate::Config::from_json_str("{}").unwrap();
+        assert_eq!(Path::new(&config.runtime().data_dir), expected);
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn an_installed_state_directory_replaces_the_configured_one() {
+        let installed = Path::new("/srv/honk");
+        assert_eq!(state_dir_from(Some(installed), "/var/lib/honk"), installed);
+        assert_eq!(
+            state_dir_from(None, " /srv/other "),
+            Path::new("/srv/other")
+        );
+    }
+
     #[test]
     fn artifacts_honor_a_custom_data_directory() {
         assert_eq!(
@@ -136,14 +186,10 @@ mod tests {
 
     #[test]
     fn absolute_paths_stay_explicit() {
-        assert_eq!(
-            resolve_artifact_path("/srv/honk/cache.db"),
-            PathBuf::from("/srv/honk/cache.db")
-        );
-        assert_eq!(
-            resolve_dependency_path("/srv/honk/ech.txt"),
-            PathBuf::from("/srv/honk/ech.txt")
-        );
+        // Windows needs a drive letter for this.
+        let path = std::env::temp_dir().join("absent-honk-artifact");
+        assert_eq!(resolve_artifact_path(&path), path);
+        assert_eq!(resolve_dependency_path(&path), path);
     }
 
     #[test]

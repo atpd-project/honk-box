@@ -12,14 +12,24 @@ pub enum NodeProtocol {
     Socks5,
     Hysteria2,
     Tuic,
-    Juicity,
     AnyTLS,
+    Snell,
+    Http,
+    Naive,
+    TrustTunnel,
+    ShadowTls,
+    WireGuard,
+    Masque,
     /// Built-in bypass outbound; reserved, not a configurable protocol.
     Direct,
     /// Built-in reject outbound; reserved, not a configurable protocol.
     Block,
     /// Proxy chain: an ordered list of other nodes dialed hop by hop.
     Chain,
+    /// sing-box's packet bridge. Its connections go out directly, by the interface it names.
+    Bridge,
+    /// Built-in Tailscale tailnet instance; synthesized from `tailscale { ... }`.
+    Tailscale,
 }
 
 impl NodeProtocol {
@@ -32,12 +42,25 @@ impl NodeProtocol {
             NodeProtocol::Socks5 => "socks5",
             NodeProtocol::Hysteria2 => "hysteria2",
             NodeProtocol::Tuic => "tuic",
-            NodeProtocol::Juicity => "juicity",
             NodeProtocol::AnyTLS => "anytls",
+            NodeProtocol::Snell => "snell",
+            NodeProtocol::Http => "http",
+            NodeProtocol::Naive => "naive",
+            NodeProtocol::TrustTunnel => "trusttunnel",
+            NodeProtocol::ShadowTls => "shadowtls",
+            NodeProtocol::WireGuard => "wireguard",
+            NodeProtocol::Masque => "masque",
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
+            NodeProtocol::Bridge => "bridge",
+            NodeProtocol::Tailscale => "tailscale",
         }
+    }
+
+    /// Whether connections go to their target themselves, with no proxy server between.
+    pub fn dials_target(&self) -> bool {
+        matches!(self, NodeProtocol::Direct | NodeProtocol::Bridge)
     }
 }
 
@@ -53,11 +76,19 @@ impl std::str::FromStr for NodeProtocol {
             "socks5" => Ok(NodeProtocol::Socks5),
             "hysteria2" => Ok(NodeProtocol::Hysteria2),
             "tuic" => Ok(NodeProtocol::Tuic),
-            "juicity" => Ok(NodeProtocol::Juicity),
             "anytls" => Ok(NodeProtocol::AnyTLS),
+            "snell" => Ok(NodeProtocol::Snell),
+            "http" | "https" => Ok(NodeProtocol::Http),
+            "naive" | "naive+https" => Ok(NodeProtocol::Naive),
+            "trusttunnel" | "trust-tunnel" | "tt" => Ok(NodeProtocol::TrustTunnel),
+            "shadowtls" | "shadow-tls" => Ok(NodeProtocol::ShadowTls),
+            "wireguard" | "wg" => Ok(NodeProtocol::WireGuard),
+            "masque" => Ok(NodeProtocol::Masque),
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),
+            "bridge" => Ok(NodeProtocol::Bridge),
+            "tailscale" => Ok(NodeProtocol::Tailscale),
             _ => Err(crate::ConfigError::UnknownProtocol(s.to_string())),
         }
     }
@@ -128,6 +159,22 @@ pub enum DnsProtocol {
     H3,
     /// DNS over QUIC (DoQ, RFC 9250)
     Quic,
+    /// Tailscale MagicDNS (`tailscale://<instance>`)
+    Tailscale,
+    /// OS system resolver (`local`)
+    Local,
+    /// Linux `systemd-resolved` stub resolver (`resolved`)
+    Resolved,
+    /// System/interface DHCP-discovered DNS (`dhcp`)
+    Dhcp,
+    /// RFC 6762 Multicast DNS (`mdns`)
+    Mdns,
+    /// Multi-upstream DNS strategy group (`group`: fallback/parallel/round_robin)
+    Group,
+    /// Static hosts table (`hosts`); the address is the server as JSON
+    Hosts,
+    /// Fixed response code (`rcode`); the address is the code's name
+    Rcode,
 }
 
 /// Serde `default = "..."` helper for boolean fields that default to true.
@@ -135,36 +182,112 @@ pub fn default_true() -> bool {
     true
 }
 
-/// Parse a duration string like `30s`, `1m`, `500ms` or `2h` into seconds.
-pub fn parse_duration_secs(s: &str) -> Option<u64> {
-    let s = s.trim();
-    if let Some(v) = s.strip_suffix("ms") {
-        let value = v.parse::<f64>().ok()?;
-        if !value.is_finite() || value < 0.0 {
+/// Parse a Go/sing-box compound duration string (e.g. `1d`, `1m30s`, `1.5s`,
+/// `500ms`, `100us`, `500ns`) into total nanoseconds (as `f64`).
+fn parse_compound_duration_ns(s: &str) -> Option<f64> {
+    let mut rest = s.trim();
+    if rest.is_empty() || rest.starts_with('-') || rest.starts_with('+') {
+        return None;
+    }
+    let mut total_ns = 0.0_f64;
+    let mut any = false;
+    while !rest.is_empty() {
+        let num_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if num_end == 0 {
             return None;
         }
-        return checked_duration_float((value / 1000.0).ceil());
+        let num_str = &rest[..num_end];
+        if num_str == "." {
+            return None;
+        }
+        let val = num_str.parse::<f64>().ok()?;
+        if !val.is_finite() || val < 0.0 {
+            return None;
+        }
+        rest = &rest[num_end..];
+        let unit_end = rest
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(rest.len());
+        if unit_end == 0 {
+            return None;
+        }
+        let unit = &rest[..unit_end];
+        let factor = match unit {
+            "ns" => 1.0,
+            "us" | "µs" | "μs" => 1e3,
+            "ms" => 1e6,
+            "s" => 1e9,
+            "m" => 60.0 * 1e9,
+            "h" => 3600.0 * 1e9,
+            "d" => 86_400.0 * 1e9,
+            _ => return None,
+        };
+        total_ns += val * factor;
+        if !total_ns.is_finite() {
+            return None;
+        }
+        rest = &rest[unit_end..];
+        any = true;
     }
-    if let Some(v) = s.strip_suffix('s') {
-        return v.parse().ok();
-    }
-    if let Some(v) = s.strip_suffix('m') {
-        return v.parse::<u64>().ok().and_then(|v| v.checked_mul(60));
-    }
-    if let Some(v) = s.strip_suffix('h') {
-        return v.parse::<u64>().ok().and_then(|v| v.checked_mul(3600));
-    }
-    s.parse().ok()
+    any.then_some(total_ns)
 }
 
-/// Parse a millisecond duration like `500ms`, `0.5s` or a bare `500`. The
-/// minute and hour suffixes `parse_duration_secs` accepts are deliberately
+/// Parse a duration string like `30s`, `1m30s`, `1.5s`, `500ms`, `100us`, `2h`,
+/// or `1d` into seconds.
+pub fn parse_duration_secs(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if let Ok(bare) = s.parse::<u64>() {
+        return Some(bare);
+    }
+    if let Some(v) = s.strip_suffix("ms") {
+        if let Ok(value) = v.parse::<f64>() {
+            if !value.is_finite() || value < 0.0 {
+                return None;
+            }
+            return checked_duration_float((value / 1000.0).ceil());
+        }
+    } else if let Some(v) = s.strip_suffix('s')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return Some(n);
+    } else if let Some(v) = s.strip_suffix('m')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(60);
+    } else if let Some(v) = s.strip_suffix('h')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(3600);
+    } else if let Some(v) = s.strip_suffix('d')
+        && let Ok(n) = v.parse::<u64>()
+    {
+        return n.checked_mul(86_400);
+    }
+    let ns = parse_compound_duration_ns(s)?;
+    checked_duration_float((ns / 1e9).ceil())
+}
+
+/// Parse a millisecond duration like `500ms`, `0.5s`, `100us`, or a bare `500`.
+/// The minute and hour suffixes `parse_duration_secs` accepts are deliberately
 /// not part of this grammar. `as u64` saturates, so a non-finite or negative
 /// value is refused rather than becoming `u64::MAX` or zero.
 pub fn parse_duration_ms(s: &str) -> Option<u64> {
     let s = s.trim();
     if let Some(v) = s.strip_suffix("ms") {
         return v.parse().ok();
+    }
+    if let Some(v) = s
+        .strip_suffix("us")
+        .or_else(|| s.strip_suffix("µs"))
+        .or_else(|| s.strip_suffix("μs"))
+    {
+        let value = v.parse::<f64>().ok()?;
+        if !value.is_finite() || value < 0.0 {
+            return None;
+        }
+        return checked_duration_float((value / 1000.0).ceil());
     }
     if let Some(v) = s.strip_suffix('s') {
         return v
@@ -236,12 +359,30 @@ mod tests {
         );
         assert_eq!(NodeProtocol::from_str("tuic").unwrap(), NodeProtocol::Tuic);
         assert_eq!(
-            NodeProtocol::from_str("juicity").unwrap(),
-            NodeProtocol::Juicity
-        );
-        assert_eq!(
             NodeProtocol::from_str("anytls").unwrap(),
             NodeProtocol::AnyTLS
+        );
+        assert_eq!(
+            NodeProtocol::from_str("snell").unwrap(),
+            NodeProtocol::Snell
+        );
+        assert_eq!(NodeProtocol::from_str("http").unwrap(), NodeProtocol::Http);
+        assert_eq!(NodeProtocol::from_str("https").unwrap(), NodeProtocol::Http);
+        assert_eq!(
+            NodeProtocol::from_str("naive").unwrap(),
+            NodeProtocol::Naive
+        );
+        assert_eq!(
+            NodeProtocol::from_str("naive+https").unwrap(),
+            NodeProtocol::Naive
+        );
+        assert_eq!(
+            NodeProtocol::from_str("shadowtls").unwrap(),
+            NodeProtocol::ShadowTls
+        );
+        assert_eq!(
+            NodeProtocol::from_str("shadow-tls").unwrap(),
+            NodeProtocol::ShadowTls
         );
         assert!(NodeProtocol::from_str("unknown").is_err());
     }

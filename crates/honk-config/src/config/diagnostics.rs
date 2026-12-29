@@ -25,17 +25,21 @@ impl Config {
 }
 
 impl crate::experimental::ClashApiConfig {
-    pub(crate) fn exposure_diagnostic(&self, source: SourceRef) -> Option<DetailedDiagnostic> {
-        let listen = if let Some(port) = self.external_controller.strip_prefix(':') {
+    /// Whether anyone on the network could control honk without a credential.
+    pub(crate) fn is_exposed(&self) -> bool {
+        let controller = self.external_controller.trim();
+        let listen = if let Some(port) = controller.strip_prefix(':') {
             port.parse::<u16>()
                 .ok()
                 .map(|port| std::net::SocketAddr::from(([0, 0, 0, 0], port)))
         } else {
-            self.external_controller
-                .parse::<std::net::SocketAddr>()
-                .ok()
+            controller.parse::<std::net::SocketAddr>().ok()
         };
-        (self.secret.is_empty() && listen.is_some_and(|listen| !listen.ip().is_loopback())).then(|| {
+        self.secret.is_empty() && listen.is_some_and(|listen| !listen.ip().is_loopback())
+    }
+
+    pub(crate) fn exposure_diagnostic(&self, source: SourceRef) -> Option<DetailedDiagnostic> {
+        self.is_exposed().then(|| {
             DetailedDiagnostic::warning(
                 "unsafe-api-bind",
                 source,

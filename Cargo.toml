@@ -6,6 +6,7 @@ members = [
     "crates/honk-nfqueue",
     "crates/honk-netstack",
     "crates/honk-tun",
+    "crates/honk-config",
 ]
 exclude = [
     "crates/honk-ebpf",

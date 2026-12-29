@@ -40,29 +40,38 @@ fn compose_tells_direct_collapsed_routed_and_too_long_apart() {
     assert_eq!((route.leaf(), route.exit()), (m, e));
 }
 
-fn config(groups: &str) -> Config {
-    crate::parser::parse_dae_config(&format!(
-        "node {{\n m: 'socks5://127.0.0.1:1081'\n m: 'socks5://127.0.0.1:1082'\n e1: 'socks5://127.0.0.1:1083'\n e2: 'socks5://127.0.0.1:1084'\n}}\ngroup {{\n{groups}\n}}\nrouting {{\n fallback: direct\n}}\n"
-    ))
-    .unwrap()
+fn config(groups_json: &str) -> Config {
+    let mut outbounds = vec![
+        serde_json::json!({"tag":"m","type":"socks","server":"127.0.0.1","server_port":1081}),
+        serde_json::json!({"tag":"m","type":"socks","server":"127.0.0.1","server_port":1082}),
+        serde_json::json!({"tag":"e1","type":"socks","server":"127.0.0.1","server_port":1083}),
+        serde_json::json!({"tag":"e2","type":"socks","server":"127.0.0.1","server_port":1084}),
+    ];
+    let groups: Vec<serde_json::Value> = serde_json::from_str(groups_json).unwrap();
+    outbounds.extend(groups);
+    let raw = serde_json::json!({
+        "outbounds": outbounds,
+        "route": {"final": "direct"},
+    })
+    .to_string();
+    let mut cfg = Config::from_json_str(&raw).unwrap();
+    let nodes = cfg.nodes_vec();
+    let mut groups = cfg.groups_vec();
+    crate::resolve_group_filters(&mut groups, &nodes, &cfg.subscriptions);
+    cfg.set_groups(groups);
+    cfg
 }
 
 fn set_exit(config: &mut Config, group: &str, exit: &str) {
     config
-        .groups
-        .iter_mut()
+        .groups_mut()
         .find(|candidate| candidate.name == group)
         .unwrap()
         .exit = Some(exit.to_owned());
 }
 
 fn node_id(config: &Config, name: &str) -> Uuid {
-    config
-        .nodes
-        .iter()
-        .find(|node| node.name == name)
-        .unwrap()
-        .id
+    config.nodes().find(|node| node.name == name).unwrap().id
 }
 
 #[derive(Default)]
@@ -83,11 +92,16 @@ fn leaves(graph: &GroupGraph<'_>, root: &str) -> Vec<(Leaf, Vec<Uuid>)> {
 
 #[test]
 fn reparsing_the_same_config_preserves_the_route_key() {
-    let text = " outer {\n  filter: group(inner)\n }\n inner {\n  filter: name(e1)\n }";
+    let text = r#"[
+        {"tag":"outer","type":"selector","groups":["inner"]},
+        {"tag":"inner","type":"selector","outbounds":["e1"]}
+    ]"#;
     let route = || {
         let mut config = config(text);
         set_exit(&mut config, "outer", "e2");
-        let graph = GroupGraph::new(&config.groups, &config.nodes);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        let graph = GroupGraph::new(&groups, &nodes);
         let leaves = leaves(&graph, "outer");
         let [(Leaf::Node(leaf), exits)] = leaves.as_slice() else {
             panic!("expected one node leaf");
@@ -106,11 +120,16 @@ fn reparsing_the_same_config_preserves_the_route_key() {
 #[test]
 fn exits_reach_the_visitor_outermost_first() {
     let mut config = config(
-        " outer {\n  filter: group(inner)\n }\n inner {\n  filter: name(e1)\n  final: direct\n }",
+        r#"[
+            {"tag":"outer","type":"selector","groups":["inner"]},
+            {"tag":"inner","type":"selector","outbounds":["e1"],"final":"direct"}
+        ]"#,
     );
     set_exit(&mut config, "outer", "e2");
     set_exit(&mut config, "inner", "e1");
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let [e1, e2] = [node_id(&config, "e1"), node_id(&config, "e2")];
     assert_eq!(
         leaves(&graph, "outer"),
@@ -120,24 +139,34 @@ fn exits_reach_the_visitor_outermost_first() {
 
 #[test]
 fn an_exit_that_does_not_name_one_tunnel_node_is_unresolved() {
-    let mut config = config(" g {\n  filter: name(e1)\n }");
+    let mut config = config(r#"[{"tag":"g","type":"selector","outbounds":["e1"]}]"#);
     for exit in ["m", "nowhere", "direct"] {
         set_exit(&mut config, "g", exit);
-        let graph = GroupGraph::new(&config.groups, &config.nodes);
+        let groups = config.groups_vec();
+        let nodes = config.nodes_vec();
+        let graph = GroupGraph::new(&groups, &nodes);
         assert_eq!(graph.exit(0), Some(ExitEdge::Unresolved), "{exit}");
     }
     set_exit(&mut config, "g", "e1");
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(graph.exit(0), Some(ExitEdge::Node(node_id(&config, "e1"))));
 }
 
 #[test]
 fn a_final_reaches_its_first_namesake() {
-    let config = config(" g {\n  filter: name(e1)\n  final: m\n }\n m {\n  filter: name(e2)\n }");
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let config = config(
+        r#"[
+            {"tag":"g","type":"selector","outbounds":["e1"],"final":"m"},
+            {"tag":"m","type":"selector","outbounds":["e2"]}
+        ]"#,
+    );
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let namesakes: Vec<Uuid> = config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| node.name == "m")
         .map(|node| node.id)
         .collect();
@@ -154,22 +183,33 @@ fn a_final_reaches_its_first_namesake() {
 }
 
 fn nested(levels: usize) -> Config {
-    let groups: String = (0..levels)
-        .map(|level| match level + 1 < levels {
-            true => format!(
-                " g{level} {{\n  filter: name(e1)\n  filter: group(g{})\n }}\n",
-                level + 1
-            ),
-            false => format!(" g{level} {{\n  filter: name(e1)\n }}\n"),
+    let groups: Vec<serde_json::Value> = (0..levels)
+        .map(|level| {
+            if level + 1 < levels {
+                serde_json::json!({
+                    "tag": format!("g{level}"),
+                    "type": "selector",
+                    "outbounds": ["e1"],
+                    "groups": [format!("g{}", level + 1)]
+                })
+            } else {
+                serde_json::json!({
+                    "tag": format!("g{level}"),
+                    "type": "selector",
+                    "outbounds": ["e1"]
+                })
+            }
         })
         .collect();
-    config(&groups)
+    config(&serde_json::to_string(&groups).unwrap())
 }
 
 #[test]
 fn the_depth_limit_counts_groups_from_the_root() {
     let config = nested(10);
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(leaves(&graph, "g0").len(), MAX_GROUP_DEPTH);
 }
 
@@ -189,9 +229,14 @@ impl Visitor for Completeness {
 #[test]
 fn a_cycle_stops_at_the_path_guard() {
     let config = config(
-        " a {\n  filter: name(e1)\n  filter: group(b)\n }\n b {\n  filter: name(e2)\n  filter: group(a)\n }",
+        r#"[
+            {"tag":"a","type":"selector","outbounds":["e1"],"groups":["b"]},
+            {"tag":"b","type":"selector","outbounds":["e2"],"groups":["a"]}
+        ]"#,
     );
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     assert_eq!(leaves(&graph, "a").len(), 2);
     let mut completeness = Completeness::default();
     let _ = graph.visit(0, &mut completeness);
@@ -200,10 +245,14 @@ fn a_cycle_stops_at_the_path_guard() {
 
 #[test]
 fn cut_cycles_drops_the_back_edge_in_name_order() {
-    let config = config(" b {\n  filter: group(a)\n }\n a {\n  filter: group(b)\n }");
+    let config = config(
+        r#"[
+            {"tag":"b","type":"selector","groups":["a"]},
+            {"tag":"a","type":"selector","groups":["b"]}
+        ]"#,
+    );
     let mut groups: HashMap<String, Group> = config
-        .groups
-        .iter()
+        .groups()
         .map(|group| (group.name.clone(), group.clone()))
         .collect();
     cut_cycles(&mut groups);
