@@ -29,16 +29,25 @@ pub(super) async fn receive_datagram(socket: &UdpSocket, buffer: &mut [u8]) -> i
         .await
 }
 
+pub(super) struct QueuedError {
+    pub(super) error: io::Error,
+    pub(super) local_origin: bool,
+}
+
+fn is_local_origin(ee_origin: u8) -> bool {
+    ee_origin == libc::SO_EE_ORIGIN_LOCAL
+}
+
 pub(super) async fn receive(
     socket: &UdpSocket,
     quote: &mut [u8],
-) -> io::Result<(usize, Option<io::Error>)> {
+) -> io::Result<(usize, Option<QueuedError>)> {
     socket
         .async_io(Interest::ERROR, || receive_one(socket.as_raw_fd(), quote))
         .await
 }
 
-fn receive_one(fd: RawFd, quote: &mut [u8]) -> io::Result<(usize, Option<io::Error>)> {
+fn receive_one(fd: RawFd, quote: &mut [u8]) -> io::Result<(usize, Option<QueuedError>)> {
     let mut iov = [IoSliceMut::new(quote)];
     let mut control = nix::cmsg_space!(libc::sock_extended_err, libc::sockaddr_in6);
     let message = recvmsg::<SockaddrStorage>(
@@ -61,8 +70,27 @@ fn receive_one(fd: RawFd, quote: &mut [u8]) -> io::Result<(usize, Option<io::Err
             && errno > 0
         {
             // Truncation after the complete DNS question does not affect attribution.
-            return Ok((message.bytes, Some(io::Error::from_raw_os_error(errno))));
+            return Ok((
+                message.bytes,
+                Some(QueuedError {
+                    error: io::Error::from_raw_os_error(errno),
+                    local_origin: is_local_origin(error.ee_origin),
+                }),
+            ));
         }
     }
     Ok((0, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_local_vs_remote_error_queue_origin() {
+        assert!(is_local_origin(libc::SO_EE_ORIGIN_LOCAL));
+        assert!(!is_local_origin(libc::SO_EE_ORIGIN_ICMP));
+        assert!(!is_local_origin(libc::SO_EE_ORIGIN_ICMP6));
+        assert!(!is_local_origin(libc::SO_EE_ORIGIN_NONE));
+    }
 }
