@@ -26,6 +26,7 @@ members = [
     "crates/protocol/honk-proto-vless",
     "crates/protocol/honk-proto-vmess",
     "crates/protocol/honk-proto-hysteria2",
+    "crates/protocol/honk-proto-tuic",
 ]
 exclude = [
     "crates/honk-ebpf",
