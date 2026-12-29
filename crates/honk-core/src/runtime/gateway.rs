@@ -1258,25 +1258,9 @@ pub async fn run_with_apis(
         if let Some(component) = clash_api_slot.lock().await.take() {
             let _ = component.close().await;
         }
-        let drain_task = {
-            let factory = Arc::clone(&ebpf_factory);
-            let fatal = fatal_err.is_some();
-            tokio::spawn(async move { factory.drain_and_retire(fatal).await })
-        };
-        let drain_res = match tokio::time::timeout(EBPF_DRAIN_TIMEOUT, drain_task).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(join_err)) => Err(anyhow::anyhow!("eBPF drain task panicked: {join_err}")),
-            Err(_) => {
-                error!(
-                    timeout_secs = EBPF_DRAIN_TIMEOUT.as_secs(),
-                    "eBPF drain exceeded deadline; leaving drain task running and proceeding to close and finalize persistence"
-                );
-                Err(anyhow::anyhow!(
-                    "eBPF drain exceeded {}s deadline",
-                    EBPF_DRAIN_TIMEOUT.as_secs()
-                ))
-            }
-        };
+        let drain_res = ebpf_factory
+            .drain_with_timeout(fatal_err.is_some(), EBPF_DRAIN_TIMEOUT)
+            .await;
         core.retire_generations();
         let close_res = box_rt.close().await;
         core.finalize_persistence().await;
