@@ -103,7 +103,7 @@ jobs:
           sudo apt-get install -y cmake libclang-dev openssl strace
 
       - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }})
-        run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box
+        run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
 
       - name: Download pinned reF1nd/sing-box-releases binary (Linux)
         env:

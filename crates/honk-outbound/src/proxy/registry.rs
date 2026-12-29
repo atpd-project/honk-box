@@ -180,11 +180,10 @@ impl ProxyRegistry {
     }
 
     pub(crate) const fn builtin_protocol_available(protocol: NodeProtocol) -> bool {
-        match protocol {
-            NodeProtocol::WireGuard | NodeProtocol::Masque => cfg!(feature = "wireguard"),
-            NodeProtocol::Tailscale => cfg!(feature = "tailscale"),
-            _ => true,
-        }
+        let wg_ok = !matches!(protocol, NodeProtocol::WireGuard | NodeProtocol::Masque)
+            || cfg!(feature = "wireguard");
+        let ts_ok = !matches!(protocol, NodeProtocol::Tailscale) || cfg!(feature = "tailscale");
+        wg_ok && ts_ok
     }
 
     pub fn default_resolver() -> anyhow::Result<Self> {

@@ -4,8 +4,8 @@
 Verifies:
 1. Zero `with_*` features anywhere in workspace `cargo metadata`.
 2. Zero `gateway` feature in `honk-native-api`.
-3. `honk-box` default set matches the exact 10-item governance list.
-4. Empty, default, full, every single-on, every single-off (full minus one),
+3. `honk-box` default set is empty (`default = []`, opt-in aligned with sing-box).
+4. Default (empty), full, every single-on, every single-off (full minus one),
    and key pairwise feature combinations pass `cargo check --all-targets`.
 5. P0 `cargo tree -e features` disappearance assertions (and eBPF/Native separation).
 """
@@ -17,18 +17,7 @@ import subprocess
 import sys
 import time
 
-EXPECTED_DEFAULT = [
-    "acme",
-    "clash_api",
-    "cloudflared",
-    "grpc",
-    "jemalloc",
-    "naive_outbound",
-    "quic",
-    "reality",
-    "tailscale",
-    "wireguard",
-]
+EXPECTED_DEFAULT: list[str] = []
 
 EXCLUDED_FROM_MATRIX = {"core", "default"}
 
@@ -109,7 +98,12 @@ def check_metadata() -> list[str]:
     return honk_box_features
 
 
-def tree_lines(features: str, edge_kinds: str = "normal") -> list[str]:
+def tree_lines(
+    features: str,
+    edge_kinds: str = "normal",
+    *,
+    no_default_features: bool = True,
+) -> list[str]:
     cmd = [
         "cargo",
         "tree",
@@ -118,10 +112,10 @@ def tree_lines(features: str, edge_kinds: str = "normal") -> list[str]:
         "honk-box",
         "-e",
         edge_kinds,
-        "--no-default-features",
-        "--prefix",
-        "none",
     ]
+    if no_default_features:
+        cmd.append("--no-default-features")
+    cmd += ["--prefix", "none"]
     if features:
         cmd += ["--features", features]
     proc = run(cmd)
@@ -131,8 +125,11 @@ def tree_lines(features: str, edge_kinds: str = "normal") -> list[str]:
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
 
 
-def tree_packages(features: str) -> set[str]:
-    return {line.split(" ", 1)[0] for line in tree_lines(features, "normal")}
+def tree_packages(features: str, *, no_default_features: bool = True) -> set[str]:
+    return {
+        line.split(" ", 1)[0]
+        for line in tree_lines(features, "normal", no_default_features=no_default_features)
+    }
 
 
 def check_dependency_trees() -> None:
@@ -142,6 +139,13 @@ def check_dependency_trees() -> None:
         print(f"ERROR: --no-default-features leaked forbidden deps: {leaked}", file=sys.stderr)
         sys.exit(1)
     print(f"Tree OK (empty): none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present")
+
+    default_pkgs = tree_packages("", no_default_features=False)
+    default_leaked = sorted(dep for dep in EMPTY_FORBIDDEN_DEPS if dep in default_pkgs)
+    if default_leaked:
+        print(f"ERROR: bare default cargo tree leaked forbidden deps: {default_leaked}", file=sys.stderr)
+        sys.exit(1)
+    print(f"Tree OK (bare default): none of {len(EMPTY_FORBIDDEN_DEPS)} forbidden deps present")
 
     ebpf_only = tree_packages("ebpf")
     if "honk-native-api" in ebpf_only:
@@ -206,7 +210,6 @@ def run_check_matrix(
     shard_total: int = 1,
 ) -> None:
     combos: list[tuple[str, list[str]]] = [
-        ("empty", ["--no-default-features"]),
         ("default", []),
         ("full", ["--no-default-features", "--features", ",".join(features)]),
     ]
