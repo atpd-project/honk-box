@@ -104,6 +104,7 @@ impl TestRouter {
     fn inbounds(&self) -> Vec<Arc<InboundStatus>> {
         self.core.flow_router.inbounds()
     }
+    #[cfg(feature = "tailscale")]
     fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
         self.core.shared_outbounds()
     }
@@ -149,6 +150,7 @@ impl TestRouter {
     fn alive_set(&self) -> &Arc<AliveDialerSet> {
         &self.core.alive_set
     }
+    #[cfg(feature = "tailscale")]
     fn dns_resolver(&self) -> Arc<DnsResolver> {
         Arc::new(DnsResolver::with_service(
             self.core.state.dns_service.clone(),

@@ -40,10 +40,12 @@ use axum::extract::ws::WebSocketUpgrade;
 #[cfg(feature = "clash_api")]
 use axum::extract::{FromRequestParts, Request, State};
 #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+use axum::http::Method;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use axum::http::StatusCode;
 #[cfg(feature = "clash_api")]
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, HeaderValue, Method, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 #[cfg(feature = "clash_api")]
 use axum::middleware::Next;
 #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
@@ -56,12 +58,14 @@ use honk_adapter::constant_time_eq;
 use honk_config::group::GroupPolicy;
 #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use honk_config::types::NodeProtocol;
+#[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Which web pages may use the API, from `access_control_*`.
 #[derive(Clone, Default)]
 pub struct AccessControl {
     origins: Vec<String>,
+    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
     private_network: bool,
 }
 
@@ -73,12 +77,20 @@ impl AccessControl {
         )
     }
 
-    pub(crate) fn from_parts(origins: &[String], private_network: bool) -> Self {
+    pub(crate) fn from_parts(
+        origins: &[String],
+        #[cfg_attr(
+            not(any(feature = "clash_api", feature = "v2ray_api")),
+            allow(unused_variables)
+        )]
+        private_network: bool,
+    ) -> Self {
         Self {
             origins: origins
                 .iter()
                 .map(|origin| origin.trim().to_ascii_lowercase())
                 .collect(),
+            #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
             private_network,
         }
     }
@@ -100,6 +112,7 @@ impl AccessControl {
     }
 
     /// Without a secret, local pages may use the API whatever the list says.
+    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
     pub(crate) fn cors(&self, has_secret: bool) -> CorsLayer {
         let access = self.clone();
         CorsLayer::new()
