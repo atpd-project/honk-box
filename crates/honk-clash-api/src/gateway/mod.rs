@@ -19,7 +19,7 @@ mod stats;
 
 use crate::proxies::DelayContext;
 #[cfg(feature = "v2ray_api")]
-use crate::sing_api::{Engine, Listeners};
+use crate::sing_api::{BoundListener, Engine, Listeners};
 pub use crate::streams::StreamSamplers;
 use crate::streams::{self, StreamContext};
 use crate::{Auth, auth_middleware, error_response, score, serve_ui};
@@ -256,12 +256,32 @@ impl honk_adapter::Lifecycle for GatewayClashApiComponent {
         let Some(ready_rx) = self.ready_rx.lock().take() else {
             return Ok(());
         };
+        let state = Arc::clone(&self.state);
+        #[cfg(feature = "v2ray_api")]
+        let sing_api = {
+            let config = Arc::clone(&*state.config.read().await);
+            Listeners::bind(&config).await?
+        };
+        #[cfg(not(feature = "v2ray_api"))]
+        if state.config.read().await.api_services().next().is_some() {
+            anyhow::bail!("{V2RAY_API_DISABLED}");
+        }
+        let listener = match self.listen {
+            Some(listen) => Some(bind_listener(listen, &state.connection_tracker).await?),
+            None => None,
+        };
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
         *self.stop_tx.lock() = Some(stop_tx);
-        let state = Arc::clone(&self.state);
-        let listen = self.listen;
         let handle = tokio::spawn(async move {
-            serve_when_ready_with_shutdown(state, listen, ready_rx, stop_rx).await;
+            serve_when_ready_with_shutdown(
+                state,
+                listener,
+                #[cfg(feature = "v2ray_api")]
+                sing_api,
+                ready_rx,
+                stop_rx,
+            )
+            .await;
         });
         *self.task.lock().await = Some(handle);
         Ok(())
@@ -391,21 +411,23 @@ pub fn router(state: Arc<ClashState>) -> Router {
 async fn bind_listener(
     listen: std::net::SocketAddr,
     connection_tracker: &honk_core::connection_tracker::ConnectionTracker,
-) -> Option<tokio::net::TcpListener> {
+) -> anyhow::Result<tokio::net::TcpListener> {
     match tokio::net::TcpListener::bind(listen).await {
         Ok(listener) => {
             connection_tracker.enable();
-            Some(listener)
+            Ok(listener)
         }
         Err(error) => {
             tracing::error!("clash API failed to bind {}: {}", listen, error);
-            None
+            Err(anyhow::anyhow!(
+                "clash API failed to bind {listen}: {error}"
+            ))
         }
     }
 }
 
 pub async fn serve(state: Arc<ClashState>, listen: std::net::SocketAddr) {
-    let Some(listener) = bind_listener(listen, &state.connection_tracker).await else {
+    let Ok(listener) = bind_listener(listen, &state.connection_tracker).await else {
         return;
     };
     let app = router(Arc::clone(&state));
@@ -430,31 +452,34 @@ pub async fn serve_when_ready(
 
 async fn serve_when_ready_with_shutdown(
     state: Arc<ClashState>,
-    listen: Option<std::net::SocketAddr>,
+    listener: Option<tokio::net::TcpListener>,
+    #[cfg(feature = "v2ray_api")] sing_api: Vec<BoundListener>,
     ready: tokio::sync::oneshot::Receiver<()>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
     tokio::select! {
         res = ready => {
             if res.is_err() {
+                state.connection_tracker.disable_api();
                 return;
             }
         }
-        _ = &mut stop => return,
+        _ = &mut stop => {
+            state.connection_tracker.disable_api();
+            return;
+        }
     }
-    let config = Arc::clone(&*state.config.read().await);
     // Kept until the end of this function, which stops them.
     #[cfg(feature = "v2ray_api")]
-    let _sing_api = Listeners::start(&config, &sing_api_engine(&state))
-        .await
-        .inspect_err(|error| tracing::error!("{error:#}"));
-    #[cfg(not(feature = "v2ray_api"))]
-    if config.api_services().next().is_some() {
-        tracing::error!("{V2RAY_API_DISABLED}");
-    }
-    let listener = match listen {
-        Some(listen) => bind_listener(listen, &state.connection_tracker).await,
-        None => None,
+    let _sing_api = if sing_api.is_empty() {
+        None
+    } else {
+        let config = Arc::clone(&*state.config.read().await);
+        Some(Listeners::serve(
+            sing_api,
+            &config,
+            &sing_api_engine(&state),
+        ))
     };
     let Some(listener) = listener else {
         let _ = stop.await;
@@ -499,7 +524,7 @@ mod tests {
         assert!(
             bind_listener(occupied.local_addr().unwrap(), &tracker)
                 .await
-                .is_none()
+                .is_err()
         );
         assert!(!tracker.is_enabled());
     }

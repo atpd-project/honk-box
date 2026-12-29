@@ -85,18 +85,48 @@ pub(crate) struct Listeners {
     stops: Vec<watch::Sender<()>>,
 }
 
+pub(crate) type BoundListener = (ApiServiceConfig, tokio::net::TcpListener, SocketAddr);
+
+async fn bind_one(api: &ApiServiceConfig) -> anyhow::Result<(tokio::net::TcpListener, SocketAddr)> {
+    let listen: SocketAddr = api.listen.parse().context("listen address")?;
+    // This start path does not run configuration validation.
+    anyhow::ensure!(
+        !api.secret.is_empty() || listen.ip().to_canonical().is_loopback(),
+        "an api service on a non-loopback address requires a secret"
+    );
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    let listen = listener.local_addr()?;
+    Ok((listener, listen))
+}
+
 impl Listeners {
-    /// Starts every `type: "api"` service of `config`.
-    pub(crate) async fn start(config: &Config, engine: &Engine) -> anyhow::Result<Self> {
-        let mut listeners = Self::default();
-        let data_dir = honk_config::paths::state_dir_for(&config.runtime().data_dir);
+    /// Binds every `type: "api"` service listener without spawning tasks.
+    pub(crate) async fn bind(config: &Config) -> anyhow::Result<Vec<BoundListener>> {
+        let mut bound = Vec::new();
         for api in config.api_services() {
-            listeners
-                .add(api, engine, config.log.effective_level(), &data_dir)
+            let (listener, listen) = bind_one(api)
                 .await
                 .with_context(|| format!("api service '{}'", api.tag))?;
+            bound.push((api.clone(), listener, listen));
         }
-        Ok(listeners)
+        Ok(bound)
+    }
+
+    /// Starts serving already-bound `type: "api"` listeners.
+    pub(crate) fn serve(bound: Vec<BoundListener>, config: &Config, engine: &Engine) -> Self {
+        let mut listeners = Self::default();
+        let data_dir = honk_config::paths::state_dir_for(&config.runtime().data_dir);
+        let log_level = config.log.effective_level();
+        for (api, listener, listen) in bound {
+            listeners.serve_one(&api, listener, listen, engine, log_level, &data_dir);
+        }
+        listeners
+    }
+
+    /// Starts every `type: "api"` service of `config`.
+    pub(crate) async fn start(config: &Config, engine: &Engine) -> anyhow::Result<Self> {
+        let bound = Self::bind(config).await?;
+        Ok(Self::serve(bound, config, engine))
     }
 
     async fn add(
@@ -106,14 +136,20 @@ impl Listeners {
         log_level: &str,
         data_dir: &Path,
     ) -> anyhow::Result<SocketAddr> {
-        let listen: SocketAddr = config.listen.parse().context("listen address")?;
-        // This start path does not run configuration validation.
-        anyhow::ensure!(
-            !config.secret.is_empty() || listen.ip().to_canonical().is_loopback(),
-            "an api service on a non-loopback address requires a secret"
-        );
-        let listener = tokio::net::TcpListener::bind(listen).await?;
-        let listen = listener.local_addr()?;
+        let (listener, listen) = bind_one(config).await?;
+        self.serve_one(config, listener, listen, engine, log_level, data_dir);
+        Ok(listen)
+    }
+
+    fn serve_one(
+        &mut self,
+        config: &ApiServiceConfig,
+        listener: tokio::net::TcpListener,
+        listen: SocketAddr,
+        engine: &Engine,
+        log_level: &str,
+        data_dir: &Path,
+    ) {
         engine.streams.tracker.enable();
 
         let service = Arc::new(Service::new(engine.clone(), log_level));
@@ -152,7 +188,6 @@ impl Listeners {
             }
         });
         tracing::info!(tag = config.tag, %listen, "sing-box API listening");
-        Ok(listen)
     }
 }
 
