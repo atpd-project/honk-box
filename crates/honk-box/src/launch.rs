@@ -493,10 +493,13 @@ pub(crate) fn build_tokio_runtime(
         Some(1) if allow_current_thread => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build(),
-        Some(n) => tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(n)
-            .enable_all()
-            .build(),
+        Some(n) => {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(n);
+            #[cfg(debug_assertions)]
+            builder.thread_stack_size(8 * 1024 * 1024);
+            builder.enable_all().build()
+        }
         None => {
             let mut builder = tokio::runtime::Builder::new_multi_thread();
             if android_default_clamp && cfg!(target_os = "android") {
@@ -504,6 +507,8 @@ pub(crate) fn build_tokio_runtime(
                     std::thread::available_parallelism().map_or(4, |cpus| cpus.get().clamp(2, 4)),
                 );
             }
+            #[cfg(debug_assertions)]
+            builder.thread_stack_size(8 * 1024 * 1024);
             builder.enable_all().build()
         }
     }

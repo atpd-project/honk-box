@@ -8,18 +8,14 @@ type EndpointCfg = honk_config::endpoint::EndpointConfig;
 type EndpointMgrLock = Arc<parking_lot::RwLock<Arc<honk_endpoint::EndpointManager>>>;
 type EndpointUpdateHook = Arc<dyn Fn(&Arc<honk_endpoint::EndpointManager>) + Send + Sync>;
 
-/// Resolves `tls.certificate_provider` references on non-eBPF inbounds into concrete
+/// Resolves `tls.certificate_provider` references on inbounds into concrete
 /// PEM/path fields using `providers`.
 pub fn resolve_inbound_certificate_providers(
     inbounds: &[InboundCfg],
     providers: &[honk_config::experimental::CertificateProviderConfig],
 ) -> anyhow::Result<Vec<InboundCfg>> {
     use honk_config::experimental::CertificateProviderConfig as Cp;
-    let mut resolved: Vec<_> = inbounds
-        .iter()
-        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-        .cloned()
-        .collect();
+    let mut resolved = inbounds.to_vec();
     for inbound in &mut resolved {
         let tag = inbound.tag().to_owned();
         let Some(tls) = inbound.tls_mut() else {
