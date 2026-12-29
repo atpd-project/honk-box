@@ -1,14 +1,31 @@
 use super::*;
-use crate::dns::forwarder::{DnsForwarder, DnsUpstreamPool};
-use crate::routing::Router;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_router::Router;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpSocket, TcpStream};
 
-#[cfg(feature = "native-api")]
+#[test]
+fn socket_registration_failure_prevents_host_dns_bind() {
+    if crate::test_support::run_exact_in_child(
+        "HONK_ANDROID_SOCKET_TEST_CHILD",
+        "control::dns_listener::tests::socket_registration_failure_prevents_host_dns_bind",
+    ) {
+        return;
+    }
+    struct Refuse;
+    impl honk_transport::util::SocketRegistrar for Refuse {
+        fn register(&self, _: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(libc::ENOSPC))
+        }
+    }
+    let _guard = honk_transport::util::install_socket_registrar(Arc::new(Refuse)).unwrap();
+    let error = bind_udp_listener("127.0.0.1:0".parse().unwrap()).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ENOSPC));
+}
+
 mod native_dns;
-#[cfg(feature = "dns-syslog")]
 mod syslog;
 
 struct FixedAddressUpstream {
@@ -27,7 +44,7 @@ impl DnsUpstreamPool for FixedAddressUpstream {
 struct TestRuntimeTransport;
 
 #[async_trait::async_trait]
-impl crate::dns::runtime::RuntimeTransport for TestRuntimeTransport {
+impl honk_dns::runtime::RuntimeTransport for TestRuntimeTransport {
     async fn close(&self) {}
 }
 
@@ -51,14 +68,12 @@ fn forwarder_with_config(
         calls: Arc::clone(&calls),
     });
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new_from_dns_config(config).expect("test DNS router"),
+        honk_dns::routing::DnsRouter::new_from_dns_config(config).expect("test DNS router"),
     );
     let forwarder = Arc::new(
         DnsForwarder::new(
             upstream,
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                16,
-            ))),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
             router,
         )
         .with_cache_enabled(false),
@@ -78,7 +93,7 @@ fn controller_with_config(
     let controller = Arc::new(DnsController::new(
         forwarder,
         Arc::new(tokio::sync::RwLock::new(Box::new(
-            crate::ebpf::mock::MockEbpfBackend::new(),
+            honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
         ))),
         Arc::new(tokio::sync::RwLock::new(
             Router::new(&[], "direct").expect("test traffic router"),
@@ -135,7 +150,7 @@ async fn stop_listener(listener: &mut DnsListener, drain: &DrainTracker) {
 }
 
 fn query(domain: &str, txid: u16) -> Vec<u8> {
-    let mut query = crate::dns::forwarder::build_dns_query(domain, 1);
+    let mut query = honk_dns::forwarder::build_dns_query(domain, 1);
     query[..2].copy_from_slice(&txid.to_be_bytes());
     query
 }
@@ -166,7 +181,7 @@ async fn udp_exchange(address: SocketAddr, query: &[u8]) -> Vec<u8> {
 
 async fn read_tcp_frame(stream: &mut TcpStream) -> Vec<u8> {
     let mut response = Vec::new();
-    crate::dns::transport::read_length_prefixed_into(
+    honk_dns::transport::read_length_prefixed_into(
         stream,
         &mut response,
         Some(Duration::from_secs(2)),
@@ -209,7 +224,7 @@ fn standalone_listener_capacities_and_profiles_are_exact() {
     wire.extend_from_slice(&[0, 0, 41, 0xff, 0xff, 0, 0, 0, 0, 0, 0]);
     assert_eq!(
         validate_exact_dns_query(&wire).unwrap().ingress(),
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: u16::MAX
         }
     );
@@ -218,7 +233,7 @@ fn standalone_listener_capacities_and_profiles_are_exact() {
     undersized[opt_class..opt_class + 2].copy_from_slice(&1u16.to_be_bytes());
     assert_eq!(
         validate_exact_dns_query(&undersized).unwrap().ingress(),
-        crate::dns::query::IngressProfile::Udp { advertised_size: 1 }
+        honk_dns::query::IngressProfile::Udp { advertised_size: 1 }
     );
 
     let mut opcode_query = query("opcode.example", 0x5252);
@@ -265,51 +280,41 @@ fn wildcard_ipv6_sockets_explicitly_enable_dual_stack() {
     }
 }
 
-#[cfg(feature = "native-api")]
 #[tokio::test]
 async fn native_log_feed_admits_the_listener_start() {
-    use futures::StreamExt;
-    if crate::native_api::logs::tests::run_isolated(
-        "control::dns_listener::tests::native_log_feed_admits_the_listener_start",
-    ) {
-        return;
+    struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl io::Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
-    use tracing_subscriber::prelude::*;
-    let store = Arc::new(crate::native_api::logs::LogStore::new(
-        "listener-start".into(),
-        true,
-        "info",
-    ));
-    let (layer, binding) = crate::native_api::logs::tracing_layer();
-    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(layer));
-    binding.bind(Arc::downgrade(&store));
-    let mut stream = store.stream_for_test().into_body().into_data_stream();
-    let mut next = async || {
-        let frame = tokio::time::timeout(Duration::from_secs(1), stream.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        String::from_utf8(frame.to_vec()).unwrap()
-    };
-    assert!(next().await.starts_with("event: stream.ready\n"));
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_writer({
+            let captured = Arc::clone(&captured);
+            move || Capture(Arc::clone(&captured))
+        })
+        .finish();
+    let dispatch = tracing::Dispatch::new(subscriber);
     let (controller, _) = controller([192, 0, 2, 10]);
     let (mut listener, _, drain) = tracing::dispatcher::with_default(&dispatch, || {
         start_listener("udp://127.0.0.1:0", controller)
     });
-    let frame = next().await;
-    let record: serde_json::Value = serde_json::from_str(
-        frame
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(record["message"], "Standalone DNS listener started");
+    let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    let record: serde_json::Value = output
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|row| row["fields"]["message"] == "Standalone DNS listener started")
+        .expect("listener start event was logged");
     assert_eq!(record["fields"]["tcp"], false);
     assert_eq!(record["fields"]["udp"], true);
     stop_listener(&mut listener, &drain).await;
-    store.shutdown();
 }
 
 #[tokio::test]
@@ -444,7 +449,7 @@ async fn standalone_listeners_route_by_exact_peer_source() {
         .await
         .expect("connect source-routed TCP client");
     let tcp_query = query("tcp-source.example", 0x4042);
-    crate::dns::transport::write_length_prefixed(&mut tcp_client, &tcp_query)
+    honk_dns::transport::write_length_prefixed(&mut tcp_client, &tcp_query)
         .await
         .expect("write source-routed TCP query");
     let tcp_response = read_tcp_frame(&mut tcp_client).await;
@@ -460,7 +465,7 @@ async fn standalone_listeners_route_by_exact_peer_source() {
         .await
         .expect("connect fallback TCP client");
     let rejected_query = query("tcp-fallback.example", 0x4043);
-    crate::dns::transport::write_length_prefixed(&mut rejected_tcp, &rejected_query)
+    honk_dns::transport::write_length_prefixed(&mut rejected_tcp, &rejected_query)
         .await
         .expect("write fallback TCP query");
     let rejected_response = read_tcp_frame(&mut rejected_tcp).await;
@@ -505,7 +510,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
 
     for (domain, txid) in [("first.example", 0x1111), ("second.example", 0x2222)] {
         let query = query(domain, txid);
-        crate::dns::transport::write_length_prefixed(&mut client, &query)
+        honk_dns::transport::write_length_prefixed(&mut client, &query)
             .await
             .expect("write TCP DNS query");
         let response = read_tcp_frame(&mut client).await;
@@ -518,7 +523,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
     }
 
     let multi = multi_query("first.tcp.multi", "second.tcp.multi", 0x3333);
-    crate::dns::transport::write_length_prefixed(&mut client, &multi)
+    honk_dns::transport::write_length_prefixed(&mut client, &multi)
         .await
         .expect("write multi-question TCP DNS query");
     let mut byte = [0u8; 1];
@@ -533,7 +538,7 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
     let mut malformed_client = TcpStream::connect(address)
         .await
         .expect("connect malformed TCP DNS");
-    crate::dns::transport::write_length_prefixed(&mut malformed_client, &[0u8; 12])
+    honk_dns::transport::write_length_prefixed(&mut malformed_client, &[0u8; 12])
         .await
         .expect("write malformed TCP DNS frame");
     let mut byte = [0u8; 1];
@@ -544,6 +549,51 @@ async fn tcp_listener_serves_persistent_frames_and_closes_malformed_connections(
     assert_eq!(read, 0);
 
     stop_listener(&mut listener, &drain).await;
+}
+
+#[tokio::test]
+async fn a_dropped_query_gets_no_answer_and_closes_tcp() {
+    let config = honk_config::Config::from_json_str(
+        r#"{"dns":{"rules":[
+            {"domain":"drop.example","action":"reject","method":"drop"},
+            {"domain":"tcp.example","network":"tcp","action":"reject","method":"drop"}
+        ]}}"#,
+    )
+    .expect("config");
+    let (controller, calls) = controller_with_config([198, 51, 100, 12], &config.dns, 256);
+    let (mut udp, udp_address, udp_drain) =
+        start_listener("udp://127.0.0.1:0", Arc::clone(&controller));
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    for (domain, txid) in [("drop.example", 0x1111), ("tcp.example", 0x2222)] {
+        client
+            .send_to(&query(domain, txid), udp_address)
+            .await
+            .unwrap();
+    }
+    let mut response = [0u8; 512];
+    tokio::time::timeout(Duration::from_secs(2), client.recv(&mut response))
+        .await
+        .expect("the UDP query passes the tcp rule")
+        .unwrap();
+    assert_eq!(response[..2], [0x22, 0x22]);
+    let silence =
+        tokio::time::timeout(Duration::from_millis(300), client.recv(&mut response)).await;
+    assert!(silence.is_err(), "a dropped query must stay unanswered");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    stop_listener(&mut udp, &udp_drain).await;
+
+    let (mut tcp, tcp_address, tcp_drain) = start_listener("tcp://127.0.0.1:0", controller);
+    let mut client = TcpStream::connect(tcp_address).await.unwrap();
+    honk_dns::transport::write_length_prefixed(&mut client, &query("tcp.example", 0x3333))
+        .await
+        .unwrap();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte))
+        .await
+        .expect("a dropped TCP query closes the connection")
+        .unwrap();
+    assert_eq!(read, 0);
+    stop_listener(&mut tcp, &tcp_drain).await;
 }
 
 #[tokio::test]
@@ -588,7 +638,7 @@ async fn shutdown_releases_listener_address_for_rebind() {
         .await
         .expect("connect malformed TCP DNS client");
     let multi = multi_query("restart.first", "restart.second", 0x5252);
-    crate::dns::transport::write_length_prefixed(&mut closed_client, &multi)
+    honk_dns::transport::write_length_prefixed(&mut closed_client, &multi)
         .await
         .expect("write rejected TCP DNS query");
     let mut byte = [0u8; 1];
@@ -638,9 +688,9 @@ async fn listener_queries_acquire_the_newly_published_runtime() {
             Arc::clone(current.routing_projection()),
         )
     };
-    provider.publish(crate::dns::runtime::DnsRuntime::new(
-        crate::dns::runtime::DnsRuntimeParts {
-            generation: crate::dns::runtime::RuntimeGeneration::new(generation),
+    provider.publish(honk_dns::runtime::DnsRuntime::new(
+        honk_dns::runtime::DnsRuntimeParts {
+            generation: honk_dns::runtime::RuntimeGeneration::new(generation),
             forwarder: replacement_forwarder,
             routing_projection: projection,
             outbound_runtime: None,

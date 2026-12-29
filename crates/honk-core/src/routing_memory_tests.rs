@@ -1,0 +1,190 @@
+use std::fmt::Write;
+
+use stats_alloc::{Region, Stats};
+
+use crate::test_support::{GLOBAL, run_exact_in_child};
+use honk_dns::routing::DnsRouter;
+use honk_router::{ConnectionInfo, Router, SharedMatchers};
+
+const CHILD: &str = "HONK_ROUTING_MEMORY_CHILD";
+const NAME: &str = "routing_memory_tests::android_profile_matchers_stay_within_heap_budget";
+
+fn profile() -> honk_config::Config {
+    let mut rules = Vec::new();
+    rules.push(serde_json::json!({
+        "name": "rule_set_google",
+        "rule_set": ["inline-google"],
+        "outbound": "proxy"
+    }));
+    for (chunk_idx, chunk) in (0..2164).collect::<Vec<_>>().chunks(100).enumerate() {
+        let names: Vec<_> = chunk
+            .iter()
+            .map(|i| format!("host{i}.example.com"))
+            .collect();
+        rules.push(serde_json::json!({
+            "name": format!("full_{chunk_idx}"),
+            "domain": names,
+            "outbound": "direct"
+        }));
+    }
+    for (chunk_idx, chunk) in (0..1164).collect::<Vec<_>>().chunks(100).enumerate() {
+        let names: Vec<_> = chunk
+            .iter()
+            .map(|i| format!("zone{i}.example.net"))
+            .collect();
+        rules.push(serde_json::json!({
+            "name": format!("suffix_{chunk_idx}"),
+            "domain_suffix": names,
+            "outbound": "direct"
+        }));
+    }
+    for i in 0..29 {
+        rules.push(serde_json::json!({
+            "name": format!("regex_{i}"),
+            "domain_regex": [format!("^r[0-9]+-{i}\\.example\\.org$")],
+            "outbound": "direct"
+        }));
+    }
+    rules.push(serde_json::json!({
+        "name": "dip_private",
+        "ip_is_private": true,
+        "outbound": "direct"
+    }));
+
+    let json = serde_json::json!({
+        "dns": {
+            "servers": [
+                { "tag": "local", "type": "udp", "server": "127.0.0.1", "server_port": 53 },
+                { "tag": "remote", "type": "udp", "server": "8.8.8.8", "server_port": 53 }
+            ],
+            "rules": [
+                { "rule_set": ["inline-google"], "server": "remote" }
+            ],
+            "final": "local",
+            "response": {
+                "rules": [
+                    { "conditions": [{ "type": "ip", "cidrs": ["10.0.0.0/8", "192.168.0.0/16"] }], "action": "accept" }
+                ],
+                "fallback": { "upstream": "remote" }
+            }
+        },
+        "route": {
+            "rule_set": [
+                {
+                    "tag": "inline-google",
+                    "type": "inline",
+                    "rules": [{ "domain_suffix": ["google.com", "youtube.com"] }]
+                }
+            ],
+            "rules": rules,
+            "final": "proxy"
+        }
+    })
+    .to_string();
+    honk_config::Config::from_json_str(&json).unwrap()
+}
+
+struct Stage {
+    name: &'static str,
+    stats: Stats,
+}
+
+fn live(stats: &Stats) -> isize {
+    stats.bytes_allocated as isize - stats.bytes_deallocated as isize
+}
+
+fn report(stages: &[Stage], retained: isize) -> String {
+    let mut out = String::from(
+        "### Routing matcher heap (Android profile)\n\n| stage | allocations | bytes allocated | live bytes |\n|---|---:|---:|---:|\n",
+    );
+    for stage in stages {
+        writeln!(
+            out,
+            "| {} | {} | {} | {} |",
+            stage.name,
+            stage.stats.allocations,
+            stage.stats.bytes_allocated,
+            live(&stage.stats)
+        )
+        .unwrap();
+    }
+    writeln!(out, "\nretained after the build: {retained} bytes").unwrap();
+    out
+}
+
+/// Retained matchers and the allocation churn of building them are what
+/// Scudo keeps resident on Android, where the default allocator returns
+/// little of a fragmented heap.
+#[test]
+fn android_profile_matchers_stay_within_heap_budget() {
+    if run_exact_in_child(CHILD, NAME) {
+        return;
+    }
+    let config = profile();
+    let modes = config.experimental.clash_api.effective_modes();
+
+    let total = Region::new(GLOBAL);
+    let region = Region::new(GLOBAL);
+    let mut shared = SharedMatchers::default();
+    let router = Router::from_config_sharing(&config.routing, &modes, &mut shared).unwrap();
+    let traffic = region.change();
+    let region = Region::new(GLOBAL);
+    let dns = DnsRouter::new_sharing(&config.dns, &modes, &mut shared).unwrap();
+    let dns_build = region.change();
+    drop(shared);
+    let retained = live(&total.change());
+
+    let stages = [
+        Stage {
+            name: "traffic router",
+            stats: traffic,
+        },
+        Stage {
+            name: "DNS router",
+            stats: dns_build,
+        },
+    ];
+    let report = report(&stages, retained);
+    println!("{report}");
+    if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(summary)
+            .unwrap();
+        file.write_all(report.as_bytes()).unwrap();
+    }
+
+    let conn = |domain: &str| ConnectionInfo {
+        domain: Some(domain.into()),
+        dst_ip: "1.2.3.4".parse().unwrap(),
+        dst_port: 443,
+        src_ip: "10.88.0.2".parse().unwrap(),
+        src_port: 12345,
+        protocol: "tcp",
+        process_name: None,
+        mac: None,
+        dscp: None,
+        clash_mode: 0,
+        ..Default::default()
+    };
+    assert_eq!(router.route(&conn("www.google.com")), "proxy");
+    assert_eq!(router.route(&conn("host2163.example.com")), "direct");
+    assert_eq!(router.route(&conn("a.zone1163.example.net")), "direct");
+    assert_eq!(router.route(&conn("r7-28.example.org")), "direct");
+    drop(dns);
+
+    // Measured with the pinned assets: 3.36 MB retained, 50.2 MB and 136.1k
+    // allocations in total. Before geoip decoding skipped unreferenced codes
+    // and geosite regexes were compiled only into the set: 185.6 MB, 454k;
+    // before inline regexes were, 142.2k.
+    const MIB: isize = 1 << 20;
+    assert!(retained < 4 * MIB, "{report}");
+    let allocated: u64 = stages
+        .iter()
+        .map(|stage| stage.stats.bytes_allocated as u64)
+        .sum();
+    assert!(allocated < 56 * MIB as u64, "{report}");
+    let allocations: usize = stages.iter().map(|stage| stage.stats.allocations).sum();
+    assert!(allocations < 139_000, "{report}");
+}

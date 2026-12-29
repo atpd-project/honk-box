@@ -25,9 +25,9 @@ impl TcpOutbound for KernelTcpDial {
         target_domain: Option<&str>,
         connect_timeout: Duration,
     ) -> anyhow::Result<ProxyStream> {
-        let stream = honk_outbound::util::connect_marked_addr(
+        let stream = honk_transport::util::connect_marked_addr(
             target,
-            Some(honk_outbound::util::bypass_mark()),
+            Some(honk_transport::util::bypass_mark()),
             connect_timeout,
         )
         .await?;
@@ -149,7 +149,7 @@ pub(in crate::control::tests) fn build_lab(
     enter_lab_namespaces()?;
     let client_netns = fresh_test_netns();
     let server_netns = fresh_test_netns();
-    let mut netlink = crate::netlink::NlSock::new()?;
+    let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
     let (lo, _) = netlink.get_link("lo")?;
     netlink.set_link_up(lo, true)?;
     for (host, edge, namespace, ip) in [
@@ -175,22 +175,22 @@ pub(in crate::control::tests) fn lab_config(node: &honk_config::node::Node) -> h
     };
     let mut config = udp_test_config("fullcone", vec![node.clone()], vec![group]);
     config.ensure_builtin_nodes();
-    config.global.lan_interface = vec!["honk-lan0".into()];
-    config.global.wan_interface = vec!["honk-wan0".into()];
-    config.global.dial_mode = "ip".into();
-    config.global.nfqueue_enable = false;
-    config.global.preconnect_node_count = 0;
-    config.global.udp_warm_node_count = 0;
-    config.global.store_subscribe = false;
+    config.ebpf_inbound_mut().lan_interface = vec!["honk-lan0".into()];
+    config.ebpf_inbound_mut().wan_interface = vec!["honk-wan0".into()];
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().preconnect_node_count = 0;
+    config.runtime_mut().udp_warm_node_count = 0;
+    config.runtime_mut().store_subscribe = false;
     config.experimental.cache_file.enabled = Some(false);
-    config.global.tcp_check_url.clear();
-    config.global.udp_check_dns = Some(Vec::new());
+    config.runtime_mut().tcp_check_url.clear();
+    config.runtime_mut().udp_check_dns = Some(Vec::new());
     config.dns.bind.clear();
     config
 }
 
 pub(in crate::control::tests) fn add_address(
-    netlink: &mut crate::netlink::NlSock,
+    netlink: &mut honk_ebpf_runtime::netlink::NlSock,
     index: u32,
     name: &str,
     ip: IpAddr,
@@ -243,7 +243,7 @@ pub(in crate::control::tests) fn pinned_hash_snapshot<K: aya::Pod, V: aya::Pod>(
         "unexpected pinned hash layout for {name}"
     );
     let mut snapshot = Vec::new();
-    crate::ebpf::real::syscall::scan_lookup_batch::<K, V>(
+    honk_ebpf_runtime::ebpf::real::syscall::scan_lookup_batch::<K, V>(
         data.fd().as_fd().as_raw_fd(),
         name,
         elem_flags,

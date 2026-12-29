@@ -22,7 +22,7 @@ impl Drop for ConnectionGuard {
 #[derive(Clone)]
 pub(in crate::control) struct ControlPlaneHandle {
     pub(in crate::control) config: Arc<RwLock<Arc<Config>>>,
-    pub(in crate::control) diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    pub(in crate::control) diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     pub(in crate::control) native: Option<Arc<crate::observe::Observation>>,
     pub(in crate::control) router: Arc<RwLock<Router>>,
     pub(in crate::control) proxy_registry: Arc<ProxyRegistry>,
@@ -32,6 +32,7 @@ pub(in crate::control) struct ControlPlaneHandle {
     pub(in crate::control) stats: Arc<StatsManager>,
     pub(in crate::control) ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
     pub(in crate::control) active_routing_plan: routing_matcher::SharedRoutingPlan,
+    pub(in crate::control) s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
     pub(in crate::control) udp_pool: Arc<UdpEndpointPool>,
     #[cfg(feature = "ebpf")]
     pub(in crate::control) pending_udp_verdicts:

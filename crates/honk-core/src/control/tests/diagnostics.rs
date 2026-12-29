@@ -1,14 +1,14 @@
 use super::support::{canonical_socks5, changed_routing_config, control_plane};
 use super::*;
-use crate::config_diagnostics::{DiagnosticBuckets, DiagnosticSnapshot};
-use crate::subscription::{SubscriptionAuthorizations, SubscriptionSupervisor};
 use honk_config::diagnostic::{DetailedDiagnostic, DiagnosticSources, SafeValue, SettingPath};
 use honk_config::subscription::{DeclaringSource, Subscription};
+use honk_provider::config_diagnostics::{DiagnosticBuckets, DiagnosticSnapshot};
+use honk_provider::subscription::{SubscriptionAuthorizations, SubscriptionSupervisor};
 
 fn warning(code: &'static str, line: usize) -> Vec<DetailedDiagnostic> {
     let mut diagnostic = DetailedDiagnostic::warning(
         code,
-        DiagnosticSources::new(Some("/private/config.dae".into())).root(),
+        DiagnosticSources::new(Some("/private/config.json".into())).root(),
         SettingPath::new("global").field("check_tolerance"),
         SafeValue::Redacted,
         "invalid duration; keeping the default",
@@ -42,9 +42,7 @@ async fn reload(cp: &ControlPlane, config: Config, diagnostics: Vec<DetailedDiag
         diagnostics,
         &DrainTracker::new(),
         &mut authorizations,
-        #[cfg(feature = "native-api")]
         None,
-        #[cfg(feature = "native-api")]
         None,
     )
     .await
@@ -54,7 +52,7 @@ async fn reload(cp: &ControlPlane, config: Config, diagnostics: Vec<DetailedDiag
 
 fn provider_config() -> (Config, DiagnosticBuckets) {
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     let mut buckets = DiagnosticBuckets {
         static_diagnostics: warning("static", 1),
         ..Default::default()
@@ -67,7 +65,7 @@ fn provider_config() -> (Config, DiagnosticBuckets) {
             update_interval: 0,
             ..Default::default()
         };
-        config.nodes.push(canonical_socks5(
+        config.push_node(canonical_socks5(
             code,
             "127.0.0.1",
             1080 + index as u16,
@@ -128,7 +126,7 @@ async fn c14_startup_snapshot_follows_body_and_collection_admission() {
             .unwrap();
     });
     let mut config = Config::default();
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.subscriptions.push(provider);
     let mut supervisor = SubscriptionSupervisor::prepare(&mut config, None, warning("static", 1))
         .await
@@ -140,7 +138,7 @@ async fn c14_startup_snapshot_follows_body_and_collection_admission() {
     assert_eq!(active.diagnostics.len(), 2);
     assert_eq!(active.diagnostics[0].code, "static");
     assert_eq!(active.diagnostics[1].source, 1);
-    assert_eq!(cp.config.read().await.nodes.len(), 1);
+    assert_eq!(cp.config.read().await.node_count(), 1);
     server.await.unwrap();
     supervisor.shutdown().await.unwrap();
 }
@@ -179,7 +177,7 @@ async fn c14_public_reload_replaces_full_candidate_provenance() {
     let (config, buckets) = provider_config();
     let cp = fixture(config.clone(), buckets).await;
     let mut candidate = config;
-    candidate.global.check_tolerance_ms += 1;
+    candidate.runtime_mut().check_tolerance_ms += 1;
 
     assert!(
         cp.reload_runtime_config(
@@ -208,9 +206,9 @@ async fn c14_public_reload_replaces_full_candidate_provenance() {
 async fn c14_full_reload_preserves_provider_ownership_for_clean_refresh() {
     let (mut config, _) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config.clone(), DiagnosticBuckets::default()).await;
-    config.global.check_tolerance_ms += 1;
+    config.runtime_mut().check_tolerance_ms += 1;
 
     assert!(
         cp.reload_runtime_config(
@@ -252,7 +250,7 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
     let cp = fixture(Config::default(), DiagnosticBuckets::default()).await;
     let provider = Subscription::default();
     let mut diagnostics = Vec::new();
-    let nodes = crate::subscription::parse_subscription_content_with_diagnostics(
+    let nodes = honk_provider::subscription::parse_subscription_content_with_diagnostics(
         &provider,
         "socks5://127.0.0.1:1080#accepted\nREMARKS=private-provider-marker",
         &mut diagnostics,
@@ -266,8 +264,7 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
         cp.config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|node| { node.name == "accepted" && node.subscription_id == Some(provider.id) })
     );
     let active = snapshot(&cp).await;
@@ -283,15 +280,15 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
 #[tokio::test]
 async fn c14_sighup_retains_rebased_provider_provenance() {
     let (config, buckets) = provider_config();
-    let retained_nodes = config.nodes.clone();
+    let retained_nodes = config.nodes_vec();
     let cp = fixture(config.clone(), buckets).await;
     let mut candidate = config;
-    candidate.nodes.clear();
-    candidate.global.check_tolerance_ms += 1;
+    candidate.set_nodes(Vec::new());
+    candidate.runtime_mut().check_tolerance_ms += 1;
 
     assert!(reload(&cp, candidate, warning("replacement", 2)).await);
 
-    assert_eq!(cp.config.read().await.nodes, retained_nodes);
+    assert_eq!(cp.config.read().await.nodes_vec(), retained_nodes);
     assert_eq!(
         snapshot(&cp)
             .await
@@ -352,7 +349,7 @@ async fn c14_failed_reload_keeps_active_snapshot() {
     assert_eq!(before.diagnostics[0].code, "active");
     let original = cp.config.read().await.clone();
     let mut config = original.as_ref().clone();
-    config.global.log_level = "debug".into();
+    config.log.level = "debug".into();
     assert!(
         !cp.reload_runtime_config(
             config,
@@ -422,8 +419,7 @@ async fn c14_provider_refresh_replaces_only_its_bucket() {
         cp.config
             .read()
             .await
-            .nodes
-            .iter()
+            .nodes()
             .any(|active| active.id == node.id)
     );
 }
@@ -432,7 +428,7 @@ async fn c14_provider_refresh_replaces_only_its_bucket() {
 async fn c14_unchanged_authorized_refresh_replaces_provenance() {
     let (config, buckets) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config, buckets).await;
     let before = snapshot(&cp).await;
     assert_eq!(before.diagnostics[1].line, Some(1));
@@ -463,14 +459,14 @@ async fn provider_diagnostic(cp: &ControlPlane, id: uuid::Uuid) -> DetailedDiagn
 async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     let declaring = |sources: &DiagnosticSources| {
         Some(DeclaringSource(
-            sources.add(Some("/private/providers.dae".into()), Some(0)),
+            sources.add(Some("/private/providers.json".into()), Some(0)),
         ))
     };
-    let main = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let main = DiagnosticSources::new(Some("/private/config.json".into()));
     let (mut config, buckets) = provider_config();
     config.subscriptions[0].source = Some(DeclaringSource(main.root()));
     let provider = config.subscriptions[0].clone();
-    let node = config.nodes[0].clone();
+    let node = config.nodes().next().unwrap().clone();
     let cp = fixture(config.clone(), buckets).await;
 
     assert!(
@@ -489,7 +485,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     assert_eq!(diagnostic.line, None);
 
     // Moving the declaration into an include changes the configuration.
-    let moved = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let moved = DiagnosticSources::new(Some("/private/config.json".into()));
     let mut candidate = config.clone();
     candidate.subscriptions[0].source = declaring(&moved);
     assert!(reload(&cp, candidate, warning("static", 2)).await);
@@ -501,7 +497,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     );
 
     // Shifting it within that file leaves the configuration equal.
-    let shifted = DiagnosticSources::new(Some("/private/config.dae".into()));
+    let shifted = DiagnosticSources::new(Some("/private/config.json".into()));
     let mut candidate = cp.config.read().await.as_ref().clone();
     candidate.subscriptions[0].source = declaring(&shifted);
     let expected = candidate.subscriptions[0].source.clone().unwrap().0;
@@ -524,7 +520,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
 async fn c14_rejected_refresh_keeps_nodes_and_diagnostics() {
     let (config, buckets) = provider_config();
     let provider = config.subscriptions[0].clone();
-    let foreign = config.nodes[1].clone();
+    let foreign = config.nodes().nth(1).unwrap().clone();
     let cp = fixture(config.clone(), buckets).await;
     let before = snapshot(&cp).await;
     assert_eq!(before.diagnostics[1].code, "first");
@@ -541,9 +537,10 @@ async fn c14_rejected_refresh_keeps_nodes_and_diagnostics() {
 async fn refresh_drops_nodes_another_provider_published() {
     for own in [true, false] {
         let (mut config, buckets) = provider_config();
-        config.nodes.truncate(1);
+        let first_node = config.nodes().next().unwrap().clone();
+        config.set_nodes(vec![first_node.clone()]);
         let (first, second) = (config.subscriptions[0].id, config.subscriptions[1].clone());
-        let mut shared = config.nodes[0].clone();
+        let mut shared = first_node;
         shared.subscription_id = Some(second.id);
         let mut nodes = vec![shared];
         let mut expected = vec![("first", Some(first))];
@@ -562,8 +559,7 @@ async fn refresh_drops_nodes_another_provider_published() {
 
         let config = cp.config.read().await.clone();
         let published: Vec<_> = config
-            .nodes
-            .iter()
+            .nodes()
             .map(|node| (node.name.as_str(), node.subscription_id))
             .collect();
         assert_eq!(published, expected);
@@ -581,7 +577,7 @@ async fn c14_stale_equal_refresh_keeps_nodes_and_diagnostics() {
         !refresh(
             &cp,
             &provider,
-            vec![config.nodes[0].clone()],
+            vec![config.nodes().next().unwrap().clone()],
             warning("stale", 4),
             true
         )
@@ -610,7 +606,6 @@ async fn c14_empty_refresh_has_no_body_snapshot() {
     assert_eq!(cp.config.read().await.as_ref(), &config);
 }
 
-#[cfg(feature = "clash-api")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn c14_get_waits_for_a_consistent_reload_commit() {
     use futures::FutureExt;
@@ -625,54 +620,6 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
         )
         .await,
     );
-    let state = Arc::new(crate::clash_api::ClashState {
-        config: cp.config_handle(),
-        diagnostics: cp.diagnostics_handle(),
-        stats: cp.stats_handle(),
-        alive_set: cp.alive_set(),
-        group_manager: cp.group_manager(),
-        cache_db: None,
-        connection_tracker: cp.connection_tracker(),
-        proxy_registry: cp.proxy_registry(),
-        runtime_registry: cp.runtime_registry(),
-        mode_state: cp.mode_state.clone().unwrap(),
-        datapath_flags: cp.datapath_flags_handle().unwrap(),
-        control: Some(cp.control_client()),
-        ui_download: cp.ui_download_handle(),
-        secret: String::new(),
-        connection_pool: cp.connection_pool(),
-        external_ui: String::new(),
-        router: cp.traffic_router(),
-        log_handle: crate::clash_api::logs::layer::<tracing_subscriber::Registry>().1,
-        dns_service: cp.dns_service(),
-        stream_samplers: Arc::new(crate::clash_api::StreamSamplers::new()),
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let request_polled = Arc::new(tokio::sync::Notify::new());
-    let request_pending = Arc::new(AtomicBool::new(false));
-    let polled = request_polled.clone();
-    let pending = request_pending.clone();
-    let app = crate::clash_api::router(state).layer(axum::middleware::from_fn(
-        move |request: axum::extract::Request, next: axum::middleware::Next| {
-            let polled = polled.clone();
-            let pending = pending.clone();
-            async move {
-                let response = next.run(request);
-                tokio::pin!(response);
-                let first_poll = response.as_mut().now_or_never();
-                pending.store(first_poll.is_none(), Ordering::SeqCst);
-                polled.notify_one();
-                match first_poll {
-                    Some(response) => response,
-                    None => response.await,
-                }
-            }
-        },
-    ));
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
     let entered = Arc::new(tokio::sync::Notify::new());
     let (release, blocked) = std::sync::mpsc::channel();
     let notice = entered.clone();
@@ -685,25 +632,37 @@ async fn c14_get_waits_for_a_consistent_reload_commit() {
         reload(&reloader, changed_routing_config(), warning("new", 2)).await
     });
     entered.notified().await;
-    let response = tokio::spawn(async move {
-        reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(format!("http://{address}/configs"))
-            .send()
-            .await
-            .unwrap()
+
+    let reader_polled = Arc::new(tokio::sync::Notify::new());
+    let reader_pending = Arc::new(AtomicBool::new(false));
+    let polled = reader_polled.clone();
+    let pending = reader_pending.clone();
+    let reader_cp = cp.clone();
+    let snapshot_task = tokio::spawn(async move {
+        let config_handle = reader_cp.config_handle();
+        let read_fut = config_handle.read();
+        tokio::pin!(read_fut);
+        let first_poll = read_fut.as_mut().now_or_never();
+        pending.store(first_poll.is_none(), Ordering::SeqCst);
+        polled.notify_one();
+        let cfg = match first_poll {
+            Some(guard) => guard,
+            None => read_fut.await,
+        };
+        let diag = reader_cp
+            .diagnostics_handle()
+            .read()
+            .snapshot(&cfg.subscriptions);
+        (cfg.log.effective_level().to_owned(), diag)
     });
-    tokio::time::timeout(Duration::from_secs(2), request_polled.notified())
+    tokio::time::timeout(Duration::from_secs(2), reader_polled.notified())
         .await
         .unwrap();
     release.send(()).unwrap();
     assert!(committing.await.unwrap());
-    assert!(request_pending.load(Ordering::SeqCst));
-    let body: serde_json::Value = response.await.unwrap().json().await.unwrap();
-    assert_eq!(body["log-level"], "info");
-    assert_eq!(body["honk-diagnostics"]["generation"], 1);
-    assert_eq!(body["honk-diagnostics"]["diagnostics"][0]["code"], "new");
-    server.abort();
+    assert!(reader_pending.load(Ordering::SeqCst));
+    let (log_level, diag) = snapshot_task.await.unwrap();
+    assert_eq!(log_level, "info");
+    assert_eq!(diag.generation, 1);
+    assert_eq!(diag.diagnostics[0].code, "new");
 }

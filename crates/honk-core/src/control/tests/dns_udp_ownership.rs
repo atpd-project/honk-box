@@ -91,23 +91,21 @@ fn fixture(
 ) {
     let alpha = node("alpha-node", 10001);
     let beta = node("beta-node", 10002);
-    let mut config = Config {
-        nodes: vec![alpha.clone(), beta.clone()],
-        groups: vec![
-            Group {
-                name: "alpha".into(),
-                nodes: vec![alpha.id],
-                ..Default::default()
-            },
-            Group {
-                name: "beta".into(),
-                nodes: vec![beta.id],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    config.global.dial_mode = "ip".into();
+    let mut config = Config::default();
+    config.set_nodes(vec![alpha.clone(), beta.clone()]);
+    config.set_groups(vec![
+        Group {
+            name: "alpha".into(),
+            nodes: vec![alpha.id],
+            ..Default::default()
+        },
+        Group {
+            name: "beta".into(),
+            nodes: vec![beta.id],
+            ..Default::default()
+        },
+    ]);
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "alpha".into();
     config.routing.rules.push(RoutingRule {
         name: "stale-dscp-must-not-route".into(),
@@ -128,7 +126,7 @@ fn fixture(
         honk_outbound::proxy::ProtocolEntry::new(NodeProtocol::Socks5, handler.clone())
             .with_packet(handler),
     );
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let routing_generation = backend.routing_policy_generation() + 1;
     for (client, result) in handoffs {
         let tuples = build_tuples_key(
@@ -685,7 +683,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
 
     let mut config = Config::default();
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.routing.rules = [("8", 0x200), ("16", 0x300)]
         .into_iter()
         .map(|(dscp, mark)| RoutingRule {
@@ -704,7 +702,7 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
     let client = super::addr("10.0.0.23:53000");
     let target = super::addr("203.0.113.53:53");
     let tuples = build_tuples_key(target.ip(), target.port(), client.ip(), client.port(), 17);
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let key: [u8; 40] = super::bytes_of(&tuples).try_into().unwrap();
     backend.routing_handoffs.lock().insert(
         key,
@@ -739,7 +737,6 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
             target,
             first,
             udp_endpoint::queue_now(),
-            #[cfg(feature = "native-api")]
             None,
         )
         .await
@@ -755,7 +752,6 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
                 target,
                 second,
                 udp_endpoint::queue_now(),
-                #[cfg(feature = "native-api")]
                 None,
             )
             .await,
@@ -770,7 +766,6 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
             target,
             second,
             udp_endpoint::queue_now(),
-            #[cfg(feature = "native-api")]
             None,
         )
         .await
@@ -791,7 +786,6 @@ async fn direct_dns_carrier_pins_packet_mark_not_latest_tuple_handoff() {
                     target,
                     invalid,
                     udp_endpoint::queue_now(),
-                    #[cfg(feature = "native-api")]
                     None,
                 )
                 .await,

@@ -8,16 +8,16 @@ const WAIT: Duration = Duration::from_secs(20);
 impl ControlPlane {
     pub(crate) fn tc_health_fixture(
         config: Config,
-        mut backend: crate::ebpf::real::RealEbpfBackend,
+        mut backend: honk_ebpf_runtime::ebpf::real::RealEbpfBackend,
     ) -> anyhow::Result<(Self, impl Future<Output = anyhow::Result<()>>)> {
         let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
         let udp_recovery = config
-            .global
+            .runtime()
             .udp_check_dns
             .as_ref()
             .is_some_and(|targets| !targets.is_empty());
         // The program-only test loader skips the real loader's default-alive initialization.
-        open_group_connectivity(&mut backend, config.groups.len())?;
+        open_group_connectivity(&mut backend, config.group_count())?;
         let plane = Self::new(
             config,
             Box::new(backend),
@@ -45,11 +45,9 @@ impl ControlPlane {
 struct Fixture {
     commands: mpsc::Sender<ControlCommand>,
     phase: watch::Receiver<EnginePhase>,
-    native: Arc<crate::native_api::observation::NativeObservation>,
     backend: Arc<RwLock<Box<dyn EbpfBackend>>>,
     shutdown: Arc<std::sync::atomic::AtomicBool>,
     task: tokio::task::JoinHandle<(ControlPlane, anyhow::Result<()>)>,
-    api: crate::native_api::NativeServer,
     tproxy: SocketAddr,
     peer: tokio::net::TcpListener,
 }
@@ -68,78 +66,67 @@ impl Fixture {
         let mut config = Config::default();
         config.ensure_builtin_nodes();
         let node = canonical_socks5("peer", "127.0.0.1", peer.local_addr()?.port(), None);
-        config.groups = vec![Group {
+        config.set_groups(vec![Group {
             name: "target".into(),
             nodes: vec![node.id],
             policy: honk_config::node::GroupPolicy::Fallback,
             ..Default::default()
-        }];
-        config.nodes.push(node);
+        }]);
+        config.push_node(node);
         config.routing.default_outbound = "target".into();
-        config.global.tproxy_port = free_port();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.ebpf_inbound_mut().tproxy_port = free_port();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.cache_file.enabled = Some(false);
-        config.global.dial_mode = "ip".into();
-        config.global.connect_timeout_ms = 30_000;
-        config.global.preconnect_node_count = 0;
-        config.global.udp_warm_node_count = 0;
-        config.global.check_interval_secs = 3600;
-        config.global.bootstrap_resolver = "127.0.0.1:9".into();
-        config.global.tcp_check_url.clear();
-        config.global.udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
-        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.global.tproxy_port));
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
+        config.runtime_mut().connect_timeout_ms = 30_000;
+        config.runtime_mut().preconnect_node_count = 0;
+        config.runtime_mut().udp_warm_node_count = 0;
+        config.runtime_mut().check_interval_secs = 3600;
+        config.routing.default_domain_resolver = Some(
+            honk_config::routing::DomainResolverConfig::Server("127.0.0.1:9".into()),
+        );
+        config.runtime_mut().tcp_check_url.clear();
+        config.runtime_mut().udp_check_dns = Some(vec!["127.0.0.1:9".into()]);
+        let tproxy = SocketAddr::from(([127, 0, 0, 1], config.ebpf_inbound().tproxy_port));
         let dns = SocketAddr::from(([127, 0, 0, 1], free_port()));
         config.dns.bind = format!("tcp://{dns}");
-        config.dns.upstream[0].address = "127.0.0.1:9".into();
-        config.dns.upstream[0].outbound = Some("direct".into());
+        let mut upstreams = config.dns.upstreams();
+        upstreams[0].address = "127.0.0.1:9".into();
+        upstreams[0].protocol = honk_config::types::DnsProtocol::Udp;
+        upstreams[0].outbound = Some("direct".into());
+        config.dns.set_upstreams(upstreams);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config, peer.local_addr()?);
-        let traffic_geo = crate::routing::GeoRequirements::for_traffic(&config.routing.rules);
-        let dns_geo = crate::dns::routing::DnsRouter::geo_requirements(&config.dns);
-        let sources = crate::routing::GeoSourceSet::load_captured(
-            &traffic_geo.union(&dns_geo),
-            std::path::Path::new(&config.global.data_dir),
-            // Pin test inputs, not a developer's ambient DAE_LOCATION_ASSET directory.
-            |path| {
-                std::fs::read(
-                    std::path::Path::new(&config.global.data_dir).join(path.file_name().unwrap()),
-                )
-                .map(Arc::from)
-            },
-        )?;
-        let router = Router::from_config_with_geo_sources(&config.routing, &sources)?;
-        let dns_router = Arc::new(crate::dns::routing::DnsRouter::new_with_geo_sources(
+        let router = Router::from_config(&config.routing)?;
+        let dns_router = Arc::new(honk_dns::routing::DnsRouter::new_with_modes(
             &config.dns,
-            &sources,
+            &honk_router::builtin_clash_modes(),
         )?);
         let proxy = Arc::new(ProxyRegistry::default_resolver()?);
         let upstream = Arc::new(
-            crate::dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
-                &config.dns.upstream,
+            honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
+                &config.dns.upstreams(),
                 dns_router.clone(),
                 Some(proxy.clone()),
-                config.nodes.clone(),
-                config.groups.clone(),
-                honk_outbound::bootstrap::BootstrapResolver::parse(
-                    &config.global.bootstrap_resolver,
+                config.nodes_vec(),
+                config.groups_vec(),
+                honk_transport::bootstrap::BootstrapResolver::parse(
+                    config.routing.default_domain_resolver_server(),
                 ),
                 config.dns.strategy,
             )?,
         );
-        let hosts = crate::dns::forwarder::HostsSourceSet::load(&config.dns)?.parse()?;
-        let policy = crate::dns::policy::PolicyId::from_config_with_artifacts(
+        let hosts = honk_dns::forwarder::HostsSourceSet::load(&config.dns)?.parse()?;
+        let policy = honk_dns::policy::PolicyId::from_config_with_artifacts(
             &config.dns,
             &hosts.fingerprint(),
-            &dns_router.geo_fingerprint(),
         )?;
         let forwarder = Arc::new(
-            crate::dns::forwarder::DnsForwarder::new(
+            honk_dns::forwarder::DnsForwarder::new(
                 upstream.clone(),
-                Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(
-                    100,
-                ))),
+                Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(100))),
                 dns_router,
             )
             .with_configured_upstreams(&config.dns)
@@ -151,38 +138,38 @@ impl Fixture {
             .experimental
             .cache_file
             .stores_selections()
-            .then(|| crate::state::StateDb::open(std::path::Path::new(&config.global.data_dir)))
+            .then(|| {
+                honk_provider::state::StateDb::open(std::path::Path::new(
+                    &config.runtime().data_dir,
+                ))
+            })
             .transpose()?
             .map(Arc::new);
+        let obs = crate::observe::Observation::for_test(&config);
         let mut plane = ControlPlane::new_with_upstream_pool(
             config,
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router,
             proxy,
             forwarder,
             upstream,
         )?;
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
         plane.init_cache_db(state, None).await;
         plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-            crate::mode::ModeState::native(),
+            crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
         )));
         plane.start_datapath_flags_coordinator()?;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let state = crate::native_api::NativeState::new(
-            &mut plane,
-            address,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        )
-        .await?;
         let phase = plane.observe_phase();
-        let native = Arc::clone(&state.observation);
         let commands = plane.command_sender();
         let backend = plane.ebpf_handle();
         let shutdown = plane.shutdown_requested.clone();
         plane.alive_set().shutdown_health_checks().await?;
-        let api = crate::native_api::NativeServer::start(listener, Arc::new(state));
         let task = tokio::spawn(async move {
             let result = plane.run().await;
             (plane, result)
@@ -190,19 +177,15 @@ impl Fixture {
         let fixture = Self {
             commands,
             phase,
-            native,
             backend,
             shutdown,
             task,
-            api,
             tproxy,
             peer,
         };
         tokio::time::timeout(WAIT, async {
             loop {
-                if *fixture.phase.borrow() == EnginePhase::Running
-                    && fixture.native.probes.running()
-                {
+                if *fixture.phase.borrow() == EnginePhase::Running {
                     break;
                 }
                 assert!(
@@ -256,7 +239,6 @@ impl Fixture {
             failure,
             "unexpected lifecycle result: {result:?}"
         );
-        self.api.shutdown().await;
         plane
     }
 }
@@ -316,7 +298,7 @@ async fn complete_socks(stream: &mut TcpStream) {
 #[ignore = "requires transparent-listener permissions; run in the isolated lifecycle gate"]
 async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> anyhow::Result<()> {
     let mut fixture = Fixture::start_with(|config, _| {
-        config.global.shutdown_wait_connections = true;
+        config.runtime_mut().shutdown_wait_connections = true;
     })
     .await?;
     let mut client = fixture.connect_tcp().await?;
@@ -349,7 +331,7 @@ async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> any
     Ok(())
 }
 
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "ebpf", target_os = "linux"))]
 #[tokio::test]
 async fn a_socket_without_any_receive_trace_is_untraced() {
     use std::os::fd::{FromRawFd, IntoRawFd};
@@ -358,8 +340,9 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
     let socket = unsafe { std::net::UdpSocket::from_raw_fd(read.into_raw_fd()) };
     socket.set_nonblocking(true).unwrap();
     let socket = tokio::net::UdpSocket::from_std(socket).unwrap();
-    let ebpf: RwLock<Box<dyn EbpfBackend>> =
-        RwLock::new(Box::new(crate::ebpf::mock::MockEbpfBackend::new()));
+    let ebpf: RwLock<Box<dyn EbpfBackend>> = RwLock::new(Box::new(
+        honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new(),
+    ));
     let mut batch = sockets::UdpRecvBatch::new().unwrap();
     assert!(
         super::enable_receive_trace(&ebpf, &mut batch, &socket)
@@ -368,13 +351,13 @@ async fn a_socket_without_any_receive_trace_is_untraced() {
     );
 }
 
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "ebpf", target_os = "linux"))]
 #[test]
 fn udp_trace_is_reported_until_a_listener_generation_traces() {
-    let degradations = crate::degradations::Degradations::default();
+    let degradations = honk_ebpf_runtime::degradations::Degradations::default();
     let reason = || {
         degradations
-            .get(crate::degradations::Component::UdpTrace)
+            .get(honk_ebpf_runtime::degradations::Component::UdpTrace)
             .map(|issue| issue.reason)
     };
     for (unavailable, expected) in [
@@ -390,7 +373,7 @@ fn udp_trace_is_reported_until_a_listener_generation_traces() {
     assert_eq!(reason(), None);
 }
 
-async fn mock_plane(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlane {
+async fn mock_plane(backend: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend) -> ControlPlane {
     let plane = crate::control::tests::support::control_plane(Config::default());
     *plane.ebpf.write().await = Box::new(backend);
     plane
@@ -398,11 +381,11 @@ async fn mock_plane(backend: crate::ebpf::mock::MockEbpfBackend) -> ControlPlane
 
 #[tokio::test]
 async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow::Result<()> {
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let observed = backend.quiesce_datapath_ready.clone();
     let mut plane = mock_plane(backend).await;
     plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
-        crate::mode::ModeState::native(),
+        crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
     )));
     plane.start_datapath_flags_coordinator()?;
     plane.initialize_datapath_flags(true, true).await?;
@@ -422,7 +405,7 @@ async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow
 
 #[tokio::test]
 async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> {
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     let detached = backend.detach_calls.clone();
     let mut plane = mock_plane(backend).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
@@ -446,16 +429,16 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "clash-api")]
+#[cfg(feature = "clash_api")]
 #[tokio::test(start_paused = true)]
 async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
-    let mut plane = mock_plane(crate::ebpf::mock::MockEbpfBackend::new()).await;
+    let mut plane = mock_plane(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
-    *plane.ui_download.lock().await = Some(crate::clash_api::ui::UiDownloadTask::from_handle(
-        tokio::spawn(async move {
+    *plane.ui_download.lock().await = Some(
+        crate::control::ui_download::UiDownloadTask::from_handle(tokio::spawn(async move {
             let _ = parked.await;
-        }),
-    ));
+        })),
+    );
     let slot = Arc::clone(&plane.ui_download);
     let shutdown = plane.shutdown_runtime(None, None);
     tokio::pin!(shutdown);

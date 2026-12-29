@@ -1,5 +1,6 @@
 use super::handoff::HandoffResult;
 use crate::control::*;
+use honk_router::SniffPlan;
 
 /// Clash lists captured hops exit first. A collapsed exit and the selected `direct` remain distinct.
 pub(super) fn connection_chains(
@@ -32,7 +33,6 @@ pub(super) struct RoutingDecision {
     pub(super) mark: Option<honk_outbound::proxy::DirectMark>,
     pub(super) matched_rule: Option<(String, String)>,
     pub(super) reroute_by_sniffed_domain: bool,
-    #[cfg(feature = "native-api")]
     pub(super) native_route: Option<super::observation::RouteObservation>,
 }
 
@@ -56,6 +56,7 @@ pub(super) fn build_connection_info(
     client_addr: std::net::SocketAddr,
     protocol: &'static str,
     handoff: Option<&HandoffResult>,
+    clash_mode: u8,
 ) -> ConnectionInfo {
     ConnectionInfo {
         domain,
@@ -67,7 +68,32 @@ pub(super) fn build_connection_info(
         process_name: handoff.and_then(|ho| ho.process_name()),
         mac: handoff.and_then(|ho| ho.mac_address()),
         dscp: handoff.map(|ho| ho.dscp),
+        clash_mode,
+        inbound: None,
+        inbound_type: None,
+        auth_user: None,
+        ..Default::default()
     }
+}
+
+pub(super) fn build_udp_connection_info(
+    domain: Option<String>,
+    sniffed_protocol: Option<&'static str>,
+    original_dst: std::net::SocketAddr,
+    client_addr: std::net::SocketAddr,
+    handoff: Option<&HandoffResult>,
+    clash_mode: u8,
+) -> ConnectionInfo {
+    let mut info = build_connection_info(
+        domain,
+        original_dst,
+        client_addr,
+        "udp",
+        handoff,
+        clash_mode,
+    );
+    info.sniffed_protocol = sniffed_protocol;
+    info
 }
 
 impl ControlPlaneHandle {
@@ -77,8 +103,7 @@ impl ControlPlaneHandle {
     /// SNI sent by the client. Both IPv4 and IPv6 results are checked.
     ///
     /// When the connection is dual-stack but our resolver only returns the
-    /// other family (common when the DNS strategy suppresses AAAA — e.g.
-    /// `ipversion_prefer: 4` with A answers present, or an only-mode), the
+    /// other family (common with an `ipv4_only` or `ipv6_only` strategy), the
     /// check **trusts the SNI** instead of discarding it.
     /// Falling back to IP-only would mis-route CDN IPv6 (e.g. `tracker.m-team.cc`
     /// on Cloudflare AAAA) via `dport(443) → proxy` despite
@@ -90,7 +115,7 @@ impl ControlPlaneHandle {
         source: std::net::SocketAddr,
     ) -> RealityOutcome {
         let dns_timeout = std::time::Duration::from_millis(
-            self.config.read().await.global.dns_resolve_timeout_ms,
+            self.config.read().await.runtime().dns_resolve_timeout_ms,
         );
         let resolution = self.dns_resolver.resolve_for_source(domain, source);
         crate::observe::scope_pin!(resolution);
@@ -156,6 +181,37 @@ impl ControlPlaneHandle {
         }
     }
 
+    /// What to sniff an unsniffed flow for; `None` leaves it unsniffed.
+    pub(super) async fn sniff_plan(&self, conn_info: &ConnectionInfo) -> Option<SniffPlan> {
+        let router = self.router.read().await;
+        let facts = if router.has_sniff_rules() {
+            self.domain_facts(&router, conn_info.dst_ip).await
+        } else {
+            None
+        };
+        router.sniff_plan(conn_info, facts.as_ref())
+    }
+
+    /// What the kernel knows from DNS about the names behind `dst_ip`. The
+    /// caller holds `router`, whose predicate ids the facts refer to.
+    async fn domain_facts(
+        &self,
+        router: &Router,
+        dst_ip: std::net::IpAddr,
+    ) -> Option<honk_router::DomainRouting> {
+        if router.domain_predicate_count() == 0 {
+            return None;
+        }
+        let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
+        match self.ebpf.read().await.domain_ip_bitmap(&key) {
+            Ok(facts) => facts,
+            Err(error) => {
+                debug!(%error, %dst_ip, "failed to read domain facts");
+                None
+            }
+        }
+    }
+
     /// Whether a sniffed domain should participate in userspace routing.
     /// `domain_verified` gates `domain`; `domain+` preserves the initial
     /// IP-rule decision, while `domain++` always re-evaluates it.
@@ -196,11 +252,14 @@ impl ControlPlaneHandle {
     pub(super) fn should_write_sniffed_domain_bitmap(
         handoff: Option<&HandoffResult>,
         reroute_by_sniffed_domain: bool,
+        plan: Option<&SniffPlan>,
     ) -> bool {
-        reroute_by_sniffed_domain
-            || handoff
-                .map(|handoff| handoff.outbound == OutboundIndex::ControlPlaneRouting as u8)
-                .unwrap_or(true)
+        // The kernel would apply the published name to the rules above the sniff too.
+        !plan.is_some_and(|plan| plan.after_domain_rules)
+            && (reroute_by_sniffed_domain
+                || handoff
+                    .map(|handoff| handoff.outbound == OutboundIndex::ControlPlaneRouting as u8)
+                    .unwrap_or(true))
     }
 
     pub(super) async fn prepare_routing(
@@ -210,7 +269,7 @@ impl ControlPlaneHandle {
         domain_verified: bool,
         handoff: Option<&HandoffResult>,
         handoff_group: Option<&str>,
-        #[cfg(feature = "native-api")] record_route: bool,
+        record_route: bool,
     ) -> RoutingDecision {
         let reroute_by_sniffed_domain = Self::should_reroute_sniffed_domain(
             dial_mode,
@@ -235,7 +294,6 @@ impl ControlPlaneHandle {
                 mark: honk_outbound::proxy::DirectMark::new(handoff.mark),
                 matched_rule: None,
                 reroute_by_sniffed_domain: false,
-                #[cfg(feature = "native-api")]
                 native_route: record_route.then(super::observation::RouteObservation::kernel),
             };
         }
@@ -250,7 +308,6 @@ impl ControlPlaneHandle {
         if !route_with_domain {
             routing_conn_info.domain = None;
         }
-        #[cfg(feature = "native-api")]
         let mut native_route = (record_route
             && handoff.is_some_and(|handoff| {
                 handoff.outbound != OutboundIndex::ControlPlaneRouting as u8
@@ -259,7 +316,13 @@ impl ControlPlaneHandle {
         .then(super::observation::RouteObservation::kernel);
         let (userspace_outbound, userspace_must, userspace_mark, matched_rule) = {
             let router = self.router.read().await;
-            #[cfg(feature = "native-api")]
+            // A rule the kernel left to userspace may be followed by rules it
+            // would have matched from DNS.
+            let facts = if routing_conn_info.domain.is_none() || routing_conn_info.sniffed_by_rule {
+                self.domain_facts(&router, routing_conn_info.dst_ip).await
+            } else {
+                None
+            };
             let matched = if record_route
                 && native_route.is_none()
                 && let Some(native) = &self.native
@@ -268,7 +331,7 @@ impl ControlPlaneHandle {
                 let generation = self.diagnostics.read().generation;
                 let observed = router.route_full_observed(
                     &routing_conn_info,
-                    None,
+                    facts.as_ref(),
                     crate::observe::flows::MAX_RULE_VALUES,
                 );
                 let rules = crate::observe::rules::observed_rule_evaluations(
@@ -288,10 +351,8 @@ impl ControlPlaneHandle {
                 ));
                 observed.matched
             } else {
-                router.route_full(&routing_conn_info)
+                router.route_full_with_domain_bitmap(&routing_conn_info, facts.as_ref())
             };
-            #[cfg(not(feature = "native-api"))]
-            let matched = router.route_full(&routing_conn_info);
             // First matching rule's action, else the configured fallback action.
             let action = matched.as_ref().map_or(router.fallback(), |hit| hit.action);
             (
@@ -331,7 +392,6 @@ impl ControlPlaneHandle {
             mark,
             matched_rule,
             reroute_by_sniffed_domain,
-            #[cfg(feature = "native-api")]
             native_route,
         }
     }
@@ -345,7 +405,7 @@ impl ControlPlaneHandle {
         let Some(bitmap) = router.domain_bitmap(domain) else {
             return;
         };
-        let lpm_key = crate::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
+        let lpm_key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(dst_ip);
         let mut ebpf = self.ebpf.write().await;
         match ebpf.add_domain_ip_bitmap(&lpm_key, &bitmap) {
             Ok(()) => debug!(%domain, %dst_ip, "sniffed domain facts published"),
@@ -459,7 +519,7 @@ mod chains_tests {
     }
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(test)]
 mod native_tests {
     use super::*;
 
@@ -484,6 +544,7 @@ mod native_tests {
             "127.0.0.1:1234".parse().unwrap(),
             "tcp",
             Some(&handoff),
+            0,
         );
         let _router = handle.router.write().await;
         let decision = tokio::time::timeout(
@@ -495,5 +556,272 @@ mod native_tests {
         assert_eq!(decision.outbound, "direct");
         assert!(decision.matched_rule.is_none());
         handle.connection_tracker.disable_native();
+    }
+}
+
+#[cfg(test)]
+mod udp_sniff_routing_tests {
+    use super::*;
+    use crate::control::packet_sniffer::UdpSniffProtocol;
+    use crate::control::quic::test_utils as quic_test_utils;
+    use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
+
+    fn make_udp_sniff_config(rules: Vec<RoutingRule>) -> Config {
+        let mut config = Config::default();
+        let mut groups = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for rule in &rules {
+            let target = rule.outbound.as_str();
+            if !matches!(
+                target,
+                Config::BUILTIN_DIRECT_NODE | Config::BUILTIN_BLOCK_NODE
+            ) && seen.insert(target.to_owned())
+            {
+                groups.push(honk_config::node::Group {
+                    name: target.to_owned(),
+                    ..Default::default()
+                });
+            }
+        }
+        config.set_groups(groups);
+        config.routing.rules = rules;
+        config.routing.default_outbound = "direct".into();
+        config.ensure_builtin_nodes();
+        config
+    }
+
+    async fn control_plane_handle_with_router(config: Config) -> ControlPlaneHandle {
+        let router = Router::from_config(&config.routing).expect("test router");
+        let plane = crate::control::tests::support::control_plane(config);
+        let handle = plane.spawn_handle();
+        *handle.router.write().await = router;
+        handle
+    }
+
+    fn protocol_rule(proto: &str, outbound: &str) -> RoutingRule {
+        RoutingRule {
+            name: format!("proto-{proto}"),
+            condition: RoutingCondition {
+                protocol: vec![proto.into()],
+                ..Default::default()
+            },
+            outbound: RoutingOutbound::Simple(outbound.into()),
+            priority: 0,
+            must: false,
+            mark: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_data_plane_sniff_routes_all_six_l7_protocols_and_skips_when_disabled() {
+        let config = make_udp_sniff_config(vec![
+            protocol_rule("stun", "stun-out"),
+            protocol_rule("dtls", "dtls-out"),
+            protocol_rule("ntp", "ntp-out"),
+            protocol_rule("bittorrent", "bt-out"),
+            protocol_rule("quic", "quic-out"),
+            protocol_rule("dns", "dns-out"),
+        ]);
+        let handle = control_plane_handle_with_router(config).await;
+        let client: std::net::SocketAddr = "10.0.0.2:41000".parse().unwrap();
+        let dst: std::net::SocketAddr = "198.51.100.10:443".parse().unwrap();
+
+        let mut stun = vec![0u8; 20];
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+
+        let mut dtls = vec![0u8; 20];
+        dtls[0] = 22;
+        dtls[1] = 0xfe;
+        dtls[2] = 0xfd;
+        dtls[11..13].copy_from_slice(&7u16.to_be_bytes());
+
+        let mut ntp = vec![0u8; 48];
+        ntp[0] = 0x23;
+
+        let mut bt = vec![0u8; 16];
+        bt[0..8].copy_from_slice(&0x0000_0417_2710_1980u64.to_be_bytes());
+
+        let quic = quic_test_utils::rfc9001_client_initial();
+
+        let mut dns = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        dns.extend_from_slice(&[
+            7, b'e', b'x', b'a', b'm', b'p', b'l', b'e', 3, b'c', b'o', b'm', 0, 0x00, 0x01, 0x00,
+            0x01,
+        ]);
+
+        let cases: &[(&[u8], UdpSniffProtocol, &str)] = &[
+            (&stun, UdpSniffProtocol::Stun, "stun-out"),
+            (&dtls, UdpSniffProtocol::Dtls, "dtls-out"),
+            (&ntp, UdpSniffProtocol::Ntp, "ntp-out"),
+            (&bt, UdpSniffProtocol::BitTorrent, "bt-out"),
+            (&quic, UdpSniffProtocol::Quic, "quic-out"),
+            (&dns, UdpSniffProtocol::Dns, "dns-out"),
+        ];
+
+        for (payload, expected_proto, expected_outbound) in cases {
+            let sniffed = handle
+                .sniff_udp_first_datagram(Some(&SniffPlan::ALL), client, dst, payload, None)
+                .await;
+            assert_eq!(sniffed.protocol, Some(*expected_proto));
+            let info = build_udp_connection_info(
+                sniffed.domain,
+                sniffed.protocol.map(UdpSniffProtocol::as_str),
+                dst,
+                client,
+                None,
+                0,
+            );
+            let decision = handle
+                .prepare_routing(DialMode::DomainPlusPlus, &info, false, None, None, false)
+                .await;
+            assert_eq!(
+                decision.outbound, *expected_outbound,
+                "protocol {:?} should route to {expected_outbound}",
+                expected_proto
+            );
+
+            // When sniffing is disabled (skip_sniff = true, e.g. DialMode::Ip),
+            // neither domain nor sniffed_protocol is populated and routing falls back.
+            let skipped = handle
+                .sniff_udp_first_datagram(None, client, dst, payload, None)
+                .await;
+            assert_eq!(skipped.domain, None);
+            assert_eq!(skipped.protocol, None);
+            let skipped_info = build_udp_connection_info(
+                skipped.domain,
+                skipped.protocol.map(UdpSniffProtocol::as_str),
+                dst,
+                client,
+                None,
+                0,
+            );
+            let skipped_decision = handle
+                .prepare_routing(DialMode::Ip, &skipped_info, false, None, None, false)
+                .await;
+            assert_eq!(skipped_decision.outbound, "direct");
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_data_plane_reads_quic_positive_domain_cache_for_subsequent_flow() {
+        let config = make_udp_sniff_config(vec![
+            RoutingRule {
+                name: "example-quic-domain".into(),
+                condition: RoutingCondition {
+                    domain: vec!["example.com".into()],
+                    ..Default::default()
+                },
+                outbound: RoutingOutbound::Simple("quic-domain-out".into()),
+                priority: 0,
+                must: false,
+                mark: 0,
+            },
+            protocol_rule("stun", "stun-out"),
+            protocol_rule("quic", "quic-proto-out"),
+        ]);
+        let handle = control_plane_handle_with_router(config).await;
+        let src1: std::net::SocketAddr = "10.0.0.9:12345".parse().unwrap();
+        let src2: std::net::SocketAddr = "10.0.0.9:54321".parse().unwrap();
+        let dst: std::net::SocketAddr = "8.8.8.8:443".parse().unwrap();
+
+        // 1) Initial QUIC handshake populates the 5m positive domain cache.
+        let initial = quic_test_utils::rfc9001_client_initial();
+        let first = handle
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src1, dst, &initial, None)
+            .await;
+        assert_eq!(first.domain.as_deref(), Some("example.com"));
+        assert_eq!(first.protocol, Some(UdpSniffProtocol::Quic));
+
+        // 2) Subsequent non-Initial (short-header) datagram from a new source port
+        // to the same (src_ip, dst_ip, dst_port) reuses the cached domain on the data path.
+        let short_header = vec![0x43u8; 40];
+        let second = handle
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src2, dst, &short_header, None)
+            .await;
+        assert_eq!(second.domain.as_deref(), Some("example.com"));
+        assert_eq!(second.protocol, Some(UdpSniffProtocol::Quic));
+
+        let info2 = build_udp_connection_info(
+            second.domain,
+            second.protocol.map(UdpSniffProtocol::as_str),
+            dst,
+            src2,
+            None,
+            0,
+        );
+        let decision2 = handle
+            .prepare_routing(DialMode::DomainPlusPlus, &info2, false, None, None, false)
+            .await;
+        assert_eq!(decision2.outbound, "quic-domain-out");
+
+        // 3) A STUN packet to the same dst must NOT inherit the cached QUIC domain.
+        let mut stun = vec![0u8; 20];
+        stun[4..8].copy_from_slice(&[0x21, 0x12, 0xa4, 0x42]);
+        let stun_res = handle
+            .sniff_udp_first_datagram(Some(&SniffPlan::ALL), src2, dst, &stun, None)
+            .await;
+        assert_eq!(stun_res.domain, None);
+        assert_eq!(stun_res.protocol, Some(UdpSniffProtocol::Stun));
+    }
+
+    #[tokio::test]
+    async fn a_quic_hello_with_ech_routes_by_domain_is_ech() {
+        use crate::control::udp_endpoint::EndpointReservation;
+
+        let mut config = make_udp_sniff_config(vec![
+            RoutingRule {
+                name: "outer-name".into(),
+                condition: RoutingCondition {
+                    domain: vec!["outer.example".into()],
+                    ..Default::default()
+                },
+                outbound: RoutingOutbound::Simple("outer-out".into()),
+                priority: 0,
+                must: false,
+                mark: 0,
+            },
+            RoutingRule {
+                name: "ech".into(),
+                condition: RoutingCondition {
+                    domain_is_ech: true,
+                    ..Default::default()
+                },
+                outbound: RoutingOutbound::Simple("ech-out".into()),
+                priority: 0,
+                must: false,
+                mark: 0,
+            },
+        ]);
+        config.routing.default_outbound = "block".into();
+        let handle = control_plane_handle_with_router(config).await;
+        let ech = [0xfe, 0x0d, 0x00, 0x04, 0x00, 0x01, 0x02, 0x03];
+        let hello = quic_test_utils::build_client_hello_with(Some("outer.example"), &ech);
+        let packet = quic_test_utils::protect_initial_packet(
+            b"dcid1234",
+            b"",
+            1,
+            0,
+            1,
+            &quic_test_utils::wrap_crypto_frame(0, &hello),
+        );
+        let permit = Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap();
+        let EndpointReservation::Initializing(lease) = handle.udp_pool.reserve_or_enqueue(
+            "10.0.0.9:12345".parse().unwrap(),
+            "192.0.2.1:443".parse().unwrap(),
+            &packet,
+            permit,
+            &handle.stats,
+        ) else {
+            panic!("fresh lease");
+        };
+        // The group has no members, so the flow ends once it is charged to it.
+        handle.serve_udp_connection(lease).await.unwrap();
+        let stats = handle.stats.snapshot();
+        assert_eq!(stats.get("ech-out").map(|out| out.total_conns), Some(1));
+        assert!(!stats.contains_key("outer-out"));
     }
 }

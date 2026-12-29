@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::RouteHealthRevision;
-use honk_outbound::group::{OwnedTarget, ScoreSelectionPlan, Target};
+use honk_group::alive::RouteHealthRevision;
+use honk_group::group::{OwnedTarget, ScoreSelectionPlan, Target};
 mod connectivity;
 mod dns;
 mod fingerprint;
@@ -10,15 +10,16 @@ mod transaction;
 mod warm;
 pub(in crate::control) use warm::WarmTask;
 
+#[cfg(test)]
+pub(in crate::control) use crate::engine::reload::subscription_nodes_unchanged;
 pub(in crate::control) use fingerprint::{
     declaring_sources_replaced, dns_routing_state_reusable, effective_config_unchanged,
-    routing_state_reusable, subscription_nodes_unchanged,
+    routing_policy_changed, routing_state_reusable,
 };
-pub(crate) use policy::{LogFiles, StartupDowngrades, restart_required_fields};
+pub use policy::{LogFiles, StartupDowngrades, restart_required_fields};
 #[cfg(test)]
 pub(in crate::control) use policy::{RestartField, restart_required_changes};
-#[cfg(feature = "native-api")]
-pub(crate) use transaction::rebase_subscription_nodes;
+pub use transaction::rebase_subscription_nodes;
 
 #[cfg(test)]
 pub(in crate::control) use warm::{
@@ -27,16 +28,19 @@ pub(in crate::control) use warm::{
 };
 
 #[cfg(test)]
-pub(in crate::control) use subscription::config_with_subscription_nodes;
+pub(in crate::control) use crate::engine::reload::config_with_subscription_nodes;
 
-#[cfg(test)]
-pub(in crate::control) use connectivity::sync_health_check_nodes;
 pub(in crate::control) use connectivity::{
-    OutboundHealthIndex, build_outbound_id_map, extend_route_health_dependencies,
-    group_check_url_registrations, group_connectivity_snapshot, group_datapath_alive,
+    OutboundHealthIndex, bare_node_datapath_alive, build_outbound_id_map_with_plan,
+    extend_route_health_dependencies, group_check_url_registrations, group_datapath_alive,
     health_registrations, idle_group_registrations, initial_route_connectivity,
     install_interrupt_callback, install_selector_warm_callback, open_group_connectivity,
-    publish_group_connectivity, publish_group_probe_state,
+    publish_group_connectivity, publish_group_probe_state, routing_plan_connectivity_snapshot,
+    sync_probe_intervals,
+};
+#[cfg(test)]
+pub(in crate::control) use connectivity::{
+    build_outbound_id_map, group_connectivity_snapshot, sync_health_check_nodes,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -44,23 +48,20 @@ pub(in crate::control) enum OutboundConstraint {
     #[default]
     Any,
     Group,
-    #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
     Node(uuid::Uuid),
-    #[cfg(feature = "native-api")]
     Unavailable,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct ResolvedScorePlan {
-    pub(super) mode: honk_outbound::group::SelectionPlanMode,
+    pub(super) mode: honk_group::group::SelectionPlanMode,
     pub(super) targets: Vec<OwnedTarget>,
     pub(super) health_family: IpVersion,
     pub(super) route_revision: RouteHealthRevision,
-    pub(super) feedback: Vec<Option<honk_outbound::group::ScoreAttempt>>,
+    pub(super) feedback: Vec<Option<honk_group::group::ScoreAttempt>>,
     pub(super) selection_chains: Vec<Vec<String>>,
     pub(super) final_owners: Vec<Vec<String>>,
-    #[cfg(feature = "native-api")]
-    pub(super) observation: Option<Arc<honk_outbound::group::observation::SelectionObservation>>,
+    pub(super) observation: Option<Arc<honk_group::group::observation::SelectionObservation>>,
 }
 
 fn own_score_plan(
@@ -95,7 +96,6 @@ fn own_score_plan(
         feedback,
         selection_chains,
         final_owners,
-        #[cfg(feature = "native-api")]
         observation: plan.observation,
     }
 }
@@ -103,8 +103,8 @@ fn own_score_plan(
 pub(super) fn resolve_urltest_retry_plan_for_target(
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
-    original: Option<&honk_outbound::group::ScoreContinuation>,
+    context: &honk_group::group::ScoreSelectionContext,
+    original: Option<&honk_group::group::ScoreContinuation>,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,
@@ -115,10 +115,10 @@ pub(super) fn resolve_urltest_retry_plan_for_target(
 pub(super) fn resolve_score_retry_plan_for_target(
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
     failed_node: uuid::Uuid,
     final_owners: &[String],
-    original: &honk_outbound::group::ScoreContinuation,
+    original: &honk_group::group::ScoreContinuation,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,
@@ -136,28 +136,28 @@ pub(super) fn resolve_outbound_plan_for_target(
     config: &Config,
     group_manager: &GroupManager,
     outbound_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
     constraint: OutboundConstraint,
 ) -> ResolvedScorePlan {
-    if matches!(constraint, OutboundConstraint::Group) {
+    if matches!(constraint, OutboundConstraint::Group)
+        && (group_manager.group(outbound_name).is_some()
+            || !config.is_s1_routing_target(outbound_name))
+    {
         return resolve_group_outbound_plan_for_target(group_manager, outbound_name, context);
     }
-    #[cfg(feature = "native-api")]
     if match constraint {
         OutboundConstraint::Unavailable => true,
-        #[cfg(any(feature = "clash-api", test))]
-        OutboundConstraint::Node(id) => !config.nodes.iter().any(|node| node.id == id),
+        OutboundConstraint::Node(id) => !config.nodes().any(|node| node.id == id),
         OutboundConstraint::Any | OutboundConstraint::Group => false,
     } {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: Vec::new(),
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
             feedback: Vec::new(),
             selection_chains: Vec::new(),
             final_owners: Vec::new(),
-            #[cfg(feature = "native-api")]
             observation: None,
         };
     }
@@ -165,30 +165,31 @@ pub(super) fn resolve_outbound_plan_for_target(
         && let Some(node) = config.builtin_node(outbound_name)
     {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: vec![OwnedTarget::node(node)],
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
             feedback: vec![None],
             selection_chains: vec![vec![outbound_name.to_owned()]],
             final_owners: vec![Vec::new()],
-            #[cfg(feature = "native-api")]
             observation: None,
         };
     }
-    if let Some(node) = config.nodes.iter().find(|node| match constraint {
+    if let Some(node) = config.nodes().find(|node| match constraint {
         OutboundConstraint::Any => node.name == outbound_name,
-        OutboundConstraint::Group => false,
-        #[cfg(all(feature = "native-api", any(feature = "clash-api", test)))]
+        OutboundConstraint::Group => Config::is_s1_bare_node(node) && node.name == outbound_name,
         OutboundConstraint::Node(id) => node.id == id,
-        #[cfg(feature = "native-api")]
         OutboundConstraint::Unavailable => false,
     }) {
-        let health_family = if group_manager.is_node_selectable_for_domain(
-            node.id,
-            context.probe_domain,
-            context.health_family,
-        ) {
+        let is_s1_target = Config::is_s1_bare_node(node) && config.is_s1_routing_target(&node.name);
+        // A bridge has no server that can be down. An S1 bare node retains the
+        // sole-TCP-leaf recovery dial matching a 1-leaf explicit group.
+        let health_family = if node.protocol() == NodeProtocol::Bridge
+            || group_manager.is_node_selectable_for_domain(
+                node.id,
+                context.probe_domain,
+                context.health_family,
+            ) {
             Some(context.health_family)
         } else if context.health_family == IpVersion::V6
             && group_manager.is_node_selectable_for_domain(
@@ -198,17 +199,19 @@ pub(super) fn resolve_outbound_plan_for_target(
             )
         {
             Some(IpVersion::V4)
+        } else if is_s1_target && context.probe_domain == ProbeDomain::Tcp {
+            Some(context.health_family)
         } else {
             None
         };
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: health_family
                 .map(|_| OwnedTarget::node(node.clone()))
                 .into_iter()
                 .collect(),
             health_family: health_family.unwrap_or(context.health_family),
-            route_revision: if context.network == honk_outbound::group::SelectionNetwork::Udp
+            route_revision: if context.network == honk_group::group::SelectionNetwork::Udp
                 && node.protocol() == NodeProtocol::Chain
                 && health_family.is_some()
             {
@@ -222,24 +225,18 @@ pub(super) fn resolve_outbound_plan_for_target(
                 .into_iter()
                 .collect(),
             final_owners: health_family.map(|_| Vec::new()).into_iter().collect(),
-            #[cfg(feature = "native-api")]
             observation: None,
         };
     }
-    if !config
-        .groups
-        .iter()
-        .any(|group| group.name == outbound_name)
-    {
+    if !config.groups().any(|group| group.name == outbound_name) {
         return ResolvedScorePlan {
-            mode: honk_outbound::group::SelectionPlanMode::Authoritative,
+            mode: honk_group::group::SelectionPlanMode::Authoritative,
             targets: vec![OwnedTarget::node(Config::builtin_direct_node())],
             health_family: context.health_family,
             route_revision: RouteHealthRevision::default(),
             feedback: vec![None],
             selection_chains: vec![vec![Config::BUILTIN_DIRECT_NODE.to_owned()]],
             final_owners: vec![Vec::new()],
-            #[cfg(feature = "native-api")]
             observation: None,
         };
     }
@@ -249,7 +246,7 @@ pub(super) fn resolve_outbound_plan_for_target(
 pub(super) fn resolve_group_outbound_plan_for_target(
     group_manager: &GroupManager,
     group_name: &str,
-    context: &honk_outbound::group::ScoreSelectionContext,
+    context: &honk_group::group::ScoreSelectionContext,
 ) -> ResolvedScorePlan {
     own_score_plan(
         group_manager,

@@ -52,7 +52,16 @@ impl PacketSendFailure {
     }
 }
 
-fn classify_send_error(endpoint: &UdpEndpoint, error: io::Error) -> PacketSendFailure {
+/// A later datagram of the wrong size is lost alone; the first one is refused so
+/// that its flow never starts.
+fn classify_send_error(endpoint: &UdpEndpoint, error: io::Error, first: bool) -> PacketSendFailure {
+    let error = honk_transport::error::send_size_refusal(error);
+    if !first
+        && honk_outbound::proxy::io_packet_rejection(&error)
+            == Some(honk_outbound::proxy::PacketRejection::InvalidSize)
+    {
+        return PacketSendFailure::Congestion(error);
+    }
     match honk_outbound::proxy::packet_error_class(&error) {
         honk_outbound::proxy::PacketErrorClass::Rejected => PacketSendFailure::Rejected(error),
         honk_outbound::proxy::PacketErrorClass::Congestion => PacketSendFailure::Congestion(error),
@@ -239,10 +248,10 @@ pub(super) struct UdpDriverContext {
     pub(super) foreign_replies: Arc<ForeignReplySockets>,
     pub(super) client_addr: SocketAddr,
     pub(super) client_dst: SocketAddr,
-    pub(super) alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    pub(super) alive_set: Arc<honk_group::alive::AliveDialerSet>,
     pub(super) stats: Arc<StatsManager>,
     pub(super) outbound_tracker: OutboundTracker,
-    pub(super) health_family: honk_outbound::alive::IpVersion,
+    pub(super) health_family: honk_group::alive::IpVersion,
 }
 
 impl Drop for UdpDriverCleanupGuard {
@@ -365,8 +374,8 @@ pub(super) fn score_driver_outcome(
 
 fn report_flow_failure(
     endpoint: &UdpEndpoint,
-    alive_set: &honk_outbound::alive::AliveDialerSet,
-    family: honk_outbound::alive::IpVersion,
+    alive_set: &honk_group::alive::AliveDialerSet,
+    family: honk_group::alive::IpVersion,
     error: &io::Error,
 ) {
     if let Some(evidence) = &endpoint.evidence
@@ -376,13 +385,12 @@ fn report_flow_failure(
     } else {
         alive_set.report_unavailable_traffic(
             endpoint.node_id,
-            honk_outbound::alive::ProbeDomain::DataUdp,
+            honk_group::alive::ProbeDomain::DataUdp,
             family,
         );
     }
 }
 
-#[cfg(feature = "native-api")]
 impl UdpEndpoint {
     fn finish_native_driver(&self, result: &io::Result<()>) {
         if let EndpointTransport::Source(source) = &self.transport
@@ -428,7 +436,7 @@ impl UdpEndpointPool {
         endpoint: Arc<UdpEndpoint>,
         queue_rx: mpsc::Receiver<QueuedDatagram>,
         reply_socket: impl Into<DriverReplySocket>,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         stats: Arc<StatsManager>,
         outbound_tracker: OutboundTracker,
     ) -> UdpDriverHandle {
@@ -555,7 +563,6 @@ pub(super) async fn run_endpoint_driver(
         let mut result = Err(failure.into_io_error());
         // Health reporting can synchronously retire and mark this endpoint dead.
         let outcome = score_driver_outcome(&endpoint, &result);
-        #[cfg(feature = "native-api")]
         endpoint.finish_native_driver(&result);
         if let Err(error) = &result
             && !neutral
@@ -589,7 +596,6 @@ pub(super) async fn run_endpoint_driver(
             Err(PacketSendFailure::Rejected(error)) => {
                 let mut result = Err(error);
                 let outcome = score_driver_outcome(&endpoint, &result);
-                #[cfg(feature = "native-api")]
                 endpoint.finish_native_driver(&result);
                 let _ = first_ack.send(result.as_mut().map(|_| ()).map_err(duplicate_send_error));
                 return UdpDriverResult { result, outcome };
@@ -597,7 +603,6 @@ pub(super) async fn run_endpoint_driver(
             Err(PacketSendFailure::Transport(error)) => {
                 let mut result = Err(error);
                 let outcome = score_driver_outcome(&endpoint, &result);
-                #[cfg(feature = "native-api")]
                 endpoint.finish_native_driver(&result);
                 if let Err(error) = &result
                     && !endpoint.is_source()
@@ -646,7 +651,6 @@ pub(super) async fn run_endpoint_driver(
             result = &mut receiver => result,
         }
     };
-    #[cfg(feature = "native-api")]
     endpoint.finish_native_driver(&result);
     if endpoint.is_source() && result.as_ref().err().is_some_and(is_reply_idle_timeout) {
         endpoint.source_flow_idle_expired();
@@ -712,10 +716,12 @@ async fn send_source_followers(
     mut send_timeout: std::pin::Pin<&mut tokio::time::Sleep>,
 ) -> io::Result<()> {
     let mut reply_epoch = endpoint.reply_epoch.load(Ordering::Acquire);
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    let mut last_timer_reset = tokio::time::Instant::now();
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     loop {
         tokio::select! {
+            biased;
             packet = queue_rx.recv() => {
                 let Some(packet) = packet else {
                     return Err(io::Error::new(
@@ -723,33 +729,183 @@ async fn send_source_followers(
                         "UDP endpoint queue closed",
                     ));
                 };
-                match send_one(
-                    &endpoint,
-                    &stats,
-                    &outbound_tracker,
-                    send_timeout.as_mut(),
-                    packet,
-                    false,
-                ).await {
-                    Ok(()) => {}
-                    Err(PacketSendFailure::Congestion(error)) => {
-                        debug!("UDP endpoint packet dropped under send congestion: {}", error);
+                if endpoint.supports_source_batch() {
+                    const MAX_BATCH: usize = 16;
+                    let mut batch = Vec::with_capacity(MAX_BATCH);
+                    batch.push(packet);
+                    while batch.len() < MAX_BATCH {
+                        match queue_rx.try_recv() {
+                            Ok(next) => batch.push(next),
+                            Err(_) => break,
+                        }
                     }
-                    Err(PacketSendFailure::Rejected(error))
-                    | Err(PacketSendFailure::Transport(error)) => return Err(error),
+                    if batch.len() == 1 {
+                        match send_one(
+                            &endpoint,
+                            &stats,
+                            &outbound_tracker,
+                            send_timeout.as_mut(),
+                            batch.pop().unwrap(),
+                            false,
+                        )
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(PacketSendFailure::Congestion(error)) => {
+                                debug!("UDP endpoint packet dropped under send congestion: {}", error);
+                            }
+                            Err(PacketSendFailure::Rejected(error))
+                            | Err(PacketSendFailure::Transport(error)) => return Err(error),
+                        }
+                    } else {
+                        match send_source_batch(
+                            &endpoint,
+                            &outbound_tracker,
+                            send_timeout.as_mut(),
+                            batch,
+                        )
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(PacketSendFailure::Congestion(error)) => {
+                                debug!("UDP endpoint batch dropped under send congestion: {}", error);
+                            }
+                            Err(PacketSendFailure::Rejected(error))
+                            | Err(PacketSendFailure::Transport(error)) => return Err(error),
+                        }
+                    }
+                } else {
+                    match send_one(
+                        &endpoint,
+                        &stats,
+                        &outbound_tracker,
+                        send_timeout.as_mut(),
+                        packet,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(PacketSendFailure::Congestion(error)) => {
+                            debug!("UDP endpoint packet dropped under send congestion: {}", error);
+                        }
+                        Err(PacketSendFailure::Rejected(error))
+                        | Err(PacketSendFailure::Transport(error)) => return Err(error),
+                    }
                 }
             }
             changed = endpoint.wait_for_reply_after(reply_epoch) => {
                 reply_epoch = changed;
-                reply_idle_timeout
-                    .as_mut()
-                    .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                let now = tokio::time::Instant::now();
+                if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+                    last_timer_reset = now;
+                    reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+                }
             }
             _ = reply_idle_timeout.as_mut() => {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, ReplyIdleTimeout));
             }
         }
     }
+}
+
+async fn send_source_batch(
+    endpoint: &UdpEndpoint,
+    outbound_tracker: &OutboundTracker,
+    mut send_timeout: std::pin::Pin<&mut tokio::time::Sleep>,
+    batch: Vec<QueuedDatagram>,
+) -> Result<(), PacketSendFailure> {
+    let mut valid = Vec::with_capacity(batch.len());
+    for packet in batch {
+        if packet.expired(QUEUED_PACKET_MAX_AGE) {
+            endpoint
+                .native
+                .dropped("queue_expired", Some("queue_expired"));
+        } else {
+            valid.push(packet);
+        }
+    }
+    if valid.is_empty() {
+        return Ok(());
+    }
+    if let Err(error) = endpoint.begin_send_attempt(false) {
+        endpoint
+            .native
+            .dropped("endpoint_retired", Some("send_cancelled"));
+        return Err(classify_send_error(endpoint, error, false));
+    }
+    let slices: Vec<&[u8]> = valid.iter().map(|p| p.data.as_ref()).collect();
+    let mut offset = 0usize;
+    while offset < slices.len() {
+        let sent = {
+            let send_fut = endpoint.send_source_batch(&slices[offset..]);
+            tokio::pin!(send_fut);
+            let first_poll = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(match send_fut.as_mut().poll(cx) {
+                    std::task::Poll::Ready(result) => Some(result),
+                    std::task::Poll::Pending => None,
+                })
+            })
+            .await;
+            if let Some(result) = first_poll {
+                Ok(result)
+            } else {
+                let timeout = endpoint.send_timeout().max(Duration::from_millis(1));
+                send_timeout
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + timeout);
+                tokio::select! {
+                    biased;
+                    result = &mut send_fut => Ok(result),
+                    _ = send_timeout.as_mut() => Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "UDP PacketTransport batch send timed out",
+                    )),
+                }
+            }
+        };
+        let endpoint_retired = endpoint.dead.load(Ordering::Acquire);
+        if endpoint_retired {
+            return Err(PacketSendFailure::Transport(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "UDP endpoint retired while sending",
+            )));
+        }
+        match sent {
+            Ok(Ok(count)) if count > 0 => {
+                let end = (offset + count).min(valid.len());
+                let mut total_bytes = 0u64;
+                for pkt in &valid[offset..end] {
+                    total_bytes += pkt.data.len() as u64;
+                    if !pkt.data.is_empty()
+                        && let Some(flow) = endpoint.native.flow()
+                    {
+                        flow.accepted_send();
+                    }
+                }
+                endpoint.refresh();
+                endpoint.tracker_upload(total_bytes);
+                endpoint.with_score(|reporter| reporter.tx(total_bytes));
+                outbound_tracker.add_bytes(total_bytes, 0);
+                offset = end;
+            }
+            Ok(Ok(_)) => {
+                return Err(PacketSendFailure::Congestion(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "UDP batch send returned 0",
+                )));
+            }
+            Ok(Err(error)) | Err(error) => {
+                let failure = classify_send_error(endpoint, error, false);
+                if let PacketSendFailure::Transport(err) = &failure {
+                    endpoint.fail_source(ScoreOutcome::from_io_error(err), err);
+                }
+                endpoint.native.dropped("send_failed", Some("batch_send"));
+                return Err(failure);
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn send_one(
@@ -777,21 +933,41 @@ async fn send_one(
         endpoint
             .native
             .dropped("endpoint_retired", Some("send_cancelled"));
-        return Err(classify_send_error(endpoint, error));
+        return Err(classify_send_error(endpoint, error, first));
     }
     let mut attempt = endpoint.flow_transport().map(QuicSendAttempt::new);
     let source_admitted = endpoint.is_source().then(|| AtomicBool::new(false));
-    let timeout = endpoint.send_timeout().max(Duration::from_millis(1));
-    send_timeout
-        .as_mut()
-        .reset(tokio::time::Instant::now() + timeout);
-    let sent = tokio::select! {
-        biased;
-        result = endpoint.send_packet_with_admission(&packet.data, first, source_admitted.as_ref(), &mut attempt) => Ok(result),
-        _ = send_timeout.as_mut() => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "UDP PacketTransport send timed out",
-        )),
+    let sent = {
+        let send_fut = endpoint.send_packet_with_admission(
+            &packet.data,
+            first,
+            source_admitted.as_ref(),
+            &mut attempt,
+        );
+        tokio::pin!(send_fut);
+        let first_poll = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(match send_fut.as_mut().poll(cx) {
+                std::task::Poll::Ready(result) => Some(result),
+                std::task::Poll::Pending => None,
+            })
+        })
+        .await;
+        if let Some(result) = first_poll {
+            Ok(result)
+        } else {
+            let timeout = endpoint.send_timeout().max(Duration::from_millis(1));
+            send_timeout
+                .as_mut()
+                .reset(tokio::time::Instant::now() + timeout);
+            tokio::select! {
+                biased;
+                result = &mut send_fut => Ok(result),
+                _ = send_timeout.as_mut() => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "UDP PacketTransport send timed out",
+                )),
+            }
+        }
     };
     if matches!(&sent, Ok(Ok(_)))
         && !packet.data.is_empty()
@@ -824,7 +1000,7 @@ async fn send_one(
     } else {
         match sent {
             Ok(Ok(started_at)) => Ok(started_at),
-            Ok(Err(error)) => Err(classify_send_error(endpoint, error)),
+            Ok(Err(error)) => Err(classify_send_error(endpoint, error, first)),
             Err(error) if gate_only => {
                 let stalled = endpoint
                     .source_uplink_stall()
@@ -844,7 +1020,7 @@ async fn send_one(
                 {
                     stall.admitted();
                 }
-                Err(classify_send_error(endpoint, error))
+                Err(classify_send_error(endpoint, error, first))
             }
         }
     };
@@ -897,7 +1073,7 @@ async fn send_one(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn monotonic_nanos() -> i64 {
     // Queue expiry is second-scale; the coarse clock keeps receive-batch stamping cheap.
     let mut ts = libc::timespec {
@@ -913,7 +1089,7 @@ pub(super) fn monotonic_nanos() -> i64 {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(super) fn monotonic_nanos() -> i64 {
     fallback_monotonic_nanos()
 }

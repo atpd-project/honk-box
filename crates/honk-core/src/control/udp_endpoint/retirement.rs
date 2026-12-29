@@ -127,11 +127,8 @@ impl UdpEndpointPool {
         if !tracker.is_enabled() {
             return Ok(None);
         }
-        let tracked = make_entry();
-        let id = tracked.id.clone();
-        endpoint.set_tracker(id.clone());
-        tracker.register_owned(
-            tracked,
+        let id = tracker.register_owned(
+            make_entry(),
             crate::connection_tracker::ConnectionOwner {
                 signal: Arc::clone(&endpoint.retirement.0.close),
                 action: crate::connection_tracker::CloseAction::Udp {
@@ -144,6 +141,7 @@ impl UdpEndpointPool {
                 groups,
             },
         );
+        endpoint.set_tracker(id.clone());
         Ok(Some(id))
     }
     pub(crate) fn close_exact(
@@ -183,7 +181,6 @@ impl UdpEndpointPool {
                 EndpointEntry::Retiring { io, .. } if removal.matches(entry.value()) => io.clone(),
                 _ => None,
             });
-        #[cfg(feature = "native-api")]
         if !success
             && let Some(entry) = self
                 .endpoints
@@ -339,7 +336,6 @@ impl UdpEndpointPool {
                     EndpointEntry::Ready(ready) => Some(Arc::clone(&ready.endpoint.retirement.0)),
                     _ => None,
                 };
-                #[cfg(feature = "native-api")]
                 let native_terminal = match occupied.get() {
                     EndpointEntry::Initializing(initializing) => {
                         initializing.native_terminal.get().cloned()
@@ -352,7 +348,6 @@ impl UdpEndpointPool {
                     generation,
                     owner,
                     io,
-                    #[cfg(feature = "native-api")]
                     native_terminal,
                 })
             }
@@ -394,7 +389,6 @@ impl UdpEndpointPool {
                         if *found == generation && *current == owner
                 ) =>
             {
-                #[cfg(feature = "native-api")]
                 if let EndpointEntry::Retiring {
                     native_terminal: Some(terminal),
                     ..
@@ -454,12 +448,44 @@ impl UdpEndpointPool {
         }
     }
 
+    /// Closes what a committed reload no longer allows: every endpoint when
+    /// the routing policy changed, otherwise those whose dial did not survive.
+    pub(in crate::control) fn close_after_reload(
+        &self,
+        policy_changed: bool,
+        survives: impl Fn(&honk_group::group::DialKey) -> bool,
+    ) -> usize {
+        let _binding_gate = self.node_binding_gate.lock();
+        let stale: Vec<_> = self
+            .endpoints
+            .iter()
+            .filter_map(|entry| {
+                let (owner, generation) = match entry.value() {
+                    EndpointEntry::Ready(ready)
+                        if policy_changed || !survives(&ready.endpoint.dial_key) =>
+                    {
+                        (ready.owner, ready.generation)
+                    }
+                    EndpointEntry::Initializing(init) if policy_changed => {
+                        (init.owner, init.generation)
+                    }
+                    _ => return None,
+                };
+                Some((*entry.key(), owner.token, generation))
+            })
+            .collect();
+        stale
+            .into_iter()
+            .filter(|(key, token, generation)| self.close_if_same(*key, *token, *generation))
+            .count()
+    }
+
     pub(in crate::control) fn remove_by_routed_hop(
         &self,
         node: uuid::Uuid,
-        domain: honk_outbound::alive::ProbeDomain,
-        family: honk_outbound::alive::IpVersion,
-        role: honk_outbound::alive::UdpHopRole,
+        domain: honk_group::alive::ProbeDomain,
+        family: honk_group::alive::IpVersion,
+        role: honk_group::alive::UdpHopRole,
     ) {
         let matches =
             |evidence: &UdpTrafficEvidence| evidence.depends_on(node, domain, family, role);

@@ -1,7 +1,7 @@
 use super::DnsController;
-use crate::dns::query::{DnsRequestMeta, IngressProfile, ValidatedDnsQuery, is_exact_dns_query};
-use crate::dns::response::build_dns_refused;
-use crate::dns::transport::{read_length_prefixed_into, write_length_prefixed};
+use honk_dns::query::{DnsRequestMeta, IngressProfile, ValidatedDnsQuery, is_exact_dns_query};
+use honk_dns::response::build_dns_refused;
+use honk_dns::transport::{read_length_prefixed_into, write_length_prefixed};
 use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -17,7 +17,7 @@ impl DnsController {
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
     ) {
         let operation = self.handle_udp_dns_admitted_inner(
             admission,
@@ -44,9 +44,8 @@ impl DnsController {
         client_addr: SocketAddr,
         original_dst: SocketAddr,
         validated: ValidatedDnsQuery,
-        audit: Option<crate::audit::DnsAuditQuery>,
+        audit: Option<honk_dns::audit::DnsAuditQuery>,
     ) {
-        #[cfg(feature = "native-api")]
         let started = std::time::Instant::now();
         debug!(%client_addr, "DNS controller (UDP): forwarding query");
         let response = self
@@ -57,6 +56,9 @@ impl DnsController {
                 validated.ingress(),
             )
             .await;
+        if response.is_dropped() {
+            return;
+        }
         if let Some(audit) = audit {
             audit.finish(response.wire(), response.outcome());
         }
@@ -72,7 +74,6 @@ impl DnsController {
             |length| *length == response.wire().len(),
             "client_send_failed",
         );
-        #[cfg(feature = "native-api")]
         self.dns_service.observer.observe_client(
             data,
             validated.ingress(),
@@ -124,25 +125,22 @@ impl DnsController {
         }
 
         debug!(%client_addr, "DNS controller (TCP): forwarding query");
-        self.process_tcp_query(stream, &query, client_addr, metadata)
-            .await?;
-
-        loop {
-            if !read_tcp_dns_query(stream, &mut query, Some(TCP_DNS_IO_TIMEOUT)).await {
-                return Ok(true);
-            }
-            self.process_tcp_query(stream, &query, client_addr, metadata)
-                .await?;
-        }
+        while self
+            .process_tcp_query(stream, &query, client_addr, metadata)
+            .await?
+            && read_tcp_dns_query(stream, &mut query, Some(TCP_DNS_IO_TIMEOUT)).await
+        {}
+        Ok(true)
     }
 
+    /// Returns whether the connection may carry another query.
     async fn process_tcp_query(
         &self,
         stream: &mut TcpStream,
         query: &[u8],
         client_addr: SocketAddr,
         metadata: DnsRequestMeta,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let operation = self.process_tcp_query_inner(stream, query, client_addr, metadata);
         crate::observe::scope_pin!(operation);
         let operation = crate::observe::flows::dns::client_scope(
@@ -160,8 +158,7 @@ impl DnsController {
         query: &[u8],
         client_addr: SocketAddr,
         metadata: DnsRequestMeta,
-    ) -> anyhow::Result<()> {
-        #[cfg(feature = "native-api")]
+    ) -> anyhow::Result<bool> {
         let started = std::time::Instant::now();
         let audit = self
             .dns_service
@@ -189,7 +186,6 @@ impl DnsController {
                         Some("client_write_failed")
                     },
                 );
-                #[cfg(feature = "native-api")]
                 self.dns_service.observer.observe_client(
                     query,
                     IngressProfile::Tcp,
@@ -198,12 +194,16 @@ impl DnsController {
                     &response,
                     started.elapsed(),
                 );
-                return result;
+                return result.map(|()| true);
             }
         };
         let response = self
             .answer_query(&admission, query, metadata, IngressProfile::Tcp)
             .await;
+        // The client waits on this connection, so closing it is the only way to say nothing.
+        if response.is_dropped() {
+            return Ok(false);
+        }
         if let Some(audit) = audit {
             audit.finish(response.wire(), response.outcome());
         }
@@ -216,7 +216,6 @@ impl DnsController {
             .await
             .map_err(|_| anyhow::anyhow!("DNS runtime retired during TCP response write"));
         crate::observe::flows::dns::reply_delivery(&result, |_| true, "client_write_failed");
-        #[cfg(feature = "native-api")]
         self.dns_service.observer.observe_client(
             query,
             IngressProfile::Tcp,
@@ -226,7 +225,7 @@ impl DnsController {
             started.elapsed(),
         );
         result??;
-        Ok(())
+        Ok(true)
     }
 }
 

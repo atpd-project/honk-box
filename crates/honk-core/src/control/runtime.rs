@@ -74,14 +74,14 @@ pub(super) async fn accept_tcp_with_admission(
 
 const TCP_ADMISSION_SCALE_INTERVAL: Duration = Duration::from_secs(1);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn open_fd_count() -> Option<usize> {
     // ponytail: one procfs scan per second avoids a platform-specific fd broker.
     let count = std::fs::read_dir("/proc/self/fd").ok()?.count();
     Some(count.saturating_sub(1))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn open_fd_count() -> Option<usize> {
     None
 }
@@ -140,7 +140,7 @@ pub(super) async fn run_tcp_admission_scaler(
 
 #[cfg(feature = "ebpf")]
 pub(super) fn disable_nfqueue_for_startup(config: &mut Config, enabled: &mut bool) {
-    config.global.nfqueue_enable = false;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     *enabled = false;
 }
 
@@ -204,7 +204,19 @@ impl OutboundHealthPublisher {
     ) {
         if raw_slot.is_none() {
             let manager = self.group_manager.read();
-            if !manager.has_exits() && !manager.has_udp_route_health() {
+            let has_s1_chain = self
+                .routing_plan
+                .read()
+                .plan
+                .group_slots
+                .iter()
+                .any(|(_, name)| {
+                    manager.group(name).is_none()
+                        && manager.node_by_name(name).is_some_and(|node| {
+                            Config::is_s1_bare_node(node) && node.resolved_chain_hops().is_some()
+                        })
+                });
+            if !manager.has_exits() && !manager.has_udp_route_health() && !has_s1_chain {
                 return;
             }
         }
@@ -222,12 +234,28 @@ impl OutboundHealthPublisher {
             dead_slots.clear();
         }
         for &(outbound_idx, ref name) in &routing_plan.plan.group_slots {
-            let Some(group) = group_manager.group(name) else {
+            let group = group_manager.group(name);
+            let bare_node = group.is_none().then(|| {
+                group_manager
+                    .node_by_name(name)
+                    .filter(|node| Config::is_s1_bare_node(node))
+            });
+            let bare_node = bare_node.flatten();
+            if group.is_none() && bare_node.is_none() {
                 continue;
-            };
-            if dependency.is_some_and(|id| {
-                !group_manager.group_reaches_node(name, id)
-                    && !group_manager.visit_route_health_dependencies(name, |node| node == id)
+            }
+            if dependency.is_some_and(|id| match (group, bare_node) {
+                (Some(_), _) => {
+                    !group_manager.group_reaches_node(name, id)
+                        && !group_manager.visit_route_health_dependencies(name, |node| node == id)
+                }
+                (None, Some(node)) => {
+                    node.id != id
+                        && !node
+                            .resolved_chain_hops()
+                            .is_some_and(|hops| hops.contains(&id))
+                }
+                (None, None) => true,
             }) {
                 continue;
             }
@@ -236,20 +264,32 @@ impl OutboundHealthPublisher {
                 for ip_version in [IpVersion::V4, IpVersion::V6] {
                     let domain = probe_domain as u32;
                     let ipver = ip_version as u32;
-                    let alive = if raw_slot == Some((domain, ipver)) {
-                        reload::group_datapath_alive(
-                            group,
+                    let alive = match (group, bare_node) {
+                        (Some(group), _) if raw_slot == Some((domain, ipver)) => {
+                            reload::group_datapath_alive(
+                                group,
+                                &group_manager,
+                                &self.alive_set,
+                                probe_domain,
+                                ip_version,
+                            )
+                        }
+                        (Some(group), _) => match group_manager.routed_group_available(
+                            &group.name,
+                            probe_domain,
+                            ip_version,
+                        ) {
+                            Some(alive) => alive,
+                            None => continue,
+                        },
+                        (None, Some(node)) => reload::bare_node_datapath_alive(
+                            node,
                             &group_manager,
                             &self.alive_set,
                             probe_domain,
                             ip_version,
-                        )
-                    } else if let Some(alive) =
-                        group_manager.routed_group_available(&group.name, probe_domain, ip_version)
-                    {
-                        alive
-                    } else {
-                        continue;
+                        ),
+                        (None, None) => continue,
                     };
                     let slot = probe_domain as u8 * 2 + ip_version as u8;
                     if let Err(error) =
@@ -263,17 +303,17 @@ impl OutboundHealthPublisher {
                             "failed to update outbound health in eBPF"
                         );
                     }
-                    if group_slot_flipped(dead_slots, &group.name, slot, alive) {
+                    if group_slot_flipped(dead_slots, name, slot, alive) {
                         if alive {
                             info!(
-                                group = %group.name,
+                                group = %name,
                                 ?probe_domain,
                                 ?ip_version,
                                 "outbound group is alive again"
                             );
                         } else {
                             warn!(
-                                group = %group.name,
+                                group = %name,
                                 ?probe_domain,
                                 ?ip_version,
                                 "outbound group has no alive outbound"
@@ -311,16 +351,16 @@ impl ControlPlane {
         // The caller holds reload_lock; never retain Config's guard while awaiting Router.
         let config = self.config.read().await.clone();
         let planned_config = Arc::clone(&config);
-        let interfaces = match tokio::task::spawn_blocking(move || {
-            crate::ebpf::interface::read_and_plan(
-                &planned_config.global.lan_interface,
-                &planned_config.global.wan_interface,
+        let (interfaces, default_interface) = match tokio::task::spawn_blocking(move || {
+            honk_ebpf_runtime::ebpf::interface::read_and_plan(
+                &planned_config.ebpf_inbound().lan_interface,
+                &planned_config.ebpf_inbound().wan_interface,
             )
-            .map(|(_, plan)| plan.lan_roots)
+            .map(|(topology, plan)| (plan.lan_roots, topology.default_route))
         })
         .await
         {
-            Ok(Ok(interfaces)) => interfaces,
+            Ok(Ok(resolved)) => resolved,
             result => {
                 debug!(
                     ?result,
@@ -332,12 +372,12 @@ impl ControlPlane {
         if interfaces.is_empty() {
             return;
         }
-        let addresses = config.local_direct_cidrs();
+        let addresses = config.local_direct_cidrs(default_interface.as_deref());
         let router = self.router.read().await;
         let unconfirmed: Vec<_> = addresses
             .into_iter()
             .filter(|cidr| {
-                crate::routing::parse_ip_net_str(cidr)
+                honk_router::parse_ip_net_str(cidr)
                     .is_some_and(|network| !router.confirms_lan_self_protection(network.addr()))
             })
             .collect();
@@ -354,28 +394,42 @@ impl ControlPlane {
         &mut self,
         command: ControlCommand,
         drain: &DrainTracker,
-        subscription_authorizations: &mut crate::subscription::SubscriptionAuthorizations,
+        subscription_authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
     ) -> bool {
         match command {
-            #[cfg(all(feature = "native-api", feature = "clash-api"))]
             ControlCommand::SetRuntimeMode { request, reply } => {
                 let _reload = self.reload_lock.lock().await;
-                let config = self.config.read().await;
-                let result =
-                    if let (Some(native), Some(flags)) = (&self.native, &self.datapath_flags) {
-                        crate::mode::apply_mode_request(
-                            &config,
-                            &native.catalog.snapshot().groups,
-                            flags,
-                            request,
-                        )
-                        .await
-                    } else {
-                        Err(super::client::ControlError::Unavailable)
-                    };
+                let result = if self.datapath_flags.is_none() {
+                    Err(super::client::ControlError::Unavailable)
+                } else {
+                    let view = self.core.view();
+                    let config = self.config.read().await;
+                    match request {
+                        super::client::ModeRequest::ClashMode(mode) => {
+                            self.core
+                                .state
+                                .mode_controller
+                                .apply_clash_mode(&mode, &config, &view.endpoints)
+                                .await
+                        }
+                        #[cfg(feature = "clash_api")]
+                        super::client::ModeRequest::ClashSelection(selection) => {
+                            self.core
+                                .state
+                                .mode_controller
+                                .apply_global_selection(selection, &config, &view.endpoints)
+                                .await
+                        }
+                    }
+                    .map_err(|err| match err {
+                        crate::mode::ModeMutationError::Unavailable(_) => {
+                            super::client::ControlError::Unavailable
+                        }
+                        _ => super::client::ControlError::Unsupported,
+                    })
+                };
                 let _ = reply.send(result);
             }
-            #[cfg(any(feature = "native-api", feature = "clash-api"))]
             ControlCommand::SetSelector { request, reply } => {
                 let result = self.apply_selector_request(request).await;
                 let _ = reply.send(result);
@@ -384,9 +438,7 @@ impl ControlPlane {
                 request_id,
                 config,
                 diagnostics,
-                #[cfg(feature = "native-api")]
                 sources,
-                #[cfg(feature = "native-api")]
                 expected_group_revision,
                 result,
             } => {
@@ -397,9 +449,7 @@ impl ControlPlane {
                         diagnostics,
                         drain,
                         subscription_authorizations,
-                        #[cfg(feature = "native-api")]
                         sources.as_deref(),
-                        #[cfg(feature = "native-api")]
                         expected_group_revision.as_deref(),
                     )
                     .await
@@ -412,6 +462,7 @@ impl ControlPlane {
                 };
                 let authorized = if outcome.accepted() {
                     info!(?outcome, "SIGHUP reload request {request_id} applied");
+                    *self.core.authorizations.lock() = subscription_authorizations.clone();
                     let config = self.config.read().await;
                     subscription_authorizations.committed(&config.subscriptions)
                 } else {
@@ -441,8 +492,8 @@ impl ControlPlane {
                     nodes = nodes.len(),
                     message = "Publishing accepted subscription body"
                 );
-                let (outcome, rejection) = match self
-                    .merge_authorized_subscription_nodes_with_drain(
+                let reply = self
+                    .apply_merge_subscription(
                         subscription_id,
                         revision,
                         subscription_authorizations,
@@ -450,35 +501,8 @@ impl ControlPlane {
                         diagnostics,
                         drain,
                     )
-                    .await
-                {
-                    Ok(outcome) if outcome.accepted() => {
-                        debug!(
-                            ?outcome,
-                            message = "Subscription runtime publication applied"
-                        );
-                        (outcome, None)
-                    }
-                    Ok(outcome) => {
-                        debug!(message = "Subscription runtime publication rejected");
-                        (outcome, None)
-                    }
-                    Err(error) => {
-                        crate::report_runtime_admission_error(&error);
-                        (ReloadOutcome::Rejected, Some(error.diagnostic.code))
-                    }
-                };
-                let config = self.config.read().await;
-                let _ = result.send(crate::subscription::SubscriptionMergeReply {
-                    outcome,
-                    node_count: config
-                        .nodes
-                        .iter()
-                        .filter(|node| node.subscription_id == Some(subscription_id))
-                        .count(),
-                    authorized: subscription_authorizations.committed(&config.subscriptions),
-                    rejection,
-                });
+                    .await;
+                let _ = result.send(reply);
             }
             ControlCommand::NetworkChanged => {
                 let _reload = self.reload_lock.lock().await;
@@ -489,7 +513,7 @@ impl ControlPlane {
                 );
                 let new_config = if client_subnet_auto {
                     let mut next = current.as_ref().clone();
-                    crate::dns::ecs::resolve_client_subnet(&mut next.dns).await;
+                    honk_dns::ecs::resolve_client_subnet(&mut next.dns).await;
                     (next.dns.resolved_client_subnet != current.dns.resolved_client_subnet)
                         .then_some(next)
                 } else {
@@ -502,9 +526,8 @@ impl ControlPlane {
                             .apply_resolved_runtime_config_locked(
                                 new_config,
                                 drain,
-                                crate::config_diagnostics::DiagnosticUpdate::Preserve,
+                                honk_provider::config_diagnostics::DiagnosticUpdate::Preserve,
                                 None,
-                                #[cfg(feature = "native-api")]
                                 None,
                             )
                             .await
@@ -539,10 +562,119 @@ impl ControlPlane {
                     .current()
                     .invalidate_upstream_addrs();
                 self.alive_set.notify_network_change();
+                if let Some(watcher) = &self.vpn_watcher {
+                    watcher.notify();
+                }
             }
             ControlCommand::Shutdown => return false,
         }
         true
+    }
+
+    async fn apply_merge_subscription(
+        &self,
+        subscription_id: uuid::Uuid,
+        revision: u64,
+        authorizations: &honk_provider::subscription::SubscriptionAuthorizations,
+        nodes: Vec<honk_config::node::Node>,
+        diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
+        drain: &DrainTracker,
+    ) -> honk_provider::subscription::SubscriptionMergeReply {
+        let (outcome, rejection) = match self
+            .merge_authorized_subscription_nodes_with_drain(
+                subscription_id,
+                revision,
+                authorizations,
+                nodes,
+                diagnostics,
+                drain,
+            )
+            .await
+        {
+            Ok(outcome) => (outcome, None),
+            Err(error) => {
+                crate::report_runtime_admission_error(&error);
+                (ReloadOutcome::Rejected, Some(error.diagnostic.code))
+            }
+        };
+        let config = self.config.read().await;
+        honk_provider::subscription::SubscriptionMergeReply {
+            outcome,
+            node_count: config
+                .nodes()
+                .filter(|n| n.subscription_id == Some(subscription_id))
+                .count(),
+            authorized: authorizations.committed(&config.subscriptions),
+            rejection,
+        }
+    }
+
+    pub(crate) async fn dispatch_mutation_command(
+        &mut self,
+        command: crate::engine::ControlMutationCommand,
+        drain: &DrainTracker,
+        authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
+    ) {
+        use crate::engine::ControlMutationCommand as Cmd;
+        match command {
+            Cmd::ReloadConfig {
+                config,
+                diagnostics,
+                result,
+            } => {
+                let reply = self
+                    .apply_sighup_config(*config, diagnostics, drain, authorizations, None, None)
+                    .await;
+                if matches!(reply, Ok(outcome) if outcome.accepted()) {
+                    *self.core.authorizations.lock() = authorizations.clone();
+                }
+                let _ = result.send(reply);
+            }
+            Cmd::MergeAuthorizedSubscription {
+                subscription_id,
+                revision,
+                nodes,
+                diagnostics,
+                result,
+            } => {
+                let reply = self
+                    .apply_merge_subscription(
+                        subscription_id,
+                        revision,
+                        authorizations,
+                        nodes,
+                        diagnostics,
+                        drain,
+                    )
+                    .await;
+                let _ = result.send(reply);
+            }
+            Cmd::SetClashMode { mode, result } => {
+                let _reload = self.reload_lock.lock().await;
+                let (view, config) = (self.core.view(), self.config.read().await);
+                let _ = result.send(
+                    self.core
+                        .state
+                        .mode_controller
+                        .apply_clash_mode(&mode, &config, &view.endpoints)
+                        .await,
+                );
+            }
+            Cmd::SetClashGlobalSelection { selection, result } => {
+                let _reload = self.reload_lock.lock().await;
+                let (view, config) = (self.core.view(), self.config.read().await);
+                let _ = result.send(
+                    self.core
+                        .state
+                        .mode_controller
+                        .apply_global_selection(selection, &config, &view.endpoints)
+                        .await,
+                );
+            }
+            Cmd::SelectGroup { request, result } => {
+                let _ = result.send(self.apply_selector_request(request).await);
+            }
+        }
     }
 
     pub(super) fn spawn_handle(&self) -> ControlPlaneHandle {
@@ -560,6 +692,7 @@ impl ControlPlane {
             stats: self.stats.clone(),
             ebpf: self.ebpf.clone(),
             active_routing_plan: self.active_routing_plan.clone(),
+            s1_slot_fences: Arc::clone(&self.s1_slot_fences),
             udp_pool: self.udp_pool.clone(),
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: self.pending_udp_verdicts.clone(),
@@ -716,7 +849,7 @@ mod tests {
 
     #[tokio::test]
     async fn network_changed_invalidates_upstream_bootstrap_addrs() {
-        use crate::dns::runtime::{
+        use honk_dns::runtime::{
             DnsRuntime, DnsRuntimeParts, RoutingProjectionSnapshot, RuntimeGeneration,
             RuntimeTransport,
         };
@@ -734,7 +867,7 @@ mod tests {
         let forwarder = crate::control::tests::support::udp_test_forwarder();
         let mut plane = ControlPlane::new(
             Config::default(),
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             Router::new(&[], "direct").unwrap(),
             Arc::new(ProxyRegistry::new()),
             DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -755,7 +888,7 @@ mod tests {
                 outbound_runtime: None,
                 transport: Arc::new(SpyTransport(Arc::clone(&invalidations))),
             }));
-        let mut auth = crate::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
+        let mut auth = honk_provider::subscription::SubscriptionAuthorizations::new(&[]).unwrap();
         assert!(
             plane
                 .dispatch_control_command(

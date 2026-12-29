@@ -138,7 +138,9 @@ impl Wire {
         let mut address: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         address.sll_family = libc::AF_PACKET as _;
         address.sll_protocol = (libc::ETH_P_ALL as u16).to_be();
-        address.sll_ifindex = crate::netlink::NlSock::new()?.get_link(interface)?.0 as _;
+        address.sll_ifindex = honk_ebpf_runtime::netlink::NlSock::new()?
+            .get_link(interface)?
+            .0 as _;
         ensure!(
             unsafe {
                 libc::bind(
@@ -151,6 +153,38 @@ impl Wire {
             std::io::Error::last_os_error()
         );
         Ok(Self { fd, address })
+    }
+
+    /// Every frame this interface has sent since the capture opened, handed to `visit`.
+    pub(in crate::control::tests) fn drain_sent(
+        &self,
+        mut visit: impl FnMut(&[u8]),
+    ) -> anyhow::Result<()> {
+        let mut bytes = [0u8; 2048];
+        loop {
+            let mut from: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            let mut from_len = std::mem::size_of_val(&from) as libc::socklen_t;
+            let length = unsafe {
+                libc::recvfrom(
+                    self.fd.as_raw_fd(),
+                    bytes.as_mut_ptr().cast(),
+                    bytes.len(),
+                    0,
+                    (&mut from as *mut libc::sockaddr_ll).cast(),
+                    &mut from_len,
+                )
+            };
+            if length < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    return Ok(());
+                }
+                return Err(error.into());
+            }
+            if from.sll_pkttype == libc::PACKET_OUTGOING {
+                visit(&bytes[..length as usize]);
+            }
+        }
     }
 
     /// The next captured TCP frame of the given family accepted by `wanted`.

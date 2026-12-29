@@ -3,7 +3,7 @@ mod reply;
 mod transport;
 mod uplink_stall;
 pub(in crate::control) use preparation::SourcePreparation;
-#[cfg(all(test, feature = "rprx"))]
+#[cfg(test)]
 pub(super) use reply::SourceReplyTarget;
 use reply::{SourceReplyDisposition, deliver_source_reply};
 use transport::SourceTransport;
@@ -12,12 +12,10 @@ pub(in crate::control) use uplink_stall::UplinkStall;
 
 use super::driver::{REPLY_IDLE_TIMEOUT, TRANSPORT_SEND_TIMEOUT};
 use super::*;
-#[cfg(feature = "rprx")]
 use honk_config::node::VlessUdpPath;
 use honk_outbound::PacketTransport;
 use honk_outbound::proxy::hysteria2::{Hy2UdpTransport, Hysteria2Handler};
 use honk_outbound::proxy::tuic::{TuicHandler, TuicUdpTransport};
-#[cfg(feature = "rprx")]
 use honk_outbound::proxy::vless::{VLessHandler, VlessXudpTransport};
 use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
 use honk_outbound::proxy::{
@@ -131,9 +129,9 @@ pub(super) struct SourceOwner {
     next_alive_report_at: AtomicI64,
     pub(super) uplink_stall: UplinkStall,
     pool: std::sync::Weak<UdpEndpointPool>,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     node_id: uuid::Uuid,
-    health_family: honk_outbound::alive::IpVersion,
+    health_family: honk_group::alive::IpVersion,
     evidence: Option<Arc<UdpTrafficEvidence>>,
     node_tracker: OutboundTracker,
     stats: Arc<StatsManager>,
@@ -152,9 +150,9 @@ impl SourceOwner {
         transport: SourceTransport,
         runtime: Arc<NodeRuntime>,
         pool: &Arc<UdpEndpointPool>,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         node_tracker: OutboundTracker,
         stats: Arc<StatsManager>,
         source_permit: OwnedSemaphorePermit,
@@ -393,7 +391,7 @@ impl SourceOwner {
         let ordinary = if scoped.is_none() && evidence.is_none_or(|evidence| !evidence.is_route()) {
             self.alive_set.settle_available_traffic(
                 self.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 self.health_family,
             )
         } else {
@@ -500,7 +498,7 @@ impl SourceEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "native-api"))]
+    #[cfg(test)]
     pub(super) fn owner_id(&self) -> u64 {
         self.owner.id
     }
@@ -514,12 +512,12 @@ impl SourceEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     pub(super) fn hold_binding_for_test(&self) -> impl Drop + '_ {
         self.binding.lock()
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     pub(super) fn mark_send_active_for_test(&self) {
         self.owner.state.lock().active_sender = self.view;
     }
@@ -587,7 +585,6 @@ impl SourceEndpoint {
     ) -> io::Result<Option<Instant>> {
         let _send = self.owner.send_gate.lock().await;
         let reusable = match &self.owner.transport {
-            #[cfg(feature = "rprx")]
             SourceTransport::Vless(transport) => transport.source_send_usable().await,
             SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
             SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
@@ -657,6 +654,56 @@ impl SourceEndpoint {
             active.clear_intent = !self.owner.handle_transport_error(error);
         }
         result.map(|()| started_at)
+    }
+
+    pub(super) fn supports_send_batch(&self) -> bool {
+        self.owner.transport.supports_send_batch()
+    }
+
+    pub(super) async fn send_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
+        let _send = self.owner.send_gate.lock().await;
+        let reusable = match &self.owner.transport {
+            SourceTransport::Vless(transport) => transport.source_send_usable().await,
+            SourceTransport::Hysteria2(_) | SourceTransport::Tuic(_) => true,
+            SourceTransport::Shared(transport) => !transport.frame_stream_torn(),
+        };
+        let mut active = {
+            let mut state = self.owner.state.lock();
+            if self.retired.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP flow retired before source send",
+                ));
+            }
+            if state.retirement.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "UDP source retired before send",
+                ));
+            }
+            if reusable {
+                state.intentional_sender = 0;
+            }
+            state.active_sender = self.view;
+            ActiveSourceSend {
+                owner: &self.owner,
+                view: self.view,
+                clear_intent: false,
+            }
+        };
+        self.owner.begin_receive();
+        let result = self
+            .owner
+            .transport
+            .send_to_batch(self.target, self.target_domain.as_deref(), datagrams)
+            .await;
+        if result.is_ok() {
+            active.clear_intent = true;
+            self.owner.note_sent();
+        } else if let Err(error) = &result {
+            active.clear_intent = !self.owner.handle_transport_error(error);
+        }
+        result
     }
 
     pub(super) fn send_timeout(&self) -> Duration {
@@ -759,7 +806,8 @@ async fn run_source_receiver(pool: Arc<UdpEndpointPool>, owner: Arc<SourceOwner>
         }
     }
 
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    let mut last_timer_reset = tokio::time::Instant::now();
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     // Created before the first readiness check and kept across packets: a retirement
     // that publishes `ready = false` and then notifies is seen by the flag or the
@@ -783,21 +831,25 @@ async fn run_source_receiver(pool: Arc<UdpEndpointPool>, owner: Arc<SourceOwner>
                         return;
                     }
                 };
+                let mut reset_idle = false;
                 match deliver_source_reply(&pool, &owner, peer, &buf[..len]).await {
                     SourceReplyDisposition::Delivered if owner.is_ready() => {
                         owner.report_available();
-                        reply_idle_timeout
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                        reset_idle = true;
                     }
                     SourceReplyDisposition::Observed if owner.is_ready() => {
                         owner.note_reply();
-                        reply_idle_timeout
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+                        reset_idle = true;
                     }
                     SourceReplyDisposition::Delivered | SourceReplyDisposition::Observed => {}
                     SourceReplyDisposition::Drop => {}
+                }
+                if reset_idle {
+                    let now = tokio::time::Instant::now();
+                    if now.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+                        last_timer_reset = now;
+                        reply_idle_timeout.as_mut().reset(now + REPLY_IDLE_TIMEOUT);
+                    }
                 }
             }
             _ = reply_idle_timeout.as_mut() => {
@@ -821,9 +873,9 @@ impl UdpEndpointPool {
         target: SocketAddr,
         target_domain: Option<&str>,
         connect_timeout: Duration,
-        alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+        alive_set: Arc<honk_group::alive::AliveDialerSet>,
         stats: Arc<StatsManager>,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         speculative: bool,
     ) -> anyhow::Result<SourcePreparation> {
         let scope = SourceScope::new(&runtime, client, path, reply_destination);
@@ -851,7 +903,6 @@ impl UdpEndpointPool {
             let prepared = {
                 let operation = std::pin::pin!(async {
                     match path {
-                        #[cfg(feature = "rprx")]
                         SourcePath::Vless(path) => {
                             let global_id =
                                 runtime.vless_source_id(scope.client, path, reply_destination)?;
@@ -977,7 +1028,6 @@ impl UdpEndpointPool {
         }
         let stale = self.source_settlement_endpoints(owner);
         for (key, token, generation, endpoint) in stale {
-            #[cfg(feature = "native-api")]
             endpoint.finish_native_source(SourceRetirement::Neutral(no_reply));
             endpoint.finish_score(no_reply);
             self.retire_if_same(key, token, generation);
@@ -1010,13 +1060,11 @@ impl UdpEndpointPool {
         } else {
             outcome
         };
-        #[cfg(feature = "native-api")]
         let scope = error.map_or(DialFailureScope::Unattributed, |error| {
             dial_failure_scope(error)
         });
         let stale = self.source_settlement_endpoints(owner);
         for (_, _, _, endpoint) in &stale {
-            #[cfg(feature = "native-api")]
             endpoint.finish_native_source(SourceRetirement::Failure(outcome, scope));
             endpoint.finish_score(outcome);
         }
@@ -1034,7 +1082,7 @@ impl UdpEndpointPool {
             }
             owner.alive_set.report_unavailable_traffic(
                 owner.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 owner.health_family,
             );
         }

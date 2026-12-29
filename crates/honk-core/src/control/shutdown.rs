@@ -21,7 +21,7 @@ impl ControlPlane {
     }
 
     /// Stop the retained DNS/persistence owners and clean up backend state.
-    pub(super) async fn finalize_shutdown(&mut self) -> anyhow::Result<()> {
+    pub(crate) async fn finalize_shutdown(&mut self) -> anyhow::Result<()> {
         let state_tick = self.state_tick.stop_and_join().await;
         info!("shutdown: stopping DNS controller");
         self.dns_controller.shutdown(STAGE_TIMEOUT).await;

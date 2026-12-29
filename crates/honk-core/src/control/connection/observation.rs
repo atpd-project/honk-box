@@ -5,30 +5,26 @@ use honk_config::{
     node::Node,
     types::{DialMode, NodeProtocol},
 };
-use honk_outbound::{
-    alive::IpVersion,
-    runtime::flow_observation::{FlowObserver, GapReason, ResolutionLocation, TransportStatus},
+use honk_group::alive::IpVersion;
+use honk_outbound::runtime::flow_observation::{
+    FlowObserver, GapReason, ResolutionLocation, TransportStatus,
 };
 
 use super::{handoff::HandoffResult, routing::RoutingDecision};
-use crate::{
-    observe::{
-        Observation,
-        catalog::CatalogIdentity,
-        flows::{
-            FlowGuard,
-            record::{
-                EvaluationInput, FlowError, Input, InputValues, OutboundAttempt, RouteInput,
-                Selection, StepData,
-            },
-        },
-        rules::{RuleEvaluation, rule_id},
-        vocab::{
-            ConnectionMilestone, ConnectionState, DomainSource, Network, Plane, RoutingSource,
+use crate::observe::{
+    Observation,
+    catalog::CatalogIdentity,
+    flows::{
+        FlowGuard,
+        record::{
+            EvaluationInput, FlowError, Input, InputValues, OutboundAttempt, RouteInput, Selection,
+            StepData,
         },
     },
-    routing::{ConnectionInfo, RouteMatch, Router},
+    rules::{RuleEvaluation, rule_id},
+    vocab::{ConnectionMilestone, ConnectionState, DomainSource, Network, Plane, RoutingSource},
 };
+use honk_router::{ConnectionInfo, RouteMatch, Router};
 
 #[derive(Debug, Clone)]
 pub(super) struct RouteObservation {
@@ -195,7 +191,7 @@ impl ConnectionObservation {
 
     pub(super) fn selection_observed(
         &mut self,
-        observation: Option<&Arc<honk_outbound::group::observation::SelectionObservation>>,
+        observation: Option<&Arc<honk_group::group::observation::SelectionObservation>>,
         family: IpVersion,
     ) {
         let Some(record) = &mut self.recorded else {
@@ -258,7 +254,7 @@ impl ConnectionObservation {
                 values: InputValues {
                     input: Input {
                         src: record.source,
-                        dst: record.destination,
+                        dst: record.destination.into(),
                         domain: None,
                         domain_source: None,
                         pid: (handoff.pid != 0).then_some(handoff.pid),
@@ -274,30 +270,43 @@ impl ConnectionObservation {
                 },
             },
         );
+        #[cfg(feature = "ebpf")]
         if let Some(capture) = &handoff.capture {
             Self::record_kernel(record, capture.clone());
         } else {
             // Capture diagnostics stay specific; the record keeps only the missing flag.
             record.flow.mark_gap(GapReason::NotInstrumented);
         }
+        #[cfg(not(feature = "ebpf"))]
+        {
+            let _ = handoff.capture;
+            record.flow.mark_gap(GapReason::NotInstrumented);
+        }
     }
 
     pub(in crate::control) fn packet_route(
         &mut self,
-        capture: Result<crate::observe::flows::kernel::CapturedKernelRoute, &'static str>,
+        capture: crate::control::udp_ingress::PacketRoute,
     ) {
         let Some(record) = &mut self.recorded else {
             return;
         };
+        #[cfg(feature = "ebpf")]
         match capture {
             Ok(capture) => Self::record_kernel(record, capture),
             Err(_) => record.flow.mark_gap(GapReason::NotInstrumented),
         }
+        #[cfg(not(feature = "ebpf"))]
+        {
+            let _ = capture;
+            record.flow.mark_gap(GapReason::NotInstrumented);
+        }
     }
 
+    #[cfg(feature = "ebpf")]
     fn record_kernel(
         record: &mut RecordedConnection,
-        capture: crate::observe::flows::kernel::CapturedKernelRoute,
+        capture: honk_ebpf_runtime::kernel::CapturedKernelRoute,
     ) {
         if capture.truncated {
             record.flow.mark_overflow();
@@ -495,7 +504,7 @@ impl ConnectionObservation {
         configured: DialMode,
         sniff: &crate::sniffing::SniffResult,
         verification: &'static str,
-        candidates: &[honk_outbound::group::OwnedTarget],
+        candidates: &[honk_group::group::OwnedTarget],
         domain: Option<&str>,
     ) {
         let Some(record) = &self.recorded else { return };
@@ -545,7 +554,7 @@ impl ConnectionObservation {
         configured: DialMode,
         domain: Option<&str>,
         verification: &'static str,
-        selected: Option<(&honk_outbound::group::OwnedTarget, Option<&str>)>,
+        selected: Option<(&honk_group::group::OwnedTarget, Option<&str>)>,
     ) {
         let Some(record) = &self.recorded else { return };
         let (generation, target, reason) = match selected {
@@ -650,12 +659,12 @@ impl ConnectionObservation {
                 _ => Some(record.destination.to_string()),
             },
             target_kind,
-            dial_ip: (record.network == Network::Udp && dialed.protocol() == NodeProtocol::Direct)
+            dial_ip: (record.network == Network::Udp && dialed.protocol().dials_target())
                 .then(|| record.destination.ip()),
             server_addr: None,
             resolution_location: if target_kind == "none" {
                 ResolutionLocation::NotApplicable
-            } else if dialed.protocol() == NodeProtocol::Direct
+            } else if dialed.protocol().dials_target()
                 || (record.network == Network::Tcp && target_kind == "ip")
             {
                 ResolutionLocation::OriginalIp
@@ -667,7 +676,7 @@ impl ConnectionObservation {
             Arc::clone(&record.flow),
             selection.generation,
             data,
-            if dialed.protocol() == NodeProtocol::Direct {
+            if dialed.protocol().dials_target() {
                 "dial_target"
             } else {
                 "proxy_server"
@@ -681,11 +690,7 @@ impl ConnectionObservation {
         }
     }
 
-    pub(super) fn tcp_connected(
-        &self,
-        chain: &[String],
-        target: &honk_outbound::group::OwnedTarget,
-    ) {
+    pub(super) fn tcp_connected(&self, chain: &[String], target: &honk_group::group::OwnedTarget) {
         self.selected(chain, target);
         if let Some(flow) = self.flow() {
             flow.transition(
@@ -787,7 +792,7 @@ fn tcp_domain_source(sniff: &crate::sniffing::SniffResult) -> Option<DomainSourc
 #[derive(Clone, Copy)]
 pub(super) struct Dialed<'a> {
     node: &'a Node,
-    target: Option<&'a honk_outbound::group::OwnedTarget>,
+    target: Option<&'a honk_group::group::OwnedTarget>,
 }
 
 impl Dialed<'_> {
@@ -812,8 +817,8 @@ impl<'a> From<&'a Node> for Dialed<'a> {
     }
 }
 
-impl<'a> From<&'a honk_outbound::group::OwnedTarget> for Dialed<'a> {
-    fn from(target: &'a honk_outbound::group::OwnedTarget) -> Self {
+impl<'a> From<&'a honk_group::group::OwnedTarget> for Dialed<'a> {
+    fn from(target: &'a honk_group::group::OwnedTarget) -> Self {
         Self {
             node: &target.node,
             target: Some(target),
@@ -824,7 +829,7 @@ impl<'a> From<&'a honk_outbound::group::OwnedTarget> for Dialed<'a> {
 fn target_kind<'a>(dialed: impl Into<Dialed<'a>>, domain: Option<&str>) -> &'static str {
     match dialed.into().protocol() {
         NodeProtocol::Block => "none",
-        NodeProtocol::Direct => "ip",
+        NodeProtocol::Direct | NodeProtocol::Bridge => "ip",
         _ if domain.is_some() => "domain",
         _ => "ip",
     }
@@ -972,10 +977,9 @@ fn selection_path(
             }
             let group = selection
                 .config
-                .groups
-                .iter()
-                .rev()
-                .find(|group| &group.name == name)?;
+                .groups()
+                .filter(|group| &group.name == name)
+                .last()?;
             let policy = group.policy.as_str();
             Some(Selection {
                 group_id: group_id.clone(),
@@ -997,9 +1001,9 @@ mod tests {
 
     #[test]
     fn detached_connection_begin_has_no_recorded_guard() {
-        let native = crate::native_api::observation::NativeObservation::new(&Config::default());
+        let core = crate::observe::Observation::for_test(&Config::default());
         let observation = ConnectionObservation::begin(
-            Some(&native.core),
+            Some(&core),
             Network::Tcp,
             "127.0.0.1:31000".parse().unwrap(),
             "127.0.0.2:443".parse().unwrap(),

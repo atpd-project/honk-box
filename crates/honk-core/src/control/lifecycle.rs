@@ -16,7 +16,7 @@ mod teardown;
 /// out and log rather than leave the process half-torn-down forever.
 pub(super) const STAGE_TIMEOUT: Duration = Duration::from_secs(10);
 
-struct BoundListeners {
+pub(crate) struct BoundListeners {
     tcp4: tokio::io::unix::AsyncFd<std::net::TcpListener>,
     tcp6: Option<tokio::io::unix::AsyncFd<std::net::TcpListener>>,
     udp4: Vec<Arc<UdpSocket>>,
@@ -25,7 +25,7 @@ struct BoundListeners {
     nfqueue_enabled: bool,
 }
 
-pub(super) struct RuntimeEpoch {
+pub(crate) struct RuntimeEpoch {
     listeners: BoundListeners,
     stop: watch::Sender<bool>,
     ingress: JoinSet<()>,
@@ -121,12 +121,13 @@ impl HealthUpdates {
 }
 
 impl ControlPlane {
-    async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
+    pub(crate) async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
         let config = self.config.read().await;
-        let tproxy_port = config.global.tproxy_port;
-        let tproxy_mark = config.global.tproxy_mark;
-        let udp_nfqueue_enabled = config.global.nfqueue_enable
-            && self.ebpf.read().await.observe_datapath().kind == crate::ebpf::DatapathKind::Real;
+        let tproxy_port = config.ebpf_inbound().tproxy_port;
+        let tproxy_mark = config.ebpf_inbound().tproxy_mark;
+        let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
+            && self.ebpf.read().await.observe_datapath().kind
+                == honk_ebpf_runtime::ebpf::DatapathKind::Real;
         let dns_bind_endpoint = config
             .dns
             .bind_endpoint()
@@ -142,7 +143,14 @@ impl ControlPlane {
             .map(dns_listener::BoundDnsListener::bind)
             .transpose()
             .map_err(|error| anyhow::anyhow!("bind dns.bind listener: {error}"))?;
-        let tcp4_addr = SocketAddr::new("0.0.0.0".parse()?, tproxy_port);
+        let userspace_only = self.startup_downgrades.userspace_only();
+        let tcp4_addr = if userspace_only {
+            // No traffic is redirected here, and the TPROXY port may belong to another
+            // instance. The epoch needs a listener, but never accepts from this one.
+            "127.0.0.1:0".parse()?
+        } else {
+            SocketAddr::new("0.0.0.0".parse()?, tproxy_port)
+        };
         let tcp6_addr = SocketAddr::new("::".parse()?, tproxy_port);
         let udp4_addr = tcp4_addr;
         let udp6_addr = tcp6_addr;
@@ -150,6 +158,16 @@ impl ControlPlane {
         let tcp4_listener = unsafe {
             tokio::io::unix::AsyncFd::register(bind_tproxy_tcp(tcp4_addr, tproxy_mark)?)
         }?;
+        if userspace_only {
+            return Ok(BoundListeners {
+                tcp4: tcp4_listener,
+                tcp6: None,
+                udp4: Vec::new(),
+                udp6: Vec::new(),
+                dns: bound_dns_listener,
+                nfqueue_enabled: false,
+            });
+        }
         info!("Control plane listening for TPROXY TCPv4 on {}", tcp4_addr);
 
         let tcp6_listener = match bind_tproxy_tcp(tcp6_addr, tproxy_mark).and_then(|listener| {
@@ -229,122 +247,61 @@ impl ControlPlane {
         })
     }
 
-    async fn configure_health_loop(&mut self) {
-        let alive_set = self.alive_set.clone();
-        let interval_secs = {
-            let c = self.config.read().await;
-            c.global.check_interval_secs
-        };
-        let check_timeout = std::time::Duration::from_secs(5);
-
-        {
-            let c = self.config.read().await;
-            honk_outbound::tls::set_tls_mode(&c.global.tls_implementation);
-            honk_outbound::tls::set_utls_imitate(&c.global.utls_imitate);
-        }
-
-        // Configure HTTP-based health checks from config (Go: TcpCheckOption).
-        {
-            let c = self.config.read().await;
-            let check_url = c.global.tcp_check_url.first().cloned().unwrap_or_default();
-            let check_method = if c.global.tcp_check_http_method.is_empty() {
-                "HEAD".to_string()
-            } else {
-                c.global.tcp_check_http_method.clone()
-            };
-            let service = self.dns_controller.dns_service();
-            let recovery_resolver: crate::outbound::ResolveHook = Arc::new(move |host, port| {
-                let service = service.clone();
-                Box::pin(async move {
-                    let resolved = service.resolve_name_without_fallback(&host).await?;
-                    Ok(resolved
-                        .ipv4
+    pub(crate) async fn configure_health_loop(&mut self) {
+        let cfg = self.config.read().await.clone();
+        let interval_secs = cfg.runtime().check_interval_secs;
+        let check_timeout = Duration::from_secs(5);
+        let service = self.dns_controller.dns_service();
+        let recovery_resolver = crate::engine::build::dns_resolve_hook(&service, false);
+        let controller = self.dns_controller.clone();
+        let resolver: honk_group::alive::ResolveHook = Arc::new(move |host: String, port: u16| {
+            let controller = controller.clone();
+            Box::pin(async move {
+                controller.resolve_domain(&host).await.map(|addresses| {
+                    addresses
                         .into_iter()
-                        .chain(resolved.ipv6)
                         .map(|ip| SocketAddr::new(ip, port))
-                        .collect())
+                        .collect()
                 })
-            });
-            let prober = Arc::new(
-                super::probers::http::ProxyHttpProber::new(
-                    self.config.clone(),
-                    self.proxy_registry.clone(),
-                    self.runtime_registry.clone(),
-                    check_method.clone(),
-                    self.group_manager.clone(),
-                )
-                .with_udp_recovery_resolver(recovery_resolver),
-            );
-            alive_set.set_route_http_probe(prober.clone());
-            if !check_url.is_empty() {
-                alive_set
-                    .set_http_probe(prober, check_url, check_method)
-                    .await;
-            } else {
-                info!(
-                    "HTTP health check disabled (no tcp_check_url configured), using TCP connect"
-                );
-            }
+            })
+        });
+        if cfg.runtime().tcp_check_url.is_empty() {
+            info!("HTTP health check disabled (no tcp_check_url configured), using TCP connect");
         }
-
-        // Configure UDP health checks (Go: UdpCheckOption): each probe
-        // cycle sends one DNS query through the node's own UDP data
-        // path, so nodes with working TCP but broken UDP (e.g. an
-        // AnyTLS server without UoT) are marked dead for the UDP
-        // domains and excluded from UDP selection.
-        {
-            let dns_raw = {
-                let c = self.config.read().await;
-                c.global.effective_udp_check_dns().to_vec()
-            };
-            let quic_url = super::probers::quic_probe_url(&*self.config.read().await);
-            let resolver: crate::outbound::ResolveHook = {
-                let controller = self.dns_controller.clone();
-                Arc::new(move |host: String, port: u16| {
-                    let controller = controller.clone();
-                    Box::pin(async move {
-                        controller.resolve_domain(&host).await.map(|addresses| {
-                            addresses
-                                .into_iter()
-                                .map(|ip| std::net::SocketAddr::new(ip, port))
-                                .collect()
-                        })
-                    })
-                })
-            };
-            let dns_probe = UdpDnsProbeTarget::new(dns_raw, Some(resolver.clone()));
-            match tokio::time::timeout(check_timeout, dns_probe.resolve()).await {
-                Ok(Ok((target, _))) => info!("UDP health check enabled (dns={})", target),
-                _ => info!("UDP DNS health target initialization deferred to later health checks"),
-            }
-            self.quic_score_target = quic_url.map(|url| {
-                Arc::new(QuicScoreProbeTarget::new(
-                    url,
-                    Some(resolver),
-                    Arc::clone(&self.degradations),
-                ))
-            });
-            alive_set.set_udp_probe(Arc::new(ProxyUdpProber::new(
-                self.config.clone(),
-                self.proxy_registry.clone(),
-                self.runtime_registry.clone(),
-                self.stats.clone(),
-                dns_probe,
-                self.quic_score_target.clone(),
-                self.group_manager.clone(),
-            )));
-        }
-
+        self.quic_score_target = super::probers::quic_probe_url(&cfg).map(|url| {
+            Arc::new(QuicScoreProbeTarget::new(
+                url,
+                Some(Arc::clone(&resolver)),
+                Arc::clone(&self.degradations),
+            ))
+        });
+        crate::engine::build::install_health_probers(
+            &cfg,
+            self.config.clone(),
+            self.proxy_registry.clone(),
+            self.runtime_registry.clone(),
+            self.group_manager.clone(),
+            self.stats.clone(),
+            &self.alive_set,
+            resolver,
+            recovery_resolver,
+            self.quic_score_target.clone(),
+        );
         info!(
             "Starting health check loop (interval={}s, timeout={}s)",
             interval_secs,
             check_timeout.as_secs()
         );
-        let period = Duration::from_secs(interval_secs);
-        self.health_task = Some(alive_set.spawn_health_check_loop(period, check_timeout));
+        self.health_task = Some(
+            self.alive_set
+                .spawn_health_check_loop(Duration::from_secs(interval_secs), check_timeout),
+        );
     }
 
-    async fn prepare_epoch(&mut self, listeners: BoundListeners) -> anyhow::Result<RuntimeEpoch> {
+    pub(crate) async fn prepare_epoch(
+        &mut self,
+        listeners: BoundListeners,
+    ) -> anyhow::Result<RuntimeEpoch> {
         use std::os::fd::AsRawFd;
         let tcp4 = listeners.tcp4.as_raw_fd();
         let tcp6 = listeners.tcp6.as_ref().map(AsRawFd::as_raw_fd);
@@ -391,7 +348,7 @@ impl ControlPlane {
                     self.diagnostics.clone(),
                 )?);
             }
-            #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+            #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             let record_flows = self.native.is_some()
                 && self
                     .config
@@ -400,9 +357,9 @@ impl ControlPlane {
                     .experimental
                     .native_api
                     .record_flows;
-            #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+            #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             let mut trace_error = None;
-            #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+            #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             let mut trace_unavailable = [false; 2];
             let state = UdpLoopState::new(self, daens_netns_exists());
             for (socket, family) in epoch
@@ -415,9 +372,9 @@ impl ControlPlane {
                 let state = state.clone();
                 let socket = Arc::clone(socket);
                 let batch = sockets::UdpRecvBatch::new()?;
-                #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+                #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
                 let mut batch = batch;
-                #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+                #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
                 if record_flows
                     && let Err(error) = enable_receive_trace(&self.ebpf, &mut batch, &socket).await
                 {
@@ -438,9 +395,9 @@ impl ControlPlane {
                     }
                 });
             }
-            #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+            #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             let trace_degraded = record_udp_trace(&self.degradations, trace_unavailable);
-            #[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+            #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             if trace_degraded && let Some(error) = &trace_error {
                 warn!(
                     %error,
@@ -460,6 +417,7 @@ impl ControlPlane {
             epoch.janitor = Some(
                 BpfJanitor::new(self.ebpf.clone(), self.tcp_flow_pins.clone())
                     .with_udp_pool(self.udp_pool.clone())
+                    .with_telemetry(Arc::clone(&self.janitor_telemetry))
                     .spawn_supervised(
                         CriticalTaskExit {
                             name: "bpf_janitor",
@@ -476,8 +434,11 @@ impl ControlPlane {
                 let _config = self.config.read().await;
                 let mut ebpf = self.ebpf.write().await;
                 let manager = self.group_manager.read();
-                let snapshot =
-                    initial_route_connectivity(&self.active_routing_plan.read().plan, &manager);
+                let snapshot = initial_route_connectivity(
+                    &self.active_routing_plan.read().plan,
+                    &manager,
+                    &self.alive_set,
+                );
                 publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
             }
             #[cfg(feature = "ebpf")]
@@ -520,7 +481,7 @@ impl ControlPlane {
         Ok(epoch)
     }
 
-    async fn open_epoch(&mut self, epoch: &mut RuntimeEpoch) -> anyhow::Result<()> {
+    pub(crate) async fn open_epoch(&mut self, epoch: &mut RuntimeEpoch) -> anyhow::Result<()> {
         #[cfg(feature = "ebpf")]
         if let Some(queue) = epoch.queue.as_mut()
             && let Err(error) = queue.check_startup_health().await
@@ -537,8 +498,24 @@ impl ControlPlane {
             .is_some_and(|queue| queue.sequence_ready);
         #[cfg(not(feature = "ebpf"))]
         let queue_ready = false;
+        let vpn_gate = self.config.read().await.ebpf_inbound().vpn_server_bypass();
+        let parsed_gate =
+            vpn_gate.map_err(|(field, message)| anyhow::anyhow!("{field} {message}"))?;
+        if let Some(gate) = &parsed_gate {
+            self.ebpf.write().await.populate_vpn_gate(gate)?;
+        }
         self.initialize_datapath_flags(epoch.listeners.nfqueue_enabled, queue_ready)
             .await?;
+        if let Some(gate) = parsed_gate
+            && let Some(flags) = self.datapath_flags.as_ref()
+        {
+            self.vpn_watcher = Some(super::vpn_ready::VpnWatcher::spawn(
+                gate,
+                flags.clone(),
+                Arc::clone(&self.ebpf),
+                self.udp_pool.clone(),
+            ));
+        }
         #[cfg(feature = "ebpf")]
         if let Some(queue) = epoch.queue.as_ref()
             && queue.sequence_ready
@@ -550,7 +527,7 @@ impl ControlPlane {
         Ok(())
     }
 
-    async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
+    pub(crate) async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
         let registry = self.runtime_registry.clone();
         let dns = self.dns_controller.runtime_provider();
         let groups = self.group_manager.clone();
@@ -594,7 +571,7 @@ impl ControlPlane {
 
 /// Whether `socket` records kernel UDP receive traces: `SO_RCVPRIORITY` where
 /// the kernel has it, otherwise the eBPF receive trace.
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
 async fn enable_receive_trace(
     ebpf: &RwLock<Box<dyn EbpfBackend>>,
     batch: &mut sockets::UdpRecvBatch,
@@ -614,12 +591,12 @@ async fn enable_receive_trace(
 }
 
 /// Kernel UDP receive tracing is only needed while flows are recorded.
-#[cfg(all(feature = "native-api", feature = "ebpf", target_os = "linux"))]
+#[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
 fn record_udp_trace(
-    degradations: &crate::degradations::Degradations,
+    degradations: &honk_ebpf_runtime::degradations::Degradations,
     unavailable: [bool; 2],
 ) -> bool {
-    let component = crate::degradations::Component::UdpTrace;
+    let component = honk_ebpf_runtime::degradations::Component::UdpTrace;
     let reason = match unavailable {
         [true, false] => "ipv4_unavailable",
         [false, true] => "ipv6_unavailable",
@@ -629,7 +606,7 @@ fn record_udp_trace(
             return false;
         }
     };
-    let issue = crate::degradations::Issue {
+    let issue = honk_ebpf_runtime::degradations::Issue {
         code: "udp_trace_unavailable",
         message: "Kernel UDP receive tracing is unavailable for at least one listener family; recorded UDP flows may lack kernel route evidence.",
         reason,
@@ -768,7 +745,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.stats.clone()), if !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }
@@ -798,49 +775,71 @@ impl ControlPlane {
         error.map_or(Ok(()), Err)
     }
 
-    pub async fn run(&mut self) -> anyhow::Result<()> {
-        let mut commands = self
-            .command_rx
+    pub(crate) fn take_command_rx(&mut self) -> mpsc::Receiver<ControlCommand> {
+        self.command_rx
             .take()
-            .expect("control command receiver already taken");
-        let mut authorizations = crate::subscription::SubscriptionAuthorizations::new(
-            &self.config.read().await.subscriptions,
-        )?;
-        let mut epoch = None;
-        let startup = async {
-            let listeners = self.bind_runtime_listeners().await?;
-            epoch = Some(self.prepare_epoch(listeners).await?);
-            self.configure_health_loop().await;
-            self.open_epoch(epoch.as_mut().expect("startup epoch"))
-                .await?;
-            Ok::<(), anyhow::Error>(())
+            .expect("control command receiver already taken")
+    }
+
+    pub(crate) async fn drive_epoch_loop(
+        &mut self,
+        active: &mut RuntimeEpoch,
+        commands: &mut mpsc::Receiver<ControlCommand>,
+        authorizations: &mut honk_provider::subscription::SubscriptionAuthorizations,
+        mut mutations: Option<&mut mpsc::Receiver<crate::engine::ControlMutationCommand>>,
+        mut stop_rx: Option<&mut tokio::sync::oneshot::Receiver<bool>>,
+    ) -> Option<anyhow::Error> {
+        crate::reclaim_memory();
+        tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            crate::reclaim_memory();
+        });
+        #[cfg(feature = "clash_api")]
+        if let Some(ready_tx) = self.clash_api_ready.take() {
+            let _ = ready_tx.send(());
         }
-        .await;
-        let mut fatal = startup.err();
-        if fatal.is_none() {
-            let active = epoch.as_mut().expect("startup epoch");
-            self.start_epoch_maintenance(active).await;
-            #[cfg(feature = "native-api")]
-            self.publish_phase(EnginePhase::Running);
-            #[cfg(target_os = "linux")]
-            if let Err(error) =
-                libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Ready])
-            {
-                warn!(%error, "sd_notify readiness failed");
-            }
-            // A persistent accept error repeats every iteration; warn once per episode.
-            let mut accept_failing = false;
-            while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
-                match active.next(self, &mut commands).await {
+        self.publish_phase(EnginePhase::Running);
+        #[cfg(target_os = "linux")]
+        if let Err(error) =
+            libsystemd::daemon::notify(false, &[libsystemd::daemon::NotifyState::Ready])
+        {
+            warn!(%error, "sd_notify readiness failed");
+        }
+        let mut accept_failing = false;
+        let mut accept_backoff = Duration::ZERO;
+        let mut fatal = None;
+        while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
+            tokio::select! {
+                biased;
+                stop = async {
+                    match stop_rx.as_deref_mut() {
+                        Some(rx) => rx.await.ok(),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if stop == Some(true) {
+                        fatal = Some(anyhow::anyhow!("fatal shutdown requested"));
+                    }
+                    break;
+                }
+                cmd = async {
+                    match mutations.as_deref_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let Some(cmd) = cmd else {
+                        mutations = None;
+                        continue;
+                    };
+                    let drain = self.drain_tracker.clone();
+                    self.dispatch_mutation_command(cmd, &drain, authorizations).await;
+                }
+                event = active.next(self, commands) => match event {
                     EpochEvent::Command(command) => {
-                        let Some(command) = command else {
-                            break;
-                        };
+                        let Some(command) = command else { break; };
                         let drain = self.drain_tracker.clone();
-                        if !self
-                            .dispatch_control_command(command, &drain, &mut authorizations)
-                            .await
-                        {
+                        if !self.dispatch_control_command(command, &drain, authorizations).await {
                             break;
                         }
                     }
@@ -855,8 +854,9 @@ impl ControlPlane {
                     }
                     EpochEvent::Reaped => {}
                     EpochEvent::Accepted(Ok((stream, address, family, permit))) => {
+                        accept_backoff = Duration::ZERO;
                         if std::mem::replace(&mut accept_failing, false) {
-                            info!("TPROXY TCP accept recovered");
+                            info!(message = "TPROXY TCP accept recovered");
                         }
                         if self.drain_tracker.should_reject() {
                             continue;
@@ -880,26 +880,96 @@ impl ControlPlane {
                             %error,
                             "TPROXY TCP accept failed"
                         );
-                        if error.raw_os_error() == Some(libc::EMFILE) {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
+                        accept_backoff = if accept_backoff.is_zero() {
+                            Duration::from_millis(5)
+                        } else {
+                            (accept_backoff * 2).min(Duration::from_secs(1))
+                        };
+                        let delay = if error.raw_os_error() == Some(libc::EMFILE) {
+                            accept_backoff.max(Duration::from_millis(100))
+                        } else {
+                            accept_backoff
+                        };
+                        tokio::time::sleep(delay).await;
                     }
                 }
             }
         }
+        fatal
+    }
+
+    pub async fn run(&mut self) -> anyhow::Result<()> {
+        let mut commands = self.take_command_rx();
+        let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
+            &self.config.read().await.subscriptions,
+        )?;
+        let mut epoch = None;
+        let startup = async {
+            let listeners = self.bind_runtime_listeners().await?;
+            epoch = Some(self.prepare_epoch(listeners).await?);
+            self.configure_health_loop().await;
+            self.open_epoch(epoch.as_mut().expect("startup epoch"))
+                .await?;
+            Ok::<(), anyhow::Error>(())
+        }
+        .await;
+        let fatal = match startup {
+            Ok(()) => {
+                let active = epoch.as_mut().expect("startup epoch");
+                self.start_epoch_maintenance(active).await;
+                self.drive_epoch_loop(active, &mut commands, &mut authorizations, None, None)
+                    .await
+            }
+            Err(error) => Some(error),
+        };
         self.shutdown_runtime(epoch.as_mut(), fatal).await
     }
 }
 
-#[cfg(all(test, feature = "native-api"))]
+#[cfg(test)]
 mod tests;
+
+/// Traffic admission and shutdown both wait for this step, so DNS must not hold it.
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn health_setup_and_shutdown_do_not_wait_for_dns() {
+    use crate::control::tests::support::{canonical_socks5, control_plane};
+
+    let mut config = Config::default();
+    let node = canonical_socks5("proxy", "127.0.0.1", 1, None);
+    config.set_groups(vec![Group {
+        name: "target".into(),
+        nodes: vec![node.id],
+        ..Default::default()
+    }]);
+    config.push_node(node);
+    let mut plane = control_plane(config);
+    let (started, mut lookups) = mpsc::unbounded_channel();
+    plane.alive_set.set_resolver(Arc::new(move |host, _| {
+        let _ = started.send(host);
+        Box::pin(std::future::pending())
+    }));
+    let limit = Duration::from_secs(1);
+    tokio::time::timeout(limit, plane.configure_health_loop())
+        .await
+        .expect("health setup waited for DNS");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while lookups.recv().await.unwrap() != "www.gstatic.com" {}
+    })
+    .await
+    .expect("the health loop never looked up the check URL");
+    tokio::time::timeout(limit, plane.alive_set.shutdown_health_checks())
+        .await
+        .expect("shutdown waited for DNS")
+        .unwrap();
+}
 
 #[cfg(test)]
 #[tokio::test]
 async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -> anyhow::Result<()>
 {
     use crate::control::tests::support::{canonical_socks5, control_plane};
-    use honk_outbound::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
+    use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
     use honk_outbound::proxy::{DialFailureScope, DialRef, dial_failure_scope};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -909,72 +979,70 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let near = canonical_socks5("near", "127.0.0.1", 11082, None);
     let far = canonical_socks5("far", "127.0.0.1", 11083, None);
     let spare = canonical_socks5("spare", "127.0.0.1", 11084, None);
-    let mut config = Config {
-        nodes: vec![
-            first.clone(),
-            other.clone(),
-            near.clone(),
-            far.clone(),
-            spare.clone(),
-        ],
-        groups: vec![
-            Group {
-                name: "root".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![spare.id],
-                groups: vec!["middle".into(), "deny".into()],
-                default: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "middle".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "choices".into(),
-                policy: GroupPolicy::URLTest,
-                nodes: vec![first.id, other.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "deny".into(),
-                exit: Some("near".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "via-final".into(),
-                final_outbound: Some("middle".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "first-only".into(),
-                nodes: vec![first.id],
-                exit: Some("near".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "gated".into(),
-                exit: Some("far".into()),
-                final_outbound: Some("first-only".into()),
-                ..Default::default()
-            },
-            Group {
-                name: "fallback".into(),
-                policy: GroupPolicy::Score,
-                groups: vec!["choices".into()],
-                exit: Some("far".into()),
-                final_outbound: Some("block".into()),
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
-    config.global.nfqueue_enable = false;
+    let mut config = Config::default();
+    config.extend_nodes([
+        first.clone(),
+        other.clone(),
+        near.clone(),
+        far.clone(),
+        spare.clone(),
+    ]);
+    config.extend_groups([
+        Group {
+            name: "root".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![spare.id],
+            groups: vec!["middle".into(), "deny".into()],
+            default: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "middle".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "choices".into(),
+            policy: GroupPolicy::URLTest,
+            nodes: vec![first.id, other.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "deny".into(),
+            exit: Some("near".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "via-final".into(),
+            final_outbound: Some("middle".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "first-only".into(),
+            nodes: vec![first.id],
+            exit: Some("near".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "gated".into(),
+            exit: Some("far".into()),
+            final_outbound: Some("first-only".into()),
+            ..Default::default()
+        },
+        Group {
+            name: "fallback".into(),
+            policy: GroupPolicy::Score,
+            groups: vec!["choices".into()],
+            exit: Some("far".into()),
+            final_outbound: Some("block".into()),
+            ..Default::default()
+        },
+    ]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
     config.ensure_builtin_nodes();
     let cp = control_plane(config);
     for family in [IpVersion::V4, IpVersion::V6] {
@@ -1142,7 +1210,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
     let provider = cp.dns_controller.runtime_provider();
     let before = provider.current_generation();
     let mut successor = (**cp.config.read().await).clone();
-    successor.groups[6].name = "gated-successor".into();
+    successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();
     assert!(
         cp.reload_runtime_config(successor, Default::default())
             .await
@@ -1167,8 +1235,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     use crate::test_support::routed_udp::{
         PASSWORD, Peer, dns_reply, front as serve_front, trojan_peer,
     };
-    use honk_outbound::alive::{ProbeCancellation, RouteHttpProber};
-    use honk_outbound::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
+    use honk_group::alive::{ProbeCancellation, RouteHttpProber};
+    use honk_group::group::{DialKey, ScoreSelectionContext, SelectionNetwork};
     use honk_outbound::proxy::{ChainHopFailure, NodeFailure};
 
     let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1184,24 +1252,22 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     let land_id = land.id;
     let chain_id = chain.id;
     let chain_key = DialKey::Node(chain_id);
-    let mut config = Config {
-        groups: vec![
-            Group {
-                name: "chosen".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-            Group {
-                name: "unrelated".into(),
-                nodes: vec![front.id],
-                ..Default::default()
-            },
-        ],
-        nodes: vec![front, land, chain],
-        ..Default::default()
-    };
-    config.global.nfqueue_enable = false;
-    config.global.udp_check_dns = Some(vec![dns.to_string()]);
+    let mut config = Config::default();
+    config.extend_groups([
+        Group {
+            name: "chosen".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+        Group {
+            name: "unrelated".into(),
+            nodes: vec![front.id],
+            ..Default::default()
+        },
+    ]);
+    config.extend_nodes([front, land, chain]);
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();
@@ -1211,8 +1277,10 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     assert!(!cp.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
 
-    config.groups[0].nodes[0] = chain_id;
-    config.groups.swap(0, 1);
+    let mut groups = config.groups_vec();
+    groups[0].nodes[0] = chain_id;
+    groups.swap(0, 1);
+    config.set_groups(groups);
     *cp.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
@@ -1288,7 +1356,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     cp.ebpf
         .write()
         .await
-        .inject_routing_fault(crate::ebpf::RoutingPushPhase::Root, 1)?;
+        .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
     assert_eq!(
         cp.apply_runtime_config(
             config.as_ref().clone(),

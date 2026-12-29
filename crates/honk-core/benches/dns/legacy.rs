@@ -11,12 +11,12 @@ use std::time::Duration;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use honk_config::dns::{DnsRouting, DnsUpstream};
 use honk_config::types::DnsProtocol;
-use honk_core::dns::cache::DnsCache;
-use honk_core::dns::endpoint::DnsEndpoint;
-use honk_core::dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
-use honk_core::dns::routing::DnsRouter;
-use honk_core::dns::transport::{DialContext, TcpPool, force_dns_id_zero, restore_dns_id};
-use honk_core::dns::upstream_pool::UpstreamPool;
+use honk_dns::cache::DnsCache;
+use honk_dns::endpoint::DnsEndpoint;
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool, build_dns_query};
+use honk_dns::routing::DnsRouter;
+use honk_dns::transport::{DialContext, TcpPool, force_dns_id_zero, restore_dns_id};
+use honk_dns::upstream_pool::UpstreamPool;
 use std::hint::black_box;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -132,15 +132,9 @@ pub(super) fn bench_forwarder_cache_hit(c: &mut Criterion) {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }];
-        let router = Arc::new(
-            DnsRouter::new(&DnsRouting {
-                rules: vec![],
-                fallback: "default".into(),
-                ..Default::default()
-            })
-            .unwrap(),
-        );
+        let router = Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap());
         let pool = Arc::new(UpstreamPool::new(&ups, router.clone()).unwrap());
         let cache = Arc::new(Mutex::new(DnsCache::new(10_000)));
         let fw = DnsForwarder::new(pool, cache, router);
@@ -245,11 +239,14 @@ pub(super) fn bench_udp_pool_exchange(c: &mut Criterion) {
             protocol: DnsProtocol::Udp,
             tls_server_name: None,
             outbound: None,
+            ..Default::default()
         }];
         let router = Arc::new(
             DnsRouter::new(&DnsRouting {
-                rules: vec![],
-                fallback: "u".into(),
+                request: honk_config::dns::DnsRequestRouting {
+                    rules: vec![],
+                    fallback: honk_config::dns::DnsRequestAction::Upstream("u".into()),
+                },
                 ..Default::default()
             })
             .unwrap(),

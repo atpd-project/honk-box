@@ -3,30 +3,30 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use honk_config::parser::{SourceLimits, SourceSnapshot};
+use honk_config::sources::{SourceLimits, SourceSnapshot};
 use parking_lot::{Mutex, RwLock};
 
 use super::digest;
 
-pub(crate) const MAX_SOURCE_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
-pub(crate) const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
+pub const MAX_SOURCE_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
+pub const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DependencyReader {
+pub enum DependencyReader {
     Hosts(usize, String),
     Ech(usize, String),
+    Tls(String),
     Subscription(usize),
-    Geo(&'static str),
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DependencySnapshot {
-    pub(crate) path: PathBuf,
-    pub(crate) sha256: String,
-    pub(crate) bytes: usize,
+pub struct DependencySnapshot {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub bytes: usize,
     /// Runtime assets remain fingerprinted but do not consume the operator source budget.
-    pub(crate) asset: bool,
-    pub(crate) readers: Vec<DependencyReader>,
+    pub asset: bool,
+    pub readers: Vec<DependencyReader>,
 }
 
 impl std::fmt::Debug for DependencySnapshot {
@@ -38,42 +38,41 @@ impl std::fmt::Debug for DependencySnapshot {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct SourceUpdate {
-    pub(crate) sources: Vec<SourceSnapshot>,
-    pub(crate) dependencies: Vec<DependencySnapshot>,
-    pub(crate) geo_sources: Option<crate::routing::GeoSourceSet>,
+pub struct SourceUpdate {
+    pub sources: Vec<SourceSnapshot>,
+    pub dependencies: Vec<DependencySnapshot>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Accepted {
-    pub(crate) update: Arc<SourceUpdate>,
-    pub(crate) ids: HashMap<PathBuf, String>,
-    pub(crate) hashes: Vec<String>,
-    pub(crate) revision: String,
+pub struct Accepted {
+    pub update: Arc<SourceUpdate>,
+    pub ids: HashMap<PathBuf, String>,
+    pub hashes: Vec<String>,
+    pub revision: String,
     config_key: String,
-    pub(crate) generation: u64,
-    pub(crate) group_sources: HashMap<String, usize>,
-    pub(crate) rule_sources: honk_config::parser::source_edit::RuleSourceIndex,
-    pub(crate) accepted_at: SystemTime,
+    pub generation: u64,
+    pub group_sources: HashMap<String, usize>,
+    pub rule_sources: honk_config::json_edit::RuleSourceIndex,
+    pub accepted_at: SystemTime,
 }
 
 #[derive(Default)]
-pub(crate) struct AcceptedSources {
-    pub(crate) accepted: RwLock<Option<Accepted>>,
+pub struct AcceptedSources {
+    pub accepted: RwLock<Option<Accepted>>,
     entry: Mutex<Option<PathBuf>>,
 }
 
-pub(crate) struct PreparedAcceptance {
+pub struct PreparedAcceptance {
     expected: Option<(String, u64)>,
     accepted: Option<Accepted>,
 }
 
 impl AcceptedSources {
-    pub(crate) fn invalidate(&self) {
+    pub fn invalidate(&self) {
         *self.accepted.write() = None;
     }
 
-    pub(crate) fn generation_committed(&self, config_revision: &str, generation: u64) {
+    pub fn generation_committed(&self, config_revision: &str, generation: u64) {
         if let Some(accepted) = self.accepted.write().as_mut() {
             if !accepted.config_key.is_empty() && accepted.config_key != config_revision {
                 accepted.revision = uuid::Uuid::new_v4().to_string();
@@ -83,17 +82,17 @@ impl AcceptedSources {
         }
     }
 
-    pub(crate) fn revision(&self) -> Option<String> {
+    pub fn revision(&self) -> Option<String> {
         self.accepted
             .read()
             .as_ref()
             .map(|accepted| accepted.revision.clone())
     }
 
-    pub(crate) fn available(&self) -> bool {
+    pub fn available(&self) -> bool {
         self.accepted.read().is_some()
     }
-    pub(crate) fn prepare_accept(&self, update: &SourceUpdate) -> PreparedAcceptance {
+    pub fn prepare_accept(&self, update: &SourceUpdate) -> PreparedAcceptance {
         let current = self.accepted.read().clone();
         let expected = current
             .as_ref()
@@ -123,7 +122,7 @@ impl AcceptedSources {
             };
         }
         let Ok((group_sources, rule_sources)) =
-            honk_config::parser::source_edit::source_indices(&update.sources)
+            honk_config::json_edit::source_indices(&update.sources)
         else {
             return PreparedAcceptance {
                 expected,
@@ -175,7 +174,6 @@ impl AcceptedSources {
                 update: Arc::new(SourceUpdate {
                     sources: update.sources.clone(),
                     dependencies: update.dependencies.clone(),
-                    geo_sources: None,
                 }),
                 ids,
                 hashes,
@@ -189,13 +187,13 @@ impl AcceptedSources {
         }
     }
 
-    pub(crate) fn can_accept(&self, prepared: &PreparedAcceptance) -> bool {
+    pub fn can_accept(&self, prepared: &PreparedAcceptance) -> bool {
         let current = self.accepted.read();
         same_identity(current.as_ref(), &prepared.expected)
     }
 
     /// Called only under the config publication barrier, after preparation and identity recheck.
-    pub(crate) fn accept(&self, mut prepared: PreparedAcceptance, generation: u64) -> bool {
+    pub fn accept(&self, mut prepared: PreparedAcceptance, generation: u64) -> bool {
         let mut current = self.accepted.write();
         if !same_identity(current.as_ref(), &prepared.expected) {
             return false;
@@ -236,9 +234,9 @@ mod tests {
     fn prepared_sources_cannot_overwrite_a_newer_runtime_publication() {
         let service = AcceptedSources::default();
         let load = |content: &str| {
-            let loaded = honk_config::parser::parse_dae_sources(
+            let loaded = honk_config::sources::parse_json_sources(
                 &[(
-                    PathBuf::from("/private/config.dae"),
+                    PathBuf::from("/private/config.json"),
                     Arc::<str>::from(content),
                 )],
                 SourceLimits::DEFAULT,
@@ -248,13 +246,12 @@ mod tests {
             SourceUpdate {
                 sources: loaded.sources,
                 dependencies: Vec::new(),
-                geo_sources: None,
             }
         };
-        let original = load("routing { fallback: direct }\n");
+        let original = load(r#"{"route":{"final":"direct"}}"#);
         assert!(service.accept(service.prepare_accept(&original), 7));
         service.generation_committed("old-runtime", 7);
-        let candidate = load("# new source bytes\nrouting { fallback: direct }\n");
+        let candidate = load(r#"{ "route": { "final": "direct" } }"#);
         let prepared = service.prepare_accept(&candidate);
         service.generation_committed("new-runtime", 8);
         let current = service.accepted.read().clone().unwrap();

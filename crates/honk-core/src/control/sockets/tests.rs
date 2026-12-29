@@ -624,21 +624,22 @@ fn optional_priority_cmsg_cannot_reject_or_relabel_packet_marks() {
     }
 }
 
-#[cfg(all(feature = "ebpf", feature = "native-api", target_os = "linux"))]
+#[cfg(all(feature = "ebpf", target_os = "linux"))]
 #[test]
 #[ignore = "requires Linux 6.12+ and root; run in the eBPF VM"]
 fn netns_udp_receive_trace_preserves_batch_slots_and_lifetime() -> anyhow::Result<()> {
     use socket2::Protocol;
     std::thread::spawn(|| -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
             .block_on(async {
-                let (bpf, trace) = crate::ebpf::real::receive_trace::ReceiveTrace::load_for_test()?;
+                let (bpf, trace) =
+                    honk_ebpf_runtime::ebpf::real::receive_trace::ReceiveTrace::load_for_test()?;
                 for address in [addr("127.0.0.1:0"), addr("[::1]:0")] {
                     for native in [false, true] {
                         let receiver = build_tproxy_udp(address, false, true)?;
@@ -742,7 +743,7 @@ fn netns_udp_receive_trace_preserves_batch_slots_and_lifetime() -> anyhow::Resul
 fn netns_transparent_udp_batches_preserve_queued_packet_marks() -> anyhow::Result<()> {
     std::thread::spawn(|| -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()
@@ -829,6 +830,7 @@ fn accepted_client_sockets_detect_a_vanished_peer() {
     let _client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (accepted, _) = listener.accept().unwrap();
 
+    assert!(accepted.nodelay().unwrap(), "TCP_NODELAY must be enabled");
     let socket = socket2::SockRef::from(&accepted);
     assert!(socket.keepalive().unwrap(), "probes must be enabled");
     let silence = socket.tcp_keepalive_time().unwrap()
@@ -836,5 +838,34 @@ fn accepted_client_sockets_detect_a_vanished_peer() {
     assert!(
         silence <= std::time::Duration::from_secs(2 * 3600),
         "a dead peer must be detected within 2 hours, got {silence:?}"
+    );
+}
+
+/// `UdpRecvBatch::new()` allocates nothing at startup so idle and TCP-only
+/// processes avoid reserving 4.0 MiB across 8 UDP listeners; the first
+/// `recv_now` allocates the entire batch in one contiguous zeroed block.
+#[test]
+fn udp_recv_batch_buffers_are_one_allocation() {
+    const NAME: &str = "control::sockets::tests::udp_recv_batch_buffers_are_one_allocation";
+    if crate::test_support::run_exact_in_child("HONK_UDP_RECV_BATCH_CHILD", NAME) {
+        return;
+    }
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let local_addr = socket.local_addr().unwrap();
+    let region = stats_alloc::Region::new(crate::test_support::GLOBAL);
+    let mut batch = UdpRecvBatch::new().unwrap();
+    let new_stats = region.change();
+    assert_eq!(new_stats.allocations, 0, "{new_stats:?}");
+    assert_eq!(new_stats.bytes_allocated, 0, "{new_stats:?}");
+
+    let err = batch.recv_now(socket.as_raw_fd(), local_addr).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+    let recv_stats = region.change();
+    drop(batch);
+    assert_eq!(recv_stats.allocations, 1, "{recv_stats:?}");
+    assert_eq!(
+        recv_stats.bytes_allocated,
+        UDP_RECV_BATCH_SIZE * UDP_RECV_PACKET_CAPACITY,
+        "{recv_stats:?}"
     );
 }

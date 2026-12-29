@@ -1,47 +1,24 @@
 use honk_config::{Config, node::Node};
 
-use crate::subscription::AuthorizedSubscription;
+use honk_adapter::ReloadOutcome;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ReloadOutcome {
-    Rejected,
-    Noop { generation: u64 },
-    Committed { generation: u64 },
-    CommittedDegraded { generation: u64 },
-}
-
-impl ReloadOutcome {
-    pub(crate) fn accepted(self) -> bool {
-        self.generation().is_some()
-    }
-
-    pub(crate) fn generation(self) -> Option<u64> {
-        match self {
-            Self::Rejected => None,
-            Self::Noop { generation }
-            | Self::Committed { generation }
-            | Self::CommittedDegraded { generation } => Some(generation),
-        }
-    }
-}
+use honk_provider::subscription::AuthorizedSubscription;
 
 #[derive(Debug)]
-pub(crate) struct ReloadReply {
+pub struct ReloadReply {
     pub outcome: ReloadOutcome,
     pub authorized: Vec<AuthorizedSubscription>,
 }
 
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum ControlCommand {
-    #[cfg(any(feature = "native-api", feature = "clash-api"))]
+pub enum ControlCommand {
     SetSelector {
         request: super::client::SelectionRequest,
         reply: tokio::sync::oneshot::Sender<
             Result<super::client::SelectionResult, super::client::ControlError>,
         >,
     },
-    #[cfg(all(feature = "native-api", feature = "clash-api"))]
     SetRuntimeMode {
         request: super::client::ModeRequest,
         reply: tokio::sync::oneshot::Sender<
@@ -52,9 +29,7 @@ pub(crate) enum ControlCommand {
         request_id: u64,
         config: Box<Config>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
-        #[cfg(feature = "native-api")]
         sources: Option<std::sync::Arc<crate::configuration::SourceUpdate>>,
-        #[cfg(feature = "native-api")]
         expected_group_revision: Option<String>,
         result: tokio::sync::oneshot::Sender<ReloadReply>,
     },
@@ -67,10 +42,22 @@ pub(crate) enum ControlCommand {
         revision: u64,
         nodes: Vec<Node>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
-        result: tokio::sync::oneshot::Sender<crate::subscription::SubscriptionMergeReply>,
+        result: tokio::sync::oneshot::Sender<honk_provider::subscription::SubscriptionMergeReply>,
     },
     /// Refresh interface-dependent runtime state and bypass stale health
     /// backoff after a link, address, route, or interface-role change.
     NetworkChanged,
     Shutdown,
+}
+
+impl From<honk_provider::subscription::MergeSubscriptionCommand> for ControlCommand {
+    fn from(cmd: honk_provider::subscription::MergeSubscriptionCommand) -> Self {
+        Self::MergeSubscription {
+            subscription_id: cmd.subscription_id,
+            revision: cmd.revision,
+            nodes: cmd.nodes,
+            diagnostics: cmd.diagnostics,
+            result: cmd.result,
+        }
+    }
 }

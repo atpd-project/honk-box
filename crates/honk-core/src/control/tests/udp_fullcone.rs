@@ -5,14 +5,14 @@ use super::support::shared_udp::{SharedUdpMode, SharedUdpPeer};
 use super::support::{QuicUdpMode, QuicUdpPeer};
 use super::{NETNS_TEST_TIMEOUT, configure_test_edge, in_test_netns, udp_test_forwarder};
 use crate::control::{ControlCommand, ControlPlane};
-use crate::daens;
-use crate::dns::DnsResolver;
-use crate::ebpf::{EbpfBackend, real::RealEbpfBackend};
-use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::{Array, HashMap};
+use honk_dns::DnsResolver;
 use honk_ebpf_common::dae_ip::In6Addr;
 use honk_ebpf_common::{RedirectEntry, RedirectTuple};
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, real::RealEbpfBackend};
+use honk_router::Router;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -78,7 +78,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
     let mut targets =
         configure_test_edge(&server_netns, "honk-s0", server_ip, wan_ip, &[41001, 41002]);
     let foreign = in_test_netns(&server_netns, || -> anyhow::Result<_> {
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (index, _) = netlink.get_link("honk-s0")?;
         add_address(&mut netlink, index, "honk-s0", foreign_ip)?;
         let socket = std::net::UdpSocket::bind(SocketAddr::new(foreign_ip, 41003))?;
@@ -98,17 +98,20 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 let pin_root = Path::new("/sys/fs/bpf/fullcone");
                 let local_ip = RealEbpfBackend::test_local_ip(&["honk-lan0"], &["honk-wan0"]);
                 let mut backend = RealEbpfBackend::load(
-                    crate::DEFAULT_BPF_OBJECT,
+                    honk_ebpf_runtime::DEFAULT_BPF_OBJECT,
                     pin_root,
-                    config.global.tproxy_port,
+                    config.ebpf_inbound().tproxy_port,
                     &dae0_setup,
                     local_ip,
-                    &crate::ebpf::interface::TcProgram::ALL,
+                    &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
                 )
                 .await?;
                 backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);
                 backend.attach_dae0_programs()?;
-                daens::setup_daens_namespace(config.global.tproxy_mark, config.global.tproxy_port)?;
+                daens::setup_daens_namespace(
+                    config.ebpf_inbound().tproxy_mark,
+                    config.ebpf_inbound().tproxy_port,
+                )?;
                 backend.attach_sk_lookup()?;
                 backend.attach_dae0peer_ingress()?;
                 let ready = Array::<_, u32>::try_from(pinned_map(pin_root, "DATAPATH_STATE_MAP")?)?;
@@ -210,7 +213,9 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                         framing.decision_token == 0 && framing.from_wan == 0,
                         "foreign reply framing must be LAN client-only and token-free"
                     );
-                    ensure!(framing.ifindex == crate::netlink::ifindex_of("honk-lan0")?);
+                    ensure!(
+                        framing.ifindex == honk_ebpf_runtime::netlink::ifindex_of("honk-lan0")?
+                    );
                     let c_key = redirect_key(client_addr, c);
                     let forward = tuples_key(client_addr, c, 17);
                     let reverse = tuples_key(c, client_addr, 17);

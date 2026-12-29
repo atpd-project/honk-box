@@ -12,12 +12,17 @@ mod closure;
 #[path = "tcp_native_flow_tests/recording.rs"]
 mod recording;
 
+struct NoopServer;
+
+impl NoopServer {
+    async fn shutdown(self) {}
+}
+
 struct Fixture {
     plane: ControlPlane,
     handle: ControlPlaneHandle,
-    server: crate::native_api::NativeServer,
-    http: reqwest::Client,
-    api: String,
+    obs: Arc<crate::observe::Observation>,
+    server: NoopServer,
     listener: tokio::net::TcpListener,
     client: TcpStream,
     task: tokio::task::JoinHandle<anyhow::Result<()>>,
@@ -50,18 +55,19 @@ impl Fixture {
         let (accepted, source) = listener.accept().await?;
         let mut config = Config::default();
         config.ensure_builtin_nodes();
-        config.nodes.push(canonical_socks5(
+        config.push_node(canonical_socks5(
             "peer",
             "127.0.0.1",
             destination.port(),
             None,
         ));
-        config.global.dial_mode = dial_mode.into();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
-        config.global.connect_timeout_ms = 5_000;
+        config.ebpf_inbound_mut().dial_mode = dial_mode.into();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.runtime_mut().connect_timeout_ms = 5_000;
         config.routing.default_outbound = "outer".into();
-        config.groups = vec![
+        let node_ids: Vec<_> = config.nodes().map(|node| node.id).collect();
+        config.set_groups(vec![
             Group {
                 name: "outer".into(),
                 groups: vec!["inner".into()],
@@ -69,41 +75,35 @@ impl Fixture {
             },
             Group {
                 name: "inner".into(),
-                nodes: config.nodes.iter().map(|node| node.id).collect(),
+                nodes: node_ids,
                 default: Some(selected.into()),
                 ..Default::default()
             },
-        ];
+        ]);
         config.experimental.native_api.enabled = true;
         config.experimental.native_api.record_flows = recording;
         config.experimental.native_api.allow_anonymous_loopback = true;
         configure(&mut config);
-        let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
+        let obs = crate::observe::Observation::for_test(&config);
+        obs.flows.set_recording(recording);
+        let router = Router::from_config(&config.routing)?;
         let mut plane = ControlPlane::new(
             config,
-            Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             router,
             Arc::new(ProxyRegistry::default_resolver()?),
             DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
             test_dns_forwarder(),
         )?;
-        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let address = api_listener.local_addr()?;
-        let state = crate::native_api::NativeState::new(
-            &mut plane,
-            address,
-            std::time::SystemTime::now(),
-            std::time::Instant::now(),
-        )
-        .await?;
-        let server = crate::native_api::NativeServer::start(api_listener, Arc::new(state));
-        let http = reqwest::Client::builder().no_proxy().build()?;
-        http.get(format!("http://{address}/api/v1/flows"))
-            .send()
-            .await?
-            .error_for_status()?;
+        plane
+            .attach_observation(
+                Arc::clone(&obs),
+                crate::observe::TestOwner::for_observation(&obs),
+            )
+            .await;
         let handle = plane.spawn_handle();
         handle.connection_tracker.disable_api();
+        handle.connection_tracker.enable_native();
         store_active_tcp_flow(&handle, destination, source).await?;
         let (fatal_tx, removal_errors) = mpsc::unbounded_channel();
         let removals = spawn_retirement_worker(
@@ -119,9 +119,8 @@ impl Fixture {
         Ok(Self {
             plane,
             handle,
-            server,
-            http,
-            api: format!("http://{address}/api/v1"),
+            obs,
+            server: NoopServer,
             listener,
             client,
             task,
@@ -143,27 +142,25 @@ impl Fixture {
     async fn flow(&self, state: &str) -> anyhow::Result<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                let list: Value = self
-                    .http
-                    .get(format!("{}/flows", self.api))
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
+                let list = self
+                    .obs
+                    .flows
+                    .page(
+                        crate::observe::flows::Filters::new(
+                            "all".into(),
+                            "all".into(),
+                            None,
+                            false,
+                            100,
+                        ),
+                        None,
+                    )
+                    .unwrap();
                 if let Some(row) = list["flows"].as_array().and_then(|rows| rows.first())
                     && row["state"] == state
                 {
                     let id = row["id"].as_str().unwrap();
-                    return self
-                        .http
-                        .get(format!("{}/flows/{id}", self.api))
-                        .send()
-                        .await?
-                        .error_for_status()?
-                        .json::<Value>()
-                        .await
-                        .map_err(anyhow::Error::from);
+                    return Ok(self.obs.flows.get(id).unwrap());
                 }
                 tokio::task::yield_now().await;
             }

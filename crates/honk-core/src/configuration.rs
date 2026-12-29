@@ -1,36 +1,42 @@
 //! Shared configuration activation; native HTTP only projects its typed completion.
 
-#[cfg(feature = "native-api")]
 mod accepted;
-#[cfg(feature = "native-api")]
-pub(crate) use accepted::*;
+pub use accepted::*;
+mod operator;
+pub use operator::load_operator_config;
+pub use operator::{admit_operator_config, load_operator_config_captured};
 
 use honk_config::{Config, diagnostic::DetailedDiagnostic};
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::control::{ControlCommand, ReloadOutcome, ReloadReply};
-use crate::subscription::SubscriptionSupervisorHandle;
+#[cfg(all(unix, feature = "ebpf"))]
+use crate::control::{ControlCommand, ReloadReply};
+use honk_adapter::ReloadOutcome;
+#[cfg(all(unix, feature = "ebpf"))]
+use honk_provider::subscription::SubscriptionSupervisorHandle;
+use std::sync::Arc;
 
-pub(crate) struct ActivationRequest {
-    pub(crate) candidate: Config,
-    pub(crate) diagnostics: Vec<DetailedDiagnostic>,
-    #[cfg(feature = "native-api")]
-    pub(crate) sources: Option<SourceUpdate>,
-    #[cfg(feature = "native-api")]
-    pub(crate) expected_group_revision: Option<String>,
-    #[cfg(feature = "native-api")]
-    pub(crate) deferred_provider: Option<uuid::Uuid>,
+pub struct ActivationRequest {
+    pub candidate: Config,
+    pub diagnostics: Vec<DetailedDiagnostic>,
+    pub sources: Option<SourceUpdate>,
+    pub expected_group_revision: Option<String>,
+    pub deferred_provider: Option<uuid::Uuid>,
 }
 
-pub(crate) struct PendingActivation {
-    reply: oneshot::Receiver<ReloadReply>,
-    #[cfg(feature = "native-api")]
-    deferred_provider: Option<uuid::Uuid>,
+pub enum PendingActivation {
+    #[cfg(all(unix, feature = "ebpf"))]
+    ControlPlane {
+        reply: oneshot::Receiver<ReloadReply>,
+        deferred_provider: Option<uuid::Uuid>,
+    },
+    Engine {
+        reply: oneshot::Receiver<Result<ReloadOutcome, honk_config::error::DetailedConfigError>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ActivationFailure {
+pub enum ActivationFailure {
     EngineUnavailable,
     Unconfirmed,
     Rejected,
@@ -38,101 +44,217 @@ pub(crate) enum ActivationFailure {
     Reconciliation(Option<u64>),
 }
 
-pub(crate) type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
+pub type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
 
-pub(crate) struct Activation {
-    commands: mpsc::Sender<ControlCommand>,
-    subscriptions: SubscriptionSupervisorHandle,
-    request_id: u64,
+/// Receives the outcome of a requested reload.
+pub type ReloadAnswer = oneshot::Sender<ActivationCompletion>;
+
+/// Reloads the running configuration file as SIGHUP does, and reports the outcome.
+#[derive(Clone)]
+pub struct ReloadRequester {
+    config: Option<std::path::PathBuf>,
+    requests: mpsc::Sender<ReloadAnswer>,
+}
+
+impl ReloadRequester {
+    /// `config` is `None` if the running file is a merged copy, which no reload updates.
+    pub fn new(config: Option<std::path::PathBuf>) -> (Self, mpsc::Receiver<ReloadAnswer>) {
+        let (requests, receiver) = mpsc::channel(1);
+        (Self { config, requests }, receiver)
+    }
+
+    pub fn config(&self) -> Option<&std::path::Path> {
+        self.config.as_deref()
+    }
+
+    pub async fn reload(&self) -> ActivationCompletion {
+        let (answer, completion) = oneshot::channel();
+        self.requests
+            .send(answer)
+            .await
+            .map_err(|_| ActivationFailure::EngineUnavailable)?;
+        completion
+            .await
+            .unwrap_or(Err(ActivationFailure::Unconfirmed))
+    }
+}
+
+enum ActivationBackend {
+    #[cfg(all(unix, feature = "ebpf"))]
+    ControlPlane {
+        commands: mpsc::Sender<ControlCommand>,
+        subscriptions: SubscriptionSupervisorHandle,
+        request_id: u64,
+    },
+    Engine {
+        core: Arc<crate::engine::EngineCore>,
+    },
+}
+
+pub struct Activation {
+    backend: ActivationBackend,
 }
 
 impl Activation {
-    pub(crate) fn new(
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub fn new(
         commands: mpsc::Sender<ControlCommand>,
         subscriptions: SubscriptionSupervisorHandle,
     ) -> Self {
         Self {
-            commands,
-            subscriptions,
-            request_id: 0,
+            backend: ActivationBackend::ControlPlane {
+                commands,
+                subscriptions,
+                request_id: 0,
+            },
         }
     }
 
-    pub(crate) async fn dispatch(
+    pub fn from_engine(core: Arc<crate::engine::EngineCore>) -> Self {
+        Self {
+            backend: ActivationBackend::Engine { core },
+        }
+    }
+
+    pub async fn dispatch(
         &mut self,
         request: ActivationRequest,
     ) -> Result<PendingActivation, ActivationFailure> {
-        self.request_id += 1;
-        let (result, reply) = oneshot::channel();
-        self.commands
-            .send(ControlCommand::ReloadConfig {
-                request_id: self.request_id,
-                config: Box::new(request.candidate),
-                diagnostics: request.diagnostics,
-                result,
-                #[cfg(feature = "native-api")]
-                sources: request.sources.map(std::sync::Arc::new),
-                #[cfg(feature = "native-api")]
-                expected_group_revision: request.expected_group_revision,
-            })
-            .await
-            .map_err(|_| ActivationFailure::EngineUnavailable)?;
-        Ok(PendingActivation {
-            reply,
-            #[cfg(feature = "native-api")]
-            deferred_provider: request.deferred_provider,
-        })
+        match &mut self.backend {
+            #[cfg(all(unix, feature = "ebpf"))]
+            ActivationBackend::ControlPlane {
+                commands,
+                request_id,
+                ..
+            } => {
+                *request_id += 1;
+                let (result, reply) = oneshot::channel();
+                commands
+                    .send(ControlCommand::ReloadConfig {
+                        request_id: *request_id,
+                        config: Box::new(request.candidate),
+                        diagnostics: request.diagnostics,
+                        result,
+                        sources: request.sources.map(Arc::new),
+                        expected_group_revision: request.expected_group_revision,
+                    })
+                    .await
+                    .map_err(|_| ActivationFailure::EngineUnavailable)?;
+                Ok(PendingActivation::ControlPlane {
+                    reply,
+                    deferred_provider: request.deferred_provider,
+                })
+            }
+            ActivationBackend::Engine { core } => {
+                let core = Arc::clone(core);
+                let (tx, rx) = oneshot::channel();
+                tokio::spawn(async move {
+                    let sources = request.sources;
+                    let res = core
+                        .reload_config(request.candidate, request.diagnostics)
+                        .await;
+                    if let Ok(outcome) = res
+                        && let Some(generation) = outcome.generation()
+                        && let Some(obs) = core.observation()
+                    {
+                        if let Some(update) = sources {
+                            let prepared = obs.sources.prepare_accept(&update);
+                            obs.sources.accept(prepared, generation);
+                        }
+                        let cfg = Arc::clone(&core.view().config);
+                        obs.sources.generation_committed(
+                            &crate::observe::catalog::revision_for(&cfg),
+                            generation,
+                        );
+                    }
+                    let _ = tx.send(res);
+                });
+                Ok(PendingActivation::Engine { reply: rx })
+            }
+        }
     }
 
-    pub(crate) async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
-        let reply = pending
-            .reply
-            .await
-            .map_err(|_| ActivationFailure::Unconfirmed)?;
-        if reply.outcome.accepted() {
-            #[cfg(feature = "native-api")]
-            let reconciliation = match pending.deferred_provider {
-                Some(provider) => {
-                    self.subscriptions
-                        .reconcile_managed(reply.authorized, provider)
-                        .await
+    pub async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
+        match (&self.backend, pending) {
+            #[cfg(all(unix, feature = "ebpf"))]
+            (
+                ActivationBackend::ControlPlane {
+                    commands,
+                    subscriptions,
+                    ..
+                },
+                PendingActivation::ControlPlane {
+                    reply,
+                    deferred_provider,
+                },
+            ) => {
+                let reply = reply.await.map_err(|_| ActivationFailure::Unconfirmed)?;
+                if reply.outcome.accepted() {
+                    let reconciliation = match deferred_provider {
+                        Some(provider) => {
+                            subscriptions
+                                .reconcile_managed(reply.authorized, provider)
+                                .await
+                        }
+                        None => subscriptions.reconcile(reply.authorized).await,
+                    };
+                    if reconciliation.is_err() {
+                        let _ = commands.send(ControlCommand::Shutdown).await;
+                        return Err(ActivationFailure::Reconciliation(
+                            reply.outcome.generation(),
+                        ));
+                    }
                 }
-                None => self.subscriptions.reconcile(reply.authorized).await,
-            };
-            #[cfg(not(feature = "native-api"))]
-            let reconciliation = self.subscriptions.reconcile(reply.authorized).await;
-            if reconciliation.is_err() {
-                let _ = self.commands.send(ControlCommand::Shutdown).await;
-                return Err(ActivationFailure::Reconciliation(
-                    reply.outcome.generation(),
-                ));
+                match reply.outcome {
+                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
+                    ReloadOutcome::CommittedDegraded { generation } => {
+                        Err(ActivationFailure::Degraded(generation))
+                    }
+                    outcome => Ok(outcome),
+                }
             }
-        }
-        match reply.outcome {
-            ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
-            ReloadOutcome::CommittedDegraded { generation } => {
-                Err(ActivationFailure::Degraded(generation))
+            (ActivationBackend::Engine { .. }, PendingActivation::Engine { reply }) => {
+                let outcome = reply
+                    .await
+                    .map_err(|_| ActivationFailure::Unconfirmed)?
+                    .map_err(|_| ActivationFailure::Rejected)?;
+                match outcome {
+                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
+                    ReloadOutcome::CommittedDegraded { generation } => {
+                        Err(ActivationFailure::Degraded(generation))
+                    }
+                    outcome => Ok(outcome),
+                }
             }
-            outcome => Ok(outcome),
+            #[cfg(all(unix, feature = "ebpf"))]
+            _ => Err(ActivationFailure::EngineUnavailable),
         }
     }
 
-    pub(crate) async fn activate(&mut self, request: ActivationRequest) -> ActivationCompletion {
+    pub async fn activate(&mut self, request: ActivationRequest) -> ActivationCompletion {
         let pending = self.dispatch(request).await?;
         self.complete(pending).await
     }
 }
 
-/// Lowercase hex SHA-256 of `bytes`.
-pub(crate) fn digest(bytes: &[u8]) -> String {
-    encode_digest(&Sha256::digest(bytes))
+/// Read, validate, synthesize CLI TUN options, check compiled features, and prepare remote rule sets for a file reload.
+pub async fn load_and_prepare_file_reload(
+    path: &std::path::Path,
+    cli_tun: Option<&honk_config::inbound::CliTunOptions>,
+    check_placeholders: bool,
+) -> anyhow::Result<Config> {
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("config path is not valid UTF-8: {}", path.display()))?;
+    if check_placeholders {
+        let raw = std::fs::read_to_string(path)?;
+        honk_adapter::refuse_placeholder(&raw).map_err(|msg| anyhow::anyhow!(msg))?;
+    }
+    let mut new_cfg = Config::from_file(path_str)?;
+    honk_config::inbound::synthesize_cli_tun(&mut new_cfg, cli_tun)?;
+    crate::box_runtime::admit_compiled_features(&new_cfg)?;
+    honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await?;
+    Ok(new_cfg)
 }
 
-pub(crate) fn encode_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(output, "{byte:02x}").expect("writing to a String is infallible");
-    }
-    output
-}
+pub use crate::digest::{digest, encode_digest};

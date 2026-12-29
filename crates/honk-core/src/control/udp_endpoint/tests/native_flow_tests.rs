@@ -54,7 +54,7 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
         let mut endpoint = UdpEndpoint::new(transport, dst, TEST_NODE_ID);
         endpoint.native.set_flow(Some(flow), &pool, None);
         let endpoint = Arc::new(endpoint);
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let death_called = Arc::new(AtomicBool::new(false));
         if reason == "transport_error" {
             let callback_pool = Arc::clone(&pool);
@@ -66,8 +66,8 @@ async fn native_udp_terminal_evidence_survives_retirement_and_tuple_reuse() {
             for _ in 0..49 {
                 alive.report_unavailable_traffic(
                     TEST_NODE_ID,
-                    honk_outbound::alive::ProbeDomain::DataUdp,
-                    honk_outbound::alive::IpVersion::V4,
+                    honk_group::alive::ProbeDomain::DataUdp,
+                    honk_group::alive::IpVersion::V4,
                 );
             }
         }
@@ -190,34 +190,24 @@ async fn native_udp_selector_block_records_authoritative_terminal() {
 
 async fn assert_native_udp_builtin_plan(selector_block: bool) {
     use crate::control::tests::support::{UdpTestReplySocketFactory, test_dns_forwarder};
-    use crate::native_api::{NativeServer, NativeState};
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api_addr = listener.local_addr().unwrap();
     let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let destination = upstream.local_addr().unwrap();
     let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let client_addr = client.local_addr().unwrap();
     let mut config = honk_config::Config::default();
-    config.global.nfqueue_enable = false;
-    config.global.store_subscribe = false;
-    config.global.dial_mode = "domain+".into();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().store_subscribe = false;
+    config.ebpf_inbound_mut().dial_mode = "domain+".into();
     config.experimental.native_api.enabled = true;
-    config.experimental.native_api.listen = api_addr.to_string();
-    config.experimental.native_api.secret = "native-race-test".into();
+    config.experimental.native_api.allow_anonymous_loopback = true;
     config.ensure_builtin_nodes();
-    let block = config
-        .nodes
-        .iter()
-        .find(|node| node.name == "block")
-        .unwrap()
-        .id;
+    let block = config.nodes().find(|node| node.name == "block").unwrap().id;
     let direct = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.name == "direct")
         .unwrap()
         .id;
-    config.groups.push(honk_config::group::Group {
+    config.push_group(honk_config::group::Group {
         name: "cold".into(),
         policy: if selector_block {
             honk_config::group::GroupPolicy::Selector
@@ -233,12 +223,11 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
     });
     config.routing.default_outbound = "cold".into();
     let router =
-        crate::routing::Router::new(&config.routing.rules, &config.routing.default_outbound)
-            .unwrap();
-    let resolver = crate::dns::DnsResolver::new(&config.dns).unwrap();
+        honk_router::Router::new(&config.routing.rules, &config.routing.default_outbound).unwrap();
+    let resolver = honk_dns::DnsResolver::new(&config.dns).unwrap();
     let mut control = crate::control::ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
         resolver,
@@ -249,18 +238,15 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
         2,
         Arc::new(UdpTestReplySocketFactory),
     ));
-    let state = Arc::new(
-        NativeState::new(
-            &mut control,
-            api_addr,
-            std::time::SystemTime::now(),
-            Instant::now(),
+    let obs_cfg = Arc::clone(&*control.config_handle().read().await);
+    let core = crate::observe::Observation::for_test(&obs_cfg);
+    control
+        .attach_observation(
+            Arc::clone(&core),
+            crate::observe::TestOwner::for_observation(&core),
         )
-        .await
-        .unwrap(),
-    );
-    state.observation.attach_for_test();
-    let server = NativeServer::start(listener, state);
+        .await;
+    control.connection_tracker().enable();
     let handle = control.spawn_handle();
     let hello = crate::control::quic::test_utils::build_client_hello(Some("original-target.test"));
     let packet = crate::control::quic::test_utils::protect_initial_packet(
@@ -308,39 +294,21 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
         assert_eq!(handle.stats.snapshot()["cold"].active_conns, 0);
         assert_eq!(handle.stats.snapshot()["cold"].errors, 0);
     }
-    let flows: serde_json::Value = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("http://{api_addr}/api/v1/flows"))
-        .bearer_auth("native-race-test")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let flows = serde_json::to_value(
+        core.flows
+            .page(
+                crate::observe::flows::Filters::new("all".into(), "all".into(), None, false, 100),
+                None,
+            )
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(flows["flows"].as_array().unwrap().len(), 1);
     let rule_id = format!("{}:0:fallback", flows["instance_id"].as_str().unwrap());
     assert_eq!(flows["flows"][0]["rule_id"], rule_id);
     assert_eq!(flows["flows"][0]["rule_source"], "recomputed");
     let flow_id = flows["flows"][0]["id"].as_str().unwrap();
-    let detail: serde_json::Value = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("http://{api_addr}/api/v1/flows/{flow_id}"))
-        .bearer_auth("native-race-test")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let detail = serde_json::to_value(core.flows.get(flow_id).unwrap()).unwrap();
     assert_eq!(detail["rule_id"], rule_id);
     assert_eq!(detail["rule_source"], "recomputed");
     assert_eq!(
@@ -373,31 +341,15 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
         assert_eq!(terminal[0]["data"]["state"], "blocked");
         assert_eq!(terminal[0]["data"]["reason"], "policy_block");
         assert!(handle.udp_pool.shutdown().await.joined);
-        server.shutdown().await;
         return;
     }
-    let connections: serde_json::Value = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .get(format!("http://{api_addr}/api/v1/connections"))
-        .bearer_auth("native-race-test")
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let connection = connections["udp"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["flow_id"] == flow_id)
-        .unwrap();
-    assert_eq!(connection["rule_id"], rule_id);
-    assert_eq!(connection["rule_source"], "recomputed");
+    let mut matched_connection = false;
+    handle.connection_tracker.visit(|entry, _| {
+        if entry.network == "udp" && entry.native_flow_id.as_deref() == Some(flow_id) {
+            matched_connection = true;
+        }
+    });
+    assert!(matched_connection);
     let won_direct = steps
         .iter()
         .find(|step| {
@@ -445,7 +397,6 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
             .any(|step| step["data"]["milestone"] == "terminal")
     );
     assert!(handle.udp_pool.shutdown().await.joined);
-    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -484,7 +435,7 @@ async fn native_udp_received_reply_survives_client_send_failure_until_cleanup() 
             Arc::clone(&endpoint),
             lease.take_queue_receiver().unwrap(),
             test_reply_socket().await,
-            Arc::new(honk_outbound::alive::AliveDialerSet::new()),
+            Arc::new(honk_group::alive::AliveDialerSet::new()),
             Arc::clone(&stats),
             stats.outbound_tracker("loopback", crate::stats::OutboundKind::Node),
         );
@@ -562,26 +513,23 @@ async fn native_udp_received_reply_survives_client_send_failure_until_cleanup() 
 #[tokio::test]
 async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
     use crate::control::tests::support::{UdpTestReplySocketFactory, control_plane};
-    use crate::ebpf::{EbpfBackend, mock::MockEbpfBackend};
     use honk_ebpf_common::*;
+    use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
     for recreated in [false, true] {
-        let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let api_addr = api_listener.local_addr().unwrap();
         let upstream = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let destination = upstream.local_addr().unwrap();
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_addr = client.local_addr().unwrap();
         let mut config = honk_config::Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
-        config.global.dial_mode = "ip".into();
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
+        config.ebpf_inbound_mut().dial_mode = "ip".into();
         config.routing.default_outbound = "direct".into();
         config.experimental.native_api.enabled = true;
-        config.experimental.native_api.secret = "udp-lineage-test".into();
-        config.experimental.native_api.listen = api_addr.to_string();
+        config.experimental.native_api.allow_anonymous_loopback = true;
         config.ensure_builtin_nodes();
-        let router = crate::routing::Router::new(&[], "direct").unwrap();
-        let mut plan = crate::control::routing_matcher::RoutingPushPlan::compile(
+        let router = honk_router::Router::new(&[], "direct").unwrap();
+        let mut plan = honk_ebpf_runtime::routing_matcher::RoutingPushPlan::compile(
             &router,
             &std::collections::HashMap::from([("direct".into(), 0), ("block".into(), 1)]),
             honk_config::types::DialMode::Ip,
@@ -594,20 +542,13 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             2,
             Arc::new(UdpTestReplySocketFactory),
         ));
-        let native = crate::native_api::observation::NativeObservation::attach(&mut plane).await;
-        native.attach_for_test();
-        let state = Arc::new(
-            crate::native_api::NativeState::with_observation(
-                &mut plane,
-                Arc::clone(&native),
-                api_addr,
-                std::time::SystemTime::now(),
-                Instant::now(),
+        let core = crate::observe::Observation::for_test(&config);
+        plane
+            .attach_observation(
+                Arc::clone(&core),
+                crate::observe::TestOwner::for_observation(&core),
             )
-            .await
-            .unwrap(),
-        );
-        let server = crate::native_api::NativeServer::start(api_listener, state);
+            .await;
         let ingress = crate::control::udp_ingress::UdpLoopState::new(&plane, true);
         let tuples = crate::control::connection::build_tuples_key(
             destination.ip(),
@@ -619,8 +560,8 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let mut backend = MockEbpfBackend::new();
         backend.publish_routing_plan(&plan, &[]).unwrap();
         backend.bind_kernel_trace_dictionary(
-            crate::observe::flows::kernel::KernelTraceDictionary::prepare(
-                &native.core.instance_id,
+            honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
+                &core.instance_id,
                 17,
                 &router,
                 &config,
@@ -649,7 +590,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         witness.output.input.dscp = 8;
         witness.output.outcomes[0] = ROUTE_TRACE_MATCHED;
         let first_id = backend.capture_route_witness(witness);
-        let reference = crate::observe::flows::kernel::KernelRouteReference {
+        let reference = honk_ebpf_runtime::kernel::KernelRouteReference {
             trace_id: first_id,
             decision_token: 0,
             routing_generation: descriptor.generation,
@@ -661,7 +602,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             backend
                 .capture_kernel_route(
                     &tuples,
-                    crate::observe::flows::kernel::KernelRouteReference {
+                    honk_ebpf_runtime::kernel::KernelRouteReference {
                         effective_outbound: OutboundIndex::Block as u8,
                         ..reference
                     },
@@ -728,31 +669,24 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             upstream.try_recv_from(&mut received).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let page: serde_json::Value = http
-            .get(format!("http://{api_addr}/api/v1/flows"))
-            .bearer_auth("udp-lineage-test")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let page = serde_json::to_value(
+            core.flows
+                .page(
+                    crate::observe::flows::Filters::new(
+                        "all".into(),
+                        "all".into(),
+                        None,
+                        false,
+                        100,
+                    ),
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(page["flows"].as_array().unwrap().len(), 1);
         let id = page["flows"][0]["id"].as_str().unwrap();
-        let detail: serde_json::Value = http
-            .get(format!("http://{api_addr}/api/v1/flows/{id}"))
-            .bearer_auth("udp-lineage-test")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let detail = serde_json::to_value(core.flows.get(id).unwrap()).unwrap();
         let steps = detail["trace"]["steps"].as_array().unwrap();
         let kernel_routes: Vec<_> = steps
             .iter()
@@ -774,10 +708,9 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
             assert_eq!(kernel_routes[0]["data"]["rules"][0]["result"], "matched");
             assert_eq!(
                 kernel_routes[0]["data"]["evaluation_id"],
-                format!("{}:kernel:{first_id}", native.core.instance_id)
+                format!("{}:kernel:{first_id}", core.instance_id)
             );
         }
         assert!(plane.udp_pool.shutdown().await.joined);
-        server.shutdown().await;
     }
 }

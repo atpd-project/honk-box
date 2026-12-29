@@ -5,15 +5,30 @@ pub(in crate::control) struct WarmTask {
     task: Option<tokio::task::JoinHandle<()>>,
 }
 
+const WARM_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl WarmTask {
     async fn stop_and_join(&mut self) -> bool {
+        self.stop_and_join_within(WARM_STOP_TIMEOUT).await
+    }
+
+    async fn stop_and_join_within(&mut self, timeout: Duration) -> bool {
         self.stop.send_replace(true);
-        let Some(task) = self.task.as_mut() else {
+        let Some(mut task) = self.task.take() else {
             return true;
         };
-        let joined = task.await;
-        self.task.take();
-        joined.is_ok()
+        match tokio::time::timeout(timeout, &mut task).await {
+            Ok(joined) => joined.is_ok(),
+            Err(_) => {
+                warn!(
+                    timeout_ms = timeout.as_millis() as u64,
+                    "warm coordinator did not exit before timeout; aborting"
+                );
+                task.abort();
+                let _ = task.await;
+                false
+            }
+        }
     }
 }
 
@@ -23,7 +38,7 @@ pub(in crate::control) struct SelectorWarmResources {
     pub(in crate::control) generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     pub(in crate::control) proxy_registry: Arc<ProxyRegistry>,
     pub(in crate::control) connection_pool: Arc<ConnectionPool>,
-    pub(in crate::control) group_manager: crate::group::SharedGroupManager,
+    pub(in crate::control) group_manager: honk_group::group::SharedGroupManager,
     pub(in crate::control) stats: Arc<StatsManager>,
     pub(in crate::control) selected_ids:
         Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
@@ -33,7 +48,7 @@ pub(in crate::control) struct SelectorWarmResources {
 
 pub(super) struct SelectorWarmCoordinator {
     pub(super) config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    pub(super) group_manager: crate::group::SharedGroupManager,
+    pub(super) group_manager: honk_group::group::SharedGroupManager,
     pub(super) notify: Arc<tokio::sync::Notify>,
     pub(super) resources: SelectorWarmResources,
     pub(super) stop: tokio::sync::watch::Receiver<bool>,
@@ -51,15 +66,13 @@ pub(in crate::control) fn selector_warm_candidates(
         return Vec::new();
     }
     let configured: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut seen = std::collections::HashSet::new();
     config
-        .groups
-        .iter()
+        .groups()
         .filter(|group| group.policy == GroupPolicy::Selector)
         .filter_map(|group| {
-            group_manager
-                .selector_warm_node(&group.name, honk_outbound::group::SelectionNetwork::Tcp)
+            group_manager.selector_warm_node(&group.name, honk_group::group::SelectionNetwork::Tcp)
         })
         .filter(|node| {
             !matches!(node.protocol(), NodeProtocol::Direct | NodeProtocol::Block)
@@ -90,7 +103,7 @@ pub(super) async fn run_selector_warm_coordinator(context: SelectorWarmCoordinat
             let config = config.read().await;
             let manager = group_manager.read().clone();
             (
-                Duration::from_millis(config.global.connect_timeout_ms),
+                Duration::from_millis(config.runtime().connect_timeout_ms),
                 selector_warm_candidates(&config, &manager, &resources.generation),
             )
         };
@@ -219,15 +232,15 @@ pub(in crate::control) async fn warm_selector_candidate(
                 .read()
                 .feedback_for_node(
                     node.id,
-                    crate::group::ScoreSelectionContext::aggregate(
-                        crate::group::SelectionNetwork::Tcp,
+                    honk_group::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
                     ),
                 )
                 .map(|feedback| {
                     feedback
-                        .with_source(crate::group::ScoreSource::Warmup)
+                        .with_source(honk_group::group::ScoreSource::Warmup)
                         .start()
                 });
             match proxy_registry
@@ -248,7 +261,7 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Ok(honk_outbound::proxy::WarmOutcome::NotApplicable) => {}
                 Err(error) if generation.is_shutdown() => {
                     if let Some(reporter) = &reporter {
-                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                     }
                     debug!(node = %node.name, %error, "Selector warm generation ended");
                     return;
@@ -256,9 +269,9 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Err(error) => {
                     if let Some(reporter) = &reporter {
                         reporter.setup_failed(if error.is::<tokio::time::error::Elapsed>() {
-                            crate::group::ScoreOutcome::Timeout
+                            honk_group::group::ScoreOutcome::Timeout
                         } else {
-                            crate::group::ScoreOutcome::from_error(&error)
+                            honk_group::group::ScoreOutcome::from_error(&error)
                         });
                     }
                     debug!(node = %node.name, %error, "Selector warm session failed");
@@ -275,19 +288,19 @@ pub(in crate::control) async fn warm_selector_candidate(
                 .read()
                 .feedback_for_node(
                     node.id,
-                    crate::group::ScoreSelectionContext::aggregate(
-                        crate::group::SelectionNetwork::Tcp,
+                    honk_group::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
                     ),
                 )
                 .map(|feedback| {
                     feedback
-                        .with_source(crate::group::ScoreSource::Warmup)
+                        .with_source(honk_group::group::ScoreSource::Warmup)
                         .start()
                 });
             let stream = match generation
-                .scope_dials(honk_outbound::util::connect_outbound(
+                .scope_dials(honk_transport::util::connect_outbound(
                     &addr,
                     connect_timeout,
                 ))
@@ -295,7 +308,7 @@ pub(in crate::control) async fn warm_selector_candidate(
             {
                 Ok(_) if generation.is_shutdown() => {
                     if let Some(reporter) = &reporter {
-                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                     }
                     return;
                 }
@@ -303,9 +316,9 @@ pub(in crate::control) async fn warm_selector_candidate(
                 Err(error) => {
                     if let Some(reporter) = &reporter {
                         reporter.setup_failed(if error.kind() == io::ErrorKind::TimedOut {
-                            crate::group::ScoreOutcome::Timeout
+                            honk_group::group::ScoreOutcome::Timeout
                         } else {
-                            crate::group::ScoreOutcome::from_io_error(&error)
+                            honk_group::group::ScoreOutcome::from_io_error(&error)
                         });
                     }
                     debug!(node = %node.name, %error, "Selector warm bare TCP failed");
@@ -319,7 +332,7 @@ pub(in crate::control) async fn warm_selector_candidate(
                 }
             } else {
                 if let Some(reporter) = &reporter {
-                    reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                    reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                         io::ErrorKind::ConnectionAborted,
                     ));
                 }
@@ -368,9 +381,9 @@ pub(in crate::control) fn udp_warm_candidates(
     let per_group = count.min(3);
     let total_cap = count.saturating_mul(4);
     let configured_ids: std::collections::HashSet<uuid::Uuid> =
-        config.nodes.iter().map(|node| node.id).collect();
+        config.nodes().map(|node| node.id).collect();
     let mut selected: Vec<(uuid::Uuid, Duration)> = Vec::new();
-    for group in &config.groups {
+    for group in config.groups() {
         for ipver in [IpVersion::V4, IpVersion::V6] {
             let leaves = group_manager.ranked_udp_leaves(&group.name, ipver, per_group);
             for node in leaves {
@@ -434,7 +447,7 @@ pub(super) async fn reconcile_udp_warm_retention(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_udp_warm_coordinator<F, Fut>(
     config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    group_manager: crate::group::SharedGroupManager,
+    group_manager: honk_group::group::SharedGroupManager,
     generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
     stats: Arc<StatsManager>,
     dispatch: Arc<F>,
@@ -457,8 +470,8 @@ pub(super) async fn run_udp_warm_coordinator<F, Fut>(
         }
         let (interval, has_work, candidates) = {
             let cfg = config.read().await.clone();
-            let count = cfg.global.udp_warm_node_count;
-            let interval = Duration::from_secs(cfg.global.check_interval_secs.max(10));
+            let count = cfg.runtime().udp_warm_node_count;
+            let interval = Duration::from_secs(cfg.runtime().check_interval_secs.max(10));
             let manager = group_manager.read().clone();
             let candidates = udp_warm_candidates(&cfg, &manager, &generation, count);
             (interval, count != 0, candidates)
@@ -579,14 +592,14 @@ impl ControlPlane {
         if generation.is_shutdown() {
             return;
         }
-        let has_work = self.config.read().await.global.udp_warm_node_count != 0;
+        let has_work = self.config.read().await.runtime().udp_warm_node_count != 0;
         if !has_work {
             reconcile_udp_warm_retention(&[], &generation, &self.stats, &self.udp_warm_ids).await;
             return;
         }
         let connect_timeout = {
             let config = self.config.read().await;
-            Duration::from_millis(config.global.connect_timeout_ms)
+            Duration::from_millis(config.runtime().connect_timeout_ms)
         };
         let proxy_registry = self.proxy_registry.clone();
         let group_manager = self.group_manager.clone();
@@ -608,8 +621,8 @@ impl ControlPlane {
                         .and_then(|_| {
                             group_manager.read().feedback_for_node(
                                 node_id,
-                                crate::group::ScoreSelectionContext::aggregate(
-                                    crate::group::SelectionNetwork::Udp,
+                                honk_group::group::ScoreSelectionContext::aggregate(
+                                    honk_group::group::SelectionNetwork::Udp,
                                     ProbeDomain::DataUdp,
                                     IpVersion::V4,
                                 ),
@@ -617,7 +630,7 @@ impl ControlPlane {
                         })
                         .map(|feedback| {
                             feedback
-                                .with_source(crate::group::ScoreSource::Warmup)
+                                .with_source(honk_group::group::ScoreSource::Warmup)
                                 .start()
                         });
                     let result = proxy_registry
@@ -633,16 +646,16 @@ impl ControlPlane {
                         Ok(honk_outbound::proxy::WarmOutcome::NotApplicable) => {}
                         Err(_) if generation.is_shutdown() => {
                             if let Some(reporter) = &reporter {
-                                reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                             }
                         }
                         Err(error) => {
                             if let Some(reporter) = &reporter {
                                 reporter.setup_failed(
                                     if error.is::<tokio::time::error::Elapsed>() {
-                                        crate::group::ScoreOutcome::Timeout
+                                        honk_group::group::ScoreOutcome::Timeout
                                     } else {
-                                        crate::group::ScoreOutcome::from_error(error)
+                                        honk_group::group::ScoreOutcome::from_error(error)
                                     },
                                 );
                             }
@@ -709,5 +722,38 @@ impl ControlPlane {
             stop,
             task: Some(handle),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn warm_task_stop_and_join_aborts_hung_task_on_timeout() {
+        let (stop, mut rx) = tokio::sync::watch::channel(false);
+        let cooperative = tokio::spawn(async move {
+            let _ = rx.changed().await;
+        });
+        let mut ok_task = WarmTask {
+            stop,
+            task: Some(cooperative),
+        };
+        assert!(ok_task.stop_and_join_within(Duration::from_secs(1)).await);
+
+        let (stop, _rx) = tokio::sync::watch::channel(false);
+        let hung = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+        });
+        let mut hung_task = WarmTask {
+            stop,
+            task: Some(hung),
+        };
+        assert!(
+            !hung_task
+                .stop_and_join_within(Duration::from_millis(20))
+                .await
+        );
+        assert!(hung_task.task.is_none());
     }
 }

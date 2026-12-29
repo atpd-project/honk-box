@@ -17,7 +17,7 @@ pub(crate) fn preconnect_candidates(
         return Vec::new();
     }
     let limit = if count == honk_config::config::PRECONNECT_NODE_COUNT_AUTO {
-        config.nodes.len().min(8)
+        config.node_count().min(8)
     } else {
         count
     };
@@ -34,7 +34,7 @@ pub(crate) fn preconnect_candidates(
             selected.push(node.clone());
         }
     };
-    for group in &config.groups {
+    for group in config.groups() {
         if let Some(node) = group_manager
             .peek_selection_plan_for_domain(&group.name, ProbeDomain::Tcp, IpVersion::V4)
             .nodes
@@ -43,7 +43,7 @@ pub(crate) fn preconnect_candidates(
             push(node, &mut seen, &mut selected);
         }
     }
-    for node in &config.nodes {
+    for node in config.nodes() {
         push(node, &mut seen, &mut selected);
     }
     selected
@@ -52,8 +52,8 @@ pub(crate) fn preconnect_candidates(
 impl ControlPlane {
     pub(super) async fn start_preconnect(&self) {
         let config = self.config.read().await;
-        let count = config.global.preconnect_node_count;
-        let connect_timeout = std::time::Duration::from_millis(config.global.connect_timeout_ms);
+        let count = config.runtime().preconnect_node_count;
+        let connect_timeout = std::time::Duration::from_millis(config.runtime().connect_timeout_ms);
         let max_concurrent = if count == honk_config::config::PRECONNECT_NODE_COUNT_AUTO {
             4usize
         } else {
@@ -74,8 +74,8 @@ impl ControlPlane {
             for node in nodes {
                 let feedback = manager.feedback_for_node(
                     node.id,
-                    crate::group::ScoreSelectionContext::aggregate(
-                        crate::group::SelectionNetwork::Tcp,
+                    honk_group::group::ScoreSelectionContext::aggregate(
+                        honk_group::group::SelectionNetwork::Tcp,
                         ProbeDomain::Tcp,
                         IpVersion::V4,
                     ),
@@ -90,11 +90,11 @@ impl ControlPlane {
                     let _permit = sem.acquire_owned().await;
                     let reporter = feedback.map(|feedback| {
                         feedback
-                            .with_source(crate::group::ScoreSource::Warmup)
+                            .with_source(honk_group::group::ScoreSource::Warmup)
                             .start()
                     });
                     match generation
-                        .scope_dials(honk_outbound::util::connect_outbound(
+                        .scope_dials(honk_transport::util::connect_outbound(
                             &addr,
                             connect_timeout,
                         ))
@@ -111,7 +111,7 @@ impl ControlPlane {
                                 }
                                 debug!("Preconnect warmup: deposited connection to {}", addr);
                             } else if let Some(reporter) = &reporter {
-                                reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                                reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                                     io::ErrorKind::ConnectionAborted,
                                 ));
                             }
@@ -119,9 +119,9 @@ impl ControlPlane {
                         Err(error) => {
                             if let Some(reporter) = &reporter {
                                 reporter.setup_failed(if error.kind() == io::ErrorKind::TimedOut {
-                                    crate::group::ScoreOutcome::Timeout
+                                    honk_group::group::ScoreOutcome::Timeout
                                 } else {
-                                    crate::group::ScoreOutcome::from_io_error(&error)
+                                    honk_group::group::ScoreOutcome::from_io_error(&error)
                                 });
                             }
                             debug!("Preconnect warmup to {} failed: {}", addr, error);

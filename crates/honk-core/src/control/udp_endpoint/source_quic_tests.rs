@@ -2,8 +2,8 @@ use super::driver::UdpDriverHandle;
 use super::*;
 use crate::control::tests::support::{QuicStreamHold, QuicUdpMode, QuicUdpPacket, QuicUdpPeer};
 use crate::test_support::run_exact_in_child;
-use honk_outbound::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-use honk_outbound::group::{
+use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
+use honk_group::group::{
     GroupManager, ScoreSelectionContext, ScoreVerificationState, SelectionNetwork,
 };
 use honk_outbound::runtime::{NodeRuntime, OutboundRuntimeRegistry};
@@ -186,9 +186,7 @@ impl Fixture {
             self.family,
             Some(reporter),
         );
-        #[cfg(feature = "native-api")]
         let mut endpoint = endpoint;
-        #[cfg(feature = "native-api")]
         endpoint
             .native
             .set_observer(honk_outbound::runtime::flow_observation::current());
@@ -509,7 +507,6 @@ async fn hy2_source_sends_empty_request_but_rejects_empty_reply() {
     f.shutdown().await;
 }
 
-#[cfg(feature = "native-api")]
 #[tokio::test]
 async fn native_quic_source_records_current_view_and_reused_peer() {
     use crate::control::tests::support::NativeFlowApi;

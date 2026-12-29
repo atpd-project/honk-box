@@ -21,7 +21,7 @@ pub(super) async fn receive_loop(
     foreign_replies: Arc<ForeignReplySockets>,
     client_addr: SocketAddr,
     client_dst: SocketAddr,
-    alive_set: Arc<honk_outbound::alive::AliveDialerSet>,
+    alive_set: Arc<honk_group::alive::AliveDialerSet>,
     stats: Arc<StatsManager>,
     outbound_tracker: OutboundTracker,
 ) -> io::Result<()> {
@@ -31,12 +31,23 @@ pub(super) async fn receive_loop(
         .expect("ordinary UDP receive loop requires a PacketTransport");
     // Heap, not inline: an inline array adds 64 KiB to every endpoint task.
     let mut buf = vec![0u8; 65536];
-    let reply_idle_timeout = tokio::time::sleep(REPLY_IDLE_TIMEOUT);
+    // Only a reply the client received extends the flow: a spoofed or undeliverable
+    // one must not keep it, nor starve the timer behind the biased receive.
+    let mut last_delivery = tokio::time::Instant::now();
+    let mut last_timer_reset = last_delivery;
+    let reply_idle_timeout = tokio::time::sleep_until(last_timer_reset + REPLY_IDLE_TIMEOUT);
     tokio::pin!(reply_idle_timeout);
     loop {
-        reply_idle_timeout
-            .as_mut()
-            .reset(tokio::time::Instant::now() + REPLY_IDLE_TIMEOUT);
+        let now = tokio::time::Instant::now();
+        if now.saturating_duration_since(last_delivery) >= REPLY_IDLE_TIMEOUT {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, ReplyIdleTimeout));
+        }
+        if last_delivery.saturating_duration_since(last_timer_reset) >= Duration::from_secs(1) {
+            last_timer_reset = last_delivery;
+            reply_idle_timeout
+                .as_mut()
+                .reset(last_delivery + REPLY_IDLE_TIMEOUT);
+        }
         let received = tokio::select! {
             biased;
             packet = transport.recv_packet(&mut buf) => Some(packet),
@@ -105,7 +116,16 @@ pub(super) async fn receive_loop(
                 }
             }
         };
-        let delivered = reply_socket.send_to(&buf[..n], client_addr).await;
+        let delivered = match reply_socket.try_send_to(&buf[..n], client_addr) {
+            Ok(sent) => Ok(sent),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => tokio::time::timeout(
+                TRANSPORT_SEND_TIMEOUT,
+                reply_socket.send_to(&buf[..n], client_addr),
+            )
+            .await
+            .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into())),
+            Err(error) => Err(error),
+        };
         if delivered.is_err() {
             endpoint
                 .native
@@ -113,6 +133,7 @@ pub(super) async fn receive_loop(
             endpoint.native.finish(UdpTerminal::ClientDeliveryFailed);
         }
         delivered.map_err(local_reply_error)?;
+        last_delivery = tokio::time::Instant::now();
         endpoint.mark_reply();
         if let Some(elapsed) = endpoint.take_first_reply_metric() {
             stats.record_udp_first_reply_latency(elapsed);
@@ -129,7 +150,7 @@ pub(super) async fn receive_loop(
             }
             alive_set.report_available_traffic(
                 endpoint.node_id,
-                honk_outbound::alive::ProbeDomain::DataUdp,
+                honk_group::alive::ProbeDomain::DataUdp,
                 ipver,
             );
         }

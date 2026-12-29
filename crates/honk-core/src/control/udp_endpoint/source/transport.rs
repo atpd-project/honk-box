@@ -2,7 +2,6 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::control) enum SourcePath {
-    #[cfg(feature = "rprx")]
     Vless(VlessUdpPath),
     Hysteria2,
     Tuic,
@@ -11,7 +10,6 @@ pub(in crate::control) enum SourcePath {
 }
 
 pub(in crate::control) enum PreparedSourceTransport {
-    #[cfg(feature = "rprx")]
     Vless(PreparedUdpTransport<VlessXudpTransport>),
     Hysteria2(PreparedUdpTransport<Hy2UdpTransport>),
     Tuic(PreparedUdpTransport<TuicUdpTransport>),
@@ -21,7 +19,6 @@ pub(in crate::control) enum PreparedSourceTransport {
 impl PreparedSourceTransport {
     pub(super) async fn commit(self) -> anyhow::Result<SourceTransport> {
         match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(prepared) => prepared.commit().await.map(SourceTransport::Vless),
             Self::Hysteria2(prepared) => prepared.commit().await.map(SourceTransport::Hysteria2),
             Self::Tuic(prepared) => prepared.commit().await.map(SourceTransport::Tuic),
@@ -31,7 +28,6 @@ impl PreparedSourceTransport {
 }
 
 pub(super) enum SourceTransport {
-    #[cfg(feature = "rprx")]
     Vless(Arc<VlessXudpTransport>),
     Hysteria2(Arc<Hy2UdpTransport>),
     Tuic(Arc<TuicUdpTransport>),
@@ -41,7 +37,6 @@ pub(super) enum SourceTransport {
 impl SourceTransport {
     pub(super) fn packet_transport(&self) -> &dyn PacketTransport {
         match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(transport) => transport.as_ref(),
             Self::Hysteria2(transport) => transport.as_ref(),
             Self::Tuic(transport) => transport.as_ref(),
@@ -56,7 +51,6 @@ impl SourceTransport {
             return;
         };
         let server_addr = match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(_) => return,
             Self::Hysteria2(transport) => Some(transport.server_addr()),
             Self::Tuic(transport) => Some(transport.server_addr()),
@@ -72,7 +66,6 @@ impl SourceTransport {
     /// the shared carriers send zero-length datagrams.
     pub(super) fn rejects_empty_first_datagram(&self) -> bool {
         match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(_) => true,
             Self::Hysteria2(_) | Self::Tuic(_) | Self::Shared(_) => false,
         }
@@ -82,12 +75,42 @@ impl SourceTransport {
     /// cancelled, rather than reporting a fault of the carrier.
     pub(super) fn is_interruption(&self, error: &io::Error) -> bool {
         match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(_) => {
                 honk_outbound::proxy::vless::is_vless_source_post_admission_cancel(error)
             }
             Self::Hysteria2(_) | Self::Tuic(_) => false,
             Self::Shared(_) => honk_outbound::proxy::is_frame_interrupted(error),
+        }
+    }
+
+    pub(super) fn supports_send_batch(&self) -> bool {
+        match self {
+            Self::Shared(transport) => transport.supports_send_batch(),
+            Self::Vless(_) => false,
+            Self::Hysteria2(_) | Self::Tuic(_) => false,
+        }
+    }
+
+    pub(super) async fn send_to_batch(
+        &self,
+        target: SocketAddr,
+        target_domain: Option<&str>,
+        datagrams: &[&[u8]],
+    ) -> io::Result<usize> {
+        match self {
+            Self::Shared(transport) => {
+                transport
+                    .send_to_batch(target, target_domain, datagrams)
+                    .await
+            }
+            Self::Vless(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "batch send not supported for VLESS",
+            )),
+            Self::Hysteria2(_) | Self::Tuic(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "batch send not supported for QUIC",
+            )),
         }
     }
 
@@ -102,7 +125,6 @@ impl SourceTransport {
     ) -> io::Result<()> {
         if let Some(current) = current {
             return match self {
-                #[cfg(feature = "rprx")]
                 Self::Vless(transport) => {
                     transport
                         .send_to_checked(target, target_domain, data, admitted, current)
@@ -119,7 +141,6 @@ impl SourceTransport {
             };
         }
         match self {
-            #[cfg(feature = "rprx")]
             Self::Vless(transport) => {
                 transport
                     .send_to(target, target_domain, data, admitted)

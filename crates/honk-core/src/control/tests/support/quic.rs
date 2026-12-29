@@ -52,7 +52,7 @@ impl QuicUdpPeer {
         use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
         let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let mut tls = rustls::ServerConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
+            rustls::crypto::ring::default_provider().into(),
         )
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
@@ -80,6 +80,7 @@ impl QuicUdpPeer {
         let endpoint = quinn::Endpoint::server(config, bind)?;
         let address = endpoint.local_addr()?;
         let quic = honk_config::node::QuicOptions {
+            disable_mtu_discovery: mode == QuicUdpMode::Hysteria2,
             tls: honk_config::node::TlsOptions {
                 skip_cert_verify: true,
                 ..Default::default()
@@ -94,7 +95,6 @@ impl QuicUdpPeer {
             outbound: if mode == QuicUdpMode::Hysteria2 {
                 OutboundConfig::Hysteria2(honk_config::node::Hysteria2Config {
                     auth: Some("source-test-password".into()),
-                    disable_mtu_discovery: Some(true),
                     quic,
                     ..Default::default()
                 })
@@ -396,7 +396,7 @@ async fn run_quic_udp_peer(
             (Arc::clone(socket), Arc::clone(counter))
         } else {
             let socket =
-                Arc::new(honk_outbound::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?);
+                Arc::new(honk_transport::util::udp_marked_bind(SocketAddr::new(bind, 0)).await?);
             let counter = Arc::new(std::sync::atomic::AtomicU16::new(0));
             sockets.insert(session, (Arc::clone(&socket), Arc::clone(&counter)));
             let next_reply = Arc::clone(&counter);

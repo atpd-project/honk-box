@@ -6,14 +6,14 @@
 //! `real_io` (feature `udp-bench`) is the exception: it owns loopback sockets
 //! and spawns the production driver for the real-I/O benchmark.
 
-#[cfg(feature = "udp-bench")]
+#[cfg(feature = "udp_bench")]
 pub mod real_io;
 
 use super::{
     EndpointReservation, FLOW_QUEUE_CAPACITY, GLOBAL_PAYLOAD_CAPACITY, UdpEndpoint, UdpEndpointPool,
 };
-use crate::ebpf::UdpFlowOwner;
 use crate::stats::StatsManager;
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -311,7 +311,7 @@ pub fn first_reply_metric_hot_batch(iterations: usize) {
     }
 }
 
-/// Prepared fixture for filling the exact 64-datagram bound and dropping newest.
+/// Prepared fixture for filling the exact 256-datagram bound and dropping newest.
 #[doc(hidden)]
 pub struct QueueSaturationBenchmark(QueuedBatch);
 

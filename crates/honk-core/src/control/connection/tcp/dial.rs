@@ -1,6 +1,6 @@
 use super::*;
-use honk_outbound::alive::{RouteHealthRevision, RouteHealthStamp};
-use honk_outbound::group::DialKey;
+use honk_group::alive::{RouteHealthRevision, RouteHealthStamp};
+use honk_group::group::DialKey;
 
 #[derive(Clone, Copy)]
 pub(super) struct RouteTraffic {
@@ -11,13 +11,11 @@ pub(super) struct RouteTraffic {
 }
 
 pub(super) struct TcpDialWinner {
-    pub(super) stream: crate::proxy::ProxyStream,
+    pub(super) stream: honk_outbound::proxy::ProxyStream,
     pub(super) target: OwnedTarget,
-    pub(super) reporter: Option<crate::group::ScoreReporter>,
+    pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) route_traffic: Option<RouteTraffic>,
-    #[cfg(feature = "native-api")]
     pub(super) attempt_id: Option<uuid::Uuid>,
-    #[cfg(feature = "native-api")]
     pub(super) observer: Option<honk_outbound::runtime::flow_observation::FlowObserver>,
 }
 
@@ -41,20 +39,19 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         dial_deadline: tokio::time::Instant,
         runtime_generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
-        group_manager: &honk_outbound::group::GroupManager,
+        group_manager: &honk_group::group::GroupManager,
         ipver: IpVersion,
         route_revision: RouteHealthRevision,
-        feedback: &HashMap<DialKey, crate::group::ScoreAttempt>,
+        feedback: &HashMap<DialKey, honk_group::group::ScoreAttempt>,
         cold_urltest: bool,
-        #[cfg(feature = "native-api")] selection_chains: &HashMap<DialKey, Vec<String>>,
-        #[cfg(feature = "native-api")] native: &ConnectionObservation,
+        selection_chains: &HashMap<DialKey, Vec<String>>,
+        native: &ConnectionObservation,
     ) -> anyhow::Result<Option<TcpDialWinner>> {
         anyhow::ensure!(
             !runtime_generation.is_shutdown(),
             "outbound runtime generation is shut down"
         );
         if tokio::time::Instant::now() >= dial_deadline {
-            #[cfg(feature = "native-api")]
             native.tcp_deadline();
             return Ok(None);
         }
@@ -71,12 +68,10 @@ impl ControlPlaneHandle {
             let key = candidate.key();
             let feedback = feedback.get(&key).cloned();
             let started_reporters = Arc::clone(&started_reporters);
-            #[cfg(feature = "native-api")]
             let chain = selection_chains
                 .get(&key)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            #[cfg(feature = "native-api")]
             if candidates.len() == 1 {
                 native.selected(chain, &candidate);
             }
@@ -86,29 +81,23 @@ impl ControlPlaneHandle {
                         // Unreleased parent-owned futures hold no dial permit.
                         wait_for_cold_urltest_release(idx).await;
                     }
-                    #[cfg(feature = "native-api")]
                     let mut native_attempt =
                         native.attempt(chain, &candidate, target_domain.as_deref());
-                    #[cfg(feature = "native-api")]
                     let native_observer = native_attempt
                         .as_ref()
                         .and_then(|attempt| attempt.observer());
                     let business = match feedback
                         .as_ref()
-                        .map(crate::group::ScoreAttempt::begin)
+                        .map(honk_group::group::ScoreAttempt::begin)
                         .transpose()
                     {
                         Ok(business) => business,
                         Err(error) => {
                             let error: anyhow::Error = error.into();
-                            #[cfg(feature = "native-api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), &candidate.node);
                             }
-                            #[cfg(feature = "native-api")]
                             let native = (None, None);
-                            #[cfg(not(feature = "native-api"))]
-                            let native = ();
                             return (
                                 Err(error),
                                 idx,
@@ -129,8 +118,10 @@ impl ControlPlaneHandle {
                         let routed = candidate.uses_route_evidence();
                         move || {
                             let mut score = score.lock();
-                            let started =
-                                score.0.take().map(crate::group::ScoreBusinessGuard::start);
+                            let started = score
+                                .0
+                                .take()
+                                .map(honk_group::group::ScoreBusinessGuard::start);
                             if let Some(reporter) = &started {
                                 started_reporters.lock().push((reporter.clone(), routed));
                             }
@@ -151,7 +142,6 @@ impl ControlPlaneHandle {
                             direct_mark,
                             &scope,
                         );
-                        #[cfg(feature = "native-api")]
                         let dial = match &native_observer {
                             Some(observer) => futures::future::Either::Left(observer.scope(dial)),
                             None => futures::future::Either::Right(dial),
@@ -196,17 +186,13 @@ impl ControlPlaneHandle {
                             }
                         }
                     }
-                    #[cfg(feature = "native-api")]
                     if let Some(attempt) = &mut native_attempt {
                         attempt.tcp_finished(result.as_ref().err(), &candidate.node);
                     }
-                    #[cfg(feature = "native-api")]
                     let native = (
                         native_attempt.as_ref().map(|attempt| attempt.id()),
                         native_observer,
                     );
-                    #[cfg(not(feature = "native-api"))]
-                    let native = ();
                     (result, idx, elapsed, candidate, reporter, native, stamp)
                 })
                 .catch_unwind(),
@@ -298,11 +284,10 @@ impl ControlPlaneHandle {
                 },
                 Ok(None) => break,
                 Err(_elapsed) => {
-                    #[cfg(feature = "native-api")]
                     native.tcp_deadline();
                     if runtime_generation.is_shutdown() {
                         for (reporter, _) in started_reporters.lock().iter() {
-                            reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                            reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                         }
                     } else {
                         timeout_started_score_reporters(&started_reporters);
@@ -398,7 +383,7 @@ impl ControlPlaneHandle {
                             Ok(stream) => {
                                 if generation.is_shutdown() {
                                     if let Some(reporter) = &pool_reporter {
-                                        reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                        reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                                     }
                                     return;
                                 }
@@ -427,14 +412,14 @@ impl ControlPlaneHandle {
                         return;
                     }
                     let pool_reporter = pool_feedback.map(|attempt| {
-                        attempt.start_warmup(crate::group::ScoreSelectionContext::aggregate(
+                        attempt.start_warmup(honk_group::group::ScoreSelectionContext::aggregate(
                             SelectionNetwork::Tcp,
                             ProbeDomain::Tcp,
                             pool_health_family,
                         ))
                     });
                     match generation
-                        .scope_dials(honk_outbound::util::connect_outbound(
+                        .scope_dials(honk_transport::util::connect_outbound(
                             &node_addr,
                             connect_timeout,
                         ))
@@ -443,7 +428,7 @@ impl ControlPlaneHandle {
                         Ok(stream) => {
                             if generation.is_shutdown() {
                                 if let Some(reporter) = &pool_reporter {
-                                    reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                    reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                                 }
                                 return;
                             }
@@ -454,7 +439,7 @@ impl ControlPlaneHandle {
                                 }
                             } else {
                                 if let Some(reporter) = &pool_reporter {
-                                    reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                                    reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                                         std::io::ErrorKind::ConnectionReset,
                                     ));
                                 }
@@ -464,9 +449,9 @@ impl ControlPlaneHandle {
                         Err(e) => {
                             if let Some(reporter) = &pool_reporter {
                                 reporter.setup_failed(if generation.is_shutdown() {
-                                    crate::group::ScoreOutcome::Shutdown
+                                    honk_group::group::ScoreOutcome::Shutdown
                                 } else {
-                                    crate::group::ScoreOutcome::from_io_error(&e)
+                                    honk_group::group::ScoreOutcome::from_io_error(&e)
                                 });
                             }
                             debug!(
@@ -507,9 +492,7 @@ impl ControlPlaneHandle {
                     target,
                     reporter,
                     route_traffic,
-                    #[cfg(feature = "native-api")]
                     attempt_id: _native.0,
-                    #[cfg(feature = "native-api")]
                     observer: _native.1,
                 })
             }
@@ -546,37 +529,39 @@ impl ControlPlaneHandle {
         target: (SocketAddr, Option<String>),
         runtime_generation: &Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
         connect_timeout: Duration,
-        score_reporter: Option<crate::group::ScoreReporter>,
+        score_reporter: Option<honk_group::group::ScoreReporter>,
         health_ipver: IpVersion,
     ) {
         let (original_dst, target_domain) = target;
         let pool = self.connection_pool.clone();
         let registry = self.proxy_registry.clone();
-        let generation = Arc::clone(runtime_generation);
-        let pool_feedback = score_reporter;
-        let pool_health_family = health_ipver;
-        let _ = runtime_generation.spawn_background(async move {
-            let (ready_capable, bare_capable) = registry
-                .find(node.protocol())
-                .map(|entry| {
-                    (
-                        (entry.descriptor.pool_ready_streams)(&node),
-                        (entry.descriptor.pool_bare_tcp)(&node),
-                    )
-                })
-                .unwrap_or((false, false));
-            if ready_capable {
-                let key = ConnectionPool::ready_key(
-                    generation.generation(),
-                    node.id,
-                    original_dst,
-                    target_domain.as_deref(),
-                );
-                // Only hot targets earn a speculative ready
-                // dial; a one-off flow gets none.
-                if !pool.note_target(generation.generation(), &key) {
-                    return;
-                }
+        let (ready_capable, bare_capable) = registry
+            .find(node.protocol())
+            .map(|entry| {
+                (
+                    (entry.descriptor.pool_ready_streams)(&node),
+                    (entry.descriptor.pool_bare_tcp)(&node),
+                )
+            })
+            .unwrap_or((false, false));
+
+        if ready_capable {
+            let key = ConnectionPool::ready_key(
+                runtime_generation.generation(),
+                node.id,
+                original_dst,
+                target_domain.as_deref(),
+            );
+            // Reserve hotness and capacity before spawning so full pools incur
+            // zero background task churn or dial_semaphore contention.
+            let Some(slot) = pool.try_begin_ready_replenish(runtime_generation.generation(), &key)
+            else {
+                return;
+            };
+            let generation = Arc::clone(runtime_generation);
+            let pool_feedback = score_reporter;
+            let pool_health_family = health_ipver;
+            let _ = runtime_generation.spawn_background(async move {
                 let pool_reporter = pool_feedback.map(|reporter| {
                     reporter.start_warmup(tcp_score_context(
                         original_dst,
@@ -597,7 +582,7 @@ impl ControlPlaneHandle {
                     Ok(stream) => {
                         if generation.is_shutdown() {
                             if let Some(reporter) = &pool_reporter {
-                                reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                                reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                             }
                             return;
                         }
@@ -605,7 +590,7 @@ impl ControlPlaneHandle {
                             reporter.setup_succeeded();
                             reporter.finish_setup_only();
                         }
-                        pool.deposit_ready(generation.generation(), &key, stream)
+                        pool.deposit_ready_with_slot(generation.generation(), &key, stream, slot)
                             .await;
                     }
                     Err(e) => {
@@ -621,23 +606,33 @@ impl ControlPlaneHandle {
                         );
                     }
                 }
-                return;
-            }
-            if !bare_capable {
-                // Multiplexed protocols pool whole sessions
-                // instead; a bare TCP is useless to them.
-                return;
-            }
-            let node_addr = format!("{}:{}", node.host(), node.port);
+            });
+            return;
+        }
+
+        if !bare_capable {
+            // Multiplexed protocols pool whole sessions
+            // instead; a bare TCP is useless to them.
+            return;
+        }
+
+        let node_addr = format!("{}:{}", node.host(), node.port);
+        let Some(slot) = pool.try_begin_bare_replenish(&node_addr) else {
+            return;
+        };
+        let generation = Arc::clone(runtime_generation);
+        let pool_feedback = score_reporter;
+        let pool_health_family = health_ipver;
+        let _ = runtime_generation.spawn_background(async move {
             let pool_reporter = pool_feedback.map(|reporter| {
-                reporter.start_warmup(crate::group::ScoreSelectionContext::aggregate(
+                reporter.start_warmup(honk_group::group::ScoreSelectionContext::aggregate(
                     SelectionNetwork::Tcp,
                     ProbeDomain::Tcp,
                     pool_health_family,
                 ))
             });
             match generation
-                .scope_dials(honk_outbound::util::connect_outbound(
+                .scope_dials(honk_transport::util::connect_outbound(
                     &node_addr,
                     connect_timeout,
                 ))
@@ -646,18 +641,18 @@ impl ControlPlaneHandle {
                 Ok(stream) => {
                     if generation.is_shutdown() {
                         if let Some(reporter) = &pool_reporter {
-                            reporter.finish(crate::group::ScoreOutcome::Shutdown);
+                            reporter.finish(honk_group::group::ScoreOutcome::Shutdown);
                         }
                         return;
                     }
-                    if pool.deposit_tcp(&node_addr, stream).await {
+                    if pool.deposit_tcp_with_slot(&node_addr, stream, slot).await {
                         if let Some(reporter) = &pool_reporter {
                             reporter.setup_succeeded();
                             reporter.finish_setup_only();
                         }
                     } else {
                         if let Some(reporter) = &pool_reporter {
-                            reporter.setup_failed(crate::group::ScoreOutcome::Io(
+                            reporter.setup_failed(honk_group::group::ScoreOutcome::Io(
                                 std::io::ErrorKind::ConnectionReset,
                             ));
                         }
@@ -667,9 +662,9 @@ impl ControlPlaneHandle {
                 Err(e) => {
                     if let Some(reporter) = &pool_reporter {
                         reporter.setup_failed(if generation.is_shutdown() {
-                            crate::group::ScoreOutcome::Shutdown
+                            honk_group::group::ScoreOutcome::Shutdown
                         } else {
-                            crate::group::ScoreOutcome::from_io_error(&e)
+                            honk_group::group::ScoreOutcome::from_io_error(&e)
                         });
                     }
                     debug!("Pool deposit: connect to {} failed: {}", node_addr, e);
@@ -691,7 +686,7 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         direct_mark: Option<honk_outbound::proxy::DirectMark>,
         scope: &Arc<honk_outbound::runtime::DialScope>,
-    ) -> anyhow::Result<(crate::proxy::ProxyStream, bool)> {
+    ) -> anyhow::Result<(honk_outbound::proxy::ProxyStream, bool)> {
         let Some(route) = target.route() else {
             return Self::dial_pooled(
                 registry,
@@ -745,7 +740,7 @@ impl ControlPlaneHandle {
         connect_timeout: Duration,
         direct_mark: Option<honk_outbound::proxy::DirectMark>,
         scope: &Arc<honk_outbound::runtime::DialScope>,
-    ) -> anyhow::Result<(crate::proxy::ProxyStream, bool)> {
+    ) -> anyhow::Result<(honk_outbound::proxy::ProxyStream, bool)> {
         anyhow::ensure!(
             !generation.is_shutdown(),
             "outbound runtime generation is shut down"

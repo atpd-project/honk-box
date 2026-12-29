@@ -2,16 +2,15 @@ use super::*;
 use crate::control::reload::ResolvedScorePlan;
 use crate::control::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use crate::control::udp_endpoint::{SourcePath, UdpTrafficEvidence};
-use crate::group::SelectionPlanMode;
-use honk_outbound::group::OwnedTarget;
+use honk_group::group::OwnedTarget;
+use honk_group::group::SelectionPlanMode;
 use honk_outbound::proxy::{DialRef, PacketRejection, dial_failure_scope};
 
 pub(super) struct PreparedEndpoint {
     pub(super) transport: PreparedEndpointTransport,
-    pub(super) reporter: Option<crate::group::ScoreReporter>,
+    pub(super) reporter: Option<honk_group::group::ScoreReporter>,
     pub(super) chain: Vec<String>,
     pub(super) evidence: Option<Arc<UdpTrafficEvidence>>,
-    #[cfg(feature = "native-api")]
     pub(super) attempt: Option<super::super::observation::ConnectionAttempt>,
 }
 
@@ -41,7 +40,6 @@ pub(super) fn source_path(
     match protocol {
         honk_config::types::NodeProtocol::Hysteria2 => Some(SourcePath::Hysteria2),
         honk_config::types::NodeProtocol::Tuic => Some(SourcePath::Tuic),
-        #[cfg(feature = "rprx")]
         honk_config::types::NodeProtocol::VLess => {
             use honk_config::node::VlessUdpPath;
             let path = node.vless()?.udp_path(port)?;
@@ -49,7 +47,7 @@ pub(super) fn source_path(
                 VlessUdpPath::Xudp | VlessUdpPath::CoolShared | VlessUdpPath::CoolSeparate => {
                     Some(SourcePath::Vless(path))
                 }
-                VlessUdpPath::UotV2 | VlessUdpPath::H2 => shared(),
+                VlessUdpPath::UotV2 | VlessUdpPath::H2 | VlessUdpPath::PacketAddr => shared(),
                 VlessUdpPath::Native => None,
             }
         }
@@ -80,7 +78,7 @@ impl ControlPlaneHandle {
         transport_deadline: tokio::time::Instant,
         runtime_generation: &Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
         selection_manager: &Arc<GroupManager>,
-        #[cfg(feature = "native-api")] observation: &ConnectionObservation,
+        observation: &ConnectionObservation,
     ) -> anyhow::Result<Option<(OwnedTarget, PreparedEndpoint)>> {
         let ResolvedScorePlan {
             mode: plan_mode,
@@ -112,7 +110,6 @@ impl ControlPlaneHandle {
             let alive_set = Arc::clone(&self.alive_set);
             let manager = Arc::clone(selection_manager);
             let target_domain = target_domain.clone();
-            #[cfg(feature = "native-api")]
             let native = observation.shared();
             Arc::new(move |_, (index, target)| {
                 let registry = registry.clone();
@@ -125,7 +122,6 @@ impl ControlPlaneHandle {
                 let udp_pool = Arc::clone(&udp_pool);
                 let alive_set = Arc::clone(&alive_set);
                 let target_domain = target_domain.clone();
-                #[cfg(feature = "native-api")]
                 let native = native.clone();
                 Box::pin(async move {
                     let node = &target.node;
@@ -152,23 +148,21 @@ impl ControlPlaneHandle {
                         )
                     }
                     .map(Arc::new);
-                    #[cfg(feature = "native-api")]
                     let mut native_attempt = native.as_ref().and_then(|observation| {
                         observation.attempt(&selection_chain, &target, target_domain.as_deref())
                     });
                     let reporter = feedback
                         .as_ref()
-                        .map(crate::group::ScoreAttempt::begin)
+                        .map(honk_group::group::ScoreAttempt::begin)
                         .transpose()
                         .map_err(|error| {
                             let error: anyhow::Error = error.into();
-                            #[cfg(feature = "native-api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), node);
                             }
                             error
                         })?
-                        .map(crate::group::ScoreBusinessGuard::start);
+                        .map(honk_group::group::ScoreBusinessGuard::start);
                     let dial_started_at = std::time::Instant::now();
                     let flow_transport = async {
                         let generation = Arc::clone(&runtime_generation);
@@ -294,7 +288,6 @@ impl ControlPlaneHandle {
                             flow_transport.await
                         }
                     };
-                    #[cfg(feature = "native-api")]
                     let result = match native_attempt
                         .as_ref()
                         .and_then(|attempt| attempt.observer())
@@ -302,12 +295,9 @@ impl ControlPlaneHandle {
                         Some(observer) => observer.scope(operation).await,
                         None => operation.await,
                     };
-                    #[cfg(not(feature = "native-api"))]
-                    let result = operation.await;
                     stats.record_udp_dial_latency(dial_started_at.elapsed());
                     match result {
                         Ok(transport) => {
-                            #[cfg(feature = "native-api")]
                             if let Some(attempt) = &native_attempt {
                                 attempt.udp_prepared();
                             }
@@ -316,12 +306,10 @@ impl ControlPlaneHandle {
                                 reporter,
                                 chain: selection_chain,
                                 evidence,
-                                #[cfg(feature = "native-api")]
                                 attempt: native_attempt,
                             })
                         }
                         Err(error) => {
-                            #[cfg(feature = "native-api")]
                             if let Some(attempt) = &mut native_attempt {
                                 attempt.tcp_finished(Some(&error), node);
                             }

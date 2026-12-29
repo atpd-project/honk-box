@@ -12,7 +12,7 @@ use super::super::{
     UdpReplySocketFactory, queue_now,
 };
 use crate::stats::StatsManager;
-use honk_outbound::alive::{AliveDialerSet, IpVersion};
+use honk_group::alive::{AliveDialerSet, IpVersion};
 use honk_outbound::proxy::PacketTransport;
 use std::collections::HashMap;
 use std::io;
@@ -149,7 +149,7 @@ impl IoHarness {
             target,
             FIRST_PAYLOAD,
             None,
-            crate::ebpf::UdpFlowOwner::new(0, None).expect("benchmark UDP owner"),
+            honk_ebpf_runtime::ebpf::UdpFlowOwner::new(0, None).expect("benchmark UDP owner"),
             self.pool.initialization_epoch(),
             slow,
             queue_now(),

@@ -1,8 +1,8 @@
 use super::*;
 
-/// At most 64 datagrams, including the initializer's first packet, may be
+/// At most 256 datagrams, including the initializer's first packet, may be
 /// retained for one flow.
-pub(super) const FLOW_QUEUE_CAPACITY: usize = 64;
+pub(super) const FLOW_QUEUE_CAPACITY: usize = 256;
 /// All retained payload bytes across UDP flows are bounded exactly by permits.
 pub(super) const GLOBAL_PAYLOAD_CAPACITY: usize = 8 * 1024 * 1024;
 
@@ -192,7 +192,6 @@ pub(super) struct InitializingEndpoint {
     selected_node: Mutex<Option<(uuid::Uuid, Option<Arc<UdpTrafficEvidence>>)>>,
     pub(super) cancelled: AtomicBool,
     pub(super) cancel_notify: Notify,
-    #[cfg(feature = "native-api")]
     pub(super) native_terminal: std::sync::OnceLock<observation::SharedTerminal>,
 }
 
@@ -260,7 +259,6 @@ pub(super) enum EndpointEntry {
         generation: u64,
         owner: UdpFlowOwner,
         io: Option<Arc<RetirementIo>>,
-        #[cfg(feature = "native-api")]
         native_terminal: Option<observation::SharedTerminal>,
     },
 }
@@ -337,25 +335,20 @@ pub(in crate::control) struct UdpInitLease {
     _initializer_guard: UdpInitializerGuard,
     connection_guard: Option<ActiveConnectionGuard>,
     committed: bool,
-    #[cfg(feature = "native-api")]
     packet_route: Option<crate::control::udp_ingress::PacketRoute>,
-    #[cfg(feature = "native-api")]
     packet_trace_id: Option<u32>,
 }
 
 impl UdpInitLease {
-    #[cfg(feature = "native-api")]
     pub(in crate::control) fn set_packet_trace_id(&mut self, trace_id: Option<u32>) {
         self.packet_trace_id =
             trace_id.filter(|id| *id != 0 && *id != honk_ebpf_common::ROUTE_TRACE_LOST);
     }
 
-    #[cfg(feature = "native-api")]
     pub(in crate::control) fn packet_trace_id(&self) -> Option<u32> {
         self.packet_trace_id
     }
 
-    #[cfg(feature = "native-api")]
     pub(in crate::control) fn set_packet_route(
         &mut self,
         capture: Option<crate::control::udp_ingress::PacketRoute>,
@@ -363,14 +356,12 @@ impl UdpInitLease {
         self.packet_route = capture;
     }
 
-    #[cfg(feature = "native-api")]
     pub(in crate::control) fn take_packet_route(
         &mut self,
     ) -> Option<crate::control::udp_ingress::PacketRoute> {
         self.packet_route.take()
     }
 
-    #[cfg(feature = "native-api")]
     pub(in crate::control) fn set_native_flow(
         &self,
         flow: Option<Arc<crate::observe::flows::FlowGuard>>,
@@ -399,20 +390,8 @@ impl UdpInitLease {
         Some(terminal)
     }
 
-    #[cfg(not(feature = "native-api"))]
-    #[inline]
-    pub(in crate::control) fn set_native_flow(
-        &self,
-        _flow: Option<Arc<crate::observe::flows::FlowGuard>>,
-    ) -> Option<observation::SharedTerminal> {
-        None
-    }
-
     pub(in crate::control) fn native_terminal(&self) -> Option<observation::SharedTerminal> {
-        #[cfg(feature = "native-api")]
-        return self.initializer.native_terminal.get().cloned();
-        #[cfg(not(feature = "native-api"))]
-        None
+        self.initializer.native_terminal.get().cloned()
     }
 
     pub(in crate::control) fn client_addr(&self) -> SocketAddr {
@@ -624,7 +603,6 @@ impl UdpInitLease {
             generation: self.generation,
             owner: self.owner,
             io: None,
-            #[cfg(feature = "native-api")]
             native_terminal: self.initializer.native_terminal.get().cloned(),
         });
         drop(occupied);
@@ -769,7 +747,7 @@ impl UdpEndpointPool {
         data: DatagramPayload<'_>,
         enqueued_at: u32,
         stats: &StatsManager,
-        #[cfg(feature = "native-api")] native_terminal: Option<&observation::SharedTerminal>,
+        native_terminal: Option<&observation::SharedTerminal>,
     ) -> EndpointReservation {
         let result = (|| {
             if sender.is_closed() {
@@ -802,7 +780,6 @@ impl UdpEndpointPool {
                 }
             }
         })();
-        #[cfg(feature = "native-api")]
         if let Some(terminal) = native_terminal {
             match &result {
                 EndpointReservation::QueueFull => terminal.packet_drop("queue_capacity"),
@@ -882,7 +859,6 @@ impl UdpEndpointPool {
             selected_node: Mutex::new(None),
             cancelled: AtomicBool::new(false),
             cancel_notify: Notify::new(),
-            #[cfg(feature = "native-api")]
             native_terminal: std::sync::OnceLock::new(),
         });
         let key = *vacant.key();
@@ -901,9 +877,7 @@ impl UdpEndpointPool {
             initializer,
             _initializer_guard: initializer_guard,
             connection_guard: None,
-            #[cfg(feature = "native-api")]
             packet_route: None,
-            #[cfg(feature = "native-api")]
             packet_trace_id: None,
             committed: false,
         })
@@ -1002,7 +976,6 @@ impl UdpEndpointPool {
                                 data.clone(),
                                 enqueued_at,
                                 stats,
-                                #[cfg(feature = "native-api")]
                                 initializing.native_terminal.get(),
                             ) {
                                 EndpointReservation::QueueClosed => {
@@ -1027,7 +1000,6 @@ impl UdpEndpointPool {
                                 data.clone(),
                                 enqueued_at,
                                 stats,
-                                #[cfg(feature = "native-api")]
                                 ready.endpoint.native.terminal(),
                             ) {
                                 EndpointReservation::QueueClosed => {
@@ -1129,7 +1101,6 @@ impl UdpEndpointPool {
                         DatagramPayload::Owned(data),
                         enqueued_at,
                         stats,
-                        #[cfg(feature = "native-api")]
                         initializing.native_terminal.get(),
                     ),
                     EndpointEntry::Ready(ready)
@@ -1142,7 +1113,6 @@ impl UdpEndpointPool {
                             DatagramPayload::Owned(data),
                             enqueued_at,
                             stats,
-                            #[cfg(feature = "native-api")]
                             ready.endpoint.native.terminal(),
                         )
                     }
@@ -1225,7 +1195,6 @@ impl UdpEndpointPool {
                     DatagramPayload::Owned(data),
                     enqueued_at,
                     stats,
-                    #[cfg(feature = "native-api")]
                     initializing.native_terminal.get(),
                 ),
             ),
@@ -1242,7 +1211,6 @@ impl UdpEndpointPool {
                         DatagramPayload::Owned(data),
                         enqueued_at,
                         stats,
-                        #[cfg(feature = "native-api")]
                         ready.endpoint.native.terminal(),
                     ),
                 )
@@ -1314,7 +1282,6 @@ impl UdpEndpointPool {
                         DatagramPayload::Borrowed(data),
                         enqueued_at,
                         stats,
-                        #[cfg(feature = "native-api")]
                         ready.endpoint.native.terminal(),
                     ),
                     (ready.owner.token, ready.generation),

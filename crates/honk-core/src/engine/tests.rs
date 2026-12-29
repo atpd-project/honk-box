@@ -1,0 +1,419 @@
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use honk_adapter::ReloadOutcome;
+use honk_config::Config;
+use honk_config::node::Node;
+use honk_config::subscription::DialerOverride;
+use honk_inbound::InboundRouter;
+use tokio::sync::{Mutex, oneshot};
+
+use super::EngineCore;
+use super::flow_source::EngineFlowSource;
+use crate::flow_router::source::FlowStateSource;
+
+fn build_core(cfg: &Config) -> Arc<EngineCore> {
+    EngineCore::build_with_options(cfg, None, None, None, true, None).expect("build EngineCore")
+}
+
+#[tokio::test]
+async fn dropping_caller_mid_reload_or_between_reload_and_file_replace_completes_cleanly() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let next = Config::from_json_str(
+        r#"{"route":{"rules":[{"domain":["persisted.example"],"outbound":"block"}],"final":"direct"}}"#,
+    )
+    .unwrap();
+    let core = build_core(&base);
+
+    // Part A: drop caller mid-reload while reload_lock is held.
+    let held_reload = core.reload_lock.lock().await;
+    let mut reload_fut = Box::pin(core.reload_config(next.clone(), Vec::new()));
+    assert!(futures::poll!(&mut reload_fut).is_pending());
+    drop(reload_fut);
+    drop(held_reload);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while core.generation() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("dropped reload caller must still finish on daemon");
+    assert_eq!(core.view().config.routing.rules.len(), 1);
+
+    // Part B: drop edit-and-save caller between reload() completing and disk replace().
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.json");
+    let next2 = Config::from_json_str(
+        r#"{"route":{"rules":[{"domain":["disk.example"],"outbound":"block"}],"final":"direct"}}"#,
+    )
+    .unwrap();
+    let config_lock = Arc::new(Mutex::new(()));
+    let (reloaded_tx, reloaded_rx) = oneshot::channel::<()>();
+    let (proceed_tx, proceed_rx) = oneshot::channel::<()>();
+    let daemon_core = Arc::clone(&core);
+    let daemon_lock = Arc::clone(&config_lock);
+    let daemon_file = file.clone();
+    let daemon_next = next2.clone();
+    let mut caller = Box::pin(core.run_daemon_mutation(async move {
+        let _guard = daemon_lock.lock_owned().await;
+        let outcome = daemon_core
+            .reload_config(daemon_next, Vec::new())
+            .await
+            .unwrap();
+        assert!(outcome.accepted());
+        reloaded_tx.send(()).unwrap();
+        proceed_rx.await.unwrap();
+        std::fs::write(&daemon_file, "committed-next2").unwrap();
+    }));
+    assert!(futures::poll!(&mut caller).is_pending());
+    reloaded_rx.await.unwrap();
+    // Simulate HTTP client disconnect strictly between reload and staged file replace.
+    drop(caller);
+    assert!(
+        config_lock.try_lock().is_err(),
+        "config_lock must remain held"
+    );
+    proceed_tx.send(()).unwrap();
+    let _guard = tokio::time::timeout(Duration::from_secs(5), config_lock.lock())
+        .await
+        .expect("daemon mutation must release config_lock after disk write");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "committed-next2");
+    assert_eq!(
+        core.view().config.routing.rules[0].condition.domain,
+        ["disk.example"]
+    );
+}
+
+#[tokio::test]
+async fn engine_core_retains_dns_cache_and_reverse_mapping_across_reload() {
+    let cfg = Config::from_json_str(
+        r#"{
+            "dns": {
+                "servers": [{ "tag": "h", "type": "hosts", "predefined": { "keep.example": "127.0.0.1" } }],
+                "reverse_mapping": true
+            },
+            "route": { "final": "direct" }
+        }"#,
+    )
+    .unwrap();
+    let core = build_core(&cfg);
+    let cache_ptr = Arc::as_ptr(&core.dns_cache);
+    let query = honk_dns::forwarder::build_dns_query("keep.example", 1);
+    let src: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    let answer = core
+        .flow_router
+        .handle_dns(&query, src, false)
+        .await
+        .expect("hosts answer");
+    assert!(answer.ends_with(&[127, 0, 0, 1]));
+    let ip: IpAddr = "127.0.0.1".parse().unwrap();
+    assert_eq!(
+        core.state.dns_names.domain(ip).as_deref(),
+        Some("keep.example")
+    );
+
+    let mut updated = cfg.clone();
+    updated.routing.rules = serde_json::from_value(serde_json::json!([
+        { "domain": ["other.example"], "outbound": "block" }
+    ]))
+    .unwrap();
+    let outcome = core.reload_config(updated, Vec::new()).await.unwrap();
+    assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
+    assert_eq!(Arc::as_ptr(&core.dns_cache), cache_ptr);
+    assert_eq!(
+        core.state.dns_names.domain(ip).as_deref(),
+        Some("keep.example")
+    );
+}
+
+#[tokio::test]
+async fn stale_inflight_subscription_fetch_is_discarded_after_url_reload() {
+    let config = |url: &str, detour: Option<&str>| {
+        let mut sub = serde_json::json!({ "type": "remote", "tag": "sub", "url": url });
+        if let Some(detour) = detour {
+            sub["override_dialer"] = serde_json::json!({ "detour": detour });
+        }
+        Config::from_json_str(
+            &serde_json::json!({
+                "outbounds": [
+                    { "tag": "front", "type": "socks", "server": "192.0.2.1", "server_port": 1080 }
+                ],
+                "providers": [sub],
+                "route": { "final": "direct" }
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let core = build_core(&config("https://old.example/sub", None));
+    let sub_id = core.view().config.subscriptions[0].id;
+    let rev1 = core
+        .authorizations
+        .lock()
+        .committed(&core.view().config.subscriptions)[0]
+        .revision;
+
+    // URL change bumps revision and discards stale rev1 fetch.
+    let outcome = core
+        .reload_config(config("https://new.example/sub", None), Vec::new())
+        .await
+        .unwrap();
+    assert!(outcome.accepted());
+    let sub_id2 = core.view().config.subscriptions[0].id;
+    let rev2 = core
+        .authorizations
+        .lock()
+        .committed(&core.view().config.subscriptions)[0]
+        .revision;
+    assert_ne!(rev2, rev1);
+    let stale_node = Node::from_share_link("socks5://192.0.2.9:1080#stale").unwrap();
+    let reply = core
+        .merge_authorized_subscription(sub_id, rev1, vec![stale_node.clone()], Vec::new())
+        .await;
+    assert_eq!(reply.outcome, ReloadOutcome::Rejected);
+    assert!(core.view().config.nodes().all(|n| n.name != "stale"));
+
+    // D1: override_dialer change alone (same URL) also bumps revision via same_worker_spec.
+    let outcome = core
+        .reload_config(config("https://new.example/sub", Some("front")), Vec::new())
+        .await
+        .unwrap();
+    assert!(outcome.accepted());
+    let current_sub = &core.view().config.subscriptions[0];
+    assert_eq!(current_sub.id, sub_id2);
+    assert_eq!(
+        current_sub.override_dialer,
+        Some(DialerOverride {
+            detour: Some("front".into()),
+            ..Default::default()
+        })
+    );
+    let rev3 = core
+        .authorizations
+        .lock()
+        .committed(&core.view().config.subscriptions)[0]
+        .revision;
+    assert_ne!(rev3, rev2);
+    let stale_dialer = core
+        .merge_authorized_subscription(sub_id2, rev2, vec![stale_node], Vec::new())
+        .await;
+    assert_eq!(stale_dialer.outcome, ReloadOutcome::Rejected);
+    assert!(core.view().config.nodes().all(|n| n.name != "stale"));
+}
+
+#[tokio::test]
+async fn concurrent_reload_never_yields_torn_engine_flow_snapshot() {
+    let make_cfg = |group: &str, port: u16| {
+        Config::from_json_str(
+            &serde_json::json!({
+                "outbounds": [
+                    { "tag": "n", "type": "socks", "server": "127.0.0.1", "server_port": port },
+                    { "tag": group, "type": "selector", "outbounds": ["n"] }
+                ],
+                "route": { "final": group }
+            })
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let c1 = make_cfg("g1", 1081);
+    let c2 = make_cfg("g2", 1082);
+    let core = build_core(&c1);
+    let source = EngineFlowSource::new(Arc::clone(&core.state));
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader_stop = Arc::clone(&stop);
+    let reader = tokio::spawn(async move {
+        let mut seen = 0usize;
+        while !reader_stop.load(Ordering::Relaxed) {
+            let snap = source.snapshot().await;
+            let default = snap.config.routing.default_outbound.as_str();
+            assert!(
+                snap.groups.get_group_policy(default).is_some(),
+                "torn snapshot: default '{default}' missing from GroupManager"
+            );
+            seen += 1;
+            tokio::task::yield_now().await;
+        }
+        seen
+    });
+    for i in 0..20 {
+        let cfg = if i % 2 == 0 { c2.clone() } else { c1.clone() };
+        assert!(
+            core.reload_config(cfg, Vec::new())
+                .await
+                .unwrap()
+                .accepted()
+        );
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(reader.await.unwrap() > 0);
+}
+
+#[tokio::test]
+async fn userspace_reload_rejects_restart_required_sections_even_without_box_runtime() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let core = build_core(&base);
+
+    let with_tun = Config::from_json_str(
+        r#"{
+            "inbounds": [{"type": "tun", "tag": "tun-in", "interface_name": "tun0", "address": ["172.19.0.1/30"]}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_tun, Vec::new())
+        .await
+        .expect_err("adding inbounds.tun must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "inbounds.tun");
+
+    let with_cp = Config::from_json_str(
+        r#"{
+            "certificate_providers": [{"type": "acme", "tag": "acme-1", "domain": ["example.com"]}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_cp, Vec::new())
+        .await
+        .expect_err("adding certificate_providers must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "certificate_providers");
+
+    let with_svc = Config::from_json_str(
+        r#"{
+            "services": [{"type": "oomkiller", "tag": "oom-1", "memory_limit": 536870912}],
+            "route": {"final": "direct"}
+        }"#,
+    )
+    .unwrap();
+    let err = core
+        .reload_config(with_svc, Vec::new())
+        .await
+        .expect_err("adding non-api/mcp service must be rejected");
+    assert_eq!(err.diagnostic.setting.to_string(), "services");
+}
+
+#[tokio::test]
+async fn reload_and_persist_holds_reload_lock_across_persist_and_rollback() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let next = Config::from_json_str(
+        r#"{"route":{"rules":[{"domain":["failed-persist.example"],"outbound":"block"}],"final":"direct"}}"#,
+    )
+    .unwrap();
+    let core = build_core(&base);
+    let core_ref = Arc::clone(&core);
+    let res = core
+        .reload_and_persist(next, move || {
+            assert!(
+                core_ref.reload_lock.try_lock().is_err(),
+                "reload_lock must stay held across persist and rollback"
+            );
+            Err::<(), _>("disk full")
+        })
+        .await
+        .expect("reload itself succeeded before persist failed");
+    assert_eq!(res.unwrap_err(), "disk full");
+    assert!(
+        core.view().config.routing.rules.is_empty(),
+        "rollback under reload_lock must restore previous config"
+    );
+}
+
+#[tokio::test]
+async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reloads() {
+    let make_cfg = |ms: u64| {
+        let mut c = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+        c.runtime_mut().connect_timeout_ms = ms;
+        c
+    };
+
+    // Userspace EngineCore + reload: below-min (250ms -> 1s), in-range (4500ms), above-max (30s -> 10s).
+    let core = build_core(&make_cfg(250));
+    let source = EngineFlowSource::new(Arc::clone(&core.state));
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_secs(1)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_secs(1));
+
+    assert!(
+        core.reload_config(make_cfg(4_500), Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_millis(4_500)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_millis(4_500));
+
+    assert!(
+        core.reload_config(make_cfg(30_000), Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert_eq!(
+        source.snapshot().await.connect_timeout,
+        Duration::from_secs(10)
+    );
+    assert_eq!(core.check_schedule().1, Duration::from_secs(10));
+
+    // Gateway ControlPlane + EngineCore path: exact same 1-10s clamp on startup and reload.
+    #[cfg(all(unix, feature = "ebpf"))]
+    {
+        for (configured_ms, expected) in [
+            (250, Duration::from_secs(1)),
+            (4_500, Duration::from_millis(4_500)),
+            (30_000, Duration::from_secs(10)),
+        ] {
+            let mut cfg = make_cfg(configured_ms);
+            cfg.ebpf_inbound_mut().nfqueue_enable = false;
+            cfg.ensure_builtin_nodes();
+            let router = honk_router::Router::from_config(&cfg.routing_for_router()).unwrap();
+            let dns_router = Arc::new(
+                honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default())
+                    .unwrap(),
+            );
+            let upstream_pool = Arc::new(
+                honk_dns::upstream_pool::UpstreamPool::new(
+                    &[honk_config::dns::DnsUpstream {
+                        name: "default".into(),
+                        address: "8.8.8.8:53".into(),
+                        protocol: honk_config::types::DnsProtocol::Udp,
+                        ..Default::default()
+                    }],
+                    Arc::clone(&dns_router),
+                )
+                .unwrap(),
+            );
+            let forwarder = Arc::new(
+                honk_dns::forwarder::DnsForwarder::new(
+                    upstream_pool,
+                    Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(16))),
+                    dns_router,
+                )
+                .with_cache_enabled(false),
+            );
+            let cp = crate::control::ControlPlane::new(
+                cfg,
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+                router,
+                Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+                honk_dns::DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
+                forwarder,
+            )
+            .unwrap();
+            assert_eq!(
+                cp.core().view().connect_timeout,
+                expected,
+                "gateway connect_timeout_ms={configured_ms}"
+            );
+            assert_eq!(cp.core().check_schedule().1, expected);
+        }
+    }
+}

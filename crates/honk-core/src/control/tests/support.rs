@@ -1,16 +1,16 @@
 use crate::control::retirement_worker::RetirementWorker;
 use crate::control::udp_endpoint::UdpEndpointPool;
 use crate::control::{ControlPlane, ControlPlaneHandle};
-use crate::dns::{self, DnsResolver};
-use crate::ebpf::mock::MockEbpfBackend;
-use crate::proxy::ProxyRegistry;
-use crate::routing::Router;
 use crate::stats::StatsManager;
 use honk_config::Config;
 use honk_config::node::{Group, GroupPolicy, Node, OutboundConfig};
 use honk_config::types::NodeProtocol;
+use honk_dns::{self as dns, DnsResolver};
 #[cfg(feature = "ebpf")]
 use honk_ebpf_common::DAE_BYPASS_MARK;
+use honk_ebpf_runtime::ebpf::mock::MockEbpfBackend;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::Router;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -305,7 +305,7 @@ impl honk_outbound::proxy::TcpOutbound for UdpTestHandler {
             #[cfg(feature = "ebpf")]
             UdpTestMode::TcpConnect => TcpStream::connect(target).await?,
             UdpTestMode::TcpHold { entered, release } => {
-                let stream = honk_outbound::util::connect_marked(
+                let stream = honk_transport::util::connect_marked(
                     &target.to_string(),
                     None,
                     _connect_timeout,
@@ -444,19 +444,14 @@ impl honk_outbound::proxy::PacketOutbound for UdpTestHandler {
     }
 }
 
-pub(in crate::control) fn udp_test_forwarder() -> Arc<crate::dns::forwarder::DnsForwarder> {
+pub(in crate::control) fn udp_test_forwarder() -> Arc<honk_dns::forwarder::DnsForwarder> {
     let router = Arc::new(
-        crate::dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
+        honk_dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap(),
     );
     Arc::new(
-        crate::dns::forwarder::DnsForwarder::new(
-            Arc::new(crate::dns::upstream_pool::UpstreamPool::new(&[], router.clone()).unwrap()),
-            Arc::new(tokio::sync::Mutex::new(crate::dns::cache::DnsCache::new(1))),
+        honk_dns::forwarder::DnsForwarder::new(
+            Arc::new(honk_dns::upstream_pool::UpstreamPool::new(&[], router.clone()).unwrap()),
+            Arc::new(tokio::sync::Mutex::new(honk_dns::cache::DnsCache::new(1))),
             router,
         )
         .with_cache_enabled(false),
@@ -467,21 +462,19 @@ pub(super) fn udp_test_config(
     nodes: Vec<Node>,
     groups: Vec<Group>,
 ) -> Config {
-    let mut config = Config {
-        nodes,
-        groups,
-        ..Default::default()
-    };
-    config.routing.default_outbound = if let Some(node) = config
-        .nodes
-        .iter()
+    let mut config = Config::default();
+    config.set_nodes(nodes);
+    config.set_groups(groups);
+    let route_node_id = config
+        .nodes()
         .find(|node| node.name == default_outbound)
-        && !matches!(default_outbound, "direct" | "block")
-    {
+        .filter(|_| !matches!(default_outbound, "direct" | "block"))
+        .map(|node| node.id);
+    config.routing.default_outbound = if let Some(node_id) = route_node_id {
         let name = format!("{default_outbound}-route");
-        config.groups.push(Group {
+        config.push_group(Group {
             name: name.clone(),
-            nodes: vec![node.id],
+            nodes: vec![node_id],
             ..Default::default()
         });
         name
@@ -532,7 +525,7 @@ pub(super) fn udp_test_handle_with_default_pool(
     );
     ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -560,7 +553,7 @@ pub(super) fn udp_test_handle_with_reply_factory(
     );
     let mut control_plane = ControlPlane::new(
         config,
-        Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+        Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
         router,
         Arc::new(registry),
         DnsResolver::new(&honk_config::dns::DnsConfig::default()).unwrap(),
@@ -661,14 +654,8 @@ pub(in crate::control) fn control_plane(config: Config) -> ControlPlane {
 
 pub(in crate::control) fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForwarder> {
     let cache = Arc::new(tokio::sync::Mutex::new(dns::cache::DnsCache::new(100)));
-    let router = Arc::new(
-        dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting {
-            rules: vec![],
-            fallback: "default".into(),
-            ..Default::default()
-        })
-        .unwrap(),
-    );
+    let router =
+        Arc::new(dns::routing::DnsRouter::new(&honk_config::dns::DnsRouting::default()).unwrap());
     let upstream_pool = Arc::new(
         dns::upstream_pool::UpstreamPool::new(
             &[honk_config::dns::DnsUpstream {
@@ -677,6 +664,7 @@ pub(in crate::control) fn test_dns_forwarder() -> Arc<dns::forwarder::DnsForward
                 protocol: honk_config::types::DnsProtocol::Udp,
                 tls_server_name: None,
                 outbound: None,
+                ..Default::default()
             }],
             router.clone(),
         )
@@ -734,79 +722,39 @@ pub(in crate::control) fn score_reload_config(revision: u64) -> Config {
             must: false,
             mark: 0,
         });
-    config.nodes = nodes.to_vec();
-    config.groups = vec![Group {
+    config.set_nodes(nodes.to_vec());
+    config.set_groups(vec![Group {
         name: "score".into(),
         policy: GroupPolicy::Score,
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    }];
+    }]);
     config
 }
 
-#[cfg(feature = "native-api")]
 pub(in crate::control) struct NativeFlowApi {
     pub(in crate::control) flows: Arc<crate::observe::flows::FlowStore>,
-    addr: SocketAddr,
-    client: reqwest::Client,
-    server: crate::native_api::NativeServer,
 }
 
-#[cfg(feature = "native-api")]
 impl NativeFlowApi {
     pub(in crate::control) async fn new() -> Self {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let mut config = Config::default();
-        config.global.nfqueue_enable = false;
-        config.global.store_subscribe = false;
+        config.ebpf_inbound_mut().nfqueue_enable = false;
+        config.runtime_mut().store_subscribe = false;
         config.experimental.native_api.enabled = true;
-        config.experimental.native_api.listen = addr.to_string();
-        config.experimental.native_api.secret = "native-flow-test".into();
         config.ensure_builtin_nodes();
-        let mut control = control_plane(config);
-        let state = Arc::new(
-            crate::native_api::NativeState::new(
-                &mut control,
-                addr,
-                std::time::SystemTime::now(),
-                std::time::Instant::now(),
-            )
-            .await
-            .unwrap(),
-        );
-        let native = Arc::clone(&state.observation);
-        native.attach_for_test();
-        let flows = Arc::clone(&native.core.flows);
+        let obs = crate::observe::Observation::for_test(&config);
+        obs.flows.set_recording(true);
         Self {
-            flows,
-            addr,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(3))
-                .build()
-                .unwrap(),
-            server: crate::native_api::NativeServer::start(listener, state),
+            flows: Arc::clone(&obs.flows),
         }
     }
 
     pub(in crate::control) async fn detail(&self, id: &str) -> serde_json::Value {
-        self.client
-            .get(format!("http://{}/api/v1/flows/{id}", self.addr))
-            .bearer_auth("native-flow-test")
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
+        serde_json::to_value(self.flows.get(id).unwrap()).unwrap()
     }
 
-    pub(in crate::control) async fn shutdown(self) {
-        self.server.shutdown().await;
-    }
+    pub(in crate::control) async fn shutdown(self) {}
 }
 
 mod quic;

@@ -1,0 +1,126 @@
+use super::*;
+
+#[test]
+#[ignore = "requires root, Linux 6.12+, and HONK_ROUTING_TEST_OBJECT"]
+fn direct_prefix_finality_preserves_domain_order_and_terminal_contracts() {
+    use honk_ebpf_common::{
+        DATAPATH_FLAG_OFFLOAD_RULE_DIRECT, DATAPATH_FLAG_TRACE_ENABLED,
+        ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
+    };
+
+    let independent = r#"{
+        "route": {
+            "rules": [
+                { "name": "r1", "domain": ["folded.test"], "ip_version": ["6"], "outbound": "block" },
+                { "name": "r2", "ip_cidr": ["203.0.113.0/24"], "outbound": "block" },
+                { "name": "r3", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 641 },
+                { "name": "r4", "domain": ["late.test"], "outbound": "proxy" }
+            ],
+            "final": "block"
+        }
+    }"#;
+    let negated = r#"{
+        "route": {
+            "rules": [
+                { "name": "r1", "not": { "domain": ["late.test"] }, "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+            ],
+            "final": "block"
+        }
+    }"#;
+    let cases = [
+        (
+            independent,
+            true,
+            false,
+            8443,
+            decision(0, 0x281, false, 1, 2),
+        ),
+        (
+            independent,
+            false,
+            false,
+            8443,
+            decision(0, 0x281, false, 0, 2),
+        ),
+        (
+            independent,
+            true,
+            false,
+            53,
+            decision(0xfd, 0x281, false, 1, 2),
+        ),
+        (
+            r#"{
+                "route": {
+                    "rules": [
+                        { "name": "r1", "domain": ["late.test"], "outbound": "proxy" },
+                        { "name": "r2", "ip_cidr": ["192.0.2.0/24"], "outbound": "direct", "mark": 645 }
+                    ],
+                    "final": "block"
+                }
+            }"#,
+            true,
+            false,
+            8443,
+            decision(0, 0x285, false, 0, 1),
+        ),
+        (negated, true, false, 8443, decision(0, 0x285, false, 0, 0)),
+        (negated, true, true, 8443, decision(0, 0x285, false, 1, 0)),
+        (
+            r#"{
+                "route": {
+                    "rules": [
+                        { "name": "r1", "domain": ["late.test"], "ip_version": ["6"], "outbound": "block" }
+                    ],
+                    "final": "direct",
+                    "default_mark": 655
+                }
+            }"#,
+            true,
+            false,
+            8443,
+            decision(0, 0x28f, false, 1, u32::MAX),
+        ),
+    ];
+    let mut connection = golden::connection();
+    connection.dst_ip = "192.0.2.9".parse().unwrap();
+    let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key(connection.dst_ip);
+    let mut packet = input(&connection);
+    packet.flags |= ROUTING_INPUT_ALLOW_DIRECT_FINALITY;
+    let mut backend =
+        RealEbpfBackend::load_routing_test_fixture(&object(), DaeParam::default()).unwrap();
+
+    for (mode, trace) in [(DialMode::Domain, false), (DialMode::DomainPlusPlus, true)] {
+        for (source, rule_mode, known_empty, port, expected) in cases {
+            let config = honk_config::Config::from_json_str(source).unwrap();
+            let mut router = Router::from_config(&config.routing).unwrap();
+            golden::empty_scalar_predicates(&mut router);
+            let mut plan = RoutingPushPlan::compile(&router, &outbound_ids(), mode).unwrap();
+            plan.enable_trace(trace);
+            backend.publish_routing_plan(&plan, &[]).unwrap();
+            let mut flags = if rule_mode {
+                DATAPATH_FLAG_OFFLOAD_RULE_DIRECT
+            } else {
+                0
+            };
+            if trace {
+                flags |= DATAPATH_FLAG_TRACE_ENABLED;
+            }
+            backend.set_datapath_flags(flags).unwrap();
+            if known_empty {
+                backend
+                    .set_domain_ip_bitmap(&key, &DomainRouting::default())
+                    .unwrap();
+            } else {
+                backend.remove_domain_ip_bitmap(&key).unwrap();
+            }
+            packet.dst_port = port;
+            let actual = backend.run_routing_test(&packet).unwrap();
+            assert_eq!(actual.status, 0, "{mode:?}/{source}");
+            assert_eq!(actual.decision, expected, "{mode:?}/{source}");
+            if trace && port == 53 {
+                assert_eq!(actual.trace.decision, decision(0, 0x281, false, 1, 2));
+            }
+        }
+    }
+}

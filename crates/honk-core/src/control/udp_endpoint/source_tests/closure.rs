@@ -2,7 +2,7 @@ use super::*;
 use crate::connection_tracker::{CloseOutcome, ConnectionTracker};
 use crate::control::retirement_worker::{RetirementPort, spawn_retirement_worker};
 use crate::control::udp_endpoint::tests::closure::tracked_entry;
-use crate::ebpf::{EbpfBackend, mock::MockEbpfBackend};
+use honk_ebpf_runtime::ebpf::{EbpfBackend, mock::MockEbpfBackend};
 
 #[tokio::test(flavor = "current_thread")]
 async fn close_source_view_drains_admitted_io_without_aborting_sibling() {
@@ -23,7 +23,7 @@ async fn close_source_view_drains_admitted_io_without_aborting_sibling() {
             Arc::new(SourceReplySocketFactory::new([raw_a, raw_b])),
         ));
         let stats = Arc::new(StatsManager::new());
-        let alive = Arc::new(honk_outbound::alive::AliveDialerSet::new());
+        let alive = Arc::new(honk_group::alive::AliveDialerSet::new());
         let tracker = Arc::new(ConnectionTracker::new());
         tracker.enable();
         let backend: Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>> =
@@ -52,7 +52,7 @@ async fn close_source_view_drains_admitted_io_without_aborting_sibling() {
                 Duration::from_secs(2),
                 Arc::clone(&alive),
                 Arc::clone(&stats),
-                honk_outbound::alive::IpVersion::V4,
+                honk_group::alive::IpVersion::V4,
                 false,
             )
             .await

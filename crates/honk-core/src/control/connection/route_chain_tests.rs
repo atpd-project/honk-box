@@ -21,11 +21,11 @@ fn route(leaf: &Node, exit: &Node) -> OwnedTarget {
     };
     OwnedTarget {
         node: leaf.clone(),
-        route: Some(Box::new(honk_outbound::group::RoutedTarget {
+        route: Some(Box::new(honk_group::group::RoutedTarget {
             route,
             hop_names: [leaf.name.clone(), exit.name.clone()].into(),
         })),
-        collapse: crate::group::ExitCollapse::None,
+        collapse: honk_group::group::ExitCollapse::None,
     }
 }
 
@@ -62,9 +62,7 @@ async fn race_to(
             manager.route_health_revision("proxy"),
             &HashMap::new(),
             false,
-            #[cfg(feature = "native-api")]
             &HashMap::new(),
-            #[cfg(feature = "native-api")]
             &ConnectionObservation::default(),
         )
         .await;
@@ -77,18 +75,17 @@ fn control(
     members: &[&Node],
     exit: &Node,
 ) -> (crate::control::ControlPlane, ControlPlaneHandle) {
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: nodes.iter().map(|node| (*node).clone()).collect(),
-        groups: vec![honk_config::group::Group {
-            name: "proxy".into(),
-            policy: honk_config::group::GroupPolicy::Fallback,
-            nodes: members.iter().map(|node| node.id).collect(),
-            exit: Some(exit.name.clone()),
-            final_outbound: Some("block".into()),
-            ..Default::default()
-        }],
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.iter().map(|node| (*node).clone()));
+    cfg.push_group(honk_config::group::Group {
+        name: "proxy".into(),
+        policy: honk_config::group::GroupPolicy::Fallback,
+        nodes: members.iter().map(|node| node.id).collect(),
+        exit: Some(exit.name.clone()),
+        final_outbound: Some("block".into()),
         ..Default::default()
     });
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     (control, handle)
 }
@@ -130,7 +127,7 @@ async fn a_first_hop_failure_counts_against_the_leaf_only() {
 
 #[tokio::test]
 async fn a_collapsed_exit_counts_only_its_proxy_socket_refusal() {
-    use honk_outbound::group::ExitCollapse;
+    use honk_group::group::ExitCollapse;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -140,18 +137,16 @@ async fn a_collapsed_exit_counts_only_its_proxy_socket_refusal() {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let exit = socks5("exit", listener.local_addr().unwrap().port());
             let member = collapse == ExitCollapse::Member;
-            let mut config = Config {
-                nodes: vec![exit.clone()],
-                groups: vec![Group {
-                    name: "proxy".into(),
-                    policy: GroupPolicy::Fallback,
-                    nodes: if member { vec![exit.id] } else { Vec::new() },
-                    exit: Some(exit.name.clone()),
-                    final_outbound: Some(if member { "block" } else { "direct" }.into()),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.push_node(exit.clone());
+            config.push_group(Group {
+                name: "proxy".into(),
+                policy: GroupPolicy::Fallback,
+                nodes: if member { vec![exit.id] } else { Vec::new() },
+                exit: Some(exit.name.clone()),
+                final_outbound: Some(if member { "block" } else { "direct" }.into()),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             let plane = crate::control::tests::support::control_plane(config);
             let handle = plane.spawn_handle();
@@ -268,8 +263,8 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
     let (_control, handle) = control(&[&front, &good, &land], &[&front, &good], &land);
     let manager = handle.group_manager.read().clone();
     let select = |family| {
-        let context = crate::group::ScoreSelectionContext::aggregate(
-            crate::group::SelectionNetwork::Tcp,
+        let context = honk_group::group::ScoreSelectionContext::aggregate(
+            honk_group::group::SelectionNetwork::Tcp,
             ProbeDomain::Tcp,
             family,
         );
@@ -287,7 +282,7 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
     assert_eq!(select(IpVersion::V4).entries[0].node.id, good.id);
     assert_eq!(select(IpVersion::V6).entries[0].node.id, good.id);
     let entry = select(IpVersion::V4).entries.pop().unwrap();
-    let good_route = manager.own_target(crate::group::Target {
+    let good_route = manager.own_target(honk_group::group::Target {
         node: entry.node,
         route: entry.route,
     });
@@ -302,8 +297,8 @@ async fn a_front_refusal_does_not_demote_the_exit_for_another_front() {
 #[tokio::test]
 async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
     use crate::control::reload::{OutboundConstraint, resolve_outbound_plan_for_target};
-    use crate::group::SelectorNetworks;
     use crate::test_support::socks5_relay;
+    use honk_group::group::SelectorNetworks;
 
     let front_relay = socks5_relay().await;
     let land_relay = socks5_relay().await;
@@ -313,26 +308,24 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
     let first = socks5("slow", stalled.local_addr().unwrap().port());
     let a = socks5("a", front_relay.addr.port());
     let land = socks5("land", land_relay.addr.port());
-    let config = Config {
-        nodes: vec![first.clone(), a.clone(), land.clone()],
-        groups: vec![
-            Group {
-                name: "proxy".into(),
-                policy: GroupPolicy::URLTest,
-                nodes: vec![first.id],
-                groups: vec!["pin".into()],
-                exit: Some(land.name.clone()),
-                ..Default::default()
-            },
-            Group {
-                name: "pin".into(),
-                policy: GroupPolicy::Selector,
-                nodes: vec![a.id, land.id],
-                ..Default::default()
-            },
-        ],
-        ..Default::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes([first.clone(), a.clone(), land.clone()]);
+    config.extend_groups([
+        Group {
+            name: "proxy".into(),
+            policy: GroupPolicy::URLTest,
+            nodes: vec![first.id],
+            groups: vec!["pin".into()],
+            exit: Some(land.name.clone()),
+            ..Default::default()
+        },
+        Group {
+            name: "pin".into(),
+            policy: GroupPolicy::Selector,
+            nodes: vec![a.id, land.id],
+            ..Default::default()
+        },
+    ]);
     let plane = crate::control::tests::support::control_plane(config.clone());
     let handle = plane.spawn_handle();
     let manager = handle.group_manager.read().clone();
@@ -368,7 +361,6 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
 
     let candidates = [immediate, delayed];
     let generation = handle.runtime_registry.read().clone();
-    #[cfg(feature = "native-api")]
     let observation = ConnectionObservation::default();
     tokio::time::pause();
     let race = handle.race_candidates(
@@ -386,9 +378,7 @@ async fn a_staggered_route_cannot_recover_health_after_its_selector_changes() {
         revision,
         &feedback,
         true,
-        #[cfg(feature = "native-api")]
         &_chains,
-        #[cfg(feature = "native-api")]
         &observation,
     );
     tokio::pin!(race);
@@ -455,24 +445,23 @@ async fn a_write_only_exit_does_not_clear_failure_streaks_at_open() {
 
 #[tokio::test]
 async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
-    use crate::group::{ScoreOutcome, ScoreVerificationState};
+    use honk_group::group::{ScoreOutcome, ScoreVerificationState};
     use tokio::io::AsyncReadExt;
 
     let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let front = socks5("front", stalled.local_addr().unwrap().port());
     let exit = socks5("exit", 1);
     let path = route(&front, &exit);
-    let plane = crate::control::tests::support::control_plane(Config {
-        nodes: vec![front.clone(), exit.clone()],
-        groups: vec![Group {
-            name: "score".into(),
-            policy: GroupPolicy::Score,
-            nodes: vec![front.id],
-            exit: Some(exit.name.clone()),
-            ..Default::default()
-        }],
+    let mut cfg = Config::default();
+    cfg.extend_nodes([front.clone(), exit.clone()]);
+    cfg.push_group(Group {
+        name: "score".into(),
+        policy: GroupPolicy::Score,
+        nodes: vec![front.id],
+        exit: Some(exit.name.clone()),
         ..Default::default()
     });
+    let plane = crate::control::tests::support::control_plane(cfg);
     let handle = plane.spawn_handle();
     let manager = handle.group_manager.read().clone();
     let dst = "127.0.0.1:443".parse().unwrap();
@@ -499,7 +488,6 @@ async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
     let generation = handle.runtime_registry.read().clone();
     let feedback = HashMap::from([(path.key(), source.business())]);
     let paths = [&path];
-    #[cfg(feature = "native-api")]
     let (chains, observer) = (HashMap::new(), ConnectionObservation::default());
     let dial = handle.race_candidates(
         &paths,
@@ -516,9 +504,7 @@ async fn a_routed_score_deadline_preserves_observed_leaf_availability() {
         manager.route_health_revision("score"),
         &feedback,
         false,
-        #[cfg(feature = "native-api")]
         &chains,
-        #[cfg(feature = "native-api")]
         &observer,
     );
     tokio::pin!(dial);
@@ -546,7 +532,7 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
         store_active_tcp_flow,
         support::{TestRetirement, test_dns_forwarder},
     };
-    use crate::group::ScoreOutcome;
+    use honk_group::group::ScoreOutcome;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -557,24 +543,22 @@ async fn a_reset_after_a_routed_reply_does_not_invalidate_the_selected_leaf() ->
             let land = crate::test_support::socks5_relay().await;
             let front = socks5("front", front_peer.local_addr()?.port());
             let exit = socks5("exit", land.addr.port());
-            let mut config = Config {
-                nodes: vec![front.clone(), exit.clone()],
-                groups: vec![Group {
-                    name: "scored".into(),
-                    policy: GroupPolicy::Score,
-                    nodes: vec![front.id, exit.id],
-                    exit: Some(exit.name),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.extend_nodes([front.clone(), exit.clone()]);
+            config.push_group(Group {
+                name: "scored".into(),
+                policy: GroupPolicy::Score,
+                nodes: vec![front.id, exit.id],
+                exit: Some(exit.name),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "scored".into();
-            config.global.dial_mode = "ip".into();
+            config.ebpf_inbound_mut().dial_mode = "ip".into();
             let router = Router::from_config(&config.routing)?;
             let plane = ControlPlane::new(
                 config,
-                Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(ProxyRegistry::default_resolver()?),
                 DnsResolver::new(&Default::default())?,
@@ -745,11 +729,11 @@ async fn a_chain_leaf_ending_at_the_exit_reports_its_success() {
     );
     let route = OwnedTarget {
         node: chain.clone(),
-        route: Some(Box::new(honk_outbound::group::RoutedTarget {
+        route: Some(Box::new(honk_group::group::RoutedTarget {
             route,
             hop_names: [front.name.clone(), land.name.clone()].into(),
         })),
-        collapse: crate::group::ExitCollapse::None,
+        collapse: honk_group::group::ExitCollapse::None,
     };
     let (_control, handle) = control(&[&front, &land, &chain], &[&chain], &land);
     let generation = handle.runtime_registry.read().clone();
@@ -859,9 +843,7 @@ async fn a_losing_route_deposits_nothing_for_its_leaf() -> anyhow::Result<()> {
                     manager.route_health_revision("proxy"),
                     &HashMap::new(),
                     false,
-                    #[cfg(feature = "native-api")]
                     &HashMap::new(),
-                    #[cfg(feature = "native-api")]
                     &ConnectionObservation::default(),
                 )
                 .await
@@ -926,25 +908,23 @@ async fn a_route_relay_replenishes_no_pool() -> anyhow::Result<()> {
         let ingress = TcpListener::bind("127.0.0.1:0").await?;
         let destination = ingress.local_addr()?;
         for routed in [false, true] {
-            let mut config = Config {
-                nodes: vec![leaf.clone(), exit.clone()],
-                groups: vec![Group {
-                    name: "proxy".into(),
-                    policy: GroupPolicy::Fallback,
-                    nodes: vec![leaf.id],
-                    exit: routed.then(|| exit.name.clone()),
-                    ..Default::default()
-                }],
+            let mut config = Config::default();
+            config.extend_nodes([leaf.clone(), exit.clone()]);
+            config.push_group(Group {
+                name: "proxy".into(),
+                policy: GroupPolicy::Fallback,
+                nodes: vec![leaf.id],
+                exit: routed.then(|| exit.name.clone()),
                 ..Default::default()
-            };
+            });
             config.ensure_builtin_nodes();
             config.routing.default_outbound = "proxy".into();
-            config.global.dial_mode = "ip".into();
-            config.global.max_concurrent_dials = 1;
+            config.ebpf_inbound_mut().dial_mode = "ip".into();
+            config.runtime_mut().max_concurrent_dials = 1;
             let router = Router::from_config(&config.routing)?;
             let control = ControlPlane::new(
                 config,
-                Box::new(crate::ebpf::mock::MockEbpfBackend::new()),
+                Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
                 router,
                 Arc::new(ProxyRegistry::default_resolver()?),
                 DnsResolver::new(&Default::default())?,
@@ -1051,11 +1031,10 @@ async fn an_empty_group_probes_its_registered_exit() {
         exit: Some("exit".into()),
         ..Default::default()
     };
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: vec![leaf.clone(), exit.clone()],
-        groups: vec![group],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.extend_nodes([leaf.clone(), exit.clone()]);
+    cfg.push_group(group);
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let mut probes = handle
         .alive_set

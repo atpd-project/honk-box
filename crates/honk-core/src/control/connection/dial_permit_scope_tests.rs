@@ -1,5 +1,5 @@
 use super::*;
-use honk_outbound::group::DialKey;
+use honk_group::group::DialKey;
 
 #[tokio::test]
 async fn dns_wait_timeout_remains_retryable_with_free_admission() {
@@ -25,20 +25,17 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
             .unwrap()
             .0,
     );
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: vec![node.clone()],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.push_node(node.clone());
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let dns = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    honk_outbound::bootstrap::set_global(honk_outbound::bootstrap::BootstrapResolver::parse(
+    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
         &dns.local_addr().unwrap().to_string(),
     ));
     let candidate = OwnedTarget::node(node.clone());
     let candidates = [&candidate];
-    #[cfg(feature = "native-api")]
     let selection_chains = HashMap::new();
-    #[cfg(feature = "native-api")]
     let observation = ConnectionObservation::default();
     let score_group = honk_config::group::Group {
         name: "score".into(),
@@ -46,7 +43,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
         nodes: vec![node.id],
         ..Default::default()
     };
-    let manager = crate::group::GroupManager::new(&[score_group], std::slice::from_ref(&node));
+    let manager = honk_group::group::GroupManager::new(&[score_group], std::slice::from_ref(&node));
     let feedback = HashMap::from([(
         DialKey::Node(node.id),
         manager
@@ -74,9 +71,7 @@ async fn dns_wait_timeout_remains_retryable_with_free_admission() {
             Default::default(),
             &feedback,
             false,
-            #[cfg(feature = "native-api")]
             &selection_chains,
-            #[cfg(feature = "native-api")]
             &observation,
         ),
         async {
@@ -134,7 +129,7 @@ async fn ready_pool_hit_does_not_wait_for_physical_dial_permit() {
     pool.deposit_ready(
         generation.generation(),
         &key,
-        crate::proxy::ProxyStream {
+        honk_outbound::proxy::ProxyStream {
             stream: Box::new(tcp),
             target_addr: target,
             target_domain: None,
@@ -224,11 +219,10 @@ async fn feedback_does_not_start_while_waiting_for_dial_admission() {
         nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
     };
-    let control = crate::control::tests::support::control_plane(Config {
-        nodes: nodes.to_vec(),
-        groups: vec![group],
-        ..Default::default()
-    });
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes.to_vec());
+    cfg.push_group(group);
+    let control = crate::control::tests::support::control_plane(cfg);
     let handle = control.spawn_handle();
     let manager = handle.group_manager.read().clone();
     let context = tcp_score_context(target, None, IpVersion::V4);
@@ -251,9 +245,7 @@ async fn feedback_does_not_start_while_waiting_for_dial_admission() {
                 Default::default(),
                 &feedback,
                 false,
-                #[cfg(feature = "native-api")]
                 &HashMap::new(),
-                #[cfg(feature = "native-api")]
                 &ConnectionObservation::default(),
             )
             .await;
@@ -289,7 +281,7 @@ fn retired_runtime_errors_are_neutral() {
 
     assert_eq!(
         score_runtime_outcome(&generation, &anyhow::anyhow!("retired")),
-        crate::group::ScoreOutcome::Shutdown
+        honk_group::group::ScoreOutcome::Shutdown
     );
 }
 
@@ -304,8 +296,8 @@ fn retired_generation_dial_failures_do_not_poison_health() {
             .unwrap()
             .0;
     retired_generation.begin_retirement();
-    let live = honk_outbound::alive::AliveDialerSet::new();
-    let retired = honk_outbound::alive::AliveDialerSet::new();
+    let live = honk_group::alive::AliveDialerSet::new();
+    let retired = honk_group::alive::AliveDialerSet::new();
     let node_id = uuid::Uuid::new_v4();
 
     for _ in 0..50 {
@@ -342,7 +334,7 @@ impl honk_outbound::proxy::TcpOutbound for HeldMarkedDirect {
         _target: SocketAddr,
         _domain: Option<&str>,
         _timeout: Duration,
-    ) -> anyhow::Result<crate::proxy::ProxyStream> {
+    ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
         anyhow::bail!("a routed direct flow must dial through its captured runtime")
     }
 
@@ -353,10 +345,10 @@ impl honk_outbound::proxy::TcpOutbound for HeldMarkedDirect {
         _domain: Option<&str>,
         _timeout: Duration,
         mark: honk_outbound::proxy::DirectMark,
-    ) -> anyhow::Result<crate::proxy::ProxyStream> {
+    ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
         self.marks.send(mark.get()).unwrap();
         self.release.notified().await;
-        Ok(crate::proxy::ProxyStream {
+        Ok(honk_outbound::proxy::ProxyStream {
             stream: Box::new(tokio::io::duplex(1).0),
             target_addr: target,
             target_domain: None,
@@ -433,8 +425,7 @@ async fn direct_race_preserves_per_flow_marks() {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     let node = config
-        .nodes
-        .iter()
+        .nodes()
         .find(|node| node.protocol() == NodeProtocol::Direct)
         .unwrap()
         .clone();
@@ -473,9 +464,7 @@ async fn direct_race_preserves_per_flow_marks() {
                     Default::default(),
                     &HashMap::new(),
                     false,
-                    #[cfg(feature = "native-api")]
                     &HashMap::new(),
-                    #[cfg(feature = "native-api")]
                     &ConnectionObservation::default(),
                 )
                 .await
@@ -491,7 +480,7 @@ async fn direct_race_preserves_per_flow_marks() {
             assert_eq!(
                 socket2::SockRef::from(socket).mark().unwrap(),
                 direct_mark.map_or_else(
-                    honk_outbound::util::bypass_mark,
+                    honk_transport::util::bypass_mark,
                     honk_outbound::proxy::DirectMark::socket_mark,
                 )
             );

@@ -9,11 +9,11 @@
 
 #[cfg(test)]
 use self::driver::TRANSPORT_SEND_TIMEOUT;
-use crate::ebpf::UdpFlowOwner;
 use crate::stats::{ActiveConnectionGuard, OutboundTracker, StatsManager};
 use bytes::Bytes;
 use dashmap::DashMap;
-use honk_outbound::group::{ScoreOutcome, ScoreReporter};
+use honk_ebpf_runtime::ebpf::UdpFlowOwner;
+use honk_group::group::{ScoreOutcome, ScoreReporter};
 use parking_lot::Mutex;
 pub(in crate::control) use source::UplinkStall;
 use std::collections::HashSet;
@@ -28,7 +28,7 @@ use tracing::debug;
 
 /// How an observed UDP connection ended.
 #[cfg_attr(
-    not(all(feature = "native-api", feature = "ebpf")),
+    not(feature = "ebpf"),
     allow(
         dead_code,
         reason = "builds name only the outcomes their engine paths report"
@@ -51,6 +51,7 @@ pub(in crate::control) enum UdpTerminal {
     LocalRefusal,
     NoAvailableCandidate,
     PacketRejected,
+    #[allow(dead_code)]
     QuicSniffIncomplete,
     ReplyFamilyMismatch,
     ReplySocketFailed,
@@ -70,7 +71,6 @@ pub(in crate::control) enum UdpTerminal {
     KernelHandoff,
 }
 
-#[cfg(feature = "native-api")]
 impl UdpTerminal {
     fn outcome(self) -> (crate::observe::vocab::ConnectionState, &'static str) {
         use crate::observe::vocab::ConnectionState::{Blocked, Closed, Failed, Unknown};
@@ -114,7 +114,6 @@ impl UdpTerminal {
 mod admission;
 mod evidence;
 mod foreign_reply;
-#[cfg_attr(not(feature = "native-api"), path = "observation/inert.rs")]
 mod observation;
 mod retirement;
 mod source;
@@ -122,7 +121,7 @@ mod source;
 mod source_quic_tests;
 #[cfg(test)]
 mod source_shared_tests;
-#[cfg(all(test, feature = "rprx"))]
+#[cfg(test)]
 mod source_tests;
 pub(in crate::control) use evidence::UdpTrafficEvidence;
 use foreign_reply::ForeignReplySockets;
@@ -149,7 +148,7 @@ const DEFAULT_NAT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const MAX_ENDPOINTS: usize = 32_768;
 /// Reply sockets budgeted per endpoint: its eager primary plus a share of the
 /// process-wide foreign pool.
-pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 8;
+pub(in crate::control) const MAX_REPLY_SOCKETS_PER_ENDPOINT: usize = 4;
 enum EndpointTransport {
     Flow(Arc<dyn honk_outbound::proxy::PacketTransport>),
     Source(SourceEndpoint),
@@ -163,6 +162,8 @@ pub struct UdpEndpoint {
     target_is_domain: bool,
     /// Retirement index for the bound node or a composed route's framing exit.
     node_id: uuid::Uuid,
+    /// Every hop of the dial, for reload to tell whether its nodes survived.
+    dial_key: honk_group::group::DialKey,
     /// When this endpoint expires (monotonic nanos).
     expires_at: AtomicI64,
     /// Whether the endpoint has received at least one reply.
@@ -189,7 +190,7 @@ pub struct UdpEndpoint {
     upload: Arc<AtomicU64>,
     download: Arc<AtomicU64>,
     score_reporter: Option<ScoreReporter>,
-    health_family: honk_outbound::alive::IpVersion,
+    health_family: honk_group::alive::IpVersion,
     evidence: Option<Arc<UdpTrafficEvidence>>,
     #[cfg(test)]
     source_reply_hook: Mutex<Option<Arc<source::ReplyAdmissionHook>>>,
@@ -209,7 +210,7 @@ impl UdpEndpoint {
             relay_addr,
             false,
             node_id,
-            honk_outbound::alive::IpVersion::V4,
+            honk_group::alive::IpVersion::V4,
             None,
         )
     }
@@ -219,7 +220,7 @@ impl UdpEndpoint {
         relay_addr: SocketAddr,
         target_is_domain: bool,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         Self::new_inner(
@@ -240,7 +241,7 @@ impl UdpEndpoint {
         reply_socket: Arc<ReplySocket>,
         flow_tracker: OutboundTracker,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         Self::new_inner(
@@ -264,7 +265,7 @@ impl UdpEndpoint {
         relay_addr: SocketAddr,
         target_is_domain: bool,
         node_id: uuid::Uuid,
-        health_family: honk_outbound::alive::IpVersion,
+        health_family: honk_group::alive::IpVersion,
         score_reporter: Option<ScoreReporter>,
     ) -> Self {
         let now = monotonic_nanos();
@@ -274,6 +275,7 @@ impl UdpEndpoint {
             relay_addr,
             target_is_domain,
             node_id,
+            dial_key: honk_group::group::DialKey::Node(node_id),
             expires_at: AtomicI64::new(now + nanos_from_dur(DEFAULT_NAT_TIMEOUT)),
             has_reply: AtomicBool::new(false),
             reply_epoch: AtomicU64::new(0),
@@ -303,6 +305,10 @@ impl UdpEndpoint {
         }
     }
 
+    pub(in crate::control) fn set_dial_key(&mut self, key: honk_group::group::DialKey) {
+        self.dial_key = key;
+    }
+
     pub(in crate::control) fn set_traffic_evidence(
         &mut self,
         evidence: Option<Arc<UdpTrafficEvidence>>,
@@ -310,7 +316,6 @@ impl UdpEndpoint {
         self.evidence = evidence;
     }
 
-    #[cfg(feature = "native-api")]
     fn finish_native_source(&self, retirement: SourceRetirement) {
         let outcome = match retirement {
             SourceRetirement::Neutral(ScoreOutcome::Timeout) if self.has_reply() => {
@@ -530,6 +535,29 @@ impl UdpEndpoint {
             .map(|_| ())
     }
 
+    fn supports_source_batch(&self) -> bool {
+        match &self.transport {
+            EndpointTransport::Source(source) => source.supports_send_batch(),
+            EndpointTransport::Flow(_) => false,
+        }
+    }
+
+    async fn send_source_batch(&self, datagrams: &[&[u8]]) -> io::Result<usize> {
+        let operation = async {
+            match &self.transport {
+                EndpointTransport::Source(source) => source.send_batch(datagrams).await,
+                EndpointTransport::Flow(_) => Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "batch send requires a shared source endpoint",
+                )),
+            }
+        };
+        if let Some(observer) = self.native.observer() {
+            return observer.scope(operation).await;
+        }
+        operation.await
+    }
+
     async fn send_packet_with_admission<'a>(
         &'a self,
         data: &[u8],
@@ -602,7 +630,7 @@ impl UdpEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "native-api"))]
+    #[cfg(test)]
     fn source_owner_id(&self) -> Option<u64> {
         match &self.transport {
             EndpointTransport::Source(source) => Some(source.owner_id()),
@@ -642,7 +670,7 @@ impl UdpEndpoint {
         }
     }
 
-    #[cfg(all(test, feature = "rprx"))]
+    #[cfg(test)]
     fn mark_source_send_active_for_test(&self) {
         let EndpointTransport::Source(source) = &self.transport else {
             panic!("test endpoint is not source-bound");

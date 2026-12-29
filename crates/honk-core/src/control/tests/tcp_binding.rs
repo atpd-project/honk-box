@@ -14,19 +14,19 @@ use super::{
     udp_test_node,
 };
 use crate::control::{ControlPlane, ControlPlaneHandle};
-use crate::daens;
-use crate::dns::DnsResolver;
-use crate::ebpf::{EbpfBackend, TcpSocketOwnership, real::RealEbpfBackend};
-use crate::routing::Router;
 use anyhow::{Context, ensure};
 use aya::maps::{Array, HashMap};
 use honk_config::node::Node;
+use honk_dns::DnsResolver;
 use honk_ebpf_common::{
     FlowMapValue, RedirectEntry, RedirectTuple,
     conn::{ConnState, FlowIncarnationSequence, TCP_CONN_STATE_ESTABLISHED_TIMEOUT_NS},
     redirect_need::{RoutingHandoffEntry, TCP_BINDING_CHILD, TuplesKey},
 };
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::{EbpfBackend, TcpSocketOwnership, real::RealEbpfBackend};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry, ProxyStream, TcpOutbound};
+use honk_router::Router;
 use maps::{
     MAP_LOCK, await_conn, conn_map, handoff_map, mutate_conn, mutate_handoff, redirect_map,
 };
@@ -359,27 +359,32 @@ impl Lab {
         let config = lab_config(&udp_test_node());
         let local_ip = RealEbpfBackend::test_local_ip(&["honk-lan0"], &["honk-wan0"]);
         let mut backend = RealEbpfBackend::load(
-            object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
+            object
+                .as_deref()
+                .unwrap_or(honk_ebpf_runtime::DEFAULT_BPF_OBJECT),
             Path::new(ROOT),
-            config.global.tproxy_port,
+            config.ebpf_inbound().tproxy_port,
             dae0,
             local_ip,
-            &crate::ebpf::interface::TcProgram::ALL,
+            &honk_ebpf_runtime::ebpf::interface::TcProgram::ALL,
         )
         .await?;
         backend.bind_test_interfaces(&["honk-lan0"], &["honk-wan0"]);
         backend.attach_dae0_programs()?;
-        daens::setup_daens_namespace(config.global.tproxy_mark, config.global.tproxy_port)?;
+        daens::setup_daens_namespace(
+            config.ebpf_inbound().tproxy_mark,
+            config.ebpf_inbound().tproxy_port,
+        )?;
         backend.attach_sk_lookup()?;
         backend.attach_dae0peer_ingress()?;
         let tcp4 = crate::control::sockets::bind_tproxy_tcp(
-            SocketAddr::new("0.0.0.0".parse()?, config.global.tproxy_port),
-            config.global.tproxy_mark,
+            SocketAddr::new("0.0.0.0".parse()?, config.ebpf_inbound().tproxy_port),
+            config.ebpf_inbound().tproxy_mark,
         )?;
         // Only an actual missing IPv6 family may omit the listener; a v6 scenario needs it.
         let tcp6 = match crate::control::sockets::bind_tproxy_tcp(
-            SocketAddr::new("::".parse()?, config.global.tproxy_port),
-            config.global.tproxy_mark,
+            SocketAddr::new("::".parse()?, config.ebpf_inbound().tproxy_port),
+            config.ebpf_inbound().tproxy_mark,
         ) {
             Ok(listener) => Some(listener),
             Err(error)
@@ -826,9 +831,10 @@ fn cookie_child(family: &str) -> anyhow::Result<()> {
 }
 
 fn child_storage_full(family: &str) -> anyhow::Result<()> {
+    let legacy = crate::test_support::optmem::retain_legacy()?;
     run_child(family, Kind::Proxy, async |lab: &Lab| {
         let mut hs = Handshake::open(lab, false).await?;
-        let child = release_without_storage(&mut hs).await?;
+        let child = release_without_storage(&mut hs, legacy).await?;
         hs.unproven(child, Authority::all(hs.original.incarnation))
             .await
     })
@@ -836,17 +842,15 @@ fn child_storage_full(family: &str) -> anyhow::Result<()> {
 
 /// Completes the handshake while the daens cannot allocate socket storage, so the child
 /// exists without any proof.
-async fn release_without_storage(hs: &mut Handshake<'_>) -> anyhow::Result<Child> {
-    let optmem =
-        daens::with_daens_netns("deny child storage allocation", || -> anyhow::Result<_> {
-            let old = std::fs::read_to_string("/proc/sys/net/core/optmem_max")?;
-            std::fs::write("/proc/sys/net/core/optmem_max", "0")?;
-            Ok(old)
-        })?;
-    let child = hs.release().await;
-    daens::with_daens_netns("restore child storage allocation", || {
-        std::fs::write("/proc/sys/net/core/optmem_max", optmem).map_err(anyhow::Error::from)
+async fn release_without_storage(
+    hs: &mut Handshake<'_>,
+    legacy: Option<std::fs::File>,
+) -> anyhow::Result<Child> {
+    let optmem = daens::with_daens_netns("deny child storage allocation", || {
+        crate::test_support::optmem::Denied::new(legacy)
     })?;
+    let child = hs.release().await;
+    drop(optmem);
     child
 }
 

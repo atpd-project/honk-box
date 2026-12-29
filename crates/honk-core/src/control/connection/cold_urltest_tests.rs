@@ -38,7 +38,6 @@ async fn cold_urltest_releases_candidates_progressively_and_cancels_waiters() {
     );
 }
 
-#[cfg(feature = "rprx")]
 #[tokio::test]
 async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -49,10 +48,8 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
     .unwrap();
     let alternate = Node::from_share_link(&format!("socks5://{server}#alternate")).unwrap();
     let nodes = [blocked.clone(), alternate.clone()];
-    let config = honk_config::Config {
-        nodes: nodes.to_vec(),
-        ..Default::default()
-    };
+    let mut config = honk_config::Config::default();
+    config.extend_nodes(nodes.to_vec());
     let control = crate::control::tests::support::control_plane(config);
     let mut handle = control.spawn_handle();
     let manager = handle.group_manager.read().clone();
@@ -84,9 +81,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
                 Default::default(),
                 &HashMap::new(),
                 true,
-                #[cfg(feature = "native-api")]
                 &HashMap::new(),
-                #[cfg(feature = "native-api")]
                 &ConnectionObservation::default(),
             )
             .await;
@@ -121,7 +116,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
             _target: SocketAddr,
             _target_domain: Option<&str>,
             _connect_timeout: Duration,
-        ) -> anyhow::Result<crate::proxy::ProxyStream> {
+        ) -> anyhow::Result<honk_outbound::proxy::ProxyStream> {
             Err(self.0.lock().take().expect("one completed refusal"))
         }
     }
@@ -145,7 +140,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
         .deposit_ready(
             generation.generation(),
             &key,
-            crate::proxy::ProxyStream {
+            honk_outbound::proxy::ProxyStream {
                 stream: Box::new(tcp),
                 target_addr: target,
                 target_domain: None,
@@ -171,9 +166,7 @@ async fn tcp_carrier_capacity_is_terminal_without_health_demotion() {
             Default::default(),
             &HashMap::new(),
             false,
-            #[cfg(feature = "native-api")]
             &HashMap::new(),
-            #[cfg(feature = "native-api")]
             &ConnectionObservation::default(),
         )
         .await;

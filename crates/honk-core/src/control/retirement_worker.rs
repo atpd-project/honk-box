@@ -1,7 +1,7 @@
 use super::connection::handoff::{TcpFlowGuard, TcpFlowPins};
 use super::udp_endpoint::{EndpointRemoval, RemovalReason};
 use super::*;
-use crate::ebpf::{
+use honk_ebpf_runtime::ebpf::{
     FlowExpiryHint, RETIRE_BATCH_CAPACITY, RetireKind, RetireOutcome, RetireRequest,
 };
 
@@ -12,7 +12,7 @@ pub(in crate::control) type RetirementWorker =
 pub(in crate::control) struct RetirementPort {
     pub(in crate::control) sink: parking_lot::Mutex<Option<mpsc::Sender<TcpRetirement>>>,
     pub(in crate::control) hints: parking_lot::Mutex<Option<mpsc::Receiver<FlowExpiryHint>>>,
-    pub(in crate::control) pin_errors: crate::ebpf::TcpPinErrorSink,
+    pub(in crate::control) pin_errors: honk_ebpf_runtime::ebpf::TcpPinErrorSink,
 }
 
 pub(in crate::control) struct TcpRetirement {
@@ -252,9 +252,11 @@ pub(in crate::control) fn spawn_retirement_worker(
             hints,
             fatal: fatal_tx.clone(),
         };
-        let mut slots = Vec::with_capacity(RETIRE_BATCH_CAPACITY);
-        let mut requests = Vec::with_capacity(RETIRE_BATCH_CAPACITY);
-        let mut outcomes = vec![RetireOutcome::NotRun; RETIRE_BATCH_CAPACITY];
+        // Batches grow on demand: full-capacity buffers kept about 400 KiB
+        // resident for a worker that mostly retires a few flows at a time.
+        let mut slots = Vec::new();
+        let mut requests = Vec::new();
+        let mut outcomes = Vec::new();
         while let Some(first) = ingress.next().await {
             slots.push(first.into());
             ingress.fill(&mut slots);
@@ -294,6 +296,9 @@ pub(in crate::control) fn spawn_retirement_worker(
                 }
             }
             requests.extend(slots.iter().filter_map(|slot| slot.request));
+            if outcomes.len() < requests.len() {
+                outcomes.resize(requests.len(), RetireOutcome::NotRun);
+            }
             let batch_ok = requests.is_empty()
                 || match backend.retire_batch(&requests, &mut outcomes[..requests.len()]) {
                     Ok(_) => true,
@@ -340,8 +345,8 @@ mod tests {
         CloseCompletion, CloseOutcome, CloseRequest, CloseSignal, ConnectionEntry,
     };
     use crate::control::connection::handoff::RetireAck;
-    use crate::ebpf::{TcpPin, mock::MockEbpfBackend};
     use honk_ebpf_common::conn::{ConnState, TcpState};
+    use honk_ebpf_runtime::ebpf::{TcpPin, mock::MockEbpfBackend};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[tokio::test]
@@ -433,9 +438,7 @@ mod tests {
             source: client.to_string(),
             destination: destination.to_string(),
             proxy: "direct".to_string(),
-            #[cfg(feature = "native-api")]
             routed_outbound: None,
-            #[cfg(feature = "native-api")]
             native_flow_id: None,
             rule: "Fallback".to_string(),
             rule_payload: String::new(),

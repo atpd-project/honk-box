@@ -177,29 +177,24 @@ impl ControlPlane {
         error.map_or(Ok(()), Err)
     }
 
-    /// Rolls back a startup that failed before `run`; the original error stays first.
-    pub(crate) async fn abort_startup(&mut self, error: anyhow::Error) -> anyhow::Error {
-        self.shutdown_runtime(None, Some(error))
-            .await
-            .expect_err("a retained startup error fails the rollback")
+    pub(crate) fn mark_failed(&self) {
+        self.datapath_healthy
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.publish_phase(EnginePhase::Failed);
     }
 
-    // Tests enter without an epoch, like a startup that failed before binding.
-    pub(in crate::control) async fn shutdown_runtime(
+    /// Drain admitted work, detach hooks, stop watchers/warm tasks/retirement owners
+    /// (joining retirement owners without a 10s cap), and disable datapath flags.
+    pub(crate) async fn drain_and_retire(
         &mut self,
         mut epoch: Option<&mut RuntimeEpoch>,
         mut fatal: Option<anyhow::Error>,
     ) -> anyhow::Result<()> {
         if fatal.is_some() {
-            self.datapath_healthy
-                .store(false, std::sync::atomic::Ordering::Release);
-        }
-        #[cfg(feature = "native-api")]
-        self.publish_phase(if fatal.is_some() {
-            EnginePhase::Failed
+            self.mark_failed();
         } else {
-            EnginePhase::Draining
-        });
+            self.publish_phase(EnginePhase::Draining);
+        }
         retain_error(&mut fatal, self.fence_runtime().await);
         retain_error(
             &mut fatal,
@@ -207,6 +202,9 @@ impl ControlPlane {
         );
         #[cfg(feature = "ebpf")]
         if let Some(watcher) = self.iface_watcher.take() {
+            watcher.shutdown(STAGE_TIMEOUT).await;
+        }
+        if let Some(watcher) = self.vpn_watcher.take() {
             watcher.shutdown(STAGE_TIMEOUT).await;
         }
         // No watcher can reattach after this terminal boundary.
@@ -224,11 +222,10 @@ impl ControlPlane {
             );
         }
         retain_error(&mut fatal, joined(&mut self.health_task).await);
-        #[cfg(feature = "native-api")]
         if let Some(owner) = &self.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }
-        #[cfg(feature = "clash-api")]
+        #[cfg(feature = "clash_api")]
         {
             let mut slot = self.ui_download.lock().await;
             if let Some(download) = slot.as_mut() {
@@ -247,7 +244,7 @@ impl ControlPlane {
             slot.take();
         }
         if fatal.is_none() && self.is_datapath_healthy() && epoch.is_some() {
-            let wait_for_connections = self.config.read().await.global.shutdown_wait_connections;
+            let wait_for_connections = self.config.read().await.runtime().shutdown_wait_connections;
             if wait_for_connections {
                 retain_error(&mut fatal, self.drain_tracker.drain().await.map(|_| ()));
             }
@@ -256,6 +253,17 @@ impl ControlPlane {
         if let Some(flags) = &self.datapath_flags {
             retain_error(&mut fatal, flags.disable().await);
         }
+        fatal.map_or(Ok(()), Err)
+    }
+
+    // Tests enter without an epoch, like a startup that failed before binding.
+    pub(in crate::control) async fn shutdown_runtime(
+        &mut self,
+        epoch: Option<&mut RuntimeEpoch>,
+        mut fatal: Option<anyhow::Error>,
+    ) -> anyhow::Result<()> {
+        let drain_fatal = fatal.as_ref().map(|err| anyhow::anyhow!("{err:#}"));
+        retain_error(&mut fatal, self.drain_and_retire(epoch, drain_fatal).await);
         retain_error(&mut fatal, self.finalize_shutdown().await);
         fatal.map_or(Ok(()), Err)
     }
@@ -277,7 +285,7 @@ mod tests {
             (true, 1, false, true, &b""[..], 0),
         ] {
             let mut config = Config::default();
-            config.global.shutdown_wait_connections = wait;
+            config.runtime_mut().shutdown_wait_connections = wait;
             let mut plane = control_plane(config);
             plane.datapath_healthy.store(!unhealthy, Ordering::Release);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

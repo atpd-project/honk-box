@@ -11,7 +11,7 @@ where
 {
     std::thread::spawn(move || -> anyhow::Result<()> {
         nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET)?;
-        let mut netlink = crate::netlink::NlSock::new()?;
+        let mut netlink = honk_ebpf_runtime::netlink::NlSock::new()?;
         let (loopback, _) = netlink.get_link("lo")?;
         netlink.set_link_up(loopback, true)?;
         tokio::runtime::Builder::new_current_thread()
@@ -96,11 +96,11 @@ where
     T: honk_outbound::proxy::TcpOutbound + 'static,
 {
     config.ensure_builtin_nodes();
-    config.global.nfqueue_enable = false;
-    config.global.dial_mode = "ip".into();
-    config.global.preconnect_node_count = 0;
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.ebpf_inbound_mut().dial_mode = "ip".into();
+    config.runtime_mut().preconnect_node_count = 0;
     let router = Router::new(&config.routing.rules, &config.routing.default_outbound)?;
-    let backend = crate::ebpf::mock::MockEbpfBackend::new();
+    let backend = honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new();
     if let Some((outbound, must)) = route {
         let tuples = build_tuples_key(
             destination.ip(),
@@ -242,12 +242,14 @@ fn netns_tcp_dns_queued_must_handoff_cannot_alias_reordered_group() {
         let retirement = support::TestRetirement::start(&handle);
         store_active_tcp_flow(&handle, destination, peer).await?;
         let mut replacement = plane.config.read().await.as_ref().clone();
-        replacement.groups.swap(0, 1);
+        let mut groups = replacement.groups_vec();
+        groups.swap(0, 1);
+        replacement.set_groups(groups);
         assert!(
             plane
                 .apply_runtime_config(
                     replacement,
-                    crate::config_diagnostics::DiagnosticBuckets::default(),
+                    honk_provider::config_diagnostics::DiagnosticBuckets::default(),
                     &DrainTracker::new(),
                 )
                 .await
@@ -314,19 +316,17 @@ fn netns_tcp_dns_must_keeps_pinned_node_and_runtime_across_reload() {
         assert_eq!(&received[..2], &wire[..2]);
 
         let mut replacement = plane.config.read().await.as_ref().clone();
-        replacement.nodes.retain(|node| node.id != old_node.id);
-        replacement.nodes.push(new_node.clone());
+        replacement.push_node(new_node.clone());
         replacement
-            .groups
-            .iter_mut()
+            .groups_mut()
             .find(|group| group.name == "group-a")
             .expect("group-a")
-            .nodes = vec![new_node.id];
+            .nodes = vec![new_node.id, old_node.id];
         assert!(
             plane
                 .apply_runtime_config(
                     replacement,
-                    crate::config_diagnostics::DiagnosticBuckets::default(),
+                    honk_provider::config_diagnostics::DiagnosticBuckets::default(),
                     &DrainTracker::new(),
                 )
                 .await

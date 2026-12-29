@@ -1,51 +1,9 @@
 use std::collections::BTreeSet;
-use std::ops::ControlFlow;
 
-use honk_config::group_graph::{GroupGraph, Leaf, Step, Visitor};
+use honk_config::group_graph::GroupGraph;
 
 use super::*;
-
-/// Leaf ids `group` reaches through membership and explicit final edges.
-/// This walks the configuration's graph, whose cycles GroupManager's copy
-/// cuts, so the leaf sets (and the eBPF outbound ids built from them) do
-/// not depend on which back edge that cut removed. Exits are not followed:
-/// health is registered on leaves only.
-fn group_leaf_ids(graph: &GroupGraph<'_>, group: usize) -> BTreeSet<uuid::Uuid> {
-    struct Leaves<'g, 'a> {
-        graph: &'g GroupGraph<'a>,
-        path: Vec<&'a str>,
-        ids: BTreeSet<uuid::Uuid>,
-    }
-    impl Visitor for Leaves<'_, '_> {
-        // Groups of one name share a path entry, as when groups were
-        // looked up by name.
-        fn enter(&mut self, group: usize, depth: usize, _: &[uuid::Uuid]) -> ControlFlow<(), Step> {
-            let name = self.graph.name(group);
-            self.path.truncate(depth);
-            if self.path.contains(&name) {
-                return ControlFlow::Continue(Step::Skip);
-            }
-            self.path.push(name);
-            ControlFlow::Continue(Step::Descend)
-        }
-
-        fn leaf(&mut self, leaf: Leaf, _: &[uuid::Uuid]) -> ControlFlow<()> {
-            self.ids.insert(match leaf {
-                Leaf::Node(id) => id,
-                Leaf::Direct => honk_config::config::DIRECT_NODE_ID,
-                Leaf::Block => honk_config::config::BLOCK_NODE_ID,
-            });
-            ControlFlow::Continue(())
-        }
-    }
-    let mut leaves = Leaves {
-        graph,
-        path: Vec::with_capacity(honk_outbound::group::MAX_GROUP_DEPTH),
-        ids: BTreeSet::new(),
-    };
-    let _ = graph.visit(group, &mut leaves);
-    leaves.ids
-}
+use crate::group_health::{group_leaf_ids, idle_groups};
 
 /// Nodes reachable through group membership or explicit finals are probed
 /// for alive display and recovery, including Selector leaves. Ungrouped
@@ -57,22 +15,20 @@ pub(in crate::control) fn health_registrations<'a>(
 ) -> std::collections::HashMap<uuid::Uuid, (&'a str, Option<&'a str>)> {
     let exits: BTreeSet<_> = if reachable.is_empty() {
         config
-            .groups
-            .iter()
+            .groups()
             .filter_map(|group| group.exit.as_deref())
             .collect()
     } else {
         BTreeSet::new()
     };
     config
-        .nodes
-        .iter()
+        .nodes()
         .filter(|node| {
             reachable.contains_key(&node.id)
                 || (reachable.is_empty() && !exits.contains(node.name.as_str()))
         })
         .map(|node| {
-            let address = (node.protocol() != NodeProtocol::Chain).then_some(node.address.as_str());
+            let address = node.has_raw_address().then_some(node.address.as_str());
             (node.id, (node.name.as_str(), address))
         })
         .collect()
@@ -87,77 +43,11 @@ pub(in crate::control) fn sync_health_check_nodes(
     alive_set.sync_registrations(health_registrations(config, &leaves))
 }
 
-/// Direct idle-group registrations for the alive set, covering every policy.
-///
-/// Each entry lists only that group's direct node members and any direct-node
-/// `final` edge so activating an automatic group wakes its own members while
-/// chosen subgroups activate on traversal, and `Selector` groups stay isolated
-/// to their fixed selections. Automatic groups also carry their reachable
-/// non-builtin TCP and UDP recovery leaves for datapath-parity idle recovery.
+/// [`idle_groups`] of `config`.
 pub(in crate::control) fn idle_group_registrations(
     config: &Config,
-) -> Vec<honk_outbound::alive::IdleGroupRegistration> {
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
-    let node_by_id: std::collections::HashMap<uuid::Uuid, &honk_config::node::Node> =
-        config.nodes.iter().map(|node| (node.id, node)).collect();
-    config
-        .groups
-        .iter()
-        .enumerate()
-        .map(|(index, group)| {
-            let mut members: BTreeSet<uuid::Uuid> = group.nodes.iter().copied().collect();
-            match group.final_outbound.as_deref() {
-                None => {}
-                Some(Config::BUILTIN_DIRECT_NODE) => {
-                    members.insert(honk_config::config::DIRECT_NODE_ID);
-                }
-                Some(Config::BUILTIN_BLOCK_NODE) => {
-                    members.insert(honk_config::config::BLOCK_NODE_ID);
-                }
-                Some(name) => {
-                    if let Some(node) = config.nodes.iter().find(|node| node.name == name) {
-                        members.insert(node.id);
-                    }
-                }
-            }
-            let (kind, tcp_recovery_members, udp_recovery_members) =
-                if group.policy == GroupPolicy::Selector {
-                    (
-                        honk_outbound::alive::IdleGroupKind::Selector,
-                        Vec::new(),
-                        Vec::new(),
-                    )
-                } else {
-                    let tcp: Vec<uuid::Uuid> = group_leaf_ids(&graph, index)
-                        .into_iter()
-                        .filter(|id| {
-                            *id != honk_config::config::DIRECT_NODE_ID
-                                && *id != honk_config::config::BLOCK_NODE_ID
-                        })
-                        .collect();
-                    let udp: Vec<uuid::Uuid> = tcp
-                        .iter()
-                        .copied()
-                        .filter(|id| {
-                            node_by_id.get(id).is_some_and(|node| {
-                                honk_outbound::descriptor::node_carries_udp(node, |hop| {
-                                    node_by_id.get(hop).copied()
-                                })
-                            })
-                        })
-                        .collect();
-                    (honk_outbound::alive::IdleGroupKind::Automatic, tcp, udp)
-                };
-            honk_outbound::alive::IdleGroupRegistration {
-                name: group.name.clone(),
-                members: members.into_iter().collect(),
-                idle_timeout: group.idle_timeout.map(std::time::Duration::from_secs),
-                kind,
-                tcp_recovery_members,
-                udp_recovery_members,
-            }
-        })
-        .collect()
+) -> Vec<honk_group::alive::IdleGroupRegistration> {
+    idle_groups(&config.groups_vec(), &config.nodes_vec())
 }
 
 /// Build `(group name, check_url)` for every group with a custom
@@ -169,8 +59,7 @@ pub(in crate::control) fn idle_group_registrations(
 /// never go stale here.
 pub(in crate::control) fn group_check_url_registrations(config: &Config) -> Vec<(String, String)> {
     config
-        .groups
-        .iter()
+        .groups()
         .filter(|g| g.policy != GroupPolicy::Selector && g.check_url.is_some())
         .map(|group| {
             (
@@ -181,17 +70,24 @@ pub(in crate::control) fn group_check_url_registrations(config: &Config) -> Vec<
         .collect()
 }
 
+pub(in crate::control) fn sync_probe_intervals(alive_set: &AliveDialerSet, config: &Config) {
+    let global = std::time::Duration::from_secs(config.runtime().check_interval_secs);
+    alive_set.sync_probe_intervals(global, &config.groups_vec());
+}
+
 /// Publish idle-group membership, custom `check_url` targets, and fixed probe
 /// selections under the caller's publication guards. Call `wake()` on the
 /// returned token only after dropping those guards.
 pub(in crate::control) fn publish_group_probe_state(
     alive_set: &AliveDialerSet,
     group_manager: &GroupManager,
-    idle_groups: &[honk_outbound::alive::IdleGroupRegistration],
+    config: &Config,
+    idle_groups: &[honk_group::alive::IdleGroupRegistration],
     check_urls: &[(String, String)],
-) -> honk_outbound::group::SelectedProbeWake {
+) -> honk_group::group::SelectedProbeWake {
     alive_set.sync_idle_groups(idle_groups);
     alive_set.sync_group_check_urls(check_urls);
+    sync_probe_intervals(alive_set, config);
     group_manager.stage_selected_probe_wake()
 }
 
@@ -200,9 +96,9 @@ pub(in crate::control) fn install_interrupt_callback(
     group_manager: &GroupManager,
     groups: &[honk_config::group::Group],
     tracker: &Arc<ConnectionTracker>,
-    diagnostics: &crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: &honk_provider::config_diagnostics::SharedDiagnostics,
     generation: u64,
-    #[cfg(feature = "native-api")] native: Option<&Arc<crate::observe::Observation>>,
+    native: Option<&Arc<crate::observe::Observation>>,
 ) {
     if group_manager.has_interrupt_connections() {
         tracker.enable_for_interrupts();
@@ -213,14 +109,12 @@ pub(in crate::control) fn install_interrupt_callback(
         .collect();
     let tracker = Arc::clone(tracker);
     let diagnostics = Arc::clone(diagnostics);
-    #[cfg(feature = "native-api")]
     let native = native.cloned();
     group_manager.set_interrupt_callback(Some(Arc::new(move |name, network| {
         if diagnostics.read().generation != generation {
             return;
         }
         let identity = identities.get(name).cloned();
-        #[cfg(feature = "native-api")]
         let identity = if let Some(native) = &native {
             native.catalog.snapshot().groups.get(name).cloned()
         } else {
@@ -230,8 +124,8 @@ pub(in crate::control) fn install_interrupt_callback(
             return;
         };
         let network = match network {
-            honk_outbound::group::SelectionNetwork::Tcp => "tcp",
-            honk_outbound::group::SelectionNetwork::Udp => "udp",
+            honk_group::group::SelectionNetwork::Tcp => "tcp",
+            honk_group::group::SelectionNetwork::Udp => "udp",
         };
         for selected in tracker.snapshot_group(&identity, Some(network)) {
             // The transport/removal owner, not this synchronous callback, owns completion.
@@ -260,12 +154,36 @@ pub(in crate::control) fn install_selector_warm_callback(
 /// The first containing group supplies the raw callback's slot hint. Routed
 /// publication resolves every affected group against the committed routing plan.
 pub(in crate::control) fn build_outbound_id_map(config: &Config) -> OutboundHealthIndex {
-    let graph = GroupGraph::new(&config.groups, &config.nodes);
+    let groups = config.groups_vec();
+    let nodes = config.nodes_vec();
+    let graph = GroupGraph::new(&groups, &nodes);
     let mut map = std::collections::HashMap::new();
-    for i in 0..config.groups.len() {
+    for i in 0..groups.len() {
         let id = OutboundIndex::UserBase as u8 + i as u8;
         for node_id in group_leaf_ids(&graph, i) {
             map.entry(node_id).or_insert(id);
+        }
+    }
+    map
+}
+
+/// Extend [`build_outbound_id_map`] with S1 bare-node slots (and bound chain hops).
+pub(in crate::control) fn build_outbound_id_map_with_plan(
+    config: &Config,
+    plan: &routing_matcher::RoutingPushPlan,
+) -> OutboundHealthIndex {
+    let mut map = build_outbound_id_map(config);
+    for &(slot, ref name) in plan.group_slots.get(config.group_count()..).unwrap_or(&[]) {
+        if let Some(node) = config
+            .nodes()
+            .find(|node| Config::is_s1_bare_node(node) && node.name == *name)
+        {
+            map.entry(node.id).or_insert(slot);
+            if let Some(hops) = node.resolved_chain_hops() {
+                for &hop in hops {
+                    map.entry(hop).or_insert(slot);
+                }
+            }
         }
     }
     map
@@ -279,7 +197,7 @@ pub(in crate::control) fn extend_route_health_dependencies(
     manager: &GroupManager,
     map: &mut OutboundHealthIndex,
 ) {
-    for (index, group) in config.groups.iter().enumerate() {
+    for (index, group) in config.groups().enumerate() {
         let outbound = OutboundIndex::UserBase as u8 + index as u8;
         manager.visit_route_health_dependencies(&group.name, |node| {
             map.entry(node).or_insert(outbound);
@@ -321,9 +239,10 @@ pub(crate) fn group_connectivity_snapshot(
     group_manager: &GroupManager,
     alive_set: &AliveDialerSet,
 ) -> Vec<GroupConnectivity> {
-    let groups = config
-        .groups
+    let group_list: Vec<_> = config.groups().collect();
+    let groups = group_list
         .iter()
+        .copied()
         .enumerate()
         .map(|(index, group)| (OutboundIndex::UserBase as u8 + index as u8, group));
     connectivity_snapshot(groups, |group, domain, family| {
@@ -337,16 +256,83 @@ pub(crate) fn group_connectivity_snapshot(
     })
 }
 
+/// Connectivity state for an S1 bare-node slot, matching a 1-leaf explicit group
+/// with no `final_outbound` (TCP stays open for recovery; UDP requires capability and liveness).
+pub(in crate::control) fn bare_node_datapath_alive(
+    node: &Node,
+    group_manager: &GroupManager,
+    alive_set: &AliveDialerSet,
+    domain: ProbeDomain,
+    ipver: IpVersion,
+) -> bool {
+    if domain == ProbeDomain::Tcp {
+        return true;
+    }
+    if node.protocol() != NodeProtocol::Block && !group_manager.node_carries_udp(node) {
+        return false;
+    }
+    if let Some(hops) = node.resolved_chain_hops()
+        && !group_manager.udp_route_path_available(node.id, hops, domain, ipver)
+    {
+        return false;
+    }
+    alive_set.is_alive_for(node.id, domain, ipver)
+}
+
+pub(in crate::control) fn routing_plan_connectivity_snapshot(
+    config: &Config,
+    plan: &routing_matcher::RoutingPushPlan,
+    group_manager: &GroupManager,
+    alive_set: &AliveDialerSet,
+) -> Vec<GroupConnectivity> {
+    let mut snapshot = group_connectivity_snapshot(config, group_manager, alive_set);
+    if let Some(s1_slots) = plan.group_slots.get(config.group_count()..) {
+        snapshot.reserve(s1_slots.len() * 6);
+        for &(outbound, ref name) in s1_slots {
+            let Some(node) = group_manager
+                .node_by_name(name)
+                .filter(|node| Config::is_s1_bare_node(node))
+            else {
+                continue;
+            };
+            for domain in [ProbeDomain::Tcp, ProbeDomain::DnsUdp, ProbeDomain::DataUdp] {
+                for family in [IpVersion::V4, IpVersion::V6] {
+                    snapshot.push((
+                        outbound,
+                        domain as u32,
+                        family as u32,
+                        bare_node_datapath_alive(node, group_manager, alive_set, domain, family),
+                    ));
+                }
+            }
+        }
+    }
+    snapshot
+}
+
 pub(in crate::control) fn initial_route_connectivity(
     plan: &routing_matcher::RoutingPushPlan,
     manager: &GroupManager,
+    alive_set: &AliveDialerSet,
 ) -> Vec<GroupConnectivity> {
     let groups = plan
         .group_slots
         .iter()
         .map(|(slot, name)| (*slot, name.as_str()));
     connectivity_snapshot(groups, |name, domain, family| {
-        manager.routed_group_available(name, domain, family)
+        if let Some(alive) = manager.routed_group_available(name, domain, family) {
+            return Some(alive);
+        }
+        if manager.group(name).is_none()
+            && let Some(node) = manager
+                .node_by_name(name)
+                .filter(|node| Config::is_s1_bare_node(node))
+        {
+            return Some(bare_node_datapath_alive(
+                node, manager, alive_set, domain, family,
+            ));
+        }
+        None
     })
 }
 
@@ -422,19 +408,24 @@ impl ControlPlane {
     /// Rebuild ordinary groups without replacing the DNS generation. If either graph has an
     /// exit, submit the candidate to [`Self::reload_runtime_config`] without prewriting it.
     pub async fn reload_group_manager(&self) -> anyhow::Result<()> {
+        let router_guard = self.router.read().await;
         let config = self.config.read().await;
+        let router = router_guard.clone();
+        drop(router_guard);
         let score = {
             let current = self.group_manager.read();
             anyhow::ensure!(
-                !current.has_exits() && config.groups.iter().all(|g| g.exit.is_none()),
+                !current.has_exits() && config.groups().all(|g| g.exit.is_none()),
                 "group exits require a full configuration reload"
             );
             current.score_state()
         };
+        let config_groups = config.groups_vec();
+        let config_nodes = config.nodes_vec();
         let new_gm = Arc::new(GroupManager::with_alive_set_and_score_state(
-            &config.groups,
-            &config.nodes,
-            Some(self.alive_set.clone()),
+            &config_groups,
+            &config_nodes,
+            Some(Arc::clone(&self.alive_set)),
             score,
         ));
         let runtimes = self.runtime_registry.read().clone();
@@ -444,11 +435,10 @@ impl ControlPlane {
         new_gm.migrate_selector_choices_from(&self.group_manager.read());
         install_interrupt_callback(
             &new_gm,
-            &config.groups,
+            &config_groups,
             &self.connection_tracker,
             &self.diagnostics,
             self.diagnostics.read().generation,
-            #[cfg(feature = "native-api")]
             self.native.as_ref(),
         );
         let owns_udp_routes = new_gm.has_udp_route_health();
@@ -456,7 +446,7 @@ impl ControlPlane {
             install_selector_warm_callback(&new_gm, &self.selector_warm_notify, &self.alive_set);
         }
         if let Some(ref db) = self.cache_db {
-            let db_cb = db.clone();
+            let db_cb = Arc::clone(db);
             new_gm.set_persist_callback(Some(Arc::new(move |group, network, member| {
                 db_cb.save_network_selector(group, network, member);
             })));
@@ -464,14 +454,19 @@ impl ControlPlane {
         let targets = health_registrations(&config, &build_outbound_id_map(&config));
         let idle_groups = idle_group_registrations(&config);
         let check_urls = group_check_url_registrations(&config);
-        let group_count = config.groups.len();
+        let group_count = config_groups.len();
         let ((added, removed), probe_wake) = {
-            #[cfg(all(test, feature = "clash-api"))]
+            #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();
             let mut group_manager = self.group_manager.write();
             new_gm.publish_score_membership();
-            let probe_wake =
-                publish_group_probe_state(&self.alive_set, &new_gm, &idle_groups, &check_urls);
+            let probe_wake = publish_group_probe_state(
+                &self.alive_set,
+                &new_gm,
+                &config,
+                &idle_groups,
+                &check_urls,
+            );
             let retain_delay = |id: &uuid::Uuid| new_gm.retains_manual_delay(id, &runtimes);
             let changes = if owns_udp_routes || group_manager.has_udp_route_health() {
                 let changes = self.alive_set.sync_registrations_retaining_routes(
@@ -489,6 +484,18 @@ impl ControlPlane {
                 .write()
                 .rebind_manager(&group_manager, &new_gm, &config);
             *group_manager = new_gm;
+            let endpoints_guard = self.core.state.endpoints.read();
+            let mut published_guard = self.core.state.published_view.write();
+            let generation = self.diagnostics.read().generation;
+            self.core.publish_sync_view(
+                &mut published_guard,
+                Arc::clone(&config),
+                router,
+                Arc::clone(&group_manager),
+                Arc::clone(&runtimes),
+                Arc::clone(&endpoints_guard),
+                generation,
+            );
             (changes, probe_wake)
         };
         drop(config);

@@ -9,174 +9,143 @@ repository.workspace = true
 name = "honk_core"
 path = "src/lib.rs"
 
-[[bin]]
-name = "honk-core"
-path = "src/main.rs"
-bench = false
-
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
+honk-dns = { workspace = true, features = ["native_api"] }
 honk-ebpf-common.workspace = true
-honk-outbound.workspace = true
-honk-nfqueue = { workspace = true, optional = true }
+honk-group = { workspace = true, features = ["flow_observation", "owned_tasks"] }
+honk-outbound = { workspace = true, default-features = false, features = ["flow_observation", "owned_tasks"] }
+honk-platform.workspace = true
+honk-provider = { workspace = true, features = ["native_api"] }
+honk-router = { workspace = true, features = ["native_api"] }
+honk-service = { workspace = true, default-features = false, features = ["ssmapi"] }
+honk-transport.workspace = true
+honk-inbound = { workspace = true, default-features = false }
+honk-endpoint = { workspace = true, default-features = false }
+honk-mcp = { workspace = true, optional = true }
+honk-tailscale = { workspace = true, optional = true }
 
-# eBPF (optional; enable with the `ebpf` feature)
-aya = { workspace = true, optional = true }
-aya-obj = { workspace = true, optional = true }
-aya-log = { workspace = true, optional = true }
-
-# Async runtime
-tokio.workspace = true
+# Cross-platform core runtime, DNS, HTTP/TLS (shared across Linux, Windows, macOS, Android)
+aes-gcm.workspace = true
+anyhow.workspace = true
 async-trait.workspace = true
+boring.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
 futures.workspace = true
-
-# Serialization
-serde.workspace = true
+h2.workspace = true
+hkdf.workspace = true
+http.workspace = true
+ipnet.workspace = true
+jiff.workspace = true
+lru.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
-
-# Logging
+quinn.workspace = true
+rand.workspace = true
+serde.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tokio-boring.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-# Error handling
-thiserror.workspace = true
-anyhow.workspace = true
-
-# CLI
-clap.workspace = true
-
-# Config
-toml.workspace = true
-
-# Networking
-reqwest.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-tokio-rustls.workspace = true
-rustls-platform-verifier.workspace = true
-socket2.workspace = true
-bytes.workspace = true
-pin-project-lite.workspace = true
-
-# musl's stock malloc is slow under contention (visible as ~8% malloc+lock
-# time in perf); the `jemalloc` feature (default on) makes it the shipped
-# binary's allocator. Build without default features for a stock-malloc
-# binary. The crate compiles jemalloc from C source with the `cc` crate;
-# static musl builds run natively inside the Alpine 3.24 builder image.
-tikv-jemallocator = { version = "0.7", optional = true }
-
-# Encoding
-base64.workspace = true
-percent-encoding.workspace = true
-aho-corasick.workspace = true
-
-# DNS transports (DoH H2 / DoQ / DoH3)
-h2.workspace = true
-http.workspace = true
-quinn.workspace = true
-# Distinguish endpoint loss from H3 response errors without parsing error text.
-h3 = { workspace = true, features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
-h3-quinn.workspace = true
-
-# Persistence (state database)
-rusqlite.workspace = true
-
-# Misc
-chrono.workspace = true
 uuid.workspace = true
-regex.workspace = true
-ipnet.workspace = true
-rand.workspace = true
-lru.workspace = true
+
+# HTTP control-plane APIs (`honk-clash-api`, `honk-native-api`, `honk-mcp`) live
+# in dedicated sibling crates above `honk-core`.
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-runtime = { workspace = true, optional = true }
+honk-nfqueue = { workspace = true, optional = true }
+clap.workspace = true
 libc.workspace = true
-parking_lot.workspace = true
-dashmap.workspace = true
 nix.workspace = true
-sha2.workspace = true
-aes-gcm.workspace = true
-hkdf.workspace = true
-
-# Independent HTTP APIs; only Clash needs WebSocket support.
-axum = { workspace = true, optional = true }
-tower = { workspace = true, optional = true }
-tower-http = { workspace = true, optional = true }
-subtle = { workspace = true, optional = true }
-hmac = { workspace = true, optional = true }
-serde_path_to_error = { workspace = true, optional = true }
-# The embedded UI keeps only compressed text; clients without gzip or br get it decoded.
-flate2 = { workspace = true, optional = true }
-
-# External UI auto-download (clash-api)
-zip = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libsystemd.workspace = true
 
 [features]
-default = ["clash-api", "jemalloc", "rprx"]
+default = []
+# Enable pure-Rust Tailscale/Headscale tailnet support
+tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "honk-endpoint/tailscale", "honk-provider/tailscale", "dep:honk-tailscale"]
+# Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
+mcp = ["dep:honk-mcp"]
+# Enable built-in RFC 8555 ACME client (`instant-acme` in `honk-service`)
+acme = ["honk-service/acme"]
+# Enable QUIC-based protocols (Hysteria2, TUIC outbound/inbound, DoQ/DoH3 DNS)
+quic = ["honk-outbound/quic", "honk-inbound/quic", "honk-dns/quic"]
+# Enable NaiveProxy outbound
+naive_outbound = ["honk-outbound/naive_outbound"]
+# Enable WireGuard outbound and endpoint
+wireguard = ["honk-outbound/wireguard", "honk-endpoint/wireguard"]
+# Enable Cloudflared inbound
+cloudflared = ["honk-inbound/cloudflared"]
+# Enable gRPC transport, inbound, and outbound support
+grpc = ["honk-transport/grpc", "honk-outbound/grpc", "honk-inbound/grpc"]
+# Enable REALITY TLS transport, inbound, and outbound support
+reality = ["honk-transport/reality", "honk-inbound/reality", "honk-outbound/reality"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
-ebpf = ["aya", "aya-obj", "aya-log", "dep:honk-nfqueue"]
-# Enable the Clash-compatible REST API (experimental.clash_api)
-clash-api = ["dep:axum", "axum/ws", "dep:tower-http", "dep:zip"]
-native-api = ["dep:axum", "dep:tower", "dep:tower-http", "dep:subtle", "dep:hmac", "dep:serde_path_to_error", "honk-outbound/flow-observation", "honk-outbound/owned-tasks"]
-# Embed pinned doona from HONK_DOONA_DIR and doona lite from its -lite sibling.
-native-ui = ["native-api", "dep:brotli", "dep:flate2"]
-# Route the shipped binary's allocations through jemalloc (see main.rs)
-jemalloc = ["dep:tikv-jemallocator"]
-# Enable jemalloc runtime statistics (e.g. `_RJEM_MALLOC_CONF=stats_print:true`)
-jemalloc-stats = ["jemalloc", "tikv-jemallocator/stats"]
-# VLESS / VMess proxy handlers (xtls-rprx-vision flow support)
-rprx = ["honk-outbound/rprx"]
-# Compile optional client DNS syslog auditing.
-dns-syslog = []
-dns-bench = []
-udp-bench = []
-reload-bench = []
-reload-alloc-bench = ["reload-bench"]
-reload-bench-counters = ["reload-bench"]
-
-[build-dependencies]
-anyhow.workspace = true
-brotli = { workspace = true, optional = true }
-flate2 = { workspace = true, optional = true }
+ebpf = ["dep:honk-ebpf-runtime", "honk-ebpf-runtime/ebpf", "honk-ebpf-runtime/native_api", "honk-provider/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
+# Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
+clash_api = ["honk-provider/clash_api"]
+# Marker for builds that include the V2Ray/sing-box gRPC API service (`services: [{ type: "api" }]`).
+v2ray_api = []
+dns_bench = ["honk-dns/dns_bench", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/dns_bench"]
+udp_bench = []
+reload_bench = []
+reload_alloc_bench = ["reload_bench"]
+reload_bench_counters = ["reload_bench", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/reload_bench_counters"]
+# Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
+test_support = ["honk-dns/test_support", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/test_support", "honk-provider/test_support"]
 
 [dev-dependencies]
+honk-dns = { workspace = true, features = ["test_support"] }
+honk-provider = { workspace = true, features = ["test_support"] }
+honk-router = { workspace = true, features = ["test_support"] }
+# Test utilities
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+aya.workspace = true
+aya-obj.workspace = true
+honk-ebpf-runtime = { workspace = true, features = ["test_support"] }
 aya-ebpf-bindings.workspace = true
 # Independent Shadowsocks AEAD key schedule in the full-cone fixtures.
 md-5.workspace = true
 sha1.workspace = true
 nix = { workspace = true, features = ["signal"] }
-# Test utilities
-tokio = { workspace = true, features = ["test-util"] }
-tempfile.workspace = true
 tokio-tungstenite.workspace = true
 rcgen.workspace = true
-boring.workspace = true
-tokio-boring.workspace = true
-rustls-pemfile.workspace = true
-webpki-roots.workspace = true
-brotli.workspace = true
+tokio-rustls.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 futures-util = "0.3"
 stats_alloc = "0.1.10"
-jsonschema = { version = "0.59", default-features = false }
+tikv-jemallocator = "0.7"
 
 [[bench]]
 name = "dns"
 harness = false
-required-features = ["dns-bench"]
+required-features = ["dns_bench"]
 
 [[bench]]
 name = "udp"
 harness = false
+required-features = ["ebpf"]
 
 [[bench]]
 name = "udp_io"
 harness = false
-required-features = ["udp-bench"]
+required-features = ["udp_bench", "ebpf"]
 
 [[bench]]
 name = "reload"
 harness = false
-required-features = ["reload-bench"]
+required-features = ["reload_bench", "ebpf"]
+
+[lints]

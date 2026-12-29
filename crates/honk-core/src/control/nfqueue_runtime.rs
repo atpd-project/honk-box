@@ -138,7 +138,6 @@ pub(super) enum NfqueueRuntimeFatal {
     StatsSampler(String),
 }
 
-#[cfg_attr(not(feature = "ebpf"), allow(dead_code))]
 pub(super) enum NfqueueRuntimeEvent {
     Fatal(anyhow::Error),
     TokenExhausted,
@@ -377,20 +376,25 @@ impl NfqueueRuntime {
         observer_result?;
         service_result
     }
-    async fn hard_rebind_service(&mut self) -> anyhow::Result<()> {
+    pub(super) async fn hard_rebind_service(&mut self) -> anyhow::Result<()> {
         self.check_startup_health()
             .await
             .map_err(anyhow::Error::new)?;
-        let service = self
+        let mut service = self
             .service
             .take()
             .ok_or_else(|| anyhow::anyhow!("NFQUEUE service already stopped"))?;
-        let (service, listener_fatal) = tokio::task::spawn_blocking(move || service.rebind())
-            .await
-            .map_err(|error| anyhow::anyhow!("join NFQUEUE hard rebind: {error}"))?
-            .map_err(|error| anyhow::anyhow!("hard rebind NFQUEUE: {error}"))?;
-        let old_fatal = self.listener_fatal.try_recv().ok();
+        let (service, rebound) = tokio::task::spawn_blocking(move || {
+            let rebound = service.rebind();
+            (service, rebound)
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("join NFQUEUE hard rebind: {error}"))?;
+        // Kept even when the rebind failed, so shutdown can remove the owned table.
         self.service = Some(service);
+        let listener_fatal =
+            rebound.map_err(|error| anyhow::anyhow!("hard rebind NFQUEUE: {error}"))?;
+        let old_fatal = self.listener_fatal.try_recv().ok();
         self.listener_fatal = listener_fatal;
         if let Some(error) = old_fatal {
             return Err(anyhow::Error::new(NfqueueRuntimeFatal::Listener(error)));
@@ -558,7 +562,19 @@ impl ControlPlane {
             }
             slot.send((packet, guard, epoch));
         });
-        let (service, listener_fatal) = match honk_nfqueue::NfqueueService::start(callback) {
+        let started = if let Some(prebind) = self.nfqueue_prebind.take() {
+            let prepared = tokio::task::spawn_blocking(move || prebind.join())
+                .await
+                .map_err(|error| anyhow::anyhow!("join NFQUEUE prebind task: {error}"))?
+                .map_err(|_| anyhow::anyhow!("NFQUEUE prebind thread panicked"))?;
+            match prepared {
+                Ok(prepared) => honk_nfqueue::NfqueueService::start_prepared(prepared, callback),
+                Err(error) => Err(error),
+            }
+        } else {
+            honk_nfqueue::NfqueueService::start(callback)
+        };
+        let (service, listener_fatal) = match started {
             Ok(runtime) => runtime,
             Err(error) => {
                 self.pending_udp_verdicts = None;
@@ -630,14 +646,26 @@ impl ControlPlane {
                     }
                     _ = interval.tick() => {
                         sampler_queue.sample();
-                        sampler_stats.update_udp_nfqueue_local_stats(stats_reader.local_stats());
+                        let local = stats_reader.local_stats();
+                        sampler_stats.update_udp_nfqueue_local_stats(
+                            local.held_packets,
+                            local.held_peak,
+                            local.socket_receive_buffer_bytes,
+                        );
                         match stats_reader.stats().await {
                             Ok(sample) => {
                                 if unavailable {
                                     info!("NFQUEUE kernel statistics are available again");
                                 }
                                 unavailable = false;
-                                sampler_stats.update_udp_nfqueue_service_stats(sample);
+                                sampler_stats.update_udp_nfqueue_service_stats(
+                                    sample.kernel_queue_depth,
+                                    sample.kernel_dropped,
+                                    sample.kernel_user_dropped,
+                                    sample.held_packets,
+                                    sample.held_peak,
+                                    sample.socket_receive_buffer_bytes,
+                                );
                             }
                             Err(error) => {
                                 sampler_stats.record_udp_nfqueue_service_stats_error();

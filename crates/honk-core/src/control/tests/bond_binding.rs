@@ -5,20 +5,21 @@ use super::support::netns::{
     KernelTcpDial, enter_lab_namespaces, lab_config, pinned_map, run_isolated, tuples_key,
 };
 use super::support::shared_udp::{SharedUdpMode, SharedUdpPeer};
+use super::support::wire::Wire;
 use super::{configure_test_edge, fresh_test_netns, in_test_netns, udp_test_forwarder};
 use crate::control::{ControlCommand, ControlPlane};
-use crate::daens;
-use crate::dns::DnsResolver;
-use crate::ebpf::EbpfBackend;
-use crate::ebpf::interface::{BindingSnapshot, Direction, TcProgram};
-use crate::ebpf::real::{IfaceWatcher, RealEbpfBackend, start_interfaces};
-use crate::routing::Router;
 use anyhow::{Context, bail, ensure};
 use aya::maps::{Array, HashMap};
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
+use honk_dns::DnsResolver;
 use honk_ebpf_common::dae_ip::In6Addr;
 use honk_ebpf_common::{RedirectEntry, RedirectTuple};
+use honk_ebpf_runtime::daens;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::ebpf::interface::{BindingSnapshot, Direction, TcProgram};
+use honk_ebpf_runtime::ebpf::real::{IfaceWatcher, RealEbpfBackend, start_interfaces};
 use honk_outbound::proxy::{ProtocolEntry, ProxyRegistry, socks5::Socks5Handler};
+use honk_router::Router;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -106,7 +107,7 @@ fn ip(netns: Option<&OwnedFd>, args: &[&str]) -> anyhow::Result<()> {
 }
 
 fn veth(host: &str, peer: &str, netns: &OwnedFd) -> anyhow::Result<()> {
-    let mut nl = crate::netlink::NlSock::new()?;
+    let mut nl = honk_ebpf_runtime::netlink::NlSock::new()?;
     nl.add_veth_pair(host, peer)?;
     let (index, _) = nl.get_link(peer)?;
     nl.set_link_netns_fd(index, netns)?;
@@ -116,6 +117,12 @@ fn veth(host: &str, peer: &str, netns: &OwnedFd) -> anyhow::Result<()> {
 fn add_member(peer_ns: &OwnedFd, number: u8) -> anyhow::Result<()> {
     let (member, peer) = (format!("hm{number}"), format!("hp{number}"));
     veth(&member, &peer, peer_ns)?;
+    // A member's own MLD reports carry the bond MAC; one sent from the backup
+    // member re-teaches the peer bridge the wrong port right after a failover.
+    std::fs::write(
+        format!("/proc/sys/net/ipv6/conf/{member}/disable_ipv6"),
+        "1",
+    )?;
     ip(None, &["link", "set", &member, "master", BOND])?;
     ip(
         Some(peer_ns),
@@ -339,8 +346,14 @@ fn run_child(case: &str) -> anyhow::Result<()> {
             .await?;
             let config = {
                 let mut config = lab_config(&peer.node);
-                config.global.lan_interface.clone_from(&scenario.lan);
-                config.global.wan_interface.clone_from(&scenario.wan);
+                config
+                    .ebpf_inbound_mut()
+                    .lan_interface
+                    .clone_from(&scenario.lan);
+                config
+                    .ebpf_inbound_mut()
+                    .wan_interface
+                    .clone_from(&scenario.wan);
                 if kind == Kind::Bridge {
                     // Only requests match direct. A reply misclassified as a fresh LAN flow
                     // hits the proxy default, so absence of LAN reverse learning breaks data.
@@ -359,23 +372,28 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 }
                 config
             };
-            let degradations = Arc::new(crate::degradations::Degradations::default());
+            let degradations = Arc::new(honk_ebpf_runtime::degradations::Degradations::default());
             let object = std::env::var_os("HONK_TEST_BPF_OBJECT")
                 .map(std::fs::read)
                 .transpose()?;
             let (mut backend, handoff) = start_interfaces(
-                object.as_deref().unwrap_or(crate::DEFAULT_BPF_OBJECT),
+                object
+                    .as_deref()
+                    .unwrap_or(honk_ebpf_runtime::DEFAULT_BPF_OBJECT),
                 Path::new(ROOT),
-                config.global.tproxy_port,
+                config.ebpf_inbound().tproxy_port,
                 &setup,
                 &scenario.lan,
                 &scenario.wan,
                 &degradations,
-                crate::ebpf::interface::read_topology,
+                honk_ebpf_runtime::ebpf::interface::read_topology,
             )
             .await?;
             backend.attach_dae0_programs()?;
-            daens::setup_daens_namespace(config.global.tproxy_mark, config.global.tproxy_port)?;
+            daens::setup_daens_namespace(
+                config.ebpf_inbound().tproxy_mark,
+                config.ebpf_inbound().tproxy_port,
+            )?;
             backend.attach_sk_lookup()?;
             backend.attach_dae0peer_ingress()?;
             let ready =
@@ -409,6 +427,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 ebpf.clone(),
                 control.config_handle(),
                 control.command_sender(),
+                || ControlCommand::NetworkChanged,
                 degradations,
                 handoff,
             )));
@@ -473,21 +492,46 @@ async fn switch_active(member: &str) -> anyhow::Result<()> {
 }
 
 /// Makes `active` the bond's active member, runs `traffic`, and requires the replies
-/// to leave through `active` alone.
+/// to leave through `active` alone. Only frames of the flow with `target` count: a
+/// member's own IPv6 or ARP housekeeping is not a reply.
 async fn replies_follow(
     active: &str,
     idle: &str,
     what: &str,
+    target: SocketAddr,
     traffic: impl Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
     switch_active(active).await?;
-    let (idle_tx, active_tx) = (stats(idle, "tx_packets")?, stats(active, "tx_packets")?);
+    let (active_wire, idle_wire) = (Wire::on(active)?, Wire::on(idle)?);
     traffic.await?;
+    let flow_frames = |wire: &Wire| -> anyhow::Result<usize> {
+        let mut count = 0;
+        wire.drain_sent(|frame| count += usize::from(is_flow_with(frame, target)))?;
+        Ok(count)
+    };
+    let (active_sent, idle_sent) = (flow_frames(&active_wire)?, flow_frames(&idle_wire)?);
     ensure!(
-        stats(active, "tx_packets")? > active_tx && stats(idle, "tx_packets")? == idle_tx,
-        "{what} replies did not leave exclusively through the current active member"
+        active_sent > 0 && idle_sent == 0,
+        "{what} replies did not leave exclusively through the current active member \
+         ({active}: {active_sent}, {idle}: {idle_sent})"
     );
     Ok(())
+}
+
+/// Whether an Ethernet frame carries IPv4 TCP or UDP of a flow with `target` on
+/// either side: WAN replies go to it, LAN replies come from it.
+fn is_flow_with(frame: &[u8], target: SocketAddr) -> bool {
+    let SocketAddr::V4(target) = target else {
+        return false;
+    };
+    if frame.get(12..14) != Some(&[0x08, 0x00]) || frame.len() < 34 || !matches!(frame[23], 6 | 17)
+    {
+        return false;
+    }
+    let transport = 14 + (frame[14] as usize & 15) * 4;
+    let (ip, port) = (target.ip().octets(), target.port().to_be_bytes());
+    (frame[30..34] == ip && frame.get(transport + 2..transport + 4) == Some(&port[..]))
+        || (frame[26..30] == ip && frame.get(transport..transport + 2) == Some(&port[..]))
 }
 
 async fn binding_snapshot(ebpf: &Backend) -> anyhow::Result<BindingSnapshot> {
@@ -518,7 +562,7 @@ async fn assert_hooks(
     expected: [TcProgram; 2],
 ) -> anyhow::Result<()> {
     let snapshot = binding_snapshot(ebpf).await?;
-    let index = crate::netlink::ifindex_of(device)?;
+    let index = honk_ebpf_runtime::netlink::ifindex_of(device)?;
     for (direction, program) in [Direction::Ingress, Direction::Egress]
         .into_iter()
         .zip(expected)
@@ -541,7 +585,7 @@ async fn assert_hooks(
 }
 
 fn no_member_hooks() -> anyhow::Result<()> {
-    for link in crate::netlink::NlSock::new()?.dump_links()? {
+    for link in honk_ebpf_runtime::netlink::NlSock::new()?.dump_links()? {
         if link.name.starts_with("hm") {
             for direction in [Direction::Ingress, Direction::Egress] {
                 ensure!(
@@ -573,7 +617,7 @@ async fn redirected(
             proto,
         )))?
         .with_context(|| format!("missing {source} -> {destination} redirect"))?;
-    let index = crate::netlink::ifindex_of(device)?;
+    let index = honk_ebpf_runtime::netlink::ifindex_of(device)?;
     ensure!(
         entry.ifindex == index && entry.from_wan == from_wan,
         "redirect captured ifindex={} from_wan={}, expected {device} ({index}) from_wan={from_wan}",
@@ -604,7 +648,7 @@ async fn member_change(s: &Scenario, ebpf: &Backend) -> anyhow::Result<()> {
     let before = master_link_ids(ebpf).await?;
     add_member(&s.bond_peer, 2)?;
     // A visible new target fences the watcher's complete pass over the same topology.
-    crate::netlink::NlSock::new()?.add_veth_pair("hcan0", "hcan1")?;
+    honk_ebpf_runtime::netlink::NlSock::new()?.add_veth_pair("hcan0", "hcan1")?;
     wait_until(
         ebpf,
         "watcher did not process member addition",
@@ -660,18 +704,20 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             switch_active("hm0").await?;
         }
         let mut tcp = Client::start("tcp", s.source, tcp_target, s.client_ns.as_ref()).await?;
-        tcp.rounds(8).await?;
+        tcp.rounds(8).await.context("initial TCP rounds")?;
         redirected(ebpf, tcp.local, tcp_target, 6, BOND, from_wan).await?;
         if failover {
             if s.kind == Kind::Lan {
                 member_change(s, ebpf).await?;
             }
-            replies_follow("hm1", "hm0", "TCP", tcp.rounds(32)).await?;
+            replies_follow("hm1", "hm0", "TCP", tcp_target, tcp.rounds(32))
+                .await
+                .context("TCP rounds after failover")?;
             redirected(ebpf, tcp.local, tcp_target, 6, BOND, from_wan).await?;
         }
         tcp.finish().await?;
         let mut udp = Client::start("udp", s.source, udp_target, s.client_ns.as_ref()).await?;
-        udp.rounds(1).await?;
+        udp.rounds(1).await.context("first UDP round")?;
         let packet = tokio::time::timeout(TIMEOUT, peer.packets.recv())
             .await?
             .context("proxy did not observe UDP")?;
@@ -690,7 +736,7 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             key.dst_port = 0;
             let framing = clients.get(&key, 0)?;
             ensure!(
-                framing.ifindex == crate::netlink::ifindex_of(BOND)?
+                framing.ifindex == honk_ebpf_runtime::netlink::ifindex_of(BOND)?
                     && framing.from_wan == 0
                     && framing.decision_token == 0,
                 "CLIENT_REPLY_TRACK did not keep master framing"
@@ -702,8 +748,8 @@ async fn exercise(s: &Scenario, ebpf: &Backend, peer: &mut SharedUdpPeer) -> any
             udp.command("foreign").await?;
         }
         if failover {
-            replies_follow("hm0", "hm1", "UDP", async {
-                udp.rounds(16).await?;
+            replies_follow("hm0", "hm1", "UDP", udp_target, async {
+                udp.rounds(16).await.context("UDP rounds after failover")?;
                 let mut final_payload = [0x6b; BLOCK];
                 final_payload[..4].copy_from_slice(&17u32.to_be_bytes());
                 tokio::time::timeout(TIMEOUT, async {

@@ -4,15 +4,49 @@
 //! (accept loop, relay workers, and HTTP API handlers).
 
 use dashmap::DashMap;
+use futures::task::AtomicWaker;
+use honk_adapter::{PacketTransport, QuicSendToken, StreamClose, normalize_ip};
+use honk_group::group::DialKey;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::time::Instant;
+use std::task::Poll;
+#[cfg(all(unix, feature = "ebpf"))]
+use std::task::Waker;
+use std::time::{Duration, Instant};
 
 use std::net::{IpAddr, SocketAddr};
-use tokio::sync::watch;
+use std::sync::OnceLock;
+use tokio::sync::Notify;
+
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Generates a unique RFC 4122 UUID v4 string seeded once from OS CSPRNG,
+/// avoiding per-connection `getrandom` overhead under 30k+ CPS.
+pub(crate) fn fast_uuid_v4_string() -> String {
+    static STATE: OnceLock<(u64, u64, AtomicU64)> = OnceLock::new();
+    let (hi_seed, lo_key, seq) = STATE.get_or_init(|| {
+        let (a, b) = uuid::Uuid::new_v4().as_u64_pair();
+        let (c, _) = uuid::Uuid::new_v4().as_u64_pair();
+        (a, b, AtomicU64::new(c))
+    });
+    let n = seq.fetch_add(1, Ordering::Relaxed);
+    let lo = splitmix64(n) ^ *lo_key;
+    let hi = *hi_seed ^ splitmix64(n.rotate_left(32));
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&hi.to_le_bytes());
+    bytes[8..].copy_from_slice(&lo.to_le_bytes());
+    let id = uuid::Builder::from_random_bytes(bytes).into_uuid();
+    let mut buf = [0u8; uuid::fmt::Hyphenated::LENGTH];
+    id.hyphenated().encode_lower(&mut buf).to_owned()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CloseOutcome {
+pub enum CloseOutcome {
     Closed,
     Gone,
     NotClosable,
@@ -21,73 +55,119 @@ pub(crate) enum CloseOutcome {
 
 /// Tally of one bulk close; `failed` means some retirement could not be confirmed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CloseSummary {
-    pub(crate) closed: usize,
-    pub(crate) skipped: usize,
-    pub(crate) failed: bool,
+pub struct CloseSummary {
+    pub closed: usize,
+    pub skipped: usize,
+    pub failed: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ClosePhase {
-    Active,
-    Closing,
-    Closed,
-    Failed,
-}
+const CLOSE_ACTIVE: u8 = 0;
+const CLOSE_CLOSING: u8 = 1;
+const CLOSE_CLOSED: u8 = 2;
+const CLOSE_FAILED: u8 = 3;
 
-pub(crate) struct CloseSignal(watch::Sender<ClosePhase>);
+pub(crate) struct CloseSignal {
+    phase: AtomicU8,
+    cancelled_waker: AtomicWaker,
+    completed_notify: Notify,
+}
 
 impl CloseSignal {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self(watch::channel(ClosePhase::Active).0))
-    }
-
-    fn claim(&self) -> bool {
-        self.0.send_if_modified(|phase| {
-            if *phase != ClosePhase::Active {
-                return false;
-            }
-            *phase = ClosePhase::Closing;
-            true
+        Arc::new(Self {
+            phase: AtomicU8::new(CLOSE_ACTIVE),
+            cancelled_waker: AtomicWaker::new(),
+            completed_notify: Notify::new(),
         })
     }
 
+    #[cfg(all(unix, feature = "ebpf"))]
+    pub(crate) fn is_closing(&self) -> bool {
+        self.phase.load(Ordering::Acquire) != CLOSE_ACTIVE
+    }
+
+    pub(crate) fn claim(&self) -> bool {
+        if self
+            .phase
+            .compare_exchange(
+                CLOSE_ACTIVE,
+                CLOSE_CLOSING,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.cancelled_waker.wake();
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) async fn cancelled(&self) {
-        let mut receiver = self.0.subscribe();
-        let _ = receiver
-            .wait_for(|phase| *phase != ClosePhase::Active)
-            .await;
+        let mut registered: Option<Waker> = None;
+        std::future::poll_fn(|cx| {
+            if self.is_closing() {
+                return Poll::Ready(());
+            }
+            if registered
+                .as_ref()
+                .is_some_and(|waker| waker.will_wake(cx.waker()))
+            {
+                return Poll::Pending;
+            }
+            self.cancelled_waker.register(cx.waker());
+            if self.is_closing() {
+                return Poll::Ready(());
+            }
+            registered = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await;
     }
 
     pub(crate) fn finish(&self, success: bool) {
-        self.0.send_if_modified(|phase| {
-            if matches!(*phase, ClosePhase::Closed | ClosePhase::Failed) {
-                return false;
+        let next = if success { CLOSE_CLOSED } else { CLOSE_FAILED };
+        let mut cur = self.phase.load(Ordering::Acquire);
+        while cur == CLOSE_ACTIVE || cur == CLOSE_CLOSING {
+            match self
+                .phase
+                .compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    self.cancelled_waker.wake();
+                    self.completed_notify.notify_waiters();
+                    return;
+                }
+                Err(actual) => cur = actual,
             }
-            *phase = if success {
-                ClosePhase::Closed
-            } else {
-                ClosePhase::Failed
-            };
-            true
-        });
+        }
     }
 
     async fn completed(&self) -> CloseOutcome {
-        let mut receiver = self.0.subscribe();
-        match receiver
-            .wait_for(|phase| matches!(phase, ClosePhase::Closed | ClosePhase::Failed))
-            .await
-        {
-            Ok(phase) if *phase == ClosePhase::Closed => CloseOutcome::Closed,
-            _ => CloseOutcome::Failed,
+        loop {
+            let notified = self.completed_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.phase.load(Ordering::Acquire) {
+                CLOSE_CLOSED => return CloseOutcome::Closed,
+                CLOSE_FAILED => return CloseOutcome::Failed,
+                _ => notified.await,
+            }
         }
     }
 }
 
+/// A close that has not finished by then is reported as unconfirmed. Teardown
+/// aborts the tasks that own such connections right after this wait.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A dropped owner is not an acknowledgement of transport/backend cleanup.
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) struct CloseCompletion(pub(crate) Arc<CloseSignal>);
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl Drop for CloseCompletion {
     fn drop(&mut self) {
         self.0.finish(false);
@@ -95,7 +175,15 @@ impl Drop for CloseCompletion {
 }
 
 pub(crate) enum CloseAction {
+    /// The relay task watches [`ConnectionOwner::signal`] itself.
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     Tcp,
+    /// A flow from [`ConnectionTracker::track_stream`] or `track_packets`.
+    Stream {
+        close: Arc<StreamClose>,
+        dial: Option<DialKey>,
+    },
+    #[cfg(all(unix, feature = "ebpf"))]
     Udp {
         pool: std::sync::Weak<crate::control::udp_endpoint::UdpEndpointPool>,
         client: SocketAddr,
@@ -103,6 +191,15 @@ pub(crate) enum CloseAction {
         token: u32,
         generation: u64,
     },
+}
+
+/// What a reload checks a flow against.
+#[derive(Default)]
+pub struct FlowPath {
+    /// The proxy dial; `None` for direct traffic and endpoints.
+    pub dial: Option<DialKey>,
+    /// [`ConnectionTracker::reloads`] from before the flow was routed.
+    pub reloads: u64,
 }
 
 pub(crate) struct ConnectionOwner {
@@ -114,6 +211,7 @@ pub(crate) struct ConnectionOwner {
 struct TrackedConnection {
     entry: ConnectionEntry,
     owner: Option<Arc<ConnectionOwner>>,
+    uid: Option<u32>,
 }
 
 pub(crate) struct SelectedConnection {
@@ -130,18 +228,10 @@ impl CloseRequest {
     pub(crate) async fn wait(self) -> CloseOutcome {
         match self {
             Self::Immediate(outcome) => outcome,
-            Self::Pending(signal) => signal.completed().await,
+            Self::Pending(signal) => tokio::time::timeout(CLOSE_TIMEOUT, signal.completed())
+                .await
+                .unwrap_or(CloseOutcome::Failed),
         }
-    }
-}
-
-pub(crate) fn normalize_ip(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(ip) => ip
-            .to_ipv4_mapped()
-            .map(IpAddr::V4)
-            .unwrap_or(IpAddr::V6(ip)),
-        ip => ip,
     }
 }
 
@@ -163,10 +253,9 @@ pub(crate) fn captured_groups(
                 ids.get(name).cloned()
             } else {
                 config
-                    .groups
-                    .iter()
-                    .rev()
-                    .find(|group| group.name == *name)
+                    .groups()
+                    .filter(|group| group.name == *name)
+                    .last()
                     .map(|group| group.id.to_string())
             }
         })
@@ -205,9 +294,7 @@ pub struct ConnectionEntry {
     pub source: String,
     pub destination: String,
     pub proxy: String,
-    #[cfg(feature = "native-api")]
     pub routed_outbound: Option<String>,
-    #[cfg(feature = "native-api")]
     pub native_flow_id: Option<String>,
     pub rule: String,
     pub rule_payload: String,
@@ -225,6 +312,29 @@ pub struct ConnectionEntry {
     /// /proc/<pid>/exe resolved at registration; None when the pid is
     /// unknown or the process already exited.
     pub process_path: Option<String>,
+}
+
+impl Default for ConnectionEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            source: String::new(),
+            destination: String::new(),
+            proxy: String::new(),
+            routed_outbound: None,
+            native_flow_id: None,
+            rule: String::new(),
+            rule_payload: String::new(),
+            chains: Vec::new(),
+            upload: Arc::new(AtomicU64::new(0)),
+            download: Arc::new(AtomicU64::new(0)),
+            start_time: Instant::now(),
+            domain: None,
+            network: String::new(),
+            process: None,
+            process_path: None,
+        }
+    }
 }
 
 impl ConnectionEntry {
@@ -256,11 +366,13 @@ pub struct ConnectionTracker {
     entries: DashMap<String, TrackedConnection>,
     consumers: AtomicU8,
     consumer_transition: parking_lot::Mutex<()>,
+    closed_upload: AtomicU64,
+    closed_download: AtomicU64,
+    reloads: AtomicU64,
 }
 
 const API_CONSUMER: u8 = 1;
 const INTERRUPT_CONSUMER: u8 = 2;
-#[cfg(feature = "native-api")]
 const NATIVE_CONSUMER: u8 = 4;
 
 impl ConnectionTracker {
@@ -270,12 +382,14 @@ impl ConnectionTracker {
             entries: DashMap::new(),
             consumers: AtomicU8::new(0),
             consumer_transition: parking_lot::Mutex::new(()),
+            closed_upload: AtomicU64::new(0),
+            closed_download: AtomicU64::new(0),
+            reloads: AtomicU64::new(0),
         }
     }
 
-    /// Enable tracking for the Clash API.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn enable(&self) {
+    /// Enable tracking for the Clash/Native API.
+    pub fn enable(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(API_CONSUMER, Ordering::AcqRel);
     }
@@ -287,70 +401,97 @@ impl ConnectionTracker {
             .fetch_or(INTERRUPT_CONSUMER, Ordering::AcqRel);
     }
 
-    /// Stop API-only tracking after its server terminates.
-    #[cfg(any(feature = "clash-api", test))]
-    pub(crate) fn disable_api(&self) {
-        let _transition = self.consumer_transition.lock();
-        let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
-        if previous & !API_CONSUMER == 0 {
-            self.entries.clear();
+    fn fold_and_clear_entries(&self) {
+        let mut up = 0u64;
+        let mut down = 0u64;
+        // Counted while its shard is locked, so a concurrent insert or remove is counted once.
+        self.entries.retain(|_, tracked| {
+            up = up.saturating_add(tracked.entry.upload.load(Ordering::Relaxed));
+            down = down.saturating_add(tracked.entry.download.load(Ordering::Relaxed));
+            false
+        });
+        if up > 0 {
+            self.closed_upload.fetch_add(up, Ordering::Relaxed);
+        }
+        if down > 0 {
+            self.closed_download.fetch_add(down, Ordering::Relaxed);
         }
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
+    /// Stop API-only tracking after its server terminates.
+    pub fn disable_api(&self) {
+        let _transition = self.consumer_transition.lock();
+        let previous = self.consumers.fetch_and(!API_CONSUMER, Ordering::AcqRel);
+        if previous & !API_CONSUMER == 0 {
+            self.fold_and_clear_entries();
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) != 0
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(crate) fn needs_rule_details(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & (API_CONSUMER | INTERRUPT_CONSUMER) != 0
     }
 
-    #[cfg(feature = "native-api")]
-    pub(crate) fn enable_native(&self) {
+    pub fn enable_native(&self) {
         let _transition = self.consumer_transition.lock();
         self.consumers.fetch_or(NATIVE_CONSUMER, Ordering::AcqRel);
     }
 
-    #[cfg(feature = "native-api")]
-    pub(crate) fn disable_native(&self) {
+    pub fn disable_native(&self) {
         let _transition = self.consumer_transition.lock();
         let previous = self.consumers.fetch_and(!NATIVE_CONSUMER, Ordering::AcqRel);
         if previous & !NATIVE_CONSUMER == 0 {
-            self.entries.clear();
+            self.fold_and_clear_entries();
         }
     }
 
-    #[cfg(feature = "native-api")]
     pub(crate) fn native_enabled(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & NATIVE_CONSUMER != 0
     }
 
     /// The visitor must not re-enter the tracker or acquire control-plane locks.
-    #[cfg(feature = "native-api")]
-    pub(crate) fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry)) {
+    pub fn visit(&self, mut visitor: impl FnMut(&ConnectionEntry, Option<u32>)) {
         for entry in &self.entries {
-            visitor(&entry.value().entry);
+            let tracked = entry.value();
+            visitor(&tracked.entry, tracked.uid);
         }
     }
 
     /// Register a new connection and return its unique ID (UUID v4).
     pub fn register(&self, entry: ConnectionEntry) -> String {
-        let id = entry.id.clone();
-        self.entries
-            .insert(id.clone(), TrackedConnection { entry, owner: None });
-        id
+        self.insert(entry, None)
+    }
+
+    /// Keeps an entry already using this id by giving the new one another.
+    fn insert(&self, mut entry: ConnectionEntry, owner: Option<Arc<ConnectionOwner>>) -> String {
+        if entry.id.is_empty() {
+            entry.id = fast_uuid_v4_string();
+        }
+        loop {
+            let key = entry.id.clone();
+            match self.entries.entry(key) {
+                dashmap::mapref::entry::Entry::Occupied(_) => {
+                    entry.id = fast_uuid_v4_string();
+                }
+                dashmap::mapref::entry::Entry::Vacant(slot) => {
+                    let id = slot.key().clone();
+                    slot.insert(TrackedConnection {
+                        entry,
+                        owner,
+                        uid: None,
+                    });
+                    return id;
+                }
+            }
+        }
     }
 
     pub(crate) fn register_owned(&self, entry: ConnectionEntry, owner: ConnectionOwner) -> String {
-        let id = entry.id.clone();
-        self.entries.insert(
-            id.clone(),
-            TrackedConnection {
-                entry,
-                owner: Some(Arc::new(owner)),
-            },
-        );
-        id
+        self.insert(entry, Some(Arc::new(owner)))
     }
 
     pub(crate) fn snapshot_close(
@@ -386,7 +527,8 @@ impl ConnectionTracker {
     }
 
     /// Closes every connection `snapshot_close` selects and tallies the outcomes.
-    pub(crate) async fn close_matching(
+    #[allow(clippy::result_unit_err)]
+    pub async fn close_matching(
         &self,
         network: Option<&str>,
         source: Option<IpAddr>,
@@ -430,8 +572,7 @@ impl ConnectionTracker {
             .collect()
     }
 
-    #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
-    pub(crate) async fn close_id(&self, id: &str) -> CloseOutcome {
+    pub async fn close_id(&self, id: &str) -> CloseOutcome {
         let selected = self.entries.get(id).map(|tracked| SelectedConnection {
             id: id.to_owned(),
             owner: tracked.owner.clone(),
@@ -442,9 +583,52 @@ impl ConnectionTracker {
         }
     }
 
-    #[cfg(any(test, feature = "native-api", feature = "clash-api"))]
     pub(crate) async fn close_selected(&self, selected: SelectedConnection) -> CloseOutcome {
         self.start_close(selected).wait().await
+    }
+
+    /// Counts the committed reloads.
+    pub fn reloads(&self) -> u64 {
+        self.reloads.load(Ordering::Acquire)
+    }
+
+    /// Ends the tracked flows the configuration published before this call no longer covers:
+    /// all of them if `policy_changed`, else those dialed over a path that is gone. Returns
+    /// how many. Does not wait for them.
+    // shortcut: flows are listed only while an API or an interrupting group needs them, so
+    // others outlast a reload; close them here too once relays can be tracked for free.
+    pub fn close_after_reload(
+        &self,
+        policy_changed: bool,
+        survives: impl Fn(&DialKey) -> bool,
+    ) -> usize {
+        self.reloads.fetch_add(1, Ordering::AcqRel);
+        let outdated: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|tracked| {
+                let owner = tracked.owner.as_ref()?;
+                #[cfg_attr(
+                    not(any(all(unix, feature = "ebpf"), test)),
+                    allow(irrefutable_let_patterns)
+                )]
+                let CloseAction::Stream { dial, .. } = &owner.action else {
+                    return None;
+                };
+                (policy_changed || dial.as_ref().is_some_and(|dial| !survives(dial))).then(|| {
+                    SelectedConnection {
+                        id: tracked.entry.id.clone(),
+                        owner: Some(Arc::clone(owner)),
+                    }
+                })
+            })
+            .collect();
+        let count = outdated.len();
+        for selected in outdated {
+            // Each stream's relay finishes its own close.
+            drop(self.start_close(selected));
+        }
+        count
     }
 
     pub(crate) fn start_close(&self, selected: SelectedConnection) -> CloseRequest {
@@ -467,6 +651,14 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
+        #[cfg_attr(
+            not(any(all(unix, feature = "ebpf"), test)),
+            allow(irrefutable_let_patterns)
+        )]
+        if let CloseAction::Stream { close, .. } = &owner.action {
+            close.close();
+        }
+        #[cfg(all(unix, feature = "ebpf"))]
         if let CloseAction::Udp {
             pool,
             client,
@@ -511,9 +703,41 @@ impl ConnectionTracker {
         }
     }
 
-    /// Remove a connection from the tracker.
+    /// Attach originating socket UID after registration.
+    pub fn update_uid(&self, id: &str, uid: u32) {
+        if let Some(mut entry) = self.entries.get_mut(id) {
+            entry.uid = Some(uid);
+        }
+    }
+
+    /// Return the `(source, network)` pair of an active tracked connection.
+    pub fn source_and_network(&self, id: &str) -> Option<(String, String)> {
+        self.entries
+            .get(id)
+            .map(|entry| (entry.entry.source.clone(), entry.entry.network.clone()))
+    }
+
+    /// Remove a connection from the tracker, folding its final byte counts
+    /// into cumulative closed totals.
     pub fn remove(&self, id: &str) {
-        self.entries.remove(id);
+        if let Some((_, tracked)) = self.entries.remove(id) {
+            self.closed_upload.fetch_add(
+                tracked.entry.upload.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+            self.closed_download.fetch_add(
+                tracked.entry.download.load(Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Return cumulative upload/download bytes of connections removed so far.
+    pub fn closed_totals(&self) -> (u64, u64) {
+        (
+            self.closed_upload.load(Ordering::Relaxed),
+            self.closed_download.load(Ordering::Relaxed),
+        )
     }
 
     /// Return a point-in-time snapshot of all active connections.
@@ -522,6 +746,405 @@ impl ConnectionTracker {
             .iter()
             .map(|ref_multi| ref_multi.value().entry.snapshot())
             .collect()
+    }
+
+    /// Wrap an opened TCP stream so its lifetime and live upload/download byte
+    /// counters are automatically tracked in this [`ConnectionTracker`].
+    /// `groups` are the ids [`snapshot_group`](Self::snapshot_group) finds it by.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_stream(
+        self: &Arc<Self>,
+        inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+        src: std::net::SocketAddr,
+        destination: String,
+        domain: Option<String>,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+        groups: Vec<String>,
+        path: FlowPath,
+    ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        if !self.is_enabled() {
+            return inner;
+        }
+        let TrackedFlow {
+            upload,
+            download,
+            close,
+            guard,
+        } = self.track_flow(
+            "tcp",
+            src,
+            destination,
+            domain,
+            proxy,
+            rule,
+            process,
+            groups,
+            path,
+        );
+        if (*inner).as_any().is::<tokio::net::TcpStream>() {
+            let tcp = *inner
+                .into_any()
+                .downcast::<tokio::net::TcpStream>()
+                .expect("checked TcpStream");
+            return Box::new(honk_adapter::GuardedPlainTcp {
+                stream: tcp,
+                guard: Box::new(guard),
+                upload,
+                download,
+                close,
+            });
+        }
+        Box::new(TrackedStream {
+            inner,
+            upload,
+            download,
+            close,
+            guard,
+        })
+    }
+
+    /// [`track_stream`](Self::track_stream) for an opened UDP session. A close
+    /// ends the session's pending receive, so its owner must open a new one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_packets(
+        self: &Arc<Self>,
+        inner: Arc<dyn PacketTransport>,
+        src: std::net::SocketAddr,
+        target: &honk_adapter::TargetAddr,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+        groups: Vec<String>,
+        path: FlowPath,
+    ) -> Arc<dyn PacketTransport> {
+        if !self.is_enabled() {
+            return inner;
+        }
+        let (destination, domain) = match target {
+            honk_adapter::TargetAddr::Ip(addr) => (addr.to_string(), None),
+            honk_adapter::TargetAddr::Domain(host, port) => {
+                (format!("{host}:{port}"), Some(host.clone()))
+            }
+        };
+        let flow = self.track_flow(
+            "udp",
+            src,
+            destination,
+            domain,
+            proxy,
+            rule,
+            process,
+            groups,
+            path,
+        );
+        Arc::new(TrackedPackets { inner, flow })
+    }
+
+    /// [`track_stream`](Self::track_stream) for a flow that an inbound passes on as packets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn track_bridged(
+        self: &Arc<Self>,
+        network: &str,
+        src: std::net::SocketAddr,
+        destination: String,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+        groups: Vec<String>,
+        path: FlowPath,
+        via: honk_adapter::BridgeVia,
+    ) -> honk_adapter::BridgeGrant {
+        if !self.is_enabled() {
+            return honk_adapter::BridgeGrant::unlisted(via);
+        }
+        let flow = self.track_flow(
+            network,
+            src,
+            destination,
+            None,
+            proxy,
+            rule,
+            process,
+            groups,
+            path,
+        );
+        honk_adapter::BridgeGrant {
+            via,
+            upload: flow.upload,
+            download: flow.download,
+            close: flow.close,
+            guard: Box::new(flow.guard),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn track_flow(
+        self: &Arc<Self>,
+        network: &str,
+        src: std::net::SocketAddr,
+        destination: String,
+        domain: Option<String>,
+        proxy: String,
+        rule: String,
+        process: Option<String>,
+        groups: Vec<String>,
+        path: FlowPath,
+    ) -> TrackedFlow {
+        let upload = Arc::new(AtomicU64::new(0));
+        let download = Arc::new(AtomicU64::new(0));
+        let entry = ConnectionEntry {
+            id: String::new(),
+            source: src.to_string(),
+            destination: destination.clone(),
+            proxy: proxy.clone(),
+            routed_outbound: self.native_enabled().then(|| proxy.clone()),
+            native_flow_id: None,
+            rule,
+            rule_payload: domain.clone().unwrap_or(destination),
+            chains: vec![proxy],
+            upload: Arc::clone(&upload),
+            download: Arc::clone(&download),
+            start_time: Instant::now(),
+            domain,
+            network: network.to_owned(),
+            process,
+            process_path: None,
+        };
+        let signal = CloseSignal::new();
+        let close = Arc::new(StreamClose::default());
+        let conn_id = self.register_owned(
+            entry,
+            ConnectionOwner {
+                signal: Arc::clone(&signal),
+                action: CloseAction::Stream {
+                    close: Arc::clone(&close),
+                    dial: path.dial,
+                },
+                groups,
+            },
+        );
+        // Routed by a configuration that was replaced before the flow was listed here.
+        if self.reloads() != path.reloads {
+            close.close();
+        }
+        TrackedFlow {
+            upload,
+            download,
+            close,
+            guard: TrackDropGuard {
+                tracker: Arc::clone(self),
+                conn_id,
+                signal,
+            },
+        }
+    }
+}
+
+struct TrackedFlow {
+    upload: Arc<AtomicU64>,
+    download: Arc<AtomicU64>,
+    close: Arc<StreamClose>,
+    guard: TrackDropGuard,
+}
+
+struct TrackedPackets {
+    inner: Arc<dyn PacketTransport>,
+    flow: TrackedFlow,
+}
+
+impl std::fmt::Debug for TrackedPackets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedPackets")
+            .field("conn_id", &self.flow.guard.conn_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TrackedPackets {
+    fn sent(&self, data: &[u8]) {
+        self.flow
+            .upload
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
+    }
+}
+
+#[async_trait::async_trait]
+impl PacketTransport for TrackedPackets {
+    fn relay_addr(&self) -> SocketAddr {
+        self.inner.relay_addr()
+    }
+    fn allows_full_cone_replies(&self) -> bool {
+        self.inner.allows_full_cone_replies()
+    }
+    fn send_timeout(&self) -> Duration {
+        self.inner.send_timeout()
+    }
+    fn record_quic_send_started(&self) -> QuicSendToken {
+        self.inner.record_quic_send_started()
+    }
+    fn record_quic_send_success(&self, token: QuicSendToken) {
+        self.inner.record_quic_send_success(token);
+    }
+    fn record_quic_send_timeout(&self, token: QuicSendToken) {
+        self.inner.record_quic_send_timeout(token);
+    }
+    fn record_quic_send_failure(&self, token: QuicSendToken) {
+        self.inner.record_quic_send_failure(token);
+    }
+    fn quic_path_stalled(&self) -> bool {
+        self.inner.quic_path_stalled()
+    }
+    fn send_timeout_is_congestion(&self) -> bool {
+        self.inner.send_timeout_is_congestion()
+    }
+    fn try_send_packet(&self, data: &[u8]) -> std::io::Result<Option<()>> {
+        self.flow.close.check()?;
+        let sent = self.inner.try_send_packet(data)?;
+        if sent.is_some() {
+            self.sent(data);
+        }
+        Ok(sent)
+    }
+    async fn send_packet(&self, data: &[u8]) -> std::io::Result<()> {
+        self.flow.close.check()?;
+        self.inner.send_packet(data).await?;
+        self.sent(data);
+        Ok(())
+    }
+    async fn send_packet_confirmed(&self, data: &[u8]) -> std::io::Result<()> {
+        self.flow.close.check()?;
+        self.inner.send_packet_confirmed(data).await?;
+        self.sent(data);
+        Ok(())
+    }
+    async fn send_packet_checked(
+        &self,
+        data: &[u8],
+        current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> std::io::Result<()> {
+        self.flow.close.check()?;
+        self.inner.send_packet_checked(data, current).await?;
+        self.sent(data);
+        Ok(())
+    }
+    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+        let mut closed = std::pin::pin!(self.flow.close.closed());
+        let mut recv = self.inner.recv_packet(buf);
+        match std::future::poll_fn(|cx| {
+            if let Err(err) = self.flow.close.check() {
+                return Poll::Ready(Err(err));
+            }
+            if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                return Poll::Ready(Ok(res));
+            }
+            if let Poll::Ready(err) = closed.as_mut().poll(cx) {
+                return Poll::Ready(Err(err));
+            }
+            Poll::Pending
+        })
+        .await
+        {
+            Ok(received) => {
+                let (len, from) = received?;
+                self.flow.download.fetch_add(len as u64, Ordering::Relaxed);
+                Ok((len, from))
+            }
+            Err(error) => {
+                // Session tables may hold this transport for longer; no packet passes any more.
+                self.flow.guard.finish();
+                Err(error)
+            }
+        }
+    }
+}
+
+struct TrackDropGuard {
+    tracker: Arc<ConnectionTracker>,
+    conn_id: String,
+    signal: Arc<CloseSignal>,
+}
+
+impl TrackDropGuard {
+    fn finish(&self) {
+        self.tracker.remove(&self.conn_id);
+        self.signal.finish(true);
+    }
+}
+
+impl Drop for TrackDropGuard {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+struct TrackedStream {
+    inner: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    upload: Arc<AtomicU64>,
+    download: Arc<AtomicU64>,
+    close: Arc<StreamClose>,
+    /// Declared last: it reports the close once `inner` is gone.
+    guard: TrackDropGuard,
+}
+
+impl std::fmt::Debug for TrackedStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedStream")
+            .field("conn_id", &self.guard.conn_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl tokio::io::AsyncRead for TrackedStream {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        let poll = this.close.poll_read(cx, |cx| {
+            std::pin::Pin::new(this.inner.as_mut()).poll_read(cx, buf)
+        });
+        if matches!(poll, std::task::Poll::Ready(Ok(()))) {
+            let delta = buf.filled().len().saturating_sub(before);
+            if delta > 0 {
+                this.download.fetch_add(delta as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+}
+
+impl tokio::io::AsyncWrite for TrackedStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        self.close.check()?;
+        let poll = std::pin::Pin::new(self.inner.as_mut()).poll_write(cx, buf);
+        if let std::task::Poll::Ready(Ok(n)) = poll
+            && n > 0
+        {
+            self.upload.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        poll
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(self.inner.as_mut()).poll_shutdown(cx)
     }
 }
 
@@ -536,6 +1159,38 @@ mod tests {
     use super::ConnectionTracker;
 
     #[test]
+    fn fast_uuid_v4_produces_unique_rfc4122_v4_ids() {
+        let a = super::fast_uuid_v4_string();
+        let b = super::fast_uuid_v4_string();
+        assert_ne!(a, b);
+        for raw in [&a, &b] {
+            let parsed = uuid::Uuid::parse_str(raw).expect("valid UUID string");
+            assert_eq!(parsed.get_version(), Some(uuid::Version::Random));
+            assert_eq!(parsed.get_variant(), uuid::Variant::RFC4122);
+        }
+    }
+
+    #[test]
+    fn a_reused_id_does_not_replace_the_other_connection() {
+        use super::ConnectionEntry;
+        let tracker = ConnectionTracker::new();
+        tracker.enable();
+        let entry = || ConnectionEntry {
+            id: "same".into(),
+            ..Default::default()
+        };
+        let first = tracker.register(entry());
+        let second = tracker.register(entry());
+        assert_eq!(first, "same");
+        assert_ne!(first, second);
+        tracker.update_bytes(&first, 3, 0);
+        tracker.update_bytes(&second, 4, 0);
+        tracker.disable_api();
+        assert_eq!(tracker.closed_totals(), (7, 0));
+        assert!(tracker.snapshot().is_empty());
+    }
+
+    #[test]
     fn interrupt_consumer_survives_api_shutdown() {
         let tracker = ConnectionTracker::new();
         tracker.enable();
@@ -544,7 +1199,6 @@ mod tests {
         assert!(tracker.is_enabled());
     }
 
-    #[cfg(feature = "native-api")]
     #[test]
     fn native_consumer_preserves_other_observers() {
         let tracker = ConnectionTracker::new();
@@ -563,7 +1217,6 @@ mod tests {
         assert!(tracker.needs_rule_details());
     }
 
-    #[cfg(feature = "native-api")]
     #[test]
     fn native_enable_cannot_overtake_last_consumer_clear() {
         use super::*;
@@ -616,5 +1269,219 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["new"]
         );
+    }
+
+    #[tokio::test]
+    async fn track_stream_assigns_unique_uuids_and_preserves_concurrent_entries() {
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let (a_client, _a_peer) = tokio::io::duplex(64);
+        let (b_client, _b_peer) = tokio::io::duplex(64);
+        let src: std::net::SocketAddr = "127.0.0.1:40001".parse().unwrap();
+
+        let stream_a = tracker.track_stream(
+            Box::new(a_client),
+            src,
+            "1.1.1.1:443".into(),
+            Some("a.example".into()),
+            "direct".into(),
+            "MATCH".into(),
+            None,
+            Vec::new(),
+            Default::default(),
+        );
+        let stream_b = tracker.track_stream(
+            Box::new(b_client),
+            src,
+            "8.8.8.8:443".into(),
+            Some("b.example".into()),
+            "direct".into(),
+            "MATCH".into(),
+            None,
+            Vec::new(),
+            Default::default(),
+        );
+
+        let snap = tracker.snapshot();
+        assert_eq!(snap.len(), 2, "concurrent userspace streams must coexist");
+        assert!(!snap[0].id.is_empty());
+        assert!(!snap[1].id.is_empty());
+        assert_ne!(snap[0].id, snap[1].id);
+
+        drop(stream_a);
+        let remaining = tracker.snapshot();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "dropping one stream must not clobber the other"
+        );
+        drop(stream_b);
+        assert!(tracker.snapshot().is_empty());
+    }
+
+    /// Track `stream` as one connection of group `picked`.
+    fn track(
+        tracker: &std::sync::Arc<ConnectionTracker>,
+        stream: Box<dyn honk_outbound::proxy::AsyncReadWrite>,
+    ) -> Box<dyn honk_outbound::proxy::AsyncReadWrite> {
+        tracker.track_stream(
+            stream,
+            "127.0.0.1:40001".parse().unwrap(),
+            "192.0.2.1:443".into(),
+            None,
+            "node".into(),
+            "MATCH".into(),
+            None,
+            vec!["picked".into()],
+            Default::default(),
+        )
+    }
+
+    #[tokio::test]
+    async fn closing_a_tracked_stream_ends_its_relay() {
+        use super::CloseOutcome;
+        use tokio::io::AsyncReadExt;
+
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut tcp_peer, _) = listener.accept().await.unwrap();
+        let (duplex, mut duplex_peer) = tokio::io::duplex(64);
+
+        let mut relays = Vec::new();
+        for mut stream in [
+            track(&tracker, Box::new(tcp)),
+            track(&tracker, Box::new(duplex)),
+        ] {
+            relays.push(tokio::spawn(async move { stream.read_u8().await }));
+        }
+        tokio::task::yield_now().await;
+
+        assert!(tracker.snapshot_group("other", Some("tcp")).is_empty());
+        for selected in tracker.snapshot_group("picked", Some("tcp")) {
+            assert_eq!(
+                tracker.start_close(selected).wait().await,
+                CloseOutcome::Closed
+            );
+        }
+        assert!(tracker.snapshot().is_empty());
+        for relay in relays {
+            let error = relay.await.unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+        }
+        assert_eq!(tcp_peer.read(&mut [0]).await.unwrap(), 0);
+        assert_eq!(duplex_peer.read(&mut [0]).await.unwrap(), 0);
+    }
+
+    /// The reader is busy with a packet when the close arrives.
+    #[tokio::test]
+    async fn a_udp_session_closed_between_two_receives_reports_the_close() {
+        use super::CloseOutcome;
+        use honk_adapter::{TargetAddr, UdpSocketTransport};
+
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let remote = "127.0.0.1:9".parse().unwrap();
+        // Held to the end, as a session table would.
+        let session = tracker.track_packets(
+            std::sync::Arc::new(UdpSocketTransport::new(std::sync::Arc::new(socket), remote)),
+            "127.0.0.1:40001".parse().unwrap(),
+            &TargetAddr::Ip(remote),
+            "node".into(),
+            "MATCH".into(),
+            None,
+            vec!["picked".into()],
+            Default::default(),
+        );
+        let selected = tracker.snapshot_group("picked", None).remove(0);
+        let close = tracker.start_close(selected);
+        session.recv_packet(&mut [0; 16]).await.unwrap_err();
+        assert!(tracker.snapshot().is_empty());
+        assert_eq!(close.wait().await, CloseOutcome::Closed);
+    }
+
+    #[tokio::test]
+    async fn closing_a_tracked_udp_session_ends_its_receive_and_refuses_sends() {
+        use super::CloseOutcome;
+        use honk_adapter::{TargetAddr, UdpSocketTransport};
+
+        let tracker = std::sync::Arc::new(ConnectionTracker::new());
+        tracker.enable();
+        let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let remote = peer.local_addr().unwrap();
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let session = tracker.track_packets(
+            std::sync::Arc::new(UdpSocketTransport::new(std::sync::Arc::new(socket), remote)),
+            "127.0.0.1:40001".parse().unwrap(),
+            &TargetAddr::Ip(remote),
+            "node".into(),
+            "MATCH".into(),
+            None,
+            vec!["picked".into()],
+            Default::default(),
+        );
+        session.send_packet(b"ping").await.unwrap();
+        let mut buf = [0; 16];
+        let (_, from) = peer.recv_from(&mut buf).await.unwrap();
+        peer.send_to(b"answer", from).await.unwrap();
+        assert_eq!(session.recv_packet(&mut buf).await.unwrap().0, 6);
+        let listed = tracker.snapshot();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (
+                listed[0].network.as_str(),
+                listed[0].upload,
+                listed[0].download
+            ),
+            ("udp", 4, 6)
+        );
+
+        let receiving = std::sync::Arc::clone(&session);
+        let receive = tokio::spawn(async move { receiving.recv_packet(&mut [0; 16]).await });
+        tokio::task::yield_now().await;
+        assert!(tracker.snapshot_group("picked", Some("tcp")).is_empty());
+        for selected in tracker.snapshot_group("picked", Some("udp")) {
+            // The session table still holds `session`, which must not delay the close.
+            assert_eq!(
+                tracker.start_close(selected).wait().await,
+                CloseOutcome::Closed
+            );
+        }
+        let aborted = std::io::ErrorKind::ConnectionAborted;
+        assert_eq!(receive.await.unwrap().unwrap_err().kind(), aborted);
+        assert_eq!(
+            session.send_packet(b"late").await.unwrap_err().kind(),
+            aborted
+        );
+        assert_eq!(
+            session.try_send_packet(b"late").unwrap_err().kind(),
+            aborted
+        );
+        assert!(tracker.snapshot().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_close_nobody_finishes_is_reported_failed() {
+        use super::{CloseAction, CloseOutcome, CloseSignal, ConnectionEntry, ConnectionOwner};
+
+        let tracker = ConnectionTracker::new();
+        let id = tracker.register_owned(
+            ConnectionEntry::default(),
+            ConnectionOwner {
+                signal: CloseSignal::new(),
+                action: CloseAction::Tcp,
+                groups: Vec::new(),
+            },
+        );
+        let bounded = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            assert_eq!(tracker.close_id(&id).await, CloseOutcome::Failed);
+            let summary = tracker.close_matching(None, None, 1).await.unwrap();
+            assert!(summary.failed);
+        });
+        bounded.await.expect("the wait has a limit");
     }
 }

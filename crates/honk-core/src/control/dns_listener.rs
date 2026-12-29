@@ -7,14 +7,15 @@
 use super::ConnectionGuard;
 use crate::control::dns_control::DnsController;
 use crate::control::drain::DrainTracker;
-use crate::dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use crate::stats::StatsManager;
 use honk_config::dns::DnsBindEndpoint;
+use honk_dns::query::{DnsRequestMeta, validate_exact_dns_query};
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinSet;
@@ -36,7 +37,7 @@ fn minimal_dns_error_response(query: &[u8], rcode: u8) -> [u8; 12] {
         response[..2].copy_from_slice(txid);
     }
     response[2..4]
-        .copy_from_slice(&crate::dns::response::dns_error_flags(query, rcode).to_be_bytes());
+        .copy_from_slice(&honk_dns::response::dns_error_flags(query, rcode).to_be_bytes());
     response
 }
 
@@ -125,7 +126,7 @@ impl BoundDnsListener {
         stats: Arc<StatsManager>,
         drain: Arc<DrainTracker>,
         native: Option<Arc<crate::observe::Observation>>,
-        diagnostics: crate::config_diagnostics::SharedDiagnostics,
+        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     ) -> io::Result<DnsListener> {
         let Self { tcp, udp, .. } = self;
         let address = match (&tcp, &udp) {
@@ -177,9 +178,7 @@ impl BoundDnsListener {
                 standalone_tcp_limit,
                 drain,
                 phase_rx,
-                #[cfg(feature = "native-api")]
                 native,
-                #[cfg(feature = "native-api")]
                 diagnostics,
             ));
         }
@@ -306,10 +305,11 @@ fn bind_udp_listener(addr: SocketAddr) -> io::Result<std::net::UdpSocket> {
         socket2::Domain::IPV6
     };
     let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    honk_transport::util::register_socket(&socket)?;
     if addr.is_ipv6() && addr.ip().is_unspecified() {
         socket.set_only_v6(false)?;
     }
-    let _ = socket.set_recv_buffer_size(4 << 20);
+    let _ = socket.set_recv_buffer_size(honk_transport::util::DNS_UDP_RECV_BUF);
     socket.bind(&addr.into())?;
     socket.set_nonblocking(true)?;
     let socket = std::net::UdpSocket::from(socket);
@@ -366,7 +366,7 @@ async fn run_udp_supervisor(
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
     native: Option<Arc<crate::observe::Observation>>,
-    diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut batch = super::sockets::UdpRecvBatch::new()?;
     let mut children = JoinSet::new();
@@ -380,6 +380,7 @@ async fn run_udp_supervisor(
     };
     // A persistent receive error repeats every iteration; warn once per episode.
     let mut receive_failing = false;
+    let mut receive_backoff = Duration::ZERO;
 
     'receive: loop {
         tokio::select! {
@@ -399,8 +400,19 @@ async fn run_udp_supervisor(
                         error_kind = ?error.kind(),
                         "standalone UDP DNS receive failed"
                     );
+                    receive_backoff = next_listener_backoff(receive_backoff);
+                    tokio::select! {
+                        biased;
+                        changed = phase.changed() => {
+                            if changed.is_err() || *phase.borrow() != ListenerPhase::Running {
+                                break 'receive;
+                            }
+                        }
+                        _ = tokio::time::sleep(receive_backoff) => {}
+                    }
                     continue;
                 }
+                receive_backoff = Duration::ZERO;
                 let received = batch.len();
                 for index in 0..received {
                     let (query, client_addr, meta) = match batch.packet(index) {
@@ -415,7 +427,7 @@ async fn run_udp_supervisor(
                         }
                     };
                     if std::mem::replace(&mut receive_failing, false) {
-                        info!("standalone UDP DNS receive recovered");
+                        info!(message = "standalone UDP DNS receive recovered");
                     }
                     if !tokio::task::coop::has_budget_remaining() {
                         tokio::task::yield_now().await;
@@ -428,7 +440,6 @@ async fn run_udp_supervisor(
                         continue;
                     };
                     let audit = controller.dns_audit().begin_udp(query, client_addr);
-                    #[cfg(feature = "native-api")]
                     let started = std::time::Instant::now();
                     let observation = crate::control::connection::observation::ConnectionObservation::begin(
                         native.as_deref(), crate::observe::vocab::Network::Udp, client_addr, SocketAddr::new(response_source.0, local_addr.port()),
@@ -439,13 +450,9 @@ async fn run_udp_supervisor(
                         let refused = minimal_dns_error_response(query, 5);
                         if let Some(audit) = audit { audit.finish(&refused, None); }
                         let operation = async { Ok(send_udp_refused(socket.as_ref(), &refused, response_source, client_addr).await) };
-                        #[cfg(feature = "native-api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "draining", operation);
-                        #[cfg(not(feature = "native-api"))]
-                        let operation = async { operation.await.map_err(|_: crate::dns::runtime::RuntimeCancelled| ()) };
                         let _ = operation.await;
-                        #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                         continue;
                     }
 
@@ -463,11 +470,9 @@ async fn run_udp_supervisor(
                             let refused = minimal_dns_error_response(query, 5);
                             if let Some(audit) = audit { audit.finish(&refused, None); }
                             let operation = error.run_reply(send_udp_refused(socket.as_ref(), &refused, response_source, client_addr));
-                            #[cfg(feature = "native-api")]
                             let operation = observe_bound_error(&observation, observer, query, client_addr, "admission_refused", operation);
                             let _ = operation.await;
-                            #[cfg(feature = "native-api")]
-                            controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
+                            controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &refused, started.elapsed());
                             continue;
                         }
                     };
@@ -477,19 +482,71 @@ async fn run_udp_supervisor(
                         let operation = admission.run_reply(send_bound_udp_response(
                             socket.as_ref(), &response, response_source, client_addr,
                         ));
-                        #[cfg(feature = "native-api")]
                         let operation = observe_bound_error(&observation, observer, query, client_addr, "invalid_query", operation);
                         if let Ok(Err(error)) = operation.await {
                             debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS FORMERR send failed");
                         }
-                        #[cfg(feature = "native-api")]
-                        controller.dns_service().observer.observe_client(query, crate::dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
+                        controller.dns_service().observer.observe_client(query, honk_dns::query::IngressProfile::Udp { advertised_size: 512 }, Some(client_addr), None, &response, started.elapsed());
                         continue;
                     };
                     // All bounded admission is owned before the datagram copy and
                     // child allocation. Register the drain guard before spawn so a
                     // simultaneous shutdown cannot observe an untracked query.
                     let ingress = validated.ingress();
+                    if observer.is_none() {
+                        let metadata = DnsRequestMeta::new(Some(client_addr.ip()), None);
+                        if let Some(response) = controller
+                            .try_answer_local(&admission, query, metadata, ingress)
+                            .await
+                        {
+                            if response.is_dropped() {
+                                continue;
+                            }
+                            if let Some(audit) = audit {
+                                audit.finish(response.wire(), response.outcome());
+                            }
+                            match admission
+                                .run_reply(send_bound_udp_response(
+                                    socket.as_ref(),
+                                    response.wire(),
+                                    response_source,
+                                    client_addr,
+                                ))
+                                .await
+                            {
+                                Ok(Err(error)) => {
+                                    crate::observe::flows::dns::delivery(
+                                        "delivery_failed",
+                                        Some("client_send_failed"),
+                                    );
+                                    debug!(error_kind = ?error.kind(), %client_addr, "standalone UDP DNS response send failed");
+                                }
+                                Err(_) => {
+                                    crate::observe::flows::dns::delivery(
+                                        "cancelled",
+                                        Some("runtime_retired"),
+                                    );
+                                    debug!(%client_addr, "standalone UDP DNS response cancelled with runtime retirement");
+                                }
+                                Ok(Ok(_)) => {
+                                    crate::observe::flows::dns::delivery("delivered", None);
+                                }
+                            }
+                            controller.dns_service().observer.observe_client(
+                                query,
+                                ingress,
+                                Some(client_addr),
+                                response.outcome(),
+                                response.wire(),
+                                started.elapsed(),
+                            );
+                            observation.finish(
+                                crate::observe::vocab::ConnectionState::Closed,
+                                "dns_query_completed",
+                            );
+                            continue;
+                        }
+                    }
                     let query = query.to_vec();
                     let guard = ConnectionGuard::new(Arc::clone(&drain));
                     let child_socket = Arc::clone(&socket);
@@ -501,6 +558,9 @@ async fn run_udp_supervisor(
                         let response = child_controller
                             .answer_query(&admission, &query, metadata, ingress)
                             .await;
+                        if response.is_dropped() {
+                            return;
+                        }
                         if let Some(audit) = audit { audit.finish(response.wire(), response.outcome()); }
                         match admission
                             .run_reply(send_bound_udp_response(
@@ -523,7 +583,6 @@ async fn run_udp_supervisor(
                                 crate::observe::flows::dns::delivery("delivered", None);
                             }
                         }
-                        #[cfg(feature = "native-api")]
                         child_controller.dns_service().observer.observe_client(&query, ingress, Some(client_addr), response.outcome(), response.wire(), started.elapsed());
                         };
                         crate::observe::scope_pin!(operation);
@@ -597,15 +656,14 @@ async fn send_udp_refused(
     result
 }
 
-#[cfg(feature = "native-api")]
 async fn observe_bound_error(
     observation: &crate::control::connection::observation::ConnectionObservation,
     observer: Option<honk_outbound::runtime::flow_observation::FlowObserver>,
     query: &[u8],
     client: SocketAddr,
     reason: &'static str,
-    operation: impl Future<Output = Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled>>,
-) -> Result<io::Result<usize>, crate::dns::runtime::RuntimeCancelled> {
+    operation: impl Future<Output = Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled>>,
+) -> Result<io::Result<usize>, honk_dns::runtime::RuntimeCancelled> {
     let operation = async {
         crate::observe::flows::dns::decision("rejected", Some(reason));
         let result = operation.await;
@@ -619,7 +677,7 @@ async fn observe_bound_error(
     let operation = std::pin::pin!(operation);
     let operation = crate::observe::flows::dns::client_scope(
         query,
-        crate::dns::query::IngressProfile::Udp {
+        honk_dns::query::IngressProfile::Udp {
             advertised_size: 512,
         },
         DnsRequestMeta::new(Some(client.ip()), None),
@@ -644,13 +702,14 @@ async fn run_tcp_supervisor(
     standalone_tcp_limit: Arc<Semaphore>,
     drain: Arc<DrainTracker>,
     mut phase: watch::Receiver<ListenerPhase>,
-    #[cfg(feature = "native-api")] native: Option<Arc<crate::observe::Observation>>,
-    #[cfg(feature = "native-api")] diagnostics: crate::config_diagnostics::SharedDiagnostics,
+    native: Option<Arc<crate::observe::Observation>>,
+    diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
 ) -> anyhow::Result<()> {
     let mut children = JoinSet::new();
     let mut failure = None;
     // A persistent accept error repeats every iteration; warn once per episode.
     let mut accept_failing = false;
+    let mut accept_backoff = Duration::ZERO;
 
     loop {
         tokio::select! {
@@ -672,11 +731,22 @@ async fn run_tcp_supervisor(
                             error_kind = ?error.kind(),
                             "standalone TCP DNS accept failed"
                         );
+                        accept_backoff = next_listener_backoff(accept_backoff);
+                        tokio::select! {
+                            biased;
+                            changed = phase.changed() => {
+                                if changed.is_err() || *phase.borrow() != ListenerPhase::Running {
+                                    break;
+                                }
+                            }
+                            _ = tokio::time::sleep(accept_backoff) => {}
+                        }
                         continue;
                     }
                 };
+                accept_backoff = Duration::ZERO;
                 if std::mem::replace(&mut accept_failing, false) {
-                    info!("standalone TCP DNS accept recovered");
+                    info!(message = "standalone TCP DNS accept recovered");
                 }
                 if *phase.borrow() != ListenerPhase::Running || drain.should_reject() {
                     continue;
@@ -697,13 +767,11 @@ async fn run_tcp_supervisor(
                 };
                 let guard = ConnectionGuard::new(Arc::clone(&drain));
                 let child_controller = Arc::clone(&controller);
-                #[cfg(feature = "native-api")]
                 let observation = stream.local_addr().ok().map(|destination| {
                     crate::control::connection::observation::ConnectionObservation::begin(
                         native.as_deref(), crate::observe::vocab::Network::Tcp, client_addr, destination,
                     )
                 });
-                #[cfg(feature = "native-api")]
                 let observer = observation.as_ref().and_then(|observation|
                     observation.observer(|| diagnostics.read().generation, "client_dns"));
                 children.spawn(async move {
@@ -711,15 +779,11 @@ async fn run_tcp_supervisor(
                     let _standalone_permit = standalone_permit;
                     let _guard = guard;
                     let operation = child_controller.serve_bound_tcp_dns(&mut stream, client_addr);
-                    #[cfg(feature = "native-api")]
                     let result = match observer {
                         Some(observer) => observer.scope(operation).await,
                         None => operation.await,
                     };
-                    #[cfg(not(feature = "native-api"))]
-                    let result = operation.await;
                     drop(stream);
-                    #[cfg(feature = "native-api")]
                     if let Some(observation) = observation {
                         observation.finish(
                             if result.is_ok() { crate::observe::vocab::ConnectionState::Closed } else { crate::observe::vocab::ConnectionState::Failed },
@@ -774,6 +838,14 @@ fn retain_child_result(
     {
         debug!(label, "standalone DNS child join failed");
         failure.get_or_insert_with(|| anyhow::Error::new(error).context(label));
+    }
+}
+
+fn next_listener_backoff(current: Duration) -> Duration {
+    if current.is_zero() {
+        Duration::from_millis(5)
+    } else {
+        (current * 2).min(Duration::from_secs(1))
     }
 }
 

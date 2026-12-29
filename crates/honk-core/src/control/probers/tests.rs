@@ -1,7 +1,8 @@
 use super::http::ProxyHttpProber;
 use super::*;
 use crate::control::tests::support::{UdpTestHandler, UdpTestMode, udp_test_node};
-use honk_outbound::alive::{HttpProbeResult, HttpProber, UdpProber};
+use crate::control::*;
+use honk_group::alive::{HttpProbeResult, HttpProber, UdpProber};
 use honk_outbound::proxy::{ProtocolEntry, ProxyStream, TcpOutbound};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -37,10 +38,9 @@ fn test_prober(method: &str) -> (ProxyHttpProber, uuid::Uuid) {
     };
     node.id = node.derive_id();
     let node_id = node.id;
-    let config = Arc::new(RwLock::new(Arc::new(Config {
-        nodes: vec![node.clone()],
-        ..Config::default()
-    })));
+    let mut config = Config::default();
+    config.push_node(node.clone());
+    let config = Arc::new(RwLock::new(Arc::new(config)));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(
         node.protocol(),
@@ -100,18 +100,16 @@ async fn configured_http_measurements_update_score_quality_baseline() {
         })
         .collect();
     let url = "http://quality.example.test/";
-    let mut config = Config {
-        nodes: nodes.clone(),
-        groups: vec![honk_config::group::Group {
-            name: "score".into(),
-            policy: honk_config::group::GroupPolicy::Score,
-            nodes: nodes.iter().map(|node| node.id).collect(),
-            ..Default::default()
-        }],
+    let mut config = Config::default();
+    config.extend_nodes(nodes.clone());
+    config.push_group(honk_config::group::Group {
+        name: "score".into(),
+        policy: honk_config::group::GroupPolicy::Score,
+        nodes: nodes.iter().map(|node| node.id).collect(),
         ..Default::default()
-    };
-    config.global.tcp_check_url = vec![url.into()];
-    let manager = Arc::new(GroupManager::new(&config.groups, &nodes));
+    });
+    config.runtime_mut().tcp_check_url = vec![url.into()];
+    let manager = Arc::new(GroupManager::new(&config.groups_vec(), &nodes));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(
         NodeProtocol::Socks5,
@@ -197,7 +195,7 @@ async fn rejected_first_response_cannot_become_fallback_success() {
             addr,
             &format!("http://probe.invalid:{}/health", addr.port()),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -248,7 +246,7 @@ async fn c25_health_sends_authority_and_path_query_without_credentials() {
                 addr,
                 &url,
                 Duration::from_secs(2),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(
@@ -288,7 +286,7 @@ async fn configured_target_and_method_reach_the_server() {
                 addr.port()
             ),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -334,7 +332,7 @@ async fn https_probe_starts_with_tls() {
             addr,
             &format!("https://localhost:{}/secure", addr.port()),
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -372,10 +370,8 @@ async fn c27_http_rejects_invalid_nodes_before_dial() {
                 mode: UdpTestMode::TcpCaptureTarget(captured.clone()),
             }),
         ));
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             &[],
@@ -393,7 +389,7 @@ async fn c27_http_rejects_invalid_nodes_before_dial() {
                 "127.0.0.1:9".parse().unwrap(),
                 "http://127.0.0.1:9/",
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(matches!(result.result, HttpProbeResult::SetupFailure(_)));
@@ -419,10 +415,8 @@ async fn c27_udp_rejects_invalid_nodes_without_data_path() {
             honk_outbound::proxy::ProtocolEntry::new(node.protocol(), handler.clone())
                 .with_packet(handler),
         );
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             &[],
@@ -441,7 +435,7 @@ async fn c27_udp_rejects_invalid_nodes_without_data_path() {
             .probe_udp(
                 node.id,
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         assert!(result.dns.is_none());
@@ -487,15 +481,13 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
             honk_outbound::proxy::ProtocolEntry::new(node.protocol(), handler.clone())
                 .with_packet(handler),
         );
-        let config = Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.push_node(node.clone());
         let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
             &[],
             std::slice::from_ref(&node),
         ))));
-        let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+        let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
             panic!("policy-denied DNS target must not be resolved");
         });
         let prober = ProxyUdpProber::new(
@@ -516,7 +508,7 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
             .probe_udp(
                 node.id,
                 Duration::from_millis(50),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
 
@@ -524,6 +516,66 @@ async fn udp_capability_and_policy_gates_skip_target_resolution_and_health_feedb
         assert!(outcome.data_path.is_none());
         assert!(captured.lock().unwrap().is_none());
     }
+}
+
+/// A server reachable only through its detour must not fail its health check.
+#[tokio::test]
+async fn http_health_of_a_detoured_node_crosses_its_detour() {
+    use crate::test_support::{socks5_chain, socks5_relay};
+
+    let front = socks5_relay().await;
+    let land = socks5_relay().await;
+    let [_, front_node, mut land_node] = socks5_chain(&front, &land);
+    land_node.dialer.detour = Some("front".into());
+    land_node.id = land_node.derive_id();
+    let land_id = land_node.id;
+    let mut nodes = [front_node, land_node];
+    honk_config::node::bind_node_collection(&mut nodes).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        for _ in 0..2 {
+            read_request_head(&mut stream).await;
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let mut config = Config::default();
+    config.extend_nodes(nodes.to_vec());
+    let prober = ProxyHttpProber::new(
+        Arc::new(RwLock::new(Arc::new(config))),
+        Arc::new(ProxyRegistry::default_resolver().unwrap()),
+        Arc::new(parking_lot::RwLock::new(Arc::new(
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
+        ))),
+        "HEAD".into(),
+        Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
+            &[],
+            &nodes,
+        )))),
+    );
+
+    let outcome = prober
+        .probe_http(
+            land_id,
+            addr,
+            &format!("http://{addr}/ready"),
+            Duration::from_secs(2),
+            honk_group::alive::ProbeCancellation::default(),
+        )
+        .await;
+
+    assert!(
+        matches!(&outcome.result, HttpProbeResult::WarmSuccess(_)),
+        "{:?}",
+        outcome.result
+    );
+    finish_server(server).await;
+    assert_eq!(*front.requests.lock(), [land.addr]);
+    assert_eq!(*land.requests.lock(), [addr]);
 }
 
 /// The configured chain must have an eligible framing exit before local resolution.
@@ -544,15 +596,13 @@ async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
     )));
     let registry = ProxyRegistry::default_resolver().unwrap();
-    let config = Config {
-        nodes: nodes.to_vec(),
-        ..Config::default()
-    };
+    let mut config = Config::default();
+    config.extend_nodes(nodes.to_vec());
     let manager = Arc::new(parking_lot::RwLock::new(Arc::new(GroupManager::new(
         &[],
         &nodes,
     ))));
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
         panic!("a chain without UDP must not resolve a probe target");
     });
     let prober = ProxyUdpProber::new(
@@ -573,7 +623,7 @@ async fn a_chain_whose_exit_cannot_carry_udp_is_not_probed_for_udp() {
         .probe_udp(
             chain.id,
             Duration::from_millis(50),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
 
@@ -594,11 +644,9 @@ async fn missing_udp_probe_handler_skips_resolution_and_health_samples() {
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
             .unwrap()
             .into_shared();
-    let config = Config {
-        nodes: vec![node.clone()],
-        ..Default::default()
-    };
-    let resolver: crate::outbound::ResolveHook = Arc::new(|_, _| {
+    let mut config = Config::default();
+    config.push_node(node.clone());
+    let resolver: honk_group::alive::ResolveHook = Arc::new(|_, _| {
         panic!("a missing packet handler must refuse before target resolution");
     });
     let prober = ProxyUdpProber::new(
@@ -628,7 +676,7 @@ async fn c27_urltest_propagates_admission_before_dial() {
         mode: UdpTestMode::TcpCaptureTarget(captured.clone()),
     };
     for node in invalid_probe_nodes() {
-        let result = honk_outbound::urltest::urltest_node_in_generation_with_feedback(
+        let result = honk_group::urltest::urltest_node_in_generation_with_feedback(
             &generation,
             &node,
             &handler,
@@ -680,7 +728,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
         registry
             .register(ProtocolEntry::new(node.protocol(), handler.clone()).with_packet(handler));
         let resolutions = Arc::new(AtomicUsize::new(0));
-        let resolver: crate::outbound::ResolveHook = {
+        let resolver: honk_group::alive::ResolveHook = {
             let resolutions = resolutions.clone();
             Arc::new(move |_, port| {
                 let attempt = resolutions.fetch_add(1, Ordering::SeqCst);
@@ -700,12 +748,11 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
         );
         let error = target.resolve().await.err().expect("initial refusal");
         assert!(honk_outbound::proxy::is_packet_rejection(&error));
+        let mut cfg = Config::default();
+        cfg.push_node(node.clone());
+        cfg.push_group(group);
         let prober = ProxyUdpProber::new(
-            Arc::new(RwLock::new(Arc::new(Config {
-                nodes: vec![node.clone()],
-                groups: vec![group],
-                ..Default::default()
-            }))),
+            Arc::new(RwLock::new(Arc::new(cfg))),
             Arc::new(registry),
             generation,
             Arc::new(StatsManager::new()),
@@ -718,7 +765,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
             .probe_udp(
                 node.id,
                 Duration::from_secs(1),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         let error = first
@@ -732,7 +779,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
             .probe_udp(
                 node.id,
                 Duration::from_secs(1),
-                honk_outbound::alive::ProbeCancellation::default(),
+                honk_group::alive::ProbeCancellation::default(),
             )
             .await;
         let error = second.data_path.expect("QUIC must be retried").unwrap_err();
@@ -744,7 +791,7 @@ async fn quic_target_refusal_is_retried_by_later_udp_probe() {
 
 #[tokio::test]
 async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
-    use honk_outbound::alive::{AliveDialerSet, HealthState, HealthWarmth};
+    use honk_group::alive::{AliveDialerSet, HealthState, HealthWarmth};
     struct NodeEndpoint;
     #[async_trait::async_trait]
     impl TcpOutbound for NodeEndpoint {
@@ -766,7 +813,7 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
     let addr = listener.local_addr().unwrap();
     let other = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (mut prober, _) = test_prober("HEAD");
-    let mut node = prober.config.read().await.nodes[0].clone();
+    let mut node = prober.config.read().await.nodes().next().unwrap().clone();
     node.address = addr.to_string();
     node.port = addr.port();
     node.id = node.derive_id();
@@ -778,10 +825,9 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
     prober.runtime_registry = Arc::new(parking_lot::RwLock::new(Arc::new(
         honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
     )));
-    prober.config = Arc::new(RwLock::new(Arc::new(Config {
-        nodes,
-        ..Config::default()
-    })));
+    let mut cfg = Config::default();
+    cfg.extend_nodes(nodes);
+    prober.config = Arc::new(RwLock::new(Arc::new(cfg)));
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(node.protocol(), Arc::new(NodeEndpoint)));
     prober.proxy_registry = Arc::new(registry);
@@ -801,9 +847,7 @@ async fn native_health_distinguishes_connect_and_http_for_duplicate_names() {
                 .unwrap();
         }
     });
-    alive
-        .set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into())
-        .await;
+    alive.set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into());
     assert!(alive.probe_node(node.id, Duration::from_secs(1)).await);
     finish_server(server).await;
     let samples = alive.health_observations(node.id);
@@ -850,11 +894,10 @@ async fn native_udp_dns_records_only_the_actual_target_family() {
     let handler = Arc::new(honk_outbound::proxy::direct::DirectHandler::new());
     let mut registry = ProxyRegistry::new();
     registry.register(ProtocolEntry::new(node.protocol(), handler.clone()).with_packet(handler));
+    let mut cfg = Config::default();
+    cfg.push_node(node.clone());
     let prober = ProxyUdpProber::new(
-        Arc::new(RwLock::new(Arc::new(Config {
-            nodes: vec![node.clone()],
-            ..Config::default()
-        }))),
+        Arc::new(RwLock::new(Arc::new(cfg))),
         Arc::new(registry),
         Arc::new(parking_lot::RwLock::new(Arc::new(
             honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
@@ -873,7 +916,7 @@ async fn native_udp_dns_records_only_the_actual_target_family() {
         .probe_udp(
             node.id,
             Duration::from_secs(1),
-            honk_outbound::alive::ProbeCancellation::default(),
+            honk_group::alive::ProbeCancellation::default(),
         )
         .await;
     finish_server(peer).await;
@@ -894,9 +937,7 @@ async fn health_shutdown_closes_real_http_probe_without_failure_evidence() {
         let alive = Arc::new(AliveDialerSet::new());
         alive.enable_health_history();
         alive.register_node(node, "probe".into(), Some(addr.to_string()));
-        alive
-            .set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into())
-            .await;
+        alive.set_http_probe(Arc::new(prober), format!("http://{addr}/"), "HEAD".into());
         let request = tokio::spawn({
             let alive = Arc::clone(&alive);
             async move { alive.probe_node(node, Duration::from_secs(30)).await }
@@ -919,7 +960,7 @@ async fn health_shutdown_closes_real_http_probe_without_failure_evidence() {
 
 #[tokio::test]
 async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
-    use crate::degradations::{Component, Degradations};
+    use honk_ebpf_runtime::degradations::{Component, Degradations};
     let degradations = Arc::new(Degradations::default());
     let reason = || {
         degradations
@@ -941,8 +982,17 @@ async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
     assert_eq!(reason(), Some("unsupported_url"));
     drop(plain);
 
-    let unresolved: crate::outbound::ResolveHook =
-        Arc::new(|_, _| Box::pin(async { Err(anyhow::anyhow!("no answer")) }));
+    let online = Arc::new(AtomicBool::new(false));
+    let unresolved: honk_group::alive::ResolveHook = Arc::new({
+        let online = Arc::clone(&online);
+        move |_, port| {
+            let online = online.load(Ordering::SeqCst);
+            Box::pin(async move {
+                anyhow::ensure!(online, "no answer");
+                Ok(vec![SocketAddr::from(([127, 0, 0, 1], port))])
+            })
+        }
+    });
     let target = QuicScoreProbeTarget::new(
         "https://quic.example/".into(),
         Some(unresolved),
@@ -954,6 +1004,11 @@ async fn disabled_quic_probes_are_reported_while_a_score_group_needs_them() {
     assert_eq!(reason(), None);
     assert!(target.resolve().await.unwrap().is_none());
     assert_eq!(reason(), None, "an unneeded target stays unlisted");
+    target.set_needed(true);
+    assert_eq!(reason(), Some("resolution_failed"));
+    online.store(true, Ordering::SeqCst);
+    assert!(target.resolve().await.unwrap().is_some());
+    assert_eq!(reason(), None, "a failed lookup is not permanent");
 
     let literal = QuicScoreProbeTarget::new(
         "https://127.0.0.1:9443/".into(),

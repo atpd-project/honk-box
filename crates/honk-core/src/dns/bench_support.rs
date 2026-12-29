@@ -5,17 +5,17 @@ use async_trait::async_trait;
 use honk_config::Config;
 use tokio::sync::Mutex;
 
-use super::cache::{CacheKey, DnsCache, OperationKind};
-use super::forwarder::{DnsForwarder, DnsUpstreamPool};
-use super::planner::{RequestScope, UpstreamTag};
-use super::policy::PolicyId;
-use super::projection::{ProjectionReplacementBenchmark, RoutingProjectionSnapshot};
-use super::query::{IngressProfile, QueryContext};
-use super::routing::DnsRouter;
-use super::runtime::{
+use honk_dns::cache::{CacheKey, DnsCache, OperationKind};
+use honk_dns::forwarder::{DnsForwarder, DnsUpstreamPool};
+use honk_dns::planner::{RequestScope, UpstreamTag};
+use honk_dns::policy::PolicyId;
+use honk_dns::query::{IngressProfile, QueryContext};
+use honk_dns::routing::DnsRouter;
+use honk_dns::runtime::{
     DnsRuntime, DnsRuntimeParts, DnsServiceProvider, RuntimeGeneration, RuntimeTransport,
 };
-use crate::routing::Router;
+use honk_ebpf_runtime::projection::{ProjectionReplacementBenchmark, RoutingProjectionSnapshot};
+use honk_router::Router;
 
 pub struct CacheKeyBenchmarkInput {
     query: QueryContext,
@@ -169,7 +169,7 @@ pub fn record_observability_event() {
 /// Validate a raw UDP query and return its derived advertised size.
 #[doc(hidden)]
 pub fn validate_udp_query_profile(raw: &[u8]) -> u16 {
-    match super::query::validate_exact_dns_query(raw)
+    match honk_dns::query::validate_exact_dns_query(raw)
         .expect("benchmark query")
         .ingress()
     {
@@ -179,7 +179,7 @@ pub fn validate_udp_query_profile(raw: &[u8]) -> u16 {
 }
 
 pub fn observability_snapshot_checksum() -> u64 {
-    let snapshot = crate::stats::dns::dns_snapshot();
+    let snapshot = honk_dns::stats::dns_snapshot();
     snapshot
         .cache_hit
         .wrapping_add(snapshot.cache_miss)
