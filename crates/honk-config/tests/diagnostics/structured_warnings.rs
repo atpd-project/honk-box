@@ -210,7 +210,15 @@ fn duplicate_ebpf_inbounds_are_rejected() {
         ]
     }"#;
     let mut diagnostics = Vec::new();
-    let err = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+    let config = Config::from_json_str_with_detailed_diagnostics(input, &mut diagnostics)
+        .expect("duplicate ebpf inbounds parse without silent overwrite");
+    assert_eq!(config.inbounds.len(), 2);
+    assert!(
+        !diagnostics.iter().any(|d| d.code == "ignored-ebpf-inbound"),
+        "{diagnostics:?}"
+    );
+    let err = config
+        .validate_detailed()
         .expect_err("duplicate ebpf inbounds must fail validation");
     assert_eq!(err.diagnostic.code, "duplicate-ebpf-inbound");
     assert_eq!(err.diagnostic.setting.to_string(), "inbounds[2]");
