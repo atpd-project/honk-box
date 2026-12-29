@@ -13,7 +13,7 @@
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
-原生契約來自 [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f)，涵蓋認證、節點與 provider 管理、geodata 與自動策略覆寫，另有 `read_only_reason`、geodata cron 排程等本地擴充功能。本地測試使用的契約定義在 `crates/honk-core/tests/fixtures/native_api_openapi.yaml`。原生執行模式尚未開放，honk 不宣告 `full_transparency`。
+原生契約來自 [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f)，涵蓋認證、節點與 provider 管理、geodata 與自動策略覆寫，另有 `read_only_reason`、geodata cron 排程等本地擴充功能。本地測試使用的契約定義在 `crates/honk-native-api/tests/fixtures/native_api_openapi.yaml`。當執行時控制 owner 就緒時，原生 `x-honk` 執行模式可用；honk 不宣告 `full_transparency`。
 
 來源管理要求 honk 從真實的 JSON 檔案啟動。若要寫入，還需要啟用 `config_write`，並設定非空 `secret` 或 `password_auth`。某項功能是否可用，要看 capability 宣告與每個來源的權限，不要依路由名稱推斷。
 
@@ -42,7 +42,7 @@ listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api
 | GET | `/api/v1/runtime/outbounds` | 依 `kind/name` 區分出站計數，生命週期與共用計數器一致。 |
 | GET | `/api/v1/runtime/memory` | 回傳實際行程 RSS，以及可讀的 cgroup v2 記憶體資料。 |
 | GET | `/api/v1/runtime/traffic/history`、`/api/v1/runtime/memory/history` | 可選 `window_seconds`、`max_points`，預設 600，範圍 1–600。 |
-| GET / PUT | `/api/v1/x-honk/runtime/mode` | 失敗回應的契約尚未完整固定，因此一律回傳 `404 capability_not_supported`。 |
+| GET / PUT | `/api/v1/x-honk/runtime/mode` | 讀取或切換執行時路由模式（`{observed_at, mode, mode_list}`）；PUT 接受不分大小寫的 `{"mode": string}` 並回傳正規化後的模式名稱。 |
 | GET | `/api/v1/x-honk/tailscale` | 回傳純 Rust Tailscale/Headscale 執行個體即時快照、就緒狀態、`AuthURL`、`exit_node` 狀態與對端路由。 |
 | PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | 原子切換或清除指定執行個體目前啟用的 `exit_node` 選擇器（`{"exit_node": string \| null}`）。 |
 | POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 觸發指定執行中執行個體立即輪換 `NodeKey` 並向控制面重新註冊。 |
@@ -402,7 +402,7 @@ flow 清單接受 `network/state/connection_id/detail/limit/cursor`。最多保�
 
 `Node.stream_transport` 是可選、可為 null 的字串，反映已接受的 Trojan/VMess/VLESS 設定：`tcp`、`ws`、`grpc` 或 `xhttp`，包括 `splithttp` 別名。無法識別或不適用時，honk 回傳 null。這個欄位表示設定中的傳輸方式，不表示協商結果或健康狀態。
 
-`protocol` 與 TCP/UDP 健康傳輸欄位的意義不變。`stream_transport` 不暴露憑證、host、路徑、extra 選項或連結。測試 fixture 來自 api-standardize 契約包，並包含 `read_only_reason`、geodata cron 排程等本地擴充；本地檔案的 SHA-256 是 `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`。
+`protocol` 與 TCP/UDP 健康傳輸欄位的意義不變。`stream_transport` 不暴露憑證、host、路徑、extra 選項或連結。測試 fixture 來自 api-standardize 契約包，並包含 `read_only_reason`、geodata cron 排程等本地擴充；本地檔案的 SHA-256 是 `68137979bf12b6c6d1a964c1de39c70ea56803b19cfdc95c0c20e582398fbeca`。
 
 這個固定版本不代表已發行的前端版本。
 
@@ -1341,7 +1341,7 @@ geodata owner 存在時，`GET /geodata` 還會報告下面這些欄位：
 
 DELETE 請求內容必須為空。重複 `Idempotency-Key` 仍檢查目前連線狀態，不重放舊結果。
 
-原生 `x-honk` 擴充中的 `runtime_mode` 暫時不可用：它固定的 PUT 契約沒有宣告生命週期衝突，也沒宣告 owner 或後端不可用時該回傳什麼錯誤；capability 也不區分讀寫。GET、HEAD、PUT 都回傳 `404 capability_not_supported`，不宣告接受任何 mode。內部共用的 `DatapathFlagsHandle` 與 Clash 控制仍然保留。
+原生 `x-honk` 擴充中的 `runtime_mode` 資源（`GET`/`PUT /api/v1/x-honk/runtime/mode`）於 discovery 的 `links["x-honk"]["runtime_mode"]` 中暴露，並在 `GET /api/v1/capabilities` 的 `resources["x-honk"]["runtime_mode"]["available"]` 中回報可用性。owner 就緒時，`GET` 回傳 `200 {observed_at, mode, mode_list}`，否則回傳 `503 temporarily_unavailable`。`PUT` 要求 `application/json` 請求內容 `{"mode": string}`（不分大小寫比對，並於回應中正規化），成功後回傳 `200 {observed_at, mode, mode_list}` 並送出 `runtime.updated` 事件。失敗時回傳 `400 invalid_request`（查詢參數、JSON 無效或模式為空/含控制字元/過長）、`415 unsupported_media_type`、`422 unsupported_value`（未知模式）或 `503 temporarily_unavailable`（引擎未處於 running 或控制 owner 不可用）。
 
 它不是 `dial_mode`，不覆寫 must/block 的終態，也不合成閘道器規則。只有在原生 API 未啟用時，才會快取模式。原生 API 啟用後，兩種 API 共用同一套臨時模式契約：不恢復，也不寫模式快取；啟動與成功且明確的設定啟用（包括 no-op）會把它重設成 `Rule`，provider 重新整理與網路重新整理則保留。
 

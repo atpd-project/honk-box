@@ -13,7 +13,7 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
-The native contract covers authentication, node and provider management, geodata and automatic-policy overrides. It follows [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f) and adds local extensions such as `read_only_reason` and geodata cron schedules. The locally tested contract is `crates/honk-core/tests/fixtures/native_api_openapi.yaml`. Native runtime mode stays gated, and honk does not advertise `full_transparency`.
+The native contract covers authentication, node and provider management, geodata and automatic-policy overrides. It follows [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f) and adds local extensions such as `read_only_reason` and geodata cron schedules. The locally tested contract is `crates/honk-native-api/tests/fixtures/native_api_openapi.yaml`. Native `x-honk` runtime mode is available when the runtime control owner is active, and honk does not advertise `full_transparency`.
 
 Source administration needs a captured JSON startup. Writes also need `config_write` and either a nonempty secret or `password_auth`. Check current capabilities and source permissions instead of inferring availability from route names.
 
@@ -59,7 +59,7 @@ Source administration needs a captured JSON startup. Writes also need `config_wr
 | GET | `/api/v1/logs` | Sanitized structured-log SSE, separate from Clash logs and native events. |
 | GET | `/api/v1/x-honk/logs?level=&limit=` | The newest buffered log records, oldest first, as `{count,logs}`. `limit` is 1–1000 (default 100). Reading keeps recording on for 60 seconds. |
 | GET, PATCH | `/api/v1/runtime/settings` | Read or atomically merge supported transient recorder settings. |
-| GET, PUT | `/api/v1/x-honk/runtime/mode` | Gated with `404 capability_not_supported` pending a complete failure contract. |
+| GET, PUT | `/api/v1/x-honk/runtime/mode` | Read or switch the runtime routing mode (`{observed_at, mode, mode_list}`); PUT accepts `{"mode": string}` case-insensitively and returns the normalized mode. |
 | GET | `/api/v1/x-honk/tailscale` | Live pure-Rust Tailscale/Headscale instance snapshots, readiness, `AuthURL`, `exit_node` state, and peer routes. |
 | PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | Atomically switch or clear an instance's active `exit_node` selector (`{"exit_node": string \| null}`). |
 | POST | `/api/v1/x-honk/tailscale/{name}/reauth` | Trigger immediate NodeKey rotation and control-plane re-registration for one live instance. |
@@ -419,7 +419,7 @@ Unrepresentable or oversized text, and step or byte overflow, stay explicit part
 
 `Node.stream_transport` is an optional nullable string projected from accepted Trojan, VMess or VLESS configuration. Its values are `tcp`, `ws`, `grpc` or `xhttp`, and `splithttp` is accepted as an alias for `xhttp`. honk returns null when the value is unrecognized or inapplicable. The field describes configured transport, not negotiation or health.
 
-`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the api-standardize contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`.
+`protocol` and the TCP and UDP health transports keep their existing meanings. `stream_transport` exposes no credentials, host, path, extra options or link. The fixture comes from the api-standardize contract bundle and adds local extensions such as `read_only_reason` and geodata cron schedules. The local fixture's SHA-256 is `68137979bf12b6c6d1a964c1de39c70ea56803b19cfdc95c0c20e582398fbeca`.
 
 The fixture pin does not identify a published frontend release.
 
@@ -1448,7 +1448,7 @@ Success returns `{closed,skipped}`. Vanished rows do not count as closed, and no
 
 Those owners stay closed. Repeating an optional `Idempotency-Key` re-evaluates current owners. Synchronous close has no operation replay ledger.
 
-The native `x-honk` `runtime_mode` resource is unavailable: its pinned PUT contract omits lifecycle-conflict, owner-unavailable and backend-unavailable responses, and its capability does not distinguish reads from writes. GET, HEAD and PUT return `404 capability_not_supported`. No accepted modes are advertised.
+The native `x-honk` `runtime_mode` resource (`GET`/`PUT /api/v1/x-honk/runtime/mode`) is advertised under discovery `links["x-honk"]["runtime_mode"]` and reported via `resources["x-honk"]["runtime_mode"]["available"]` in `GET /api/v1/capabilities`. `GET` returns `200 {observed_at, mode, mode_list}` when the mode owner is attached, or `503 temporarily_unavailable` otherwise. `PUT` expects `application/json` with `{"mode": string}` (matched case-insensitively and normalized in the response), returning `200 {observed_at, mode, mode_list}` on success and emitting `runtime.updated`. Errors are `400 invalid_request` (invalid query, JSON, or empty/control/overlong mode), `415 unsupported_media_type`, `422 unsupported_value` (unknown mode), and `503 temporarily_unavailable` (engine not running or control owner unavailable).
 
 The shared owner of mode, target and origin remains active for Clash when native is enabled, without cache restore or mode persistence. Startup and accepted explicit activation, including a no-op, reset to rule. Provider or network refresh preserves mode.
 
