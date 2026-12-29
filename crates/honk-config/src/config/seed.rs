@@ -1104,7 +1104,6 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut inbounds: Vec<crate::inbound::InboundConfig> = Vec::new();
-        let mut ebpf_pos: Option<usize> = None;
         let mut index = 0usize;
         while let Some(mut item) = seq.next_element::<serde_json::Value>()? {
             index += 1;
@@ -1229,20 +1228,7 @@ impl<'de> Visitor<'de> for InboundsSeed<'_> {
                 if ebpf.lan_interface.is_empty() && !shared_interfaces.is_empty() {
                     ebpf.lan_interface = shared_interfaces;
                 }
-                let inbound = crate::inbound::InboundConfig::from_ebpf(tag, ebpf);
-                if let Some(pos) = ebpf_pos {
-                    self.diagnostics.push(DetailedDiagnostic::warning(
-                        "ignored-ebpf-inbound",
-                        self.source.clone(),
-                        SettingPath::new("inbounds").index(index),
-                        crate::diagnostic::SafeValue::Redacted,
-                        "multiple ebpf inbound entries: this entry replaces the earlier one",
-                    ));
-                    inbounds[pos] = inbound;
-                } else {
-                    ebpf_pos = Some(inbounds.len());
-                    inbounds.push(inbound);
-                }
+                inbounds.push(crate::inbound::InboundConfig::from_ebpf(tag, ebpf));
             } else {
                 // sing-box allows untagged inbounds; derive a stable tag.
                 if let (Some(kind), Some(obj)) = (kind.as_deref(), item.as_object_mut())

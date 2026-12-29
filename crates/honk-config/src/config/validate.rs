@@ -684,6 +684,7 @@ impl Config {
             }
         }
         let mut seen_inbounds = std::collections::HashSet::new();
+        let mut seen_ebpf = false;
         for (index, inbound) in self.inbounds.iter().enumerate() {
             if let Some((field, message)) = inbound.unsupported_parse_only_field() {
                 return Err(config_validation_error(
@@ -700,6 +701,17 @@ impl Config {
                     "invalid-inbound",
                     "invalid inbound configuration",
                 ));
+            }
+            if inbound.kind() == crate::inbound::InboundType::Ebpf {
+                if seen_ebpf {
+                    return Err(config_validation_error(
+                        source,
+                        SettingPath::new("inbounds").index(index + 1),
+                        "duplicate-ebpf-inbound",
+                        "only one ebpf inbound is supported; remove duplicate ebpf inbound entries",
+                    ));
+                }
+                seen_ebpf = true;
             }
             if !seen_inbounds.insert(inbound.tag()) {
                 return Err(config_validation_error(

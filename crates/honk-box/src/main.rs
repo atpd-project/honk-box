@@ -13,12 +13,10 @@ compile_error!(
 );
 
 mod cli;
-#[cfg(all(not(all(unix, feature = "ebpf")), any(windows, test)))]
+#[cfg(any(windows, test))]
 mod dll;
 mod launch;
-#[cfg(not(all(unix, feature = "ebpf")))]
 mod process;
-#[cfg(not(all(unix, feature = "ebpf")))]
 mod route;
 
 /// musl's stock malloc is slow under contention, and QUIC servers allocate per
@@ -104,37 +102,217 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+struct DaemonArgs {
+    config_path: std::path::PathBuf,
+    store: launch::ConfigStoreArg,
+    data_dir: Option<std::path::PathBuf>,
+    outbound: Option<String>,
+    log_file: Option<std::path::PathBuf>,
+    debug: bool,
+    disable_timestamp: bool,
+    mock_ebpf: bool,
+    explicit_real_args: bool,
+    tun: bool,
+    tun_dns: std::net::Ipv4Addr,
+    auto_route: bool,
+    cli_tun: Option<honk_config::inbound::CliTunOptions>,
+    own_config: bool,
+}
+
 #[cfg(all(unix, feature = "ebpf"))]
+impl DaemonArgs {
+    fn from_core_cli(cli: &honk_core::Cli, own_config: bool) -> Self {
+        let data_dir = (cli.data_dir != std::path::Path::new(honk_config::paths::DEFAULT_DATA_DIR))
+            .then(|| cli.data_dir.clone());
+        let store = match cli.store {
+            honk_core::ConfigStore::File => launch::ConfigStoreArg::File,
+            honk_core::ConfigStore::Db => launch::ConfigStoreArg::Db,
+        };
+        Self {
+            config_path: cli.config.clone(),
+            store,
+            data_dir,
+            outbound: cli.outbound.clone(),
+            log_file: cli.log_file.clone(),
+            debug: cli.debug,
+            disable_timestamp: cli.disable_timestamp,
+            mock_ebpf: cli.mock_ebpf,
+            explicit_real_args: cli.has_explicit_real_ebpf_args(),
+            tun: cli.tun,
+            tun_dns: cli.tun_dns,
+            auto_route: cli.auto_route,
+            cli_tun: cli.cli_tun_options(),
+            own_config,
+        }
+    }
+}
+
+#[cfg(not(all(unix, feature = "ebpf")))]
+impl DaemonArgs {
+    fn from_daemon_cli(cli: DaemonCli, own_config: bool) -> anyhow::Result<Self> {
+        let store = match cli.store {
+            ConfigStore::File => launch::ConfigStoreArg::File,
+            ConfigStore::Db => launch::ConfigStoreArg::Db,
+        };
+        let config_path = match cli.config {
+            Some(path) => path,
+            None if launch::TargetPlatform::current() == launch::TargetPlatform::Unix
+                && store == launch::ConfigStoreArg::File =>
+            {
+                std::path::PathBuf::from("/etc/honk/config.json")
+            }
+            None => anyhow::bail!("explicit -c/--config <file> is required"),
+        };
+        let cli_tun = cli.tun.then(|| honk_config::inbound::CliTunOptions {
+            name: cli.tun_name,
+            ip: cli.tun_ip,
+            auto_route: cli.auto_route,
+        });
+        let explicit_real_args = cli.bpf_object.is_some() || cli.bpf_pin_root.is_some();
+        Ok(Self {
+            config_path,
+            store,
+            data_dir: cli.data_dir,
+            outbound: cli.outbound,
+            log_file: cli.log_file,
+            debug: cli.debug,
+            disable_timestamp: cli.disable_timestamp,
+            mock_ebpf: cli.mock_ebpf,
+            explicit_real_args,
+            tun: cli.tun,
+            tun_dns: cli.tun_dns,
+            auto_route: cli.auto_route,
+            cli_tun,
+            own_config,
+        })
+    }
+}
+
 fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
+    use anyhow::Context as _;
     use clap::Parser as _;
 
     launch::validate_raw_daemon_args(&args, launch::TargetPlatform::current())?;
-    honk_core::configure_process_environment();
-    honk_core::register_allocator_purge(purge_allocator_pages);
+    #[cfg(all(unix, feature = "ebpf"))]
+    {
+        honk_core::configure_process_environment();
+        honk_core::register_allocator_purge(purge_allocator_pages);
+    }
+    #[cfg(not(all(unix, feature = "ebpf")))]
+    {
+        honk_platform::configure_process_environment();
+    }
+    let _timer_resolution = honk_platform::enable_high_resolution_timer();
     #[cfg(all(feature = "jemalloc", target_os = "linux"))]
     disable_transparent_huge_pages()?;
 
-    let mut cli = honk_core::Cli::parse_from(args);
-    cli.merged_config = !own_config;
-    let runtime = launch::build_tokio_runtime(false, true)?;
-    block_on_worker(&runtime, async move {
+    #[cfg(all(unix, feature = "ebpf"))]
+    let (daemon, core_cli) = {
+        let mut cli = honk_core::Cli::parse_from(args);
+        cli.merged_config = !own_config;
         if cli.command.is_some() {
-            let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
-            return honk_core::handle_clash_command_with_native(&cli, Some(&bridge)).await;
+            let runtime = launch::build_tokio_runtime(false, true)?;
+            return block_on_worker(&runtime, async move {
+                let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
+                honk_core::handle_clash_command_with_native(&cli, Some(&bridge)).await
+            });
         }
-        let result = Box::pin(honk_core::run_with_apis(
-            cli,
-            #[cfg(feature = "clash_api")]
-            Some(Box::new(honk_clash_api::gateway::from_launch)),
-            #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-            Some(Box::new(honk_clash_api::v2ray_api_component)),
-            Some(Box::new(
-                honk_native_api::gateway::GatewayNativeApiBridge::new(),
-            )),
-        ))
-        .await;
-        launch::log_fatal_result(result)
-    })
+        let daemon = DaemonArgs::from_core_cli(&cli, own_config);
+        (daemon, cli)
+    };
+    #[cfg(not(all(unix, feature = "ebpf")))]
+    let daemon = {
+        let cli = DaemonCli::parse_from(args);
+        DaemonArgs::from_daemon_cli(cli, own_config)?
+    };
+
+    let mut data_dir_lock = None;
+    let mut db_startup: Option<honk_native_api::gateway::PortableDbStartup> = None;
+
+    let mut cfg = match daemon.store {
+        launch::ConfigStoreArg::File => {
+            let path_str = launch::config_path_str(&daemon.config_path)?;
+            honk_config::Config::from_file(path_str).with_context(|| {
+                format!("failed to parse config '{}'", daemon.config_path.display())
+            })?
+        }
+        launch::ConfigStoreArg::Db => {
+            let data_dir = daemon
+                .data_dir
+                .clone()
+                .unwrap_or_else(honk_config::paths::default_data_dir);
+            data_dir_lock = Some(honk_platform::secure_fs::acquire_data_dir_instance_lock(
+                &data_dir,
+                std::time::Duration::ZERO,
+            )?);
+            let entry = std::fs::canonicalize(&daemon.config_path)
+                .or_else(|_| std::path::absolute(&daemon.config_path))?;
+            let mut diags = Vec::new();
+            let opened =
+                honk_native_api::gateway::PortableDbStartup::open(&entry, &data_dir, &mut diags)?;
+            let loaded = opened.config().clone();
+            db_startup = Some(opened);
+            loaded
+        }
+    };
+
+    honk_config::inbound::synthesize_cli_tun(&mut cfg, daemon.cli_tun.as_ref()).with_context(
+        || {
+            format!(
+                "CLI --tun conflict with config '{}'",
+                daemon.config_path.display()
+            )
+        },
+    )?;
+    honk_core::box_runtime::admit_compiled_features(&cfg)?;
+    let has_ebpf_runtime = cfg!(all(unix, feature = "ebpf"));
+    let backend = launch::decide_backend(
+        launch::TargetPlatform::current(),
+        cfg.has_ebpf_inbound(),
+        daemon.mock_ebpf,
+        daemon.explicit_real_args,
+        has_ebpf_runtime,
+        has_ebpf_runtime,
+    )?;
+    anyhow::ensure!(
+        daemon.outbound.is_none() || !cfg.has_ebpf_inbound(),
+        "--outbound is not supported with ebpf inbounds"
+    );
+
+    match backend {
+        launch::DatapathBackend::Userspace => {
+            let runtime = launch::build_tokio_runtime(true, false)?;
+            let result =
+                runtime.block_on(run_userspace_daemon(daemon, cfg, data_dir_lock, db_startup));
+            launch::log_fatal_result(result)
+        }
+        launch::DatapathBackend::MockEbpf | launch::DatapathBackend::RealEbpf => {
+            #[cfg(all(unix, feature = "ebpf"))]
+            {
+                drop(db_startup);
+                drop(data_dir_lock);
+                let runtime = launch::build_tokio_runtime(false, true)?;
+                block_on_worker(&runtime, async move {
+                    let result = Box::pin(honk_core::run_with_apis(
+                        core_cli,
+                        #[cfg(feature = "clash_api")]
+                        Some(Box::new(honk_clash_api::gateway::from_launch)),
+                        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+                        Some(Box::new(honk_clash_api::v2ray_api_component)),
+                        Some(Box::new(
+                            honk_native_api::gateway::GatewayNativeApiBridge::new(),
+                        )),
+                    ))
+                    .await;
+                    launch::log_fatal_result(result)
+                })
+            }
+            #[cfg(not(all(unix, feature = "ebpf")))]
+            {
+                unreachable!("decide_backend only returns eBPF backends when unix+ebpf is enabled")
+            }
+        }
+    }
 }
 
 #[cfg(not(all(unix, feature = "ebpf")))]
@@ -199,12 +377,11 @@ struct DaemonCli {
     auto_route: bool,
 }
 
-#[cfg(all(not(all(unix, feature = "ebpf")), feature = "clash_api"))]
+#[cfg(feature = "clash_api")]
 type UserspaceLogHandle = honk_core::clash_log::ClashLogHandle;
-#[cfg(all(not(all(unix, feature = "ebpf")), not(feature = "clash_api")))]
+#[cfg(not(feature = "clash_api"))]
 type UserspaceLogHandle = ();
 
-#[cfg(not(all(unix, feature = "ebpf")))]
 fn init_userspace_logging(
     debug: bool,
     disable_timestamp: bool,
@@ -258,29 +435,17 @@ fn init_userspace_logging(
     }
 }
 
-#[cfg(not(all(unix, feature = "ebpf")))]
-fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
-    use clap::Parser as _;
-
-    launch::validate_raw_daemon_args(&args, launch::TargetPlatform::current())?;
-    honk_platform::configure_process_environment();
-    let _timer_resolution = honk_platform::enable_high_resolution_timer();
-    #[cfg(all(feature = "jemalloc", target_os = "linux"))]
-    disable_transparent_huge_pages()?;
-
-    let cli = DaemonCli::parse_from(args);
-    let runtime = launch::build_tokio_runtime(true, false)?;
-    let result = runtime.block_on(run_userspace_daemon(cli, own_config));
-    launch::log_fatal_result(result)
-}
-
-#[cfg(not(all(unix, feature = "ebpf")))]
-async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Result<()> {
+async fn run_userspace_daemon(
+    daemon: DaemonArgs,
+    mut cfg: honk_config::Config,
+    data_dir_lock: Option<honk_platform::secure_fs::FileLock>,
+    mut db_startup: Option<honk_native_api::gateway::PortableDbStartup>,
+) -> anyhow::Result<()> {
     use std::sync::Arc;
 
     use anyhow::Context as _;
     use honk_core::box_runtime::{
-        EbpfInboundStub, EngineBackgroundComponent, RuntimeAssembly, assemble_box_runtime,
+        EngineBackgroundComponent, RuntimeAssembly, assemble_box_runtime,
     };
     use honk_core::flow_router::ProcessLookupFn;
     use honk_inbound::InboundRouter;
@@ -289,62 +454,7 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     use crate::process::lookup_process_name;
     use crate::route::{StartupBypassSnapshot, collect_bypass_server_ips};
 
-    let config_path = match cli.config {
-        Some(path) => path,
-        None if launch::TargetPlatform::current() == launch::TargetPlatform::Unix
-            && cli.store == ConfigStore::File =>
-        {
-            std::path::PathBuf::from("/etc/honk/config.json")
-        }
-        None => anyhow::bail!("explicit -c/--config <file> is required"),
-    };
-    let cli_tun = cli.tun.then(|| honk_config::inbound::CliTunOptions {
-        name: cli.tun_name.clone(),
-        ip: cli.tun_ip,
-        auto_route: cli.auto_route,
-    });
-    let mut data_dir_lock = None;
-    let mut db_startup: Option<honk_native_api::gateway::PortableDbStartup> = None;
-
-    let mut cfg = match cli.store {
-        ConfigStore::File => {
-            let path_str = launch::config_path_str(&config_path)?;
-            honk_config::Config::from_file(path_str)
-                .with_context(|| format!("failed to parse config '{}'", config_path.display()))?
-        }
-        ConfigStore::Db => {
-            let data_dir = cli
-                .data_dir
-                .clone()
-                .unwrap_or_else(honk_config::paths::default_data_dir);
-            data_dir_lock = Some(honk_platform::secure_fs::acquire_data_dir_instance_lock(
-                &data_dir,
-                std::time::Duration::ZERO,
-            )?);
-            let entry = std::fs::canonicalize(&config_path)
-                .or_else(|_| std::path::absolute(&config_path))?;
-            let mut diags = Vec::new();
-            let opened =
-                honk_native_api::gateway::PortableDbStartup::open(&entry, &data_dir, &mut diags)?;
-            let loaded = opened.config().clone();
-            db_startup = Some(opened);
-            loaded
-        }
-    };
-    honk_config::inbound::synthesize_cli_tun(&mut cfg, cli_tun.as_ref())
-        .with_context(|| format!("CLI --tun conflict with config '{}'", config_path.display()))?;
-    honk_core::box_runtime::admit_compiled_features(&cfg)?;
-    let explicit_real_args = cli.bpf_object.is_some() || cli.bpf_pin_root.is_some();
-    let _backend = launch::decide_backend(
-        launch::TargetPlatform::current(),
-        cfg.has_ebpf_inbound(),
-        cli.mock_ebpf,
-        explicit_real_args,
-        false,
-        false,
-    )?;
-
-    let log_file_path = cli
+    let log_file_path = daemon
         .log_file
         .as_deref()
         .map(honk_config::paths::resolve_artifact_path)
@@ -353,12 +463,19 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             path => Some(honk_config::paths::resolve_artifact_path(path)),
         });
     #[cfg(feature = "clash_api")]
-    let log_handle =
-        init_userspace_logging(cli.debug, cli.disable_timestamp, log_file_path.as_deref())?;
+    let log_handle = init_userspace_logging(
+        daemon.debug,
+        daemon.disable_timestamp,
+        log_file_path.as_deref(),
+    )?;
     #[cfg(not(feature = "clash_api"))]
-    init_userspace_logging(cli.debug, cli.disable_timestamp, log_file_path.as_deref())?;
+    init_userspace_logging(
+        daemon.debug,
+        daemon.disable_timestamp,
+        log_file_path.as_deref(),
+    )?;
 
-    let effective_data_dir = cli.data_dir.clone().or_else(|| {
+    let effective_data_dir = daemon.data_dir.clone().or_else(|| {
         let d = cfg.runtime().data_dir.trim();
         (!d.is_empty()).then(|| std::path::PathBuf::from(d))
     });
@@ -452,17 +569,17 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     });
     let core = honk_core::engine::EngineCore::build_with_observation(
         &cfg,
-        cli.outbound.as_deref(),
+        daemon.outbound.as_deref(),
         // Only Windows has a lookup; elsewhere it always returns nothing.
         cfg!(windows).then(|| Arc::new(lookup_process_name) as ProcessLookupFn),
         None,
         instance_locked,
-        config_path.parent(),
+        daemon.config_path.parent(),
         native_observation
             .as_ref()
             .map(|obs| obs.core_observation()),
     )?;
-    core.set_os_resolver(cli.tun.then_some(cli.tun_dns.into()));
+    core.set_os_resolver(daemon.tun.then_some(daemon.tun_dns.into()));
     core.publish_mode();
     let router: Arc<dyn InboundRouter> = core.flow_router();
 
@@ -471,16 +588,15 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
         RuntimeAssembly {
             core: Arc::clone(&core),
             inbound_router: Arc::clone(&router),
-            inbound_slot: cfg
-                .has_ebpf_inbound()
-                .then(|| Arc::new(EbpfInboundStub) as Arc<dyn honk_adapter::Lifecycle>),
+            inbound_slot: None,
             background: EngineBackgroundComponent::new(Arc::clone(&core)),
         },
     )?;
     #[cfg(feature = "clash_api")]
     let _clash_reload_task = {
-        let (reload_requester, mut reload_rx) =
-            honk_core::configuration::ReloadRequester::new(own_config.then(|| config_path.clone()));
+        let (reload_requester, mut reload_rx) = honk_core::configuration::ReloadRequester::new(
+            daemon.own_config.then(|| daemon.config_path.clone()),
+        );
         if let Some(clash_api) = honk_clash_api::gateway::GatewayClashApiComponent::from_engine(
             &cfg,
             Arc::clone(&core),
@@ -489,8 +605,8 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
         )? {
             box_rt.register_component(Arc::new(clash_api));
             let reload_core = Arc::clone(&core);
-            let reload_path = config_path.clone();
-            let reload_cli_tun = cli_tun.clone();
+            let reload_path = daemon.config_path.clone();
+            let reload_cli_tun = daemon.cli_tun.clone();
             Some(tokio::spawn(async move {
                 while let Some(answer) = reload_rx.recv().await {
                     let outcome = async {
@@ -532,8 +648,8 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     if let Some(obs) = native_observation
         && let Some(native_api) = honk_native_api::gateway::UnifiedNativeApiComponent::from_engine(
             &cfg,
-            &config_path,
-            own_config,
+            &daemon.config_path,
+            daemon.own_config,
             Arc::clone(&core),
             obs,
             None,
@@ -544,10 +660,10 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             Some(db) => native_api.with_db(db),
             None => native_api,
         };
-        box_rt.register_component(Arc::new(native_api.with_cli_tun(cli_tun.clone())));
+        box_rt.register_component(Arc::new(native_api.with_cli_tun(daemon.cli_tun.clone())));
     }
     let bypass_snapshot = StartupBypassSnapshot::new();
-    if cli.tun && cli.auto_route {
+    if daemon.tun && daemon.auto_route {
         let bypass_ips = bypass_snapshot
             .get_or_collect(|| collect_bypass_server_ips(&cfg))
             .await
@@ -559,25 +675,28 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     core.attach_box_runtime(&box_rt);
     purge_allocator_pages();
 
+    #[cfg(unix)]
+    let (mut sighup, mut sigterm) = (
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+    );
+
     info!(
         inbounds = cfg.inbounds.len(),
         endpoints = cfg.endpoints.len(),
-        tun = cli.tun,
+        tun = daemon.tun,
         "honk-box unified BoxRuntime started; press Ctrl-C to stop"
     );
     #[cfg(unix)]
     {
-        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
                 _ = sigterm.recv() => break,
                 _ = sighup.recv() => {
                     match honk_core::configuration::load_and_prepare_file_reload(
-                        &config_path,
-                        cli_tun.as_ref(),
+                        &daemon.config_path,
+                        daemon.cli_tun.as_ref(),
                         false,
                     )
                     .await
@@ -585,7 +704,10 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
                         Ok(new_cfg) => match core.reload_config(new_cfg, Vec::new()).await {
                             Ok(outcome) if outcome.accepted() => {
                                 purge_allocator_pages();
-                                info!(config = %config_path.display(), "SIGHUP configuration reloaded");
+                                info!(
+                                    config = %daemon.config_path.display(),
+                                    "SIGHUP configuration reloaded"
+                                );
                             }
                             Ok(_) => {
                                 tracing::warn!("SIGHUP reload rejected; keeping active config")
