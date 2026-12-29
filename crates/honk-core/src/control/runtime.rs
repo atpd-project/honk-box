@@ -339,7 +339,7 @@ impl ControlPlane {
         );
         self.pending_udp_verdicts = None;
         self.startup_downgrades.record_nfqueue_unavailable();
-        let mut config = self.config.write().await;
+        let mut config = self.core.state.config.write().await;
         disable_nfqueue_for_startup(Arc::make_mut(&mut config), enabled);
     }
 
@@ -349,7 +349,7 @@ impl ControlPlane {
             return;
         }
         // The caller holds reload_lock; never retain Config's guard while awaiting Router.
-        let config = self.config.read().await.clone();
+        let config = self.core.state.config.read().await.clone();
         let planned_config = Arc::clone(&config);
         let (interfaces, default_interface) = match tokio::task::spawn_blocking(move || {
             honk_ebpf_runtime::ebpf::interface::read_and_plan(
@@ -373,7 +373,7 @@ impl ControlPlane {
             return;
         }
         let addresses = config.local_direct_cidrs(default_interface.as_deref());
-        let router = self.router.read().await;
+        let router = self.core.state.router.read().await;
         let unconfirmed: Vec<_> = addresses
             .into_iter()
             .filter(|cidr| {
@@ -403,7 +403,7 @@ impl ControlPlane {
                     Err(super::client::ControlError::Unavailable)
                 } else {
                     let view = self.core.view();
-                    let config = self.config.read().await;
+                    let config = self.core.state.config.read().await;
                     match request {
                         super::client::ModeRequest::ClashMode(mode) => {
                             self.core
@@ -463,7 +463,7 @@ impl ControlPlane {
                 let authorized = if outcome.accepted() {
                     info!(?outcome, "SIGHUP reload request {request_id} applied");
                     *self.core.authorizations.lock() = subscription_authorizations.clone();
-                    let config = self.config.read().await;
+                    let config = self.core.state.config.read().await;
                     subscription_authorizations.committed(&config.subscriptions)
                 } else {
                     info!("SIGHUP reload request {request_id} rejected");
@@ -506,7 +506,7 @@ impl ControlPlane {
             }
             ControlCommand::NetworkChanged => {
                 let _reload = self.core.reload_lock.lock().await;
-                let current = self.config.read().await.clone();
+                let current = self.core.state.config.read().await.clone();
                 let client_subnet_auto = matches!(
                     current.dns.client_subnet_mode(),
                     Ok(Some(honk_config::dns::DnsClientSubnet::Auto { .. }))
@@ -561,7 +561,7 @@ impl ControlPlane {
                     .runtime_provider()
                     .current()
                     .invalidate_upstream_addrs();
-                self.alive_set.notify_network_change();
+                self.core.alive_set.notify_network_change();
                 if let Some(watcher) = &self.vpn_watcher {
                     watcher.notify();
                 }
@@ -597,7 +597,7 @@ impl ControlPlane {
                 (ReloadOutcome::Rejected, Some(error.diagnostic.code))
             }
         };
-        let config = self.config.read().await;
+        let config = self.core.state.config.read().await;
         honk_provider::subscription::SubscriptionMergeReply {
             outcome,
             node_count: config
@@ -651,7 +651,7 @@ impl ControlPlane {
             }
             Cmd::SetClashMode { mode, result } => {
                 let _reload = self.core.reload_lock.lock().await;
-                let (view, config) = (self.core.view(), self.config.read().await);
+                let (view, config) = (self.core.view(), self.core.state.config.read().await);
                 let _ = result.send(
                     self.core
                         .state
@@ -662,7 +662,7 @@ impl ControlPlane {
             }
             Cmd::SetClashGlobalSelection { selection, result } => {
                 let _reload = self.core.reload_lock.lock().await;
-                let (view, config) = (self.core.view(), self.config.read().await);
+                let (view, config) = (self.core.view(), self.core.state.config.read().await);
                 let _ = result.send(
                     self.core
                         .state
@@ -679,17 +679,17 @@ impl ControlPlane {
 
     pub(super) fn spawn_handle(&self) -> ControlPlaneHandle {
         #[cfg(test)]
-        self.connection_tracker.enable();
+        self.core.connection_tracker.enable();
         ControlPlaneHandle {
-            config: self.config.clone(),
-            diagnostics: self.diagnostics.clone(),
+            config: self.core.state.config.clone(),
+            diagnostics: self.core.diagnostics.clone(),
             native: self.core.observation(),
-            router: self.router.clone(),
-            proxy_registry: self.proxy_registry.clone(),
-            runtime_registry: self.runtime_registry.clone(),
-            dns_resolver: self.dns_resolver.clone(),
-            group_manager: self.group_manager.clone(),
-            stats: self.stats.clone(),
+            router: self.core.state.router.clone(),
+            proxy_registry: self.core.proxy_registry.clone(),
+            runtime_registry: self.core.state.runtime_registry.clone(),
+            dns_resolver: Arc::new(DnsResolver::with_service(self.core.dns_service())),
+            group_manager: self.core.state.group_manager.clone(),
+            stats: self.core.stats.clone(),
             ebpf: self.ebpf.clone(),
             active_routing_plan: self.active_routing_plan.clone(),
             s1_slot_fences: Arc::clone(&self.s1_slot_fences),
@@ -699,9 +699,9 @@ impl ControlPlane {
             tcp_sniff_neg_cache: self.tcp_sniff_neg_cache.clone(),
             sniffer_pool: self.sniffer_pool.clone(),
             dns_controller: self.dns_controller.clone(),
-            alive_set: self.alive_set.clone(),
-            connection_pool: self.connection_pool.clone(),
-            connection_tracker: self.connection_tracker.clone(),
+            alive_set: self.core.alive_set.clone(),
+            connection_pool: self.core.connection_pool.clone(),
+            connection_tracker: self.core.connection_tracker.clone(),
             tcp_flow_pins: self.tcp_flow_pins.clone(),
             retirement: Arc::clone(&self.retirement),
             mode_state: self

@@ -243,6 +243,8 @@ impl ControlPlane {
         };
         self.core.set_state_db(Some(Arc::clone(&state)));
         let dns_cache = if self
+            .core
+            .state
             .config
             .read()
             .await
@@ -276,12 +278,12 @@ impl ControlPlane {
                 },
             );
         });
-        let cfg = Arc::clone(&*self.config.read().await);
-        let manager = Arc::clone(&self.group_manager.read());
+        let cfg = Arc::clone(&*self.core.state.config.read().await);
+        let manager = Arc::clone(&self.core.state.group_manager.read());
         let (cache_db, mode_db) = open_state_cache_sync(
             &cfg,
             &manager,
-            &self.alive_set,
+            &self.core.alive_set,
             Some(&state),
             legacy.as_ref(),
             Some(&reporter),
@@ -292,8 +294,8 @@ impl ControlPlane {
         *self.core.state_tick.lock() = Some(start_state_tick(
             state,
             cache_db.clone(),
-            Arc::clone(&self.alive_set),
-            Arc::clone(&self.config),
+            Arc::clone(&self.core.alive_set),
+            Arc::clone(&self.core.state.config),
         ));
         if self.datapath_flags.is_none() && !self.mode_state_initialized {
             self.core

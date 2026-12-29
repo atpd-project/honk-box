@@ -18,8 +18,8 @@ fn warning(code: &'static str, line: usize) -> Vec<DetailedDiagnostic> {
 }
 
 async fn snapshot(cp: &ControlPlane) -> DiagnosticSnapshot {
-    let config = cp.config.read().await;
-    cp.diagnostics.read().snapshot(&config.subscriptions)
+    let config = cp.core.state.config.read().await;
+    cp.core.diagnostics.read().snapshot(&config.subscriptions)
 }
 
 async fn fixture(config: Config, buckets: DiagnosticBuckets) -> ControlPlane {
@@ -34,7 +34,7 @@ async fn fixture(config: Config, buckets: DiagnosticBuckets) -> ControlPlane {
 }
 
 async fn reload(cp: &ControlPlane, config: Config, diagnostics: Vec<DetailedDiagnostic>) -> bool {
-    let current = cp.config.read().await;
+    let current = cp.core.state.config.read().await;
     let mut authorizations = SubscriptionAuthorizations::new(&current.subscriptions).unwrap();
     drop(current);
     cp.apply_sighup_config(
@@ -84,7 +84,7 @@ async fn refresh(
     diagnostics: Vec<DetailedDiagnostic>,
     stale: bool,
 ) -> Result<bool, honk_config::error::DetailedConfigError> {
-    let config = cp.config.read().await;
+    let config = cp.core.state.config.read().await;
     let authorizations = SubscriptionAuthorizations::new(&config.subscriptions).unwrap();
     let revision = authorizations.revision(provider.id).unwrap() - u64::from(stale);
     drop(config);
@@ -138,7 +138,7 @@ async fn c14_startup_snapshot_follows_body_and_collection_admission() {
     assert_eq!(active.diagnostics.len(), 2);
     assert_eq!(active.diagnostics[0].code, "static");
     assert_eq!(active.diagnostics[1].source, 1);
-    assert_eq!(cp.config.read().await.node_count(), 1);
+    assert_eq!(cp.core.state.config.read().await.node_count(), 1);
     server.await.unwrap();
     supervisor.shutdown().await.unwrap();
 }
@@ -167,7 +167,9 @@ async fn c14_reload_replaces_snapshot_at_commit() {
     assert_eq!(active.generation, 1);
     assert_eq!(active.diagnostics[0].code, "new");
     assert_eq!(
-        cp.config.read().await.routing.rules[0].condition.domain,
+        cp.core.state.config.read().await.routing.rules[0]
+            .condition
+            .domain,
         ["reload.example"]
     );
 }
@@ -190,7 +192,7 @@ async fn c14_public_reload_replaces_full_candidate_provenance() {
         .await
     );
 
-    assert_eq!(cp.config.read().await.as_ref(), &candidate);
+    assert_eq!(cp.core.state.config.read().await.as_ref(), &candidate);
     assert_eq!(
         snapshot(&cp)
             .await
@@ -242,7 +244,7 @@ async fn c14_duplicate_provider_buckets_reject_even_an_unchanged_config() {
     };
     assert!(!cp.reload_runtime_config(config.clone(), duplicate).await);
     assert_eq!(snapshot(&cp).await, before);
-    assert_eq!(cp.config.read().await.as_ref(), &config);
+    assert_eq!(cp.core.state.config.read().await.as_ref(), &config);
 }
 
 #[tokio::test]
@@ -261,7 +263,9 @@ async fn c14_public_merge_projects_unconfigured_provider_provenance() {
         .await;
 
     assert!(
-        cp.config
+        cp.core
+            .state
+            .config
             .read()
             .await
             .nodes()
@@ -288,7 +292,10 @@ async fn c14_sighup_retains_rebased_provider_provenance() {
 
     assert!(reload(&cp, candidate, warning("replacement", 2)).await);
 
-    assert_eq!(cp.config.read().await.nodes_vec(), retained_nodes);
+    assert_eq!(
+        cp.core.state.config.read().await.nodes_vec(),
+        retained_nodes
+    );
     assert_eq!(
         snapshot(&cp)
             .await
@@ -314,7 +321,16 @@ async fn c14_network_refresh_preserves_active_provenance() {
         },
     )
     .await;
-    assert!(cp.config.read().await.dns.resolved_client_subnet.is_some());
+    assert!(
+        cp.core
+            .state
+            .config
+            .read()
+            .await
+            .dns
+            .resolved_client_subnet
+            .is_some()
+    );
     let before = snapshot(&cp).await;
     let mut authorizations = SubscriptionAuthorizations::new(&[]).unwrap();
 
@@ -331,8 +347,17 @@ async fn c14_network_refresh_preserves_active_provenance() {
     assert_eq!(after.diagnostics, before.diagnostics);
     assert_eq!(after.sources, before.sources);
     assert!(after.generation > before.generation);
-    assert!(cp.config.read().await.dns.resolved_client_subnet.is_none());
-    assert_eq!(cp.config.read().await.routing, expected_routing);
+    assert!(
+        cp.core
+            .state
+            .config
+            .read()
+            .await
+            .dns
+            .resolved_client_subnet
+            .is_none()
+    );
+    assert_eq!(cp.core.state.config.read().await.routing, expected_routing);
 }
 
 #[tokio::test]
@@ -347,7 +372,7 @@ async fn c14_failed_reload_keeps_active_snapshot() {
     .await;
     let before = snapshot(&cp).await;
     assert_eq!(before.diagnostics[0].code, "active");
-    let original = cp.config.read().await.clone();
+    let original = cp.core.state.config.read().await.clone();
     let mut config = original.as_ref().clone();
     config.log.level = "debug".into();
     assert!(
@@ -361,7 +386,7 @@ async fn c14_failed_reload_keeps_active_snapshot() {
         .await
     );
     assert_eq!(snapshot(&cp).await, before);
-    assert_eq!(*cp.config.read().await, original);
+    assert_eq!(*cp.core.state.config.read().await, original);
 }
 
 #[tokio::test]
@@ -378,7 +403,7 @@ async fn c14_equal_reload_replaces_provenance_without_new_generation() {
         .await
     );
     let before = snapshot(&cp).await;
-    let config = cp.config.read().await.as_ref().clone();
+    let config = cp.core.state.config.read().await.as_ref().clone();
     assert!(
         cp.reload_runtime_config(
             config,
@@ -416,7 +441,9 @@ async fn c14_provider_refresh_replaces_only_its_bucket() {
     assert_eq!(after.diagnostics[0], before.diagnostics[0]);
     assert_eq!(after.diagnostics[2], before.diagnostics[2]);
     assert!(
-        cp.config
+        cp.core
+            .state
+            .config
             .read()
             .await
             .nodes()
@@ -445,7 +472,7 @@ async fn c14_unchanged_authorized_refresh_replaces_provenance() {
 }
 
 async fn provider_diagnostic(cp: &ControlPlane, id: uuid::Uuid) -> DetailedDiagnostic {
-    let diagnostics = cp.diagnostics.read();
+    let diagnostics = cp.core.diagnostics.read();
     let (_, provider) = diagnostics
         .buckets
         .providers
@@ -489,7 +516,9 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
     let mut candidate = config.clone();
     candidate.subscriptions[0].source = declaring(&moved);
     assert!(reload(&cp, candidate, warning("static", 2)).await);
-    let included = cp.config.read().await.subscriptions[0].source.clone();
+    let included = cp.core.state.config.read().await.subscriptions[0]
+        .source
+        .clone();
     assert_eq!(included.as_ref().unwrap().0.index(), 1);
     assert_eq!(
         provider_diagnostic(&cp, provider.id).await.source,
@@ -498,7 +527,7 @@ async fn c14_provider_diagnostics_follow_the_declaring_file_across_reloads() {
 
     // Shifting it within that file leaves the configuration equal.
     let shifted = DiagnosticSources::new(Some("/private/config.json".into()));
-    let mut candidate = cp.config.read().await.as_ref().clone();
+    let mut candidate = cp.core.state.config.read().await.as_ref().clone();
     candidate.subscriptions[0].source = declaring(&shifted);
     let expected = candidate.subscriptions[0].source.clone().unwrap().0;
     let generation = snapshot(&cp).await.generation;
@@ -530,7 +559,7 @@ async fn c14_rejected_refresh_keeps_nodes_and_diagnostics() {
             .is_err()
     );
     assert_eq!(snapshot(&cp).await, before);
-    assert_eq!(cp.config.read().await.as_ref(), &config);
+    assert_eq!(cp.core.state.config.read().await.as_ref(), &config);
 }
 
 #[tokio::test]
@@ -557,7 +586,7 @@ async fn refresh_drops_nodes_another_provider_published() {
                 .unwrap()
         );
 
-        let config = cp.config.read().await.clone();
+        let config = cp.core.state.config.read().await.clone();
         let published: Vec<_> = config
             .nodes()
             .map(|node| (node.name.as_str(), node.subscription_id))
@@ -585,7 +614,7 @@ async fn c14_stale_equal_refresh_keeps_nodes_and_diagnostics() {
         .unwrap()
     );
     assert_eq!(snapshot(&cp).await, before);
-    assert_eq!(cp.config.read().await.as_ref(), &config);
+    assert_eq!(cp.core.state.config.read().await.as_ref(), &config);
 }
 
 #[tokio::test]
@@ -603,7 +632,7 @@ async fn c14_empty_refresh_has_no_body_snapshot() {
     cp.merge_subscription_nodes(provider.id, Vec::new(), Vec::new())
         .await;
     assert_eq!(snapshot(&cp).await, before);
-    assert_eq!(cp.config.read().await.as_ref(), &config);
+    assert_eq!(cp.core.state.config.read().await.as_ref(), &config);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

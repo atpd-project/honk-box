@@ -165,7 +165,7 @@ fn fixture(
     let drain = Arc::new(DrainTracker::new());
     let state = udp_ingress::UdpLoopState {
         udp_pool: Arc::clone(&plane.udp_pool),
-        stats: Arc::clone(&plane.stats),
+        stats: Arc::clone(&plane.core.stats),
         udp_concurrency_limit: Arc::clone(&plane.udp_concurrency_limit),
         dns_controller: Arc::clone(&plane.dns_controller),
         drain,

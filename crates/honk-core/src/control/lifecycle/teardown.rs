@@ -78,7 +78,7 @@ impl ControlPlane {
             }
             epoch.dns.take();
         }
-        let registry = self.runtime_registry.read().clone();
+        let registry = self.core.state.runtime_registry.read().clone();
         registry.begin_retirement();
         if let Some(epoch) = epoch.as_mut() {
             retain_error(&mut error, epoch.maintenance.abort_and_join().await);
@@ -152,14 +152,14 @@ impl ControlPlane {
             })
             .await,
         );
-        self.connection_pool.clear();
+        self.core.connection_pool.clear();
         for runtime in registry.values() {
             for reason in [
                 crate::stats::WarmReason::Udp,
                 crate::stats::WarmReason::Selector,
                 crate::stats::WarmReason::Preconnect,
             ] {
-                self.stats.clear_warm(runtime.node.id, reason);
+                self.core.stats.clear_warm(runtime.node.id, reason);
             }
         }
         self.udp_warm_ids.lock().clear();
@@ -213,7 +213,8 @@ impl ControlPlane {
             retain_error(
                 &mut fatal,
                 cleanup_stage(async {
-                    self.alive_set
+                    self.core
+                        .alive_set
                         .shutdown_health_checks()
                         .await
                         .map_err(anyhow::Error::from)
@@ -244,7 +245,14 @@ impl ControlPlane {
             slot.take();
         }
         if fatal.is_none() && self.is_datapath_healthy() && epoch.is_some() {
-            let wait_for_connections = self.config.read().await.runtime().shutdown_wait_connections;
+            let wait_for_connections = self
+                .core
+                .state
+                .config
+                .read()
+                .await
+                .runtime()
+                .shutdown_wait_connections;
             if wait_for_connections {
                 retain_error(&mut fatal, self.drain_tracker.drain().await.map(|_| ()));
             }

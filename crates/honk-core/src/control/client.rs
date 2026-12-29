@@ -54,7 +54,7 @@ impl super::ControlPlane {
             .take()
             .ok_or_else(|| anyhow::anyhow!("control command receiver is already owned"))?;
         let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
-            &self.config.read().await.subscriptions,
+            &self.core.state.config.read().await.subscriptions,
         )?;
         let drain = Arc::clone(&self.drain_tracker);
         while let Some(command) = receiver.recv().await {

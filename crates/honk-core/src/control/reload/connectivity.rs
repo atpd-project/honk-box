@@ -408,12 +408,12 @@ impl ControlPlane {
     /// Rebuild ordinary groups without replacing the DNS generation. If either graph has an
     /// exit, submit the candidate to [`Self::reload_runtime_config`] without prewriting it.
     pub async fn reload_group_manager(&self) -> anyhow::Result<()> {
-        let router_guard = self.router.read().await;
-        let config = self.config.read().await;
+        let router_guard = self.core.state.router.read().await;
+        let config = self.core.state.config.read().await;
         let router = router_guard.clone();
         drop(router_guard);
         let score = {
-            let current = self.group_manager.read();
+            let current = self.core.state.group_manager.read();
             anyhow::ensure!(
                 !current.has_exits() && config.groups().all(|g| g.exit.is_none()),
                 "group exits require a full configuration reload"
@@ -425,25 +425,29 @@ impl ControlPlane {
         let new_gm = Arc::new(GroupManager::with_alive_set_and_score_state(
             &config_groups,
             &config_nodes,
-            Some(Arc::clone(&self.alive_set)),
+            Some(Arc::clone(&self.core.alive_set)),
             score,
         ));
-        let runtimes = self.runtime_registry.read().clone();
+        let runtimes = self.core.state.runtime_registry.read().clone();
         new_gm.bind_transport_quality(&runtimes);
         // Migrate runtime choices before wiring callbacks: migration must
         // not fire persistence or connection interruption.
-        new_gm.migrate_selector_choices_from(&self.group_manager.read());
+        new_gm.migrate_selector_choices_from(&self.core.state.group_manager.read());
         install_interrupt_callback(
             &new_gm,
             &config_groups,
-            &self.connection_tracker,
-            &self.diagnostics,
-            self.diagnostics.read().generation,
+            &self.core.connection_tracker,
+            &self.core.diagnostics,
+            self.core.diagnostics.read().generation,
             self.core.observation().as_ref(),
         );
         let owns_udp_routes = new_gm.has_udp_route_health();
         if owns_udp_routes {
-            install_selector_warm_callback(&new_gm, &self.selector_warm_notify, &self.alive_set);
+            install_selector_warm_callback(
+                &new_gm,
+                &self.selector_warm_notify,
+                &self.core.alive_set,
+            );
         }
         if let Some(db) = self.core.cache_db() {
             new_gm.set_persist_callback(Some(Arc::new(move |group, network, member| {
@@ -457,10 +461,10 @@ impl ControlPlane {
         let ((added, removed), probe_wake) = {
             #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
             let _after_unlock = self.clash_publication_pause.lock().take();
-            let mut group_manager = self.group_manager.write();
+            let mut group_manager = self.core.state.group_manager.write();
             new_gm.publish_score_membership();
             let probe_wake = publish_group_probe_state(
-                &self.alive_set,
+                &self.core.alive_set,
                 &new_gm,
                 &config,
                 &idle_groups,
@@ -468,7 +472,7 @@ impl ControlPlane {
             );
             let retain_delay = |id: &uuid::Uuid| new_gm.retains_manual_delay(id, &runtimes);
             let changes = if owns_udp_routes || group_manager.has_udp_route_health() {
-                let changes = self.alive_set.sync_registrations_retaining_routes(
+                let changes = self.core.alive_set.sync_registrations_retaining_routes(
                     targets,
                     retain_delay,
                     |id| new_gm.retains_udp_route_health_node(*id),
@@ -476,7 +480,8 @@ impl ControlPlane {
                 new_gm.republish_route_health();
                 changes
             } else {
-                self.alive_set
+                self.core
+                    .alive_set
                     .sync_registrations_retaining_delays(targets, retain_delay)
             };
             self.active_routing_plan
@@ -485,7 +490,7 @@ impl ControlPlane {
             *group_manager = new_gm;
             let endpoints_guard = self.core.state.endpoints.read();
             let mut published_guard = self.core.state.published_view.write();
-            let generation = self.diagnostics.read().generation;
+            let generation = self.core.diagnostics.read().generation;
             self.core.publish_sync_view(
                 &mut published_guard,
                 Arc::clone(&config),

@@ -592,17 +592,26 @@ impl ControlPlane {
         if generation.is_shutdown() {
             return;
         }
-        let has_work = self.config.read().await.runtime().udp_warm_node_count != 0;
+        let has_work = self
+            .core
+            .state
+            .config
+            .read()
+            .await
+            .runtime()
+            .udp_warm_node_count
+            != 0;
         if !has_work {
-            reconcile_udp_warm_retention(&[], &generation, &self.stats, &self.udp_warm_ids).await;
+            reconcile_udp_warm_retention(&[], &generation, &self.core.stats, &self.udp_warm_ids)
+                .await;
             return;
         }
         let connect_timeout = {
-            let config = self.config.read().await;
+            let config = self.core.state.config.read().await;
             Duration::from_millis(config.runtime().connect_timeout_ms)
         };
-        let proxy_registry = self.proxy_registry.clone();
-        let group_manager = self.group_manager.clone();
+        let proxy_registry = self.core.proxy_registry.clone();
+        let group_manager = self.core.state.group_manager.clone();
         let dispatch = Arc::new(
             move |generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
                   node_id: uuid::Uuid| {
@@ -667,10 +676,10 @@ impl ControlPlane {
         );
         let (stop, stopping) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(run_udp_warm_coordinator(
-            self.config.clone(),
-            self.group_manager.clone(),
+            self.core.state.config.clone(),
+            self.core.state.group_manager.clone(),
             generation,
-            self.stats.clone(),
+            self.core.stats.clone(),
             dispatch,
             self.udp_warm_ids.clone(),
             self.selector_warm_notify.clone(),
@@ -704,16 +713,16 @@ impl ControlPlane {
         }
         let (stop, stopping) = tokio::sync::watch::channel(false);
         let handle = tokio::spawn(run_selector_warm_coordinator(SelectorWarmCoordinator {
-            config: self.config.clone(),
-            group_manager: self.group_manager.clone(),
+            config: self.core.state.config.clone(),
+            group_manager: self.core.state.group_manager.clone(),
             notify: self.selector_warm_notify.clone(),
             stop: stopping,
             resources: SelectorWarmResources {
                 generation,
-                proxy_registry: self.proxy_registry.clone(),
-                connection_pool: self.connection_pool.clone(),
-                group_manager: self.group_manager.clone(),
-                stats: self.stats.clone(),
+                proxy_registry: self.core.proxy_registry.clone(),
+                connection_pool: self.core.connection_pool.clone(),
+                group_manager: self.core.state.group_manager.clone(),
+                stats: self.core.stats.clone(),
                 selected_ids: self.selector_warm_ids.clone(),
                 bare_warm: self.selector_bare_warm.clone(),
             },

@@ -62,13 +62,13 @@ impl HealthUpdates {
                 callback_wake.notify_one();
             }
         };
-        plane.alive_set.set_connectivity_callback({
+        plane.core.alive_set.set_connectivity_callback({
             let enqueue = enqueue.clone();
             // The current manager resolves dependencies at delivery. A manager-only
             // rebuild can change them without updating the committed slot index.
             move |node| enqueue((node, None))
         });
-        plane.alive_set.set_routed_udp_connectivity_callback({
+        plane.core.alive_set.set_routed_udp_connectivity_callback({
             let enqueue = enqueue.clone();
             // Routed evidence has no numeric slot hint. Share the raw event key so
             // a concurrent update of the same node and slot can coalesce.
@@ -81,10 +81,10 @@ impl HealthUpdates {
             }));
         let publisher = Arc::new(OutboundHealthPublisher::new(
             plane.ebpf.clone(),
-            plane.config.clone(),
+            plane.core.state.config.clone(),
             plane.active_routing_plan.clone(),
-            plane.group_manager.clone(),
-            plane.alive_set.clone(),
+            plane.core.state.group_manager.clone(),
+            plane.core.alive_set.clone(),
         ));
         let task_pending = Arc::clone(&pending);
         let task_wake = Arc::clone(&wake);
@@ -122,7 +122,7 @@ impl HealthUpdates {
 
 impl ControlPlane {
     pub(crate) async fn bind_runtime_listeners(&self) -> anyhow::Result<BoundListeners> {
-        let config = self.config.read().await;
+        let config = self.core.state.config.read().await;
         let tproxy_port = config.ebpf_inbound().tproxy_port;
         let tproxy_mark = config.ebpf_inbound().tproxy_mark;
         let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
@@ -248,7 +248,7 @@ impl ControlPlane {
     }
 
     pub(crate) async fn configure_health_loop(&mut self) {
-        let cfg = self.config.read().await.clone();
+        let cfg = self.core.state.config.read().await.clone();
         let interval_secs = cfg.runtime().check_interval_secs;
         let check_timeout = Duration::from_secs(5);
         let service = self.dns_controller.dns_service();
@@ -278,12 +278,12 @@ impl ControlPlane {
         self.core.set_quic_score_target(quic_score_target.clone());
         crate::engine::build::install_health_probers(
             &cfg,
-            self.config.clone(),
-            self.proxy_registry.clone(),
-            self.runtime_registry.clone(),
-            self.group_manager.clone(),
-            self.stats.clone(),
-            &self.alive_set,
+            self.core.state.config.clone(),
+            self.core.proxy_registry.clone(),
+            self.core.state.runtime_registry.clone(),
+            self.core.state.group_manager.clone(),
+            self.core.stats.clone(),
+            &self.core.alive_set,
             resolver,
             recovery_resolver,
             quic_score_target,
@@ -294,7 +294,8 @@ impl ControlPlane {
             check_timeout.as_secs()
         );
         self.health_task = Some(
-            self.alive_set
+            self.core
+                .alive_set
                 .spawn_health_check_loop(Duration::from_secs(interval_secs), check_timeout),
         );
     }
@@ -343,10 +344,10 @@ impl ControlPlane {
                 epoch.dns = Some(bound.spawn(
                     self.dns_controller.clone(),
                     self.concurrency_limit.clone(),
-                    self.stats.clone(),
+                    self.core.stats.clone(),
                     self.drain_tracker.clone(),
                     self.core.observation(),
-                    self.diagnostics.clone(),
+                    self.core.diagnostics.clone(),
                 )?);
             }
             #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
@@ -410,7 +411,7 @@ impl ControlPlane {
             epoch.removals = Some(spawn_retirement_worker(
                 self.udp_pool.clone(),
                 self.ebpf.clone(),
-                self.connection_tracker.clone(),
+                self.core.connection_tracker.clone(),
                 removal_tx,
                 self.tcp_flow_pins.clone(),
                 Arc::clone(&self.retirement),
@@ -432,13 +433,13 @@ impl ControlPlane {
             // Persisted Selector choices can change after ControlPlane construction.
             // Publish their slots before the candidate epoch opens admission.
             {
-                let _config = self.config.read().await;
+                let _config = self.core.state.config.read().await;
                 let mut ebpf = self.ebpf.write().await;
-                let manager = self.group_manager.read();
+                let manager = self.core.state.group_manager.read();
                 let snapshot = initial_route_connectivity(
                     &self.active_routing_plan.read().plan,
                     &manager,
-                    &self.alive_set,
+                    &self.core.alive_set,
                 );
                 publish_group_connectivity(ebpf.as_mut(), &snapshot)?;
             }
@@ -499,7 +500,14 @@ impl ControlPlane {
             .is_some_and(|queue| queue.sequence_ready);
         #[cfg(not(feature = "ebpf"))]
         let queue_ready = false;
-        let vpn_gate = self.config.read().await.ebpf_inbound().vpn_server_bypass();
+        let vpn_gate = self
+            .core
+            .state
+            .config
+            .read()
+            .await
+            .ebpf_inbound()
+            .vpn_server_bypass();
         let parsed_gate =
             vpn_gate.map_err(|(field, message)| anyhow::anyhow!("{field} {message}"))?;
         if let Some(gate) = &parsed_gate {
@@ -529,20 +537,20 @@ impl ControlPlane {
     }
 
     pub(crate) async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
-        let registry = self.runtime_registry.clone();
+        let registry = self.core.state.runtime_registry.clone();
         let dns = self.dns_controller.runtime_provider();
-        let groups = self.group_manager.clone();
+        let groups = self.core.state.group_manager.clone();
         let tasks = &mut epoch.maintenance.0;
         tasks.push(self.udp_pool.spawn_janitor());
         tasks.push(self.sniffer_pool.spawn_janitor());
         tasks.push(super::tcp_sniff::spawn_sniff_neg_cache_janitor(
             self.tcp_sniff_neg_cache.clone(),
         ));
-        tasks.push(self.connection_pool.spawn_janitor());
+        tasks.push(self.core.connection_pool.spawn_janitor());
         tasks.push(tokio::spawn(run_tcp_admission_scaler(
             self.concurrency_limit.clone(),
-            self.resource_budget,
-            self.stats.clone(),
+            self.core.resource_budget,
+            self.core.stats.clone(),
             self.tcp_admission_target.clone(),
         )));
         tasks.push(tokio::spawn(async move {
@@ -564,7 +572,7 @@ impl ControlPlane {
             }
         }));
         self.start_preconnect().await;
-        let generation = self.runtime_registry.read().clone();
+        let generation = self.core.state.runtime_registry.read().clone();
         self.start_udp_warm_coordinator(generation.clone()).await;
         self.start_selector_warm_coordinator(generation).await;
     }
@@ -746,7 +754,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }
@@ -867,7 +875,7 @@ impl ControlPlane {
                         }
                         let handle = self.spawn_handle();
                         let guard = ConnectionGuard::new(self.drain_tracker.clone());
-                        let flow = self.stats.track_tcp_flow();
+                        let flow = self.core.stats.track_tcp_flow();
                         active.tcp.spawn(async move {
                             let (_permit, _guard, _flow) = (permit, guard, flow);
                             if let Err(error) = handle.serve_connection(stream, address).await {
@@ -902,7 +910,7 @@ impl ControlPlane {
     pub async fn run(&mut self) -> anyhow::Result<()> {
         let mut commands = self.take_command_rx();
         let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
-            &self.config.read().await.subscriptions,
+            &self.core.state.config.read().await.subscriptions,
         )?;
         let mut epoch = None;
         let startup = async {
@@ -946,7 +954,7 @@ async fn health_setup_and_shutdown_do_not_wait_for_dns() {
     config.push_node(node);
     let mut plane = control_plane(config);
     let (started, mut lookups) = mpsc::unbounded_channel();
-    plane.alive_set.set_resolver(Arc::new(move |host, _| {
+    plane.core.alive_set.set_resolver(Arc::new(move |host, _| {
         let _ = started.send(host);
         Box::pin(std::future::pending())
     }));
@@ -959,7 +967,7 @@ async fn health_setup_and_shutdown_do_not_wait_for_dns() {
     })
     .await
     .expect("the health loop never looked up the check URL");
-    tokio::time::timeout(limit, plane.alive_set.shutdown_health_checks())
+    tokio::time::timeout(limit, plane.core.alive_set.shutdown_health_checks())
         .await
         .expect("shutdown waited for DNS")
         .unwrap();

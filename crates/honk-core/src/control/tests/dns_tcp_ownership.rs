@@ -241,7 +241,7 @@ fn netns_tcp_dns_queued_must_handoff_cannot_alias_reordered_group() {
         let handle = plane.spawn_handle();
         let retirement = support::TestRetirement::start(&handle);
         store_active_tcp_flow(&handle, destination, peer).await?;
-        let mut replacement = plane.config.read().await.as_ref().clone();
+        let mut replacement = plane.core.state.config.read().await.as_ref().clone();
         let mut groups = replacement.groups_vec();
         groups.swap(0, 1);
         replacement.set_groups(groups);
@@ -315,7 +315,7 @@ fn netns_tcp_dns_must_keeps_pinned_node_and_runtime_across_reload() {
         .await??;
         assert_eq!(&received[..2], &wire[..2]);
 
-        let mut replacement = plane.config.read().await.as_ref().clone();
+        let mut replacement = plane.core.state.config.read().await.as_ref().clone();
         replacement.push_node(new_node.clone());
         replacement
             .groups_mut()

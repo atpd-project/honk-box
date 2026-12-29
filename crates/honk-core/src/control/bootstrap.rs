@@ -310,7 +310,6 @@ impl ControlPlane {
         let mut dns_service = honk_dns::DnsService::with_provider(Arc::clone(&runtime_provider));
         dns_service.audit = dns_audit;
         dns_service.reverse.set_enabled(reverse_mapping);
-        let dns_resolver = Arc::new(DnsResolver::with_service(dns_service.clone()));
         let dns_controller = Arc::new(
             crate::control::dns_control::DnsController::new_with_service(
                 dns_service.clone(),
@@ -349,25 +348,25 @@ impl ControlPlane {
         let core = crate::engine::EngineCore::from_gateway_parts(
             crate::engine::build::GatewayCoreParts {
                 started_config: Arc::clone(&config),
-                router: Arc::clone(&router_arc),
+                router: router_arc,
                 initial_router,
-                config: Arc::clone(&config_arc),
-                group_manager: Arc::clone(&group_manager),
+                config: config_arc,
+                group_manager,
                 initial_groups: pinned_groups,
-                runtime_registry: Arc::clone(&runtime_registry),
+                runtime_registry,
                 initial_runtimes: outbound_runtime,
-                proxy_registry: Arc::clone(&proxy_registry),
-                connection_pool: Arc::clone(&connection_pool),
-                connection_tracker: Arc::clone(&connection_tracker),
-                stats: Arc::clone(&stats),
-                alive_set: Arc::clone(&alive_set),
+                proxy_registry,
+                connection_pool,
+                connection_tracker,
+                stats,
+                alive_set,
                 dns_provider: runtime_provider,
                 dns_service,
                 dns_cache,
                 dns_pool: dns_upstream_pool,
-                dns_socket_budget: dns_socket_budget.clone(),
+                dns_socket_budget,
                 resource_budget,
-                diagnostics: Arc::clone(&diagnostics),
+                diagnostics,
                 state_db,
                 subscription_store,
             },
@@ -375,21 +374,13 @@ impl ControlPlane {
         let cp = Self {
             core,
             dns_audit: dns_audit_worker,
-            config: config_arc,
-            diagnostics,
             log_files: LogFiles {
                 cli_override: None,
                 effective: effective_log_file,
             },
             startup_downgrades: StartupDowngrades::default(),
             ebpf: ebpf_arc,
-            router: router_arc,
-            proxy_registry,
-            dns_resolver,
             dns_controller,
-            group_manager,
-            runtime_registry,
-            stats,
             drain_tracker: Arc::new(DrainTracker::new()),
             udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
                 resource_budget.udp_endpoints,
@@ -399,16 +390,11 @@ impl ControlPlane {
             command_tx: tx,
             command_rx: Some(rx),
             network_refresh_retry: None,
-            alive_set,
-            connection_pool,
-            connection_tracker,
             tcp_flow_pins: Arc::new(TcpFlowPins::default()),
             janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
             retirement: Arc::new(retirement_worker::RetirementPort::default()),
             degradations,
             outbound_id_map,
-            resource_budget,
-            dns_socket_budget,
             concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
                 resource_budget.active_tcp_flows,
             )),
@@ -455,17 +441,17 @@ impl ControlPlane {
             vpn_watcher: None,
         };
         install_interrupt_callback(
-            &cp.group_manager.read(),
+            &cp.core.state.group_manager.read(),
             &interrupt_groups,
-            &cp.connection_tracker,
-            &cp.diagnostics,
+            &cp.core.connection_tracker,
+            &cp.core.diagnostics,
             0,
             None,
         );
         install_selector_warm_callback(
-            &cp.group_manager.read(),
+            &cp.core.state.group_manager.read(),
             &cp.selector_warm_notify,
-            &cp.alive_set,
+            &cp.core.alive_set,
         );
         cp.install_node_death_callback();
         Ok(cp)
@@ -485,12 +471,13 @@ impl ControlPlane {
     /// Reap node-bound UDP entries as soon as a real AliveDialerSet transition reports death.
     pub(super) fn install_node_death_callback(&self) {
         let (pool, udp_pool, cfg, rt) = (
-            self.connection_pool.clone(),
+            self.core.connection_pool(),
             self.udp_pool.clone(),
-            self.config.clone(),
-            self.runtime_registry.clone(),
+            self.core.config_handle(),
+            self.core.runtime_registry(),
         );
-        self.alive_set
+        self.core
+            .alive_set
             .set_death_callback(Some(Box::new(move |id, _| {
                 udp_pool.remove_by_node(id);
                 let addr = cfg.try_read().ok().and_then(|c| {
@@ -501,13 +488,13 @@ impl ControlPlane {
                 pool.purge_node(addr.as_deref(), rt.read().generation(), id);
             })));
         let routed_pool = Arc::downgrade(&self.udp_pool);
-        self.alive_set.set_routed_udp_death_callback(Some(Box::new(
-            move |node, domain, family, role| {
+        self.core
+            .alive_set
+            .set_routed_udp_death_callback(Some(Box::new(move |node, domain, family, role| {
                 if let Some(pool) = routed_pool.upgrade() {
                     pool.remove_by_routed_hop(node, domain, family, role);
                 }
-            },
-        )));
+            })));
     }
 
     /// Makes the engine record into `native`; runs before the engine serves traffic.
@@ -516,13 +503,13 @@ impl ControlPlane {
         native: Arc<crate::observe::Observation>,
         owner: Arc<dyn crate::observe::Owner>,
     ) {
-        self.alive_set.enable_health_history();
+        self.core.alive_set.enable_health_history();
         install_url_member_resolver(
-            &self.alive_set,
-            self.group_manager.clone(),
+            &self.core.alive_set,
+            self.core.group_manager(),
             Some(Arc::clone(&native)),
         );
-        let config = Arc::clone(&*self.config.read().await);
+        let config = Arc::clone(&*self.core.state.config.read().await);
         let provider = self.dns_controller.runtime_provider();
         #[cfg(feature = "ebpf")]
         {
@@ -531,7 +518,7 @@ impl ControlPlane {
             if let Some(dict) = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
                 provider.current_generation().get(),
-                &*self.router.read().await,
+                &*self.core.state.router.read().await,
                 &trace_config,
                 &plan,
             ) {
@@ -546,11 +533,11 @@ impl ControlPlane {
             .dns_service()
             .attach_observer(Arc::downgrade(&native.dns));
         install_interrupt_callback(
-            &self.group_manager.read(),
+            &self.core.state.group_manager.read(),
             &config.groups_vec(),
-            &self.connection_tracker,
-            &self.diagnostics,
-            self.diagnostics.read().generation,
+            &self.core.connection_tracker,
+            &self.core.diagnostics,
+            self.core.diagnostics.read().generation,
             Some(&native),
         );
         self.core

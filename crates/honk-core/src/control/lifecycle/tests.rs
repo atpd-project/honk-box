@@ -27,13 +27,13 @@ impl ControlPlane {
             crate::control::tests::support::udp_test_forwarder(),
         )?;
         if udp_recovery {
-            plane.alive_set.set_route_http_probe(Arc::new(
+            plane.core.alive_set.set_route_http_probe(Arc::new(
                 crate::control::probers::http::ProxyHttpProber::new(
-                    plane.config.clone(),
-                    plane.proxy_registry.clone(),
-                    plane.runtime_registry.clone(),
+                    plane.core.state.config.clone(),
+                    plane.core.proxy_registry.clone(),
+                    plane.core.state.runtime_registry.clone(),
                     "HEAD".into(),
-                    plane.group_manager.clone(),
+                    plane.core.state.group_manager.clone(),
                 ),
             ));
         }

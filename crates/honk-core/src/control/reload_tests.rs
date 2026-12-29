@@ -903,7 +903,7 @@ async fn explicit_udp_chain_uses_current_authority_without_a_group() {
     config.retain_groups(|_| false);
     config.ebpf_inbound_mut().nfqueue_enable = false;
     let cp = control_plane(config);
-    let config = cp.config.read().await.clone();
+    let config = cp.core.state.config.read().await.clone();
     let chain = config.nodes().find(|node| node.name == "via").unwrap().id;
     let context = honk_group::group::ScoreSelectionContext::aggregate(
         honk_group::group::SelectionNetwork::Udp,
@@ -934,11 +934,11 @@ async fn explicit_udp_chain_uses_current_authority_without_a_group() {
             .expect("the named chain must have a published evidence owner")
     };
 
-    let old = cp.group_manager.read().clone();
+    let old = cp.core.state.group_manager.read().clone();
     let admission = capture(&old);
     assert!(old.udp_route_current(&admission));
     cp.reload_group_manager().await.unwrap();
-    let current = cp.group_manager.read().clone();
+    let current = cp.core.state.group_manager.read().clone();
     assert!(!old.udp_route_current(&admission));
     assert!(current.udp_route_current(&capture(&current)));
 }
@@ -975,8 +975,8 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     };
     let (kernel_slot, kernel_generation) = kernel_state().await?;
     let compiled = cp.active_routing_plan.read().plan.clone();
-    let alive = &cp.alive_set;
-    let group_manager = cp.group_manager.read().clone();
+    let alive = &cp.core.alive_set;
+    let group_manager = cp.core.state.group_manager.read().clone();
     publish_group_connectivity(
         cp.ebpf.write().await.as_mut(),
         &group_connectivity_snapshot(&initial, &group_manager, alive),
@@ -997,10 +997,10 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     let mut explicit = initial.clone();
     let legacy_targets = initial.runtime().effective_udp_check_dns();
     explicit.runtime_mut().udp_check_dns = Some(legacy_targets.to_vec());
-    *cp.config.write().await = Arc::new(explicit.clone());
+    *cp.core.state.config.write().await = Arc::new(explicit.clone());
     cp.reload_group_manager().await?;
     assert!(alive.admitted_udp_check_dns().is_none());
-    let rebound = cp.group_manager.read().clone();
+    let rebound = cp.core.state.group_manager.read().clone();
 
     let mut failed = explicit.clone();
     failed.routing.default_outbound = "block".into();
@@ -1014,7 +1014,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
         ReloadOutcome::Rejected
     );
     assert!(alive.admitted_udp_check_dns().is_none());
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &rebound));
+    assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
     // Staged UDP quiescence fences old marks before the candidate reaches the root.
     let fenced_generation = kernel_generation + 1;
@@ -1023,7 +1023,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
 
     let mut different_host = explicit.clone();
     different_host.runtime_mut().udp_check_dns = Some(vec!["192.0.2.7:53".into()]);
-    *cp.config.write().await = Arc::new(different_host.clone());
+    *cp.core.state.config.write().await = Arc::new(different_host.clone());
     assert_eq!(
         cp.apply_runtime_config(
             different_host.clone(),
@@ -1037,7 +1037,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     assert!(alive.admitted_udp_check_dns().is_none());
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation));
 
-    *cp.config.write().await = Arc::new(explicit.clone());
+    *cp.core.state.config.write().await = Arc::new(explicit.clone());
     let outcome = cp
         .apply_runtime_config(explicit, Default::default(), &DrainTracker::new())
         .await;
@@ -1052,7 +1052,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation + 1));
     assert_eq!(slots().await?, (true, false));
-    let accepted = cp.config.read().await.as_ref().clone();
+    let accepted = cp.core.state.config.read().await.as_ref().clone();
     assert_eq!(
         cp.apply_runtime_config(accepted, Default::default(), &DrainTracker::new())
             .await,
@@ -1062,7 +1062,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     );
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation + 1));
 
-    *cp.config.write().await = Arc::new(different_host);
+    *cp.core.state.config.write().await = Arc::new(different_host);
     cp.reload_group_manager().await?;
     assert_eq!(
         alive.admitted_udp_check_dns().as_deref(),
@@ -1344,7 +1344,7 @@ async fn native_generation_is_reloading_until_the_activation_returns() {
     );
     assert!(seen.load(std::sync::atomic::Ordering::SeqCst));
     assert!(!core.reloading());
-    let generation = cp.diagnostics.read().generation;
+    let generation = cp.core.diagnostics.read().generation;
     assert!(core.activated_at(generation).is_some());
 }
 
@@ -1426,7 +1426,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     );
     assert_eq!(applied.await.unwrap().outcome, ReloadOutcome::Rejected);
     assert_eq!(core.sources.revision().unwrap(), before_revision);
-    let current = cp.config.read().await;
+    let current = cp.core.state.config.read().await;
     assert_eq!(current.groups().next().unwrap().default, None);
     assert!(current.nodes().any(|node| node.id == replacement.id));
     assert!(!current.nodes().any(|node| node.id == first.id));
@@ -1435,7 +1435,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
 #[tokio::test]
 async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
-    let config = cp.config.read().await.as_ref().clone();
+    let config = cp.core.state.config.read().await.as_ref().clone();
     let core = crate::observe::Observation::for_test(&config);
     *cp.core.state.native.write() = Some(Arc::clone(&core));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
@@ -1523,7 +1523,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
             .get()
             > generation
     );
-    let mut network_config = cp.config.read().await.as_ref().clone();
+    let mut network_config = cp.core.state.config.read().await.as_ref().clone();
     network_config.dns.resolved_client_subnet = Some("192.0.2.0/24".parse().unwrap());
     let _reload = cp.core.reload_lock.lock().await;
     let outcome = cp
@@ -1540,7 +1540,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     assert_eq!(snapshot_sources().unwrap().0, accepted.0);
     drop(_reload);
 
-    let programmatic = cp.config.read().await.as_ref().clone();
+    let programmatic = cp.core.state.config.read().await.as_ref().clone();
     assert!(
         cp.reload_runtime_config(programmatic, Default::default())
             .await
@@ -1551,14 +1551,14 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
 #[tokio::test]
 async fn first_subscription_publication_invalidates_source_revision() {
     let mut cp = test_cp().await;
-    let mut config = cp.config.read().await.as_ref().clone();
+    let mut config = cp.core.state.config.read().await.as_ref().clone();
     config.push_group(honk_config::group::Group {
         name: "observed".into(),
         use_all_providers: true,
         ..Default::default()
     });
     assert!(cp.reload_runtime_config(config, Default::default()).await);
-    let config = cp.config.read().await.as_ref().clone();
+    let config = cp.core.state.config.read().await.as_ref().clone();
     let obs = crate::observe::Observation::for_test(&config);
     cp.attach_observation(
         Arc::clone(&obs),
@@ -1577,7 +1577,9 @@ async fn first_subscription_publication_invalidates_source_revision() {
     cp.merge_subscription_nodes(provider, vec![node], Vec::new())
         .await;
     assert!(
-        cp.config
+        cp.core
+            .state
+            .config
             .read()
             .await
             .groups()
@@ -1682,7 +1684,9 @@ async fn reload_persists_selector_choice_before_manager_publication() {
             .accepted()
     );
     assert_eq!(
-        cp.group_manager
+        cp.core
+            .state
+            .group_manager
             .read()
             .select_node("selector")
             .unwrap()
@@ -1719,7 +1723,7 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
     );
     let provider = cp.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
-    let old_manager = cp.group_manager.read().clone();
+    let old_manager = cp.core.state.group_manager.read().clone();
     let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let observed_at_hook = Arc::clone(&observed);
     let lock_at_hook = Arc::clone(&cp);
@@ -1765,7 +1769,9 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
     assert!(observed.load(std::sync::atomic::Ordering::Acquire));
     assert_ne!(provider.current_generation(), before_dns);
     assert!(
-        cp.group_manager
+        cp.core
+            .state
+            .group_manager
             .read()
             .selection_plan_for_target("score", &score_reload_context())
             .entries[0]
@@ -1789,7 +1795,7 @@ async fn failed_reload_keeps_old_score_authority() {
     );
     let provider = cp.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
-    let before_manager = cp.group_manager.read().clone();
+    let before_manager = cp.core.state.group_manager.read().clone();
     let mut invalid = score_reload_config(first_revision + 1);
     let mut upstreams = invalid.dns.upstreams();
     upstreams[0].address = "://invalid".into();
@@ -1803,9 +1809,12 @@ async fn failed_reload_keeps_old_score_authority() {
     );
 
     assert_eq!(provider.current_generation(), before_dns);
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &before_manager));
+    assert!(Arc::ptr_eq(
+        &cp.core.state.group_manager.read(),
+        &before_manager
+    ));
     assert_eq!(
-        cp.config.read().await.routing.rules[0].name,
+        cp.core.state.config.read().await.routing.rules[0].name,
         format!("score-reload-{first_revision}")
     );
     let feedback = before_manager
@@ -1828,7 +1837,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     let cp = test_cp_with_nfq(true).await;
     let (cp, core) = {
         let mut cp = cp;
-        let config = cp.config.read().await.as_ref().clone();
+        let config = cp.core.state.config.read().await.as_ref().clone();
         let core = crate::observe::Observation::for_test(&config);
         *cp.core.state.native.write() = Some(Arc::clone(&core));
         cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
@@ -1847,7 +1856,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     );
     let provider = cp.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
-    let before_manager = cp.group_manager.read().clone();
+    let before_manager = cp.core.state.group_manager.read().clone();
     {
         let mut ebpf = cp.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
@@ -1884,10 +1893,13 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         assert_eq!(accepted.generation, before_dns.get() + 1);
     }
     assert_eq!(
-        cp.config.read().await.routing.rules[0].name,
+        cp.core.state.config.read().await.routing.rules[0].name,
         format!("score-reload-{revision}")
     );
-    assert!(!Arc::ptr_eq(&cp.group_manager.read(), &before_manager));
+    assert!(!Arc::ptr_eq(
+        &cp.core.state.group_manager.read(),
+        &before_manager
+    ));
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
     assert!(cp.drain_tracker.should_reject());
@@ -1897,10 +1909,12 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         last_applied.flags & honk_ebpf_common::DATAPATH_FLAG_NFQ_READY,
         0
     );
-    let current_manager = cp.group_manager.read().clone();
+    let current_manager = cp.core.state.group_manager.read().clone();
     assert_stale_score_cannot_publish(&before_manager, &current_manager, false);
     assert!(
-        cp.group_manager
+        cp.core
+            .state
+            .group_manager
             .read()
             .selection_plan_for_target("score", &score_reload_context())
             .entries[0]
@@ -1952,12 +1966,12 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     assert!(drain.should_reject());
     assert!(cp.drain_tracker.should_reject());
     assert_eq!(
-        cp.alive_set.registered_nodes()[&node_id].name,
+        cp.core.alive_set.registered_nodes()[&node_id].name,
         "renamed-probe-node"
     );
-    assert!(cp.alive_set.is_probe_suspended(node_id));
+    assert!(cp.core.alive_set.is_probe_suspended(node_id));
     assert_eq!(
-        cp.alive_set.group_check_urls(),
+        cp.core.alive_set.group_check_urls(),
         vec![("score".into(), "http://127.0.0.1/probe".into())]
     );
     cp.stop_udp_warm_coordinator().await;
@@ -1981,7 +1995,9 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
         .await
         .accepted()
     );
-    let before_route = cp.config.read().await.routing.rules[0].name.clone();
+    let before_route = cp.core.state.config.read().await.routing.rules[0]
+        .name
+        .clone();
     {
         let mut ebpf = cp.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
@@ -1999,7 +2015,7 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
         "fence failure must reject the reload"
     );
     assert_eq!(
-        cp.config.read().await.routing.rules[0].name,
+        cp.core.state.config.read().await.routing.rules[0].name,
         before_route,
         "rejected reload keeps the old config"
     );
@@ -2262,7 +2278,7 @@ fn subscription_revision_is_not_reused_after_remove_and_readd() {
 #[tokio::test]
 async fn reload_clamps_dials_to_startup_descriptor_reservation() {
     let cp = test_cp().await;
-    let ceiling = cp.resource_budget.transient_dials;
+    let ceiling = cp.core.resource_budget.transient_dials;
     let mut config = cp.config_handle().read().await.as_ref().clone();
     config.runtime_mut().max_concurrent_dials = usize::MAX;
 
@@ -2271,7 +2287,7 @@ async fn reload_clamps_dials_to_startup_descriptor_reservation() {
             .await
             .accepted()
     );
-    assert_eq!(cp.runtime_registry.read().dial_limit(), ceiling);
+    assert_eq!(cp.core.state.runtime_registry.read().dial_limit(), ceiling);
 }
 
 /// A reload whose build phase fails (invalid upstream address) must abort
@@ -2626,8 +2642,8 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     let routing_generation = cp.ebpf.read().await.active_routing_slot().unwrap();
     let forwarder = cp.dns_controller.forwarder();
     let cache = forwarder.cache();
-    let group_manager = cp.group_manager.read().clone();
-    let runtime_registry = cp.runtime_registry.read().clone();
+    let group_manager = cp.core.state.group_manager.read().clone();
+    let runtime_registry = cp.core.state.runtime_registry.read().clone();
     let routing_plan = cp.active_routing_plan.read().plan.clone();
     cp.ebpf.write().await.clear_datapath_flags_write_log();
     let drain = DrainTracker::new();
@@ -2654,8 +2670,14 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     assert!(cp.ebpf.read().await.datapath_flags_write_log().is_empty());
     assert!(Arc::ptr_eq(&cp.dns_controller.forwarder(), &forwarder));
     assert!(Arc::ptr_eq(&cp.dns_controller.forwarder().cache(), &cache));
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &group_manager));
-    assert!(Arc::ptr_eq(&cp.runtime_registry.read(), &runtime_registry));
+    assert!(Arc::ptr_eq(
+        &cp.core.state.group_manager.read(),
+        &group_manager
+    ));
+    assert!(Arc::ptr_eq(
+        &cp.core.state.runtime_registry.read(),
+        &runtime_registry
+    ));
     assert!(Arc::ptr_eq(
         &cp.active_routing_plan.read().plan,
         &routing_plan
@@ -2667,7 +2689,7 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
 async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choices() {
     use honk_group::group::{SelectionNetwork, SelectorMember, SelectorNetworks};
     let cp = test_cp().await;
-    let mut config = cp.config.read().await.as_ref().clone();
+    let mut config = cp.core.state.config.read().await.as_ref().clone();
     config.ensure_builtin_nodes();
     let nodes = [("a", 9), ("b", 10)]
         .map(|(name, port)| canonical_socks5(name, "127.0.0.1", port, None))
@@ -2692,8 +2714,8 @@ async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choic
             .await
             .accepted()
     );
-    let accepted = cp.config.read().await.as_ref().clone();
-    let manager = cp.group_manager.read().clone();
+    let accepted = cp.core.state.config.read().await.as_ref().clone();
+    let manager = cp.core.state.group_manager.read().clone();
     manager
         .publish_override(
             "auto",
@@ -2718,7 +2740,7 @@ async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choic
         ReloadOutcome::Noop { generation }
     );
 
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &manager));
+    assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &manager));
     for network in [SelectionNetwork::Tcp, SelectionNetwork::Udp] {
         assert!(!manager.has_override("auto", network));
         assert_eq!(
@@ -2731,7 +2753,7 @@ async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choic
 #[tokio::test]
 async fn reload_preserves_group_identity_by_name_not_position() {
     let cp = test_cp().await;
-    let mut config = cp.config.read().await.as_ref().clone();
+    let mut config = cp.core.state.config.read().await.as_ref().clone();
     config.ensure_builtin_nodes();
     config.set_groups(
         ["alpha", "beta"]
@@ -2748,7 +2770,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
             .await
             .accepted()
     );
-    let original = cp.config.read().await.as_ref().clone();
+    let original = cp.core.state.config.read().await.as_ref().clone();
     let captured = crate::connection_tracker::captured_groups(
         &["alpha".into(), "beta".into(), "direct".into()],
         "direct",
@@ -2764,7 +2786,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
     );
 
     for change in 0..4 {
-        let before = cp.config.read().await.as_ref().clone();
+        let before = cp.core.state.config.read().await.as_ref().clone();
         let mut candidate = before.clone();
         for group in candidate.groups_mut() {
             group.id = uuid::Uuid::new_v4();
@@ -2804,7 +2826,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
                 .await
                 .accepted()
         );
-        let accepted = cp.config.read().await.as_ref().clone();
+        let accepted = cp.core.state.config.read().await.as_ref().clone();
         for group in accepted.groups() {
             if let Some(previous) = before.groups().find(|previous| previous.name == group.name) {
                 assert_eq!(group.id, previous.id);
@@ -2853,7 +2875,10 @@ async fn reload_preserves_group_identity_by_name_not_position() {
                 .await,
             ReloadOutcome::Noop { generation }
         );
-        assert_eq!(cp.config.read().await.groups_vec(), accepted.groups_vec());
+        assert_eq!(
+            cp.core.state.config.read().await.groups_vec(),
+            accepted.groups_vec()
+        );
     }
 }
 
@@ -2863,7 +2888,7 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     tokio::time::timeout(Duration::from_secs(10), async {
         let cp = test_cp().await;
-        let mut config = cp.config.read().await.as_ref().clone();
+        let mut config = cp.core.state.config.read().await.as_ref().clone();
         config.ensure_builtin_nodes();
         config.ebpf_inbound_mut().dial_mode = "ip".into();
         config.routing.default_outbound = "alpha".into();
@@ -2925,7 +2950,7 @@ async fn reordered_groups_interrupt_only_their_captured_tcp_owner_without_native
                 .await
                 .accepted()
         );
-        let manager = cp.group_manager.read().clone();
+        let manager = cp.core.state.group_manager.read().clone();
         manager
             .set_selector_choice("beta", "block", honk_group::group::SelectorNetworks::Both)
             .unwrap();
@@ -3020,7 +3045,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     let native = &*obs;
     let provider = cp.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();
-    let old_manager = cp.group_manager.read().clone();
+    let old_manager = cp.core.state.group_manager.read().clone();
     let old_id = native.catalog.snapshot().groups["catalog-root"].clone();
     assert_eq!(
         observed_selection(native, &old_lease, &config, &old_manager, 0).await,
@@ -3055,7 +3080,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     );
     let active_generation = provider.current_generation().get();
     let current_lease = provider.try_acquire().unwrap();
-    let current_manager = cp.group_manager.read().clone();
+    let current_manager = cp.core.state.group_manager.read().clone();
     let current_id = native.catalog.snapshot().groups["catalog-root"].clone();
     assert_ne!(current_id, old_id);
     assert_eq!(
@@ -3127,7 +3152,14 @@ async fn semantic_domain_reload_replaces_matching_predicates() {
         clash_mode: 0,
         ..Default::default()
     };
-    let first = cp.router.read().await.route(&connection).to_owned();
+    let first = cp
+        .core
+        .state
+        .router
+        .read()
+        .await
+        .route(&connection)
+        .to_owned();
     assert_eq!(first, "block");
     config.routing.rules[0].condition.domain = vec!["second.example".into()];
     assert!(
@@ -3135,7 +3167,7 @@ async fn semantic_domain_reload_replaces_matching_predicates() {
             .await
             .accepted()
     );
-    let router = cp.router.read().await;
+    let router = cp.core.state.router.read().await;
     assert_eq!(router.route(&connection), router.fallback().outbound);
     connection.domain = Some("second.example".into());
     assert_eq!(router.route(&connection), first);
@@ -3193,7 +3225,7 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
             .accepted()
     );
     assert_eq!(
-        cp.config.read().await.routing.rules[0]
+        cp.core.state.config.read().await.routing.rules[0]
             .condition
             .process_name,
         config.routing.rules[0].condition.process_name
@@ -3238,7 +3270,14 @@ async fn changed_inline_rule_set_republishes_and_drops_sniff_only_facts() {
             .accepted()
     );
     let key = honk_ebpf_runtime::ebpf::maps::ip_addr_to_lpm_key("192.0.2.31".parse().unwrap());
-    let bitmap = cp.router.read().await.domain_bitmap("a.example").unwrap();
+    let bitmap = cp
+        .core
+        .state
+        .router
+        .read()
+        .await
+        .domain_bitmap("a.example")
+        .unwrap();
     let active_slot = {
         let mut backend = cp.ebpf.write().await;
         backend.add_domain_ip_bitmap(&key, &bitmap).unwrap();
@@ -3496,7 +3535,13 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         assert!(!cp.drain_tracker.should_reject());
         assert_eq!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
         assert_eq!(
-            cp.config.read().await.runtime().check_tolerance_ms,
+            cp.core
+                .state
+                .config
+                .read()
+                .await
+                .runtime()
+                .check_tolerance_ms,
             Config::default().runtime().check_tolerance_ms
         );
     }
@@ -3511,7 +3556,13 @@ async fn repeated_publication_failures_preserve_serving_generation() {
     );
     assert_ne!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
     assert_eq!(
-        cp.config.read().await.runtime().check_tolerance_ms,
+        cp.core
+            .state
+            .config
+            .read()
+            .await
+            .runtime()
+            .check_tolerance_ms,
         replacement.runtime().check_tolerance_ms
     );
 }
@@ -3534,7 +3585,7 @@ async fn initial_policy_failure_aborts_controller_construction() {
 #[tokio::test]
 async fn default_udp_warm_is_disabled_without_a_task_or_metrics() {
     let cp = test_cp().await;
-    let generation = cp.runtime_registry.read().clone();
+    let generation = cp.core.state.runtime_registry.read().clone();
 
     cp.start_udp_warm_coordinator(generation).await;
 
@@ -3542,7 +3593,7 @@ async fn default_udp_warm_is_disabled_without_a_task_or_metrics() {
         cp.udp_warm_task.lock().await.is_none(),
         "the default zero count must not spawn udp_warm_task"
     );
-    let snapshot = cp.stats.udp_snapshot();
+    let snapshot = cp.core.stats.udp_snapshot();
     assert_eq!(
         (
             snapshot.warm_attempts,
@@ -3659,10 +3710,10 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
         vec![first.id]
     );
     let cp = test_cp().await;
-    *cp.config.write().await = Arc::new(config);
-    *cp.group_manager.write() = Arc::clone(&manager);
-    *cp.runtime_registry.write() = Arc::clone(&generation);
-    install_selector_warm_callback(&manager, &cp.selector_warm_notify, &cp.alive_set);
+    *cp.core.state.config.write().await = Arc::new(config);
+    *cp.core.state.group_manager.write() = Arc::clone(&manager);
+    *cp.core.state.runtime_registry.write() = Arc::clone(&generation);
+    install_selector_warm_callback(&manager, &cp.selector_warm_notify, &cp.core.alive_set);
 
     cp.start_selector_warm_coordinator(Arc::clone(&generation))
         .await;
@@ -3671,7 +3722,7 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
         .expect("first selector must preconnect")
         .unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
-        while !cp.connection_pool.has_live_bare_entry(&first_addr) {
+        while !cp.core.connection_pool.has_live_bare_entry(&first_addr) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -3690,8 +3741,8 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
         .expect("choice change must preconnect immediately")
         .unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
-        while cp.connection_pool.has_live_bare_entry(&first_addr)
-            || !cp.connection_pool.has_live_bare_entry(&second_addr)
+        while cp.core.connection_pool.has_live_bare_entry(&first_addr)
+            || !cp.core.connection_pool.has_live_bare_entry(&second_addr)
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -3725,10 +3776,10 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
     let cp = test_cp().await;
     let resources = SelectorWarmResources {
         generation: Arc::clone(&generation),
-        proxy_registry: cp.proxy_registry.clone(),
-        group_manager: cp.group_manager.clone(),
-        connection_pool: cp.connection_pool.clone(),
-        stats: cp.stats.clone(),
+        proxy_registry: cp.core.proxy_registry.clone(),
+        group_manager: cp.core.state.group_manager.clone(),
+        connection_pool: cp.core.connection_pool.clone(),
+        stats: cp.core.stats.clone(),
         selected_ids: cp.selector_warm_ids.clone(),
         bare_warm: cp.selector_bare_warm.clone(),
     };
@@ -3738,7 +3789,7 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
         .await
         .expect("initial selector must preconnect")
         .unwrap();
-    assert!(cp.connection_pool.has_live_bare_entry(&old_addr));
+    assert!(cp.core.connection_pool.has_live_bare_entry(&old_addr));
     assert_eq!(cp.selector_bare_warm.lock().get(&node.id), Some(&old_addr));
 
     let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3750,11 +3801,12 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
     moved.port = unavailable_socket.port();
     warm_selector_candidate(moved, resources, Duration::from_millis(100)).await;
 
-    assert!(!cp.connection_pool.has_live_bare_entry(&old_addr));
+    assert!(!cp.core.connection_pool.has_live_bare_entry(&old_addr));
     assert!(!cp.selector_bare_warm.lock().contains_key(&node.id));
     assert_eq!(
-        cp.stats
-            .warm_snapshot(&generation, &*cp.connection_pool)
+        cp.core
+            .stats
+            .warm_snapshot(&generation, &*cp.core.connection_pool)
             .selector_nodes,
         0
     );
@@ -4347,11 +4399,11 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
 
-    let old_generation = cp.runtime_registry.read().clone();
+    let old_generation = cp.core.state.runtime_registry.read().clone();
     assert_eq!(
         udp_warm_candidates(
             &config,
-            &cp.group_manager.read(),
+            &cp.core.state.group_manager.read(),
             &old_generation,
             config.runtime().udp_warm_node_count,
         ),
@@ -4395,7 +4447,7 @@ async fn reload_retires_only_the_old_warm_generation_and_starts_the_new_one() {
         .await
         .expect("new warm must start after reload")
         .expect("new runtime");
-    let new_generation = cp.runtime_registry.read().clone();
+    let new_generation = cp.core.state.runtime_registry.read().clone();
     assert!(old_generation.is_shutdown());
     assert!(
         cancelled.load(Ordering::SeqCst) >= 1,
@@ -4496,7 +4548,7 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
             honk_outbound::proxy::ProtocolEntry::new(NodeProtocol::Hysteria2, gate.clone())
                 .with_warmable(gate.clone()),
         );
-        cp.proxy_registry = Arc::new(registry);
+        cp.core.proxy_registry = Arc::new(registry);
         let (generation, _) =
             honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
                 std::slice::from_ref(&node),
@@ -4508,13 +4560,15 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
             )
             .unwrap();
         let generation = Arc::new(generation);
-        *cp.runtime_registry.write() = Arc::clone(&generation);
+        *cp.core.state.runtime_registry.write() = Arc::clone(&generation);
         let warmed = if selector {
-            cp.proxy_registry
+            cp.core
+                .proxy_registry
                 .warm_session(Arc::clone(&generation), node.id, Duration::from_secs(1))
                 .await
         } else {
-            cp.proxy_registry
+            cp.core
+                .proxy_registry
                 .warm_udp(Arc::clone(&generation), node.id, Duration::from_secs(1))
                 .await
         };
@@ -4600,12 +4654,13 @@ async fn ready_pool_reload_fixture() -> (
             .await
             .accepted()
     );
-    let generation = cp.runtime_registry.read().clone();
+    let generation = cp.core.state.runtime_registry.read().clone();
     let target = "192.0.2.1:443".parse().unwrap();
     let key = ConnectionPool::ready_key(generation.generation(), node.id, target, None);
     let client = tokio::net::TcpStream::connect(address).await.unwrap();
     let (peer, _) = listener.accept().await.unwrap();
-    cp.connection_pool
+    cp.core
+        .connection_pool
         .deposit_ready(
             generation.generation(),
             &key,
@@ -4616,8 +4671,8 @@ async fn ready_pool_reload_fixture() -> (
             },
         )
         .await;
-    cp.connection_pool.check_invariants();
-    assert_eq!(cp.connection_pool.ready_metrics().entries, 1);
+    cp.core.connection_pool.check_invariants();
+    assert_eq!(cp.core.connection_pool.ready_metrics().entries, 1);
     (cp, config, generation, key, peer)
 }
 
@@ -4635,7 +4690,7 @@ async fn node_death_purges_ready_stream_when_config_lock_is_busy() {
     }
 
     assert!(
-        cp.connection_pool.acquire_ready(&key).await.is_none(),
+        cp.core.connection_pool.acquire_ready(&key).await.is_none(),
         "node death must purge ready streams while config is write-locked"
     );
 }
@@ -4655,11 +4710,11 @@ async fn ready_pool_reload_recredentials_retire_old_stream() {
     );
     assert_ne!(
         generation.generation(),
-        cp.runtime_registry.read().generation()
+        cp.core.state.runtime_registry.read().generation()
     );
-    cp.connection_pool.check_invariants();
-    assert!(cp.connection_pool.acquire_ready(&key).await.is_none());
-    cp.connection_pool.check_invariants();
+    cp.core.connection_pool.check_invariants();
+    assert!(cp.core.connection_pool.acquire_ready(&key).await.is_none());
+    cp.core.connection_pool.check_invariants();
 }
 
 #[tokio::test]
@@ -4682,11 +4737,11 @@ async fn ready_pool_reload_protocol_replacement_retires_old_stream() {
     );
     assert_ne!(
         generation.generation(),
-        cp.runtime_registry.read().generation()
+        cp.core.state.runtime_registry.read().generation()
     );
-    cp.connection_pool.check_invariants();
-    assert!(cp.connection_pool.acquire_ready(&key).await.is_none());
-    cp.connection_pool.check_invariants();
+    cp.core.connection_pool.check_invariants();
+    assert!(cp.core.connection_pool.acquire_ready(&key).await.is_none());
+    cp.core.connection_pool.check_invariants();
 }
 
 #[tokio::test]
@@ -4700,11 +4755,11 @@ async fn ready_pool_reload_routing_change_retires_unchanged_node_stream() {
     );
     assert_ne!(
         generation.generation(),
-        cp.runtime_registry.read().generation()
+        cp.core.state.runtime_registry.read().generation()
     );
-    cp.connection_pool.check_invariants();
-    assert!(cp.connection_pool.acquire_ready(&key).await.is_none());
-    cp.connection_pool.check_invariants();
+    cp.core.connection_pool.check_invariants();
+    assert!(cp.core.connection_pool.acquire_ready(&key).await.is_none());
+    cp.core.connection_pool.check_invariants();
 }
 
 #[tokio::test]
@@ -4714,11 +4769,11 @@ async fn ready_pool_reload_rejection_preserves_stream() {
     assert!(!cp.reload_runtime_config(config, Default::default()).await);
     assert_eq!(
         generation.generation(),
-        cp.runtime_registry.read().generation()
+        cp.core.state.runtime_registry.read().generation()
     );
-    cp.connection_pool.check_invariants();
-    assert!(cp.connection_pool.acquire_ready(&key).await.is_some());
-    cp.connection_pool.check_invariants();
+    cp.core.connection_pool.check_invariants();
+    assert!(cp.core.connection_pool.acquire_ready(&key).await.is_some());
+    cp.core.connection_pool.check_invariants();
 }
 
 #[tokio::test]
@@ -4927,7 +4982,7 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
 
     assert!(!tracing(&plane(native_config(80))), "startup");
     let mut cp = plane(native_config(1));
-    let cfg = Arc::clone(&*cp.config.read().await);
+    let cfg = Arc::clone(&*cp.core.state.config.read().await);
     let core = crate::observe::Observation::for_test(&cfg);
     cp.attach_observation(
         Arc::clone(&core),
@@ -5119,14 +5174,14 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         DnsResolver::new(&config.dns)?,
         test_dns_forwarder(),
     )?;
-    let published = Arc::clone(&cp.group_manager.read());
+    let published = Arc::clone(&cp.core.state.group_manager.read());
     cp.set_mode_state(Arc::new(parking_lot::RwLock::new(
         crate::mode::ModeState::new("Rule", "live"),
     )));
     cp.start_datapath_flags_coordinator()?;
     cp.initialize_datapath_flags(false, false).await?;
     let compiled = Arc::clone(&cp.active_routing_plan.read().plan);
-    let runtimes = Arc::clone(&cp.runtime_registry.read());
+    let runtimes = Arc::clone(&cp.core.state.runtime_registry.read());
     let kernel_state = async || -> anyhow::Result<(u32, u64)> {
         let backend = cp.ebpf.read().await;
         Ok((
@@ -5159,11 +5214,12 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
             backend.get_outbound_alive(base + 1, domain as u32, 0)?,
         ))
     };
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_unavailable_forced(leaf.id, ProbeDomain::DataUdp, IpVersion::V4);
     publish_group_connectivity(
         cp.ebpf.write().await.as_mut(),
-        &group_connectivity_snapshot(&config, &published, &cp.alive_set),
+        &group_connectivity_snapshot(&config, &published, &cp.core.alive_set),
     )?;
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, false));
@@ -5172,13 +5228,15 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     let before = writes.load(std::sync::atomic::Ordering::Relaxed);
 
     let (enqueue, queued) = std::sync::mpsc::channel();
-    cp.alive_set
+    cp.core
+        .alive_set
         .set_ebpf_callback(Box::new(move |node, slot, domain, family, alive| {
             enqueue.send((node, slot, domain, family, alive)).unwrap();
         }));
     // Forced death seeds the snapshot, but only a normal transition emits
     // the raw eBPF event this test delays across the manager-only reorder.
-    cp.alive_set
+    cp.core
+        .alive_set
         .report_available_traffic(leaf.id, ProbeDomain::DataUdp, IpVersion::V4);
     let (node, slot, domain, family, alive) = queued.try_recv()?;
     assert_eq!(
@@ -5192,7 +5250,8 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     );
     assert!(alive);
     assert!(
-        cp.alive_set
+        cp.core
+            .alive_set
             .is_alive_for(leaf.id, ProbeDomain::DataUdp, IpVersion::V4)
     );
     assert!(matches!(
@@ -5204,12 +5263,15 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     groups.swap(0, 1);
     groups[1].policy = GroupPolicy::Fallback;
     config.set_groups(groups);
-    *cp.config.write().await = Arc::new(config);
+    *cp.core.state.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
-    let current = Arc::clone(&cp.group_manager.read());
+    let current = Arc::clone(&cp.core.state.group_manager.read());
     assert!(!Arc::ptr_eq(&published, &current));
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
-    assert!(Arc::ptr_eq(&cp.runtime_registry.read(), &runtimes));
+    assert!(Arc::ptr_eq(
+        &cp.core.state.runtime_registry.read(),
+        &runtimes
+    ));
     assert_eq!(kernel_state().await?, (kernel_slot, kernel_generation));
     assert_eq!(
         current.get_group_policy("live"),
@@ -5223,10 +5285,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
 
     let publisher = Arc::new(super::runtime::OutboundHealthPublisher::new(
         cp.ebpf.clone(),
-        cp.config.clone(),
+        cp.core.state.config.clone(),
         cp.active_routing_plan.clone(),
-        cp.group_manager.clone(),
-        cp.alive_set.clone(),
+        cp.core.state.group_manager.clone(),
+        cp.core.alive_set.clone(),
     ));
     publisher.publish(Some(node), Some((domain, family))).await;
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (true, false));
@@ -5237,7 +5299,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
 
     // The caller has already written this order into config. Full activation
     // must still compile it, and rejection must preserve the old live slots.
-    let candidate = cp.config.read().await.as_ref().clone();
+    let candidate = cp.core.state.config.read().await.as_ref().clone();
     cp.ebpf
         .write()
         .await
@@ -5248,8 +5310,14 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         ReloadOutcome::Rejected
     );
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
-    assert!(Arc::ptr_eq(&cp.runtime_registry.read(), &runtimes));
-    assert_eq!(cp.router.read().await.fallback().outbound, "live");
+    assert!(Arc::ptr_eq(
+        &cp.core.state.runtime_registry.read(),
+        &runtimes
+    ));
+    assert_eq!(
+        cp.core.state.router.read().await.fallback().outbound,
+        "live"
+    );
     // The candidate root failed, but quiescence already fenced old UDP marks
     // by advancing the existing descriptor's generation in place.
     let fenced_generation = kernel_generation + 1;
@@ -5307,7 +5375,11 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
     config.ebpf_inbound_mut().nfqueue_enable = false;
     let cp = control_plane(config.clone());
     let compiled = cp.active_routing_plan.read().plan.clone();
-    let initial = group_connectivity_snapshot(&config, &cp.group_manager.read(), &cp.alive_set);
+    let initial = group_connectivity_snapshot(
+        &config,
+        &cp.core.state.group_manager.read(),
+        &cp.core.alive_set,
+    );
     publish_group_connectivity(cp.ebpf.write().await.as_mut(), &initial)?;
     let base = OutboundIndex::UserBase as u8;
     let installed = async || -> anyhow::Result<[[bool; 6]; 3]> {
@@ -5339,11 +5411,11 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
     groups[1].nodes.push(leaf.id);
     groups[1].policy = GroupPolicy::Fallback;
     config.set_groups(groups);
-    *cp.config.write().await = Arc::new(config.clone());
+    *cp.core.state.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
-    let rebound = cp.group_manager.read().clone();
+    let rebound = cp.core.state.group_manager.read().clone();
     assert!(compiled.matches_group_slots(&config.groups_vec()));
-    let desired = group_connectivity_snapshot(&config, &rebound, &cp.alive_set);
+    let desired = group_connectivity_snapshot(&config, &rebound, &cp.core.alive_set);
     assert!(desired.contains(&(base, ProbeDomain::DataUdp as u32, 0, false)));
     assert!(desired.contains(&(base + 1, ProbeDomain::DataUdp as u32, 0, true)));
     assert_eq!(installed().await?, before);
@@ -5361,7 +5433,7 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
             .await,
         ReloadOutcome::Rejected,
     );
-    assert!(Arc::ptr_eq(&cp.group_manager.read(), &rebound));
+    assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
     assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
     assert_eq!(
         installed().await?,
@@ -5421,7 +5493,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
         ..Default::default()
     });
     config.set_groups(groups);
-    *cp.config.write().await = Arc::new(config.clone());
+    *cp.core.state.config.write().await = Arc::new(config.clone());
     cp.reload_group_manager().await?;
     assert_north(admit(base, generation).await);
     assert!(matches!(
@@ -5452,7 +5524,12 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
         IpVersion::V4,
     );
     let candidates = || {
-        resolve_group_outbound_plan_for_target(&cp.group_manager.read(), "north", &context).targets
+        resolve_group_outbound_plan_for_target(
+            &cp.core.state.group_manager.read(),
+            "north",
+            &context,
+        )
+        .targets
     };
     assert!(matches!(
         candidates().as_slice(),
@@ -5460,7 +5537,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
     ));
 
     config.retain_groups(|group| group.name != "north");
-    *cp.config.write().await = Arc::new(config);
+    *cp.core.state.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
     assert!(matches!(admit(base, fenced).await, UdpSlowPathWork::Done));
     assert!(candidates().is_empty());
@@ -5596,7 +5673,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         });
         config.ensure_builtin_nodes();
         let cp = control_plane(config.clone());
-        let published = Arc::clone(&cp.group_manager.read());
+        let published = Arc::clone(&cp.core.state.group_manager.read());
         let dns = cp.dns_controller.runtime_provider().current();
         published
             .set_selector_choice("root", "b", SelectorNetworks::Both)
@@ -5604,10 +5681,10 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         let root = config.groups_mut().next().unwrap();
         root.nodes = vec![a.id];
         root.exit = new_exit.then(|| exit.name.clone());
-        *cp.config.write().await = Arc::new(config);
+        *cp.core.state.config.write().await = Arc::new(config);
 
         assert!(cp.reload_group_manager().await.is_err());
-        let current = cp.group_manager.read();
+        let current = cp.core.state.group_manager.read();
         assert!(Arc::ptr_eq(&current, &published));
         assert!(Arc::ptr_eq(
             &dns,
@@ -5619,7 +5696,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
                 .as_deref(),
             Some("b")
         );
-        assert!(cp.alive_set.is_registered(b.id));
+        assert!(cp.core.alive_set.is_registered(b.id));
     }
 }
 

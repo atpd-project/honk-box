@@ -226,7 +226,7 @@ impl UdpLoopState {
     pub(super) fn new(plane: &ControlPlane, requires_dns_route_mark: bool) -> Self {
         Self {
             udp_pool: Arc::clone(&plane.udp_pool),
-            stats: Arc::clone(&plane.stats),
+            stats: plane.core.stats(),
             udp_concurrency_limit: Arc::clone(&plane.udp_concurrency_limit),
             dns_controller: Arc::clone(&plane.dns_controller),
             drain: Arc::clone(&plane.drain_tracker),
