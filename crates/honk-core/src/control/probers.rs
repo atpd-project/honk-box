@@ -803,6 +803,7 @@ async fn resolve_quic_score_target(
 /// `DAE0_IPV4_NET`) are shared with the kernel datapath and sit next to the
 /// address helper there; the `DAENS_*` strings in the crate root configure the
 /// interfaces, so this check and the netns setup cannot drift apart.
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) fn is_honk_internal_addr(ip: &std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V6(v6) => {
@@ -819,6 +820,7 @@ pub(crate) fn is_honk_internal_addr(ip: &std::net::IpAddr) -> bool {
 
 /// Returns true for broadcast/multicast addresses that should not be
 /// proxied (mDNS, SSDP, LLMNR local discovery traffic).
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) fn is_broadcast_or_multicast(ip: &std::net::IpAddr) -> bool {
     if ip.is_multicast() {
         return true;

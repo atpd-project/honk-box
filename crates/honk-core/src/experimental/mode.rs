@@ -312,7 +312,7 @@ pub enum ModeMutationError {
 }
 
 enum Persistence {
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(all(unix, feature = "ebpf"))]
     None,
     Mode,
     Global,
@@ -475,6 +475,7 @@ impl ModeController {
         self
     }
 
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_observation(&self, observation: Arc<crate::observe::Observation>) {
         *self.observation.write() = Some(observation);
     }
@@ -543,6 +544,7 @@ impl ModeController {
         let persist = !mode.is_native();
         if persist && let Some(db) = self.mode_db.read().as_ref() {
             match persistence {
+                #[cfg(all(unix, feature = "ebpf"))]
                 Persistence::None => {}
                 Persistence::Mode => db.save_clash_mode(&mode.mode),
                 Persistence::Global => db.save_clash_global(mode.global_selection()),

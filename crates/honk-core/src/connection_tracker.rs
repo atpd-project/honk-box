@@ -9,7 +9,9 @@ use honk_adapter::{PacketTransport, QuicSendToken, StreamClose, normalize_ip};
 use honk_group::group::DialKey;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
-use std::task::{Poll, Waker};
+use std::task::Poll;
+#[cfg(all(unix, feature = "ebpf"))]
+use std::task::Waker;
 use std::time::{Duration, Instant};
 
 use std::net::{IpAddr, SocketAddr};
@@ -79,6 +81,7 @@ impl CloseSignal {
         })
     }
 
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn is_closing(&self) -> bool {
         self.phase.load(Ordering::Acquire) != CLOSE_ACTIVE
     }
@@ -101,6 +104,7 @@ impl CloseSignal {
         }
     }
 
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) async fn cancelled(&self) {
         let mut registered: Option<Waker> = None;
         std::future::poll_fn(|cx| {
@@ -160,8 +164,10 @@ impl CloseSignal {
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A dropped owner is not an acknowledgement of transport/backend cleanup.
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) struct CloseCompletion(pub(crate) Arc<CloseSignal>);
 
+#[cfg(all(unix, feature = "ebpf"))]
 impl Drop for CloseCompletion {
     fn drop(&mut self) {
         self.0.finish(false);
@@ -170,6 +176,7 @@ impl Drop for CloseCompletion {
 
 pub(crate) enum CloseAction {
     /// The relay task watches [`ConnectionOwner::signal`] itself.
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     Tcp,
     /// A flow from [`ConnectionTracker::track_stream`] or `track_packets`.
     Stream {
@@ -424,6 +431,7 @@ impl ConnectionTracker {
         self.consumers.load(Ordering::Acquire) != 0
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(crate) fn needs_rule_details(&self) -> bool {
         self.consumers.load(Ordering::Acquire) & (API_CONSUMER | INTERRUPT_CONSUMER) != 0
     }
@@ -600,6 +608,10 @@ impl ConnectionTracker {
             .iter()
             .filter_map(|tracked| {
                 let owner = tracked.owner.as_ref()?;
+                #[cfg_attr(
+                    not(any(all(unix, feature = "ebpf"), test)),
+                    allow(irrefutable_let_patterns)
+                )]
                 let CloseAction::Stream { dial, .. } = &owner.action else {
                     return None;
                 };
@@ -639,6 +651,10 @@ impl ConnectionTracker {
             return CloseRequest::Immediate(CloseOutcome::Gone);
         }
         let owner = selected.owner.expect("claimed transport owner");
+        #[cfg_attr(
+            not(any(all(unix, feature = "ebpf"), test)),
+            allow(irrefutable_let_patterns)
+        )]
         if let CloseAction::Stream { close, .. } = &owner.action {
             close.close();
         }

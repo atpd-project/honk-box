@@ -1,3 +1,8 @@
+// `ConnectionPool` keeps a uniform cross-platform layout inside `EngineCore`,
+// while full deposit/acquire/replenish/janitor wiring is currently active only
+// in the Unix eBPF gateway (`control/`) and Unix unit tests.
+#![cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
+
 //! TCP connection pool for proxy dials.
 //!
 //! Two entry kinds, both capped at 8 per key and 300s max age:
@@ -50,7 +55,7 @@ use std::os::fd::AsRawFd;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
+#[cfg(all(unix, test))]
 use std::sync::{Barrier, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
@@ -94,7 +99,7 @@ struct TimedStream {
     last_used: Instant,
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 #[derive(Clone)]
 struct PauseHook {
     name: &'static str,
@@ -102,7 +107,7 @@ struct PauseHook {
     resume: Arc<Barrier>,
 }
 
-#[cfg(test)]
+#[cfg(all(unix, test))]
 impl PauseHook {
     fn new(name: &'static str) -> Self {
         Self {
@@ -121,7 +126,7 @@ pub struct ConnectionPool {
     max_age: Duration,
     ready_hits: AtomicU64,
     ready_misses: AtomicU64,
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pause_hook: StdMutex<Option<PauseHook>>,
 }
 
@@ -268,18 +273,18 @@ impl ConnectionPool {
             max_age: DEFAULT_MAX_AGE,
             ready_hits: AtomicU64::new(0),
             ready_misses: AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(all(unix, test))]
             pause_hook: StdMutex::new(None),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     fn install_pause_hook(&self, name: &'static str) -> PauseHook {
         let hook = PauseHook::new(name);
         *self.pause_hook.lock().expect("pause hook mutex poisoned") = Some(hook.clone());
         hook
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     fn pause_at(&self, name: &'static str) {
         let hook = {
             let mut configured = self.pause_hook.lock().expect("pause hook mutex poisoned");
@@ -320,7 +325,7 @@ impl ConnectionPool {
     /// whether the target is hot enough to justify a speculative ready deposit
     /// ([`HOT_THRESHOLD`] flows within [`HOT_WINDOW`]). Retired generations
     /// cannot acquire new hotness.
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub(crate) fn note_target(&self, generation: u64, key: &str) -> bool {
         let mut state = self.state.lock();
         Self::record_hot_hit(&mut state, generation, key)
@@ -409,7 +414,7 @@ impl ConnectionPool {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     fn set_ready_idle_timeout(&mut self, timeout: Duration) {
         self.ready_idle_timeout = timeout;
     }
@@ -454,7 +459,7 @@ impl ConnectionPool {
     }
 
     async fn acquire_entry(&self, addr: &str, want_ready: bool) -> Option<PooledStream> {
-        #[cfg(test)]
+        #[cfg(all(unix, test))]
         {
             self.pause_at("checkout_after_clone");
             self.pause_at("checkout_after_drop");
@@ -578,7 +583,7 @@ impl ConnectionPool {
         generation: Option<u64>,
         slot: Option<ReplenishSlot>,
     ) {
-        #[cfg(test)]
+        #[cfg(all(unix, test))]
         self.pause_at("deposit_before_lock");
         let mut state = self.state.lock();
         if let Some(slot) = slot {
@@ -637,7 +642,7 @@ impl ConnectionPool {
         debug!("Pool deposit: {} ({} total pooled)", addr, state.total);
     }
 
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     fn ready_generation(key: &str) -> Option<u64> {
         key.strip_prefix("ready|")?.split_once('|')?.0.parse().ok()
     }
@@ -722,7 +727,7 @@ impl ConnectionPool {
     }
 
     pub(crate) async fn prune_expired(&self) -> usize {
-        #[cfg(test)]
+        #[cfg(all(unix, test))]
         self.pause_at("janitor_before_store");
         let mut removed = Vec::new();
         let mut state = self.state.lock();
@@ -814,7 +819,7 @@ impl ConnectionPool {
             true
         }
     }
-    #[cfg(test)]
+    #[cfg(all(unix, test))]
     pub(crate) fn check_invariants(&self) {
         let state = self.state.lock();
         assert!(state.total <= self.capacity_limit);

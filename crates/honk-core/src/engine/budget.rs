@@ -10,11 +10,14 @@ pub(crate) const MAX_FIXED_RESERVE: usize = 256;
 pub(crate) const MAX_ACTIVE_TCP_FLOWS: usize = 16_384;
 pub(crate) const MAX_TRANSIENT_DIALS: usize = 1_024;
 pub(crate) const MAX_UDP_SLOW_PATH: usize = 256;
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) const DNS_UDP_QUERY_MEMORY_BYTES: u64 = 256 * 1024;
 pub(crate) const MAX_VLESS_CARRIERS: usize = 8_192;
+#[cfg(all(unix, feature = "ebpf"))]
 pub(crate) const UDP_ENDPOINT_MEMORY_BYTES: u64 = 64 * 1024;
 pub(crate) const TCP_FLOW_DESCRIPTOR_COST: usize = 6;
 pub(crate) const UDP_ENDPOINT_DESCRIPTOR_COST: usize = 2 + MAX_REPLY_SOCKETS_PER_ENDPOINT;
+#[cfg(all(unix, feature = "ebpf"))]
 const ELASTIC_NON_TCP_RESERVE_DIVISOR: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +94,7 @@ impl ResourceBudget {
             dns_udp_queries: MAX_UDP_CLIENT_QUERIES,
         }
     }
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn with_memory(mut self, total_bytes: u64) -> Self {
         let cap = total_bytes / 4 / UDP_ENDPOINT_MEMORY_BYTES;
         self.udp_endpoints = self
@@ -106,6 +110,7 @@ impl ResourceBudget {
     pub(crate) fn clamp_dials(self, requested: usize) -> usize {
         requested.max(1).min(self.transient_dials)
     }
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn elastic_tcp_flows(self, active_permits: usize, open_fds: usize) -> usize {
         let floor = self.active_tcp_flows;
         if floor == 0 {
@@ -127,7 +132,7 @@ impl ResourceBudget {
             .min(floor.saturating_mul(2))
             .max(active_permits)
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix, feature = "ebpf"))]
     pub(crate) fn accounted_descriptors(self) -> usize {
         self.fixed_reserve
             + self.active_tcp_flows * TCP_FLOW_DESCRIPTOR_COST
