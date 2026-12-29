@@ -168,6 +168,7 @@ pub struct EngineCore {
     mutations_closed: parking_lot::Mutex<bool>,
     inflight_mutations: TaskTracker,
     pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
+    #[cfg(any(feature = "tailscale", test))]
     pub(crate) started_config: Arc<Config>,
     pub(crate) proxy_registry: Arc<ProxyRegistry>,
     pub(crate) connection_pool: Arc<ConnectionPool>,

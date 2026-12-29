@@ -877,6 +877,7 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         mutations_closed: parking_lot::Mutex::new(false),
         inflight_mutations: TaskTracker::new(),
         datapath_executor: parking_lot::RwLock::new(None),
+        #[cfg(any(feature = "tailscale", test))]
         started_config: p.started_config,
         proxy_registry: p.proxy_registry,
         connection_pool: p.connection_pool,
