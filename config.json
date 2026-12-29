@@ -1,0 +1,279 @@
+{
+  "log": {
+    "level": "info",
+    "output": "honk-box.log",
+    "syslog_app_name": "honk-box"
+  },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "wan_interface": ["bond0"],
+      "lan_interface": ["podman0"],
+      "dial_mode": "domain++",
+      "auto_config_kernel_parameter": true,
+      "nfqueue_enable": true
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "iris-1",
+      "type": "socks",
+      "server": "192.168.1.1",
+      "server_port": 2077
+    },
+    {
+      "tag": "iris",
+      "type": "selector",
+      "outbounds": ["iris-1"]
+    },
+    {
+      "tag": "hk",
+      "type": "score",
+      "filter": "🇭🇰",
+      "final": "iris"
+    },
+    {
+      "tag": "jp",
+      "type": "score",
+      "filter": "🇯🇵|^tokyo$",
+      "final": "iris"
+    },
+    {
+      "tag": "kr",
+      "type": "score",
+      "filter": "🇰🇷",
+      "final": "iris"
+    },
+    {
+      "tag": "tw",
+      "type": "score",
+      "filter": "🇹🇼",
+      "final": "iris"
+    },
+    {
+      "tag": "sgp",
+      "type": "score",
+      "filter": "🇸🇬",
+      "final": "iris"
+    },
+    {
+      "tag": "us",
+      "type": "score",
+      "filter": "🇺🇸",
+      "final": "iris"
+    },
+    {
+      "tag": "omg",
+      "type": "score",
+      "filter": ".*",
+      "final": "iris"
+    },
+    {
+      "tag": "asia",
+      "type": "score",
+      "groups": ["hk", "jp", "kr", "tw", "sgp"],
+      "final": "iris"
+    },
+    {
+      "tag": "lb",
+      "type": "loadbalance",
+      "strategy": "consistent-hashing",
+      "groups": ["hk", "jp"],
+      "final": "iris"
+    },
+    {
+      "tag": "direct",
+      "type": "direct"
+    }
+  ],
+  "providers": [
+    {
+      "tag": "sub",
+      "type": "remote",
+      "url": "http://sub",
+      "user_agent": "honk-box/1.0"
+    }
+  ],
+  "dns": {
+    "client_subnet": "auto",
+    "servers": [
+      {
+        "tag": "local",
+        "type": "udp",
+        "server": "127.0.0.1",
+        "server_port": 53
+      },
+      {
+        "tag": "remote",
+        "type": "tcp",
+        "server": "dns.google",
+        "server_port": 53
+      }
+    ],
+    "rules": [
+      {
+        "query_type": [65],
+        "action": "reject"
+      },
+      {
+        "rule_set": ["geosite-gfw"],
+        "server": "remote"
+      }
+    ],
+    "final": "local",
+    "response": {
+      "rules": [
+        {
+          "conditions": [
+            { "type": "upstream", "names": ["remote"] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "rule_set", "tags": ["geosite-private"] }
+          ],
+          "action": "accept"
+        },
+        {
+          "conditions": [
+            { "type": "rule_set", "tags": ["geoip-cn"] }
+          ],
+          "action": "accept"
+        }
+      ],
+      "fallback": { "upstream": "remote" }
+    }
+  },
+  "route": {
+    "rule_set": [
+      { "tag": "geosite-gfw", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-gfw.srs" },
+      { "tag": "geosite-private", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-private.srs" },
+      { "tag": "geoip-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-cn.srs" },
+      { "tag": "geosite-cn", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-cn.srs" },
+      { "tag": "geosite-google", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geosite-google.srs" },
+      { "tag": "geoip-telegram", "type": "local", "format": "binary", "path": "/etc/honk-box/rule-set/geoip-telegram.srs" }
+    ],
+    "rules": [
+      {
+        "process_name": ["dnsmasq", "systemd-resolved"],
+        "network": ["udp"],
+        "port": [53],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["AdGuardHome"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mosdns"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["NetworkManager"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-networkd"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["systemd-resolved"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["dhcpcd"],
+        "outbound": "direct"
+      },
+      {
+        "dscp": [4],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["sing-box"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["mihomo"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["frpc"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["qemu-system-x86"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "process_name": ["pacman"],
+        "outbound": "direct"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "rule_set": ["geoip-cn"],
+        "outbound": "direct",
+        "must": true
+      },
+      {
+        "rule_set": ["geosite-private"],
+        "outbound": "direct"
+      },
+      {
+        "domain_suffix": ["apple.com.cn"],
+        "outbound": "direct"
+      },
+      {
+        "rule_set": ["geosite-cn"],
+        "outbound": "direct"
+      },
+      {
+        "rule_set": ["geosite-google"],
+        "outbound": "hk"
+      },
+      {
+        "rule_set": ["geoip-telegram"],
+        "outbound": "sgp"
+      },
+      {
+        "port": [22, 80, 443, 8080, 6443, 9090],
+        "outbound": "omg"
+      }
+    ],
+    "default_domain_resolver": "1.1.1.1:53",
+    "final": "direct"
+  },
+  "experimental": {
+    "runtime": {
+      "data_dir": "/var/lib/honk-box",
+      "udp_check_dns": ["dns.google:53", "8.8.8.8", "2001:4860:4860::8888"],
+      "check_interval_secs": 300,
+      "preconnect_node_count": 0
+    },
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "external_ui": "yacd",
+      "secret": "",
+      "default_mode": "Rule"
+    },
+    "cache_file": {
+      "enabled": true
+    }
+  }
+}
