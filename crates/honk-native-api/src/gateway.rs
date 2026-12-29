@@ -318,7 +318,8 @@ impl NativeState {
         started_at: SystemTime,
         started: Instant,
     ) -> anyhow::Result<Self> {
-        let config = control.config_handle();
+        let core = control.core();
+        let config = core.config_handle();
         let (settings, mcp, clash_secret, api_secrets, data_dir) = {
             let config = config.read().await;
             (
@@ -360,7 +361,7 @@ impl NativeState {
         }
         // Password mode needs its record before the listener answers anything.
         let auth = if settings.password_auth {
-            let db = control.state_db();
+            let db = core.state_db();
             Some(Arc::new(
                 tokio::task::spawn_blocking(move || {
                     let db = match db {
@@ -393,7 +394,7 @@ impl NativeState {
             );
         }
         observation.telemetry.discover().await;
-        let phase = control.observe_phase();
+        let phase = core.observe_phase();
         observation.configuration.attach_phase(phase.clone());
         let security = security::Security::new(&settings, listen);
         #[cfg(feature = "mcp")]
@@ -409,26 +410,26 @@ impl NativeState {
             mcp,
             instance_id: observation.core.instance_id.clone(),
             observation,
-            alive_set: control.alive_set(),
-            group_manager: control.group_manager(),
-            dns: control.dns_service(),
-            traffic_router: control.traffic_router(),
+            alive_set: core.alive_set(),
+            group_manager: core.group_manager(),
+            dns: core.dns_service(),
+            traffic_router: core.router_handle(),
             engine: None,
             datapath_cap: None,
             backend: Some(control.ebpf_handle()),
             janitor_telemetry: Some(control.janitor_telemetry_handle()),
             datapath_flags: control.datapath_flags_handle(),
             control_tx: Some(control.command_sender()),
-            runtime_registry: control.runtime_registry(),
-            proxy_registry: control.proxy_registry(),
+            runtime_registry: core.runtime_registry(),
+            proxy_registry: core.proxy_registry(),
             #[cfg(feature = "tailscale")]
-            tailscale_manager: control.tailscale_slot(),
+            tailscale_manager: core.tailscale_handle(),
             started_at,
             started,
             config,
-            diagnostics: control.diagnostics_handle(),
-            stats: control.stats_handle(),
-            tracker: control.connection_tracker(),
+            diagnostics: core.diagnostics(),
+            stats: core.stats(),
+            tracker: core.connection_tracker(),
             phase,
             #[cfg(test)]
             after_generation: parking_lot::Mutex::new(None),
