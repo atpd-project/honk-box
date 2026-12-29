@@ -425,7 +425,7 @@ pub(crate) async fn serve_udp2_stream(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;
     use honk_adapter::PacketTransport;
@@ -468,7 +468,6 @@ mod tests {
 
     /// #297: honk's client and server carry UDP over both HTTP versions, for several
     /// destinations in one stream, and a refused connection does not cost the session.
-    #[cfg(feature = "quic")]
     #[tokio::test]
     async fn udp_round_trip_over_h2_and_h3() {
         let mut echoes = Vec::new();

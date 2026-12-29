@@ -810,7 +810,7 @@ impl<K: Copy + Eq + std::hash::Hash> TtlReplayFilter<K> {
 }
 
 /// A self-signed certificate for `localhost` and its key, as PEM.
-#[cfg(test)]
+#[cfg(all(test, feature = "quic"))]
 pub(crate) fn test_certificate() -> (String, String) {
     use boring::asn1::Asn1Time;
     use boring::ec::{EcGroup, EcKey};
