@@ -135,7 +135,7 @@ flowchart TB
 
 `honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯，由設定（`inbounds[]` / `outbounds[]`）決定啟用哪些功能。
 
-下表列出 `honk-box` 的 13 個面向使用者的 Cargo feature（另含臨時過渡 feature `core = ["ebpf"]`，計劃在 4e 移除）。`honk-box` 採用按需啟用（opt-in）的預設值（`default = []`，與 sing-box 對齊）：直接執行 `cargo build` 只會編譯自適應輕量協定的用戶端與伺服器端，不含任何可選重型能力，也不含 `jemalloc`。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（listener 仍由 `experimental.native_api.enabled` 控制，預設關閉）。裸建置仍會傳遞性攜帶共享型別與原語/測試所需的 `honk-ebpf-common`/`aya` 與 `quinn`/`h3`/`h3-quinn`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。`jemalloc` 僅支援 Unix；在 Windows/非 Unix 上明確啟用會觸發編譯期錯誤。
+下表列出 `honk-box` 的 13 個面向使用者的 Cargo feature（臨時過渡 feature `core = ["ebpf"]` 已在 4e 移除，請使用 `--features ebpf`）。`honk-box` 採用按需啟用（opt-in）的預設值（`default = []`，與 sing-box 對齊）：直接執行 `cargo build` 只會編譯自適應輕量協定的用戶端與伺服器端，不含任何可選重型能力，也不含 `jemalloc`。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（listener 仍由 `experimental.native_api.enabled` 控制，預設關閉）。裸建置仍會傳遞性攜帶共享型別與原語/測試所需的 `honk-ebpf-common`/`aya` 與 `quinn`/`h3`/`h3-quinn`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。`jemalloc` 僅支援 Unix；在 Windows/非 Unix 上明確啟用會觸發編譯期錯誤。
 
 | Feature | 預設 | 作用 |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ flowchart TB
 - 所有發行配方均包含 `naive_outbound`（sing-box 的 `OTHERS` 省略 `with_naive_outbound`）。
 - 所有發行配方均包含 `grpc` 且無輕量回退（sing-box 發行版本省略 `with_grpc` 並使用 `v2raygrpclite`）。
 - `jemalloc` 和 `mcp` 為 honk 特有；honk 不提供 `dhcp`、`usbip`、`openvpn`、`openconnect`、`ikev2`、`sstp`。
-- 臨時 `core = ["ebpf"]` 計劃在 4e 移除；Windows 雙包（client/server）計劃在 4f 處理。
+- 臨時 `core = ["ebpf"]` 已在 4e 移除（請使用 `--features ebpf`）；Windows 雙包（client/server）計劃在 4f 處理。
 
 已刪除與變更的 Cargo feature：
 

@@ -1,7 +1,7 @@
 Changed
 
 - Replanned `honk-box` Cargo features around an adaptive single binary where client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
-- Defined the 13 user-facing Cargo features (`acme`, `clash_api`, `cloudflared`, `ebpf`, `grpc`, `jemalloc`, `mcp`, `naive_outbound`, `quic`, `reality`, `tailscale`, `v2ray_api`, `wireguard`), plus temporary `core = ["ebpf"]` (tracked for removal in 4e).
+- Defined the 13 user-facing Cargo features (`acme`, `clash_api`, `cloudflared`, `ebpf`, `grpc`, `jemalloc`, `mcp`, `naive_outbound`, `quic`, `reality`, `tailscale`, `v2ray_api`, `wireguard`); temporary `core = ["ebpf"]` was removed in 4e (use `--features ebpf`).
 - Switched `honk-box` to opt-in defaults (`default = []`, aligned with sing-box, #363): `jemalloc` and all optional capabilities are explicitly listed per platform in release recipes (including `grpc` and the Windows server recipe), and a bare `cargo build` compiles only the adaptive light-protocol client+server.
 - Deleted `native_api` as a Cargo feature (now always on in `honk-box` / `honk-core`; listener remains off until `experimental.native_api.enabled` is set).
 - Deleted `server_inbounds`, `server`, `userspace`, `rprx`, and `dns_syslog` (now always on; remove them from `--features`).

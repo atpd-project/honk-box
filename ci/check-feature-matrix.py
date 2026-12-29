@@ -35,7 +35,7 @@ EXPECTED_USER_FEATURES: list[str] = [
     "wireguard",
 ]
 
-EXCLUDED_FROM_MATRIX = {"core", "default"}
+EXCLUDED_FROM_MATRIX = {"default"}
 
 KEY_PAIRS = [
     ("ebpf", "mcp"),
@@ -92,6 +92,8 @@ def check_metadata() -> list[str]:
         if name == "honk-native-api" and "gateway" in features:
             errors.append("forbidden alias feature: honk-native-api/gateway")
         if name == "honk-box":
+            if "core" in features:
+                errors.append("forbidden compat feature: honk-box/core (removed in 4e)")
             actual_default = sorted(features.get("default", []))
             if actual_default != EXPECTED_DEFAULT:
                 errors.append(
