@@ -13,6 +13,7 @@ members = [
     "crates/honk-tailscale",
     "crates/honk-transport",
     "crates/honk-router",
+    "crates/protocol/honk-proto-anytls",
 ]
 exclude = [
     "crates/honk-ebpf",
