@@ -527,7 +527,8 @@ async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyho
     assert!(outcome.accepted(), "{outcome:?}");
     let core = plane.core();
     {
-        let cfg = core.config_handle().read().await;
+        let config_handle = core.config_handle();
+        let cfg = config_handle.read().await;
         assert_eq!(cfg.runtime().check_tolerance_ms, expected_tolerance);
         assert!(
             cfg.nodes_vec()
@@ -540,7 +541,7 @@ async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyho
         }));
     }
     {
-        let gm = core.group_manager().read().clone();
+        let gm = Arc::clone(&*core.group_manager().read());
         assert_eq!(
             gm.get_group_policy("added-selector"),
             Some(honk_config::node::GroupPolicy::Selector)
