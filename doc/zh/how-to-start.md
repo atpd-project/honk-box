@@ -130,6 +130,8 @@ sudo apt install ./honk-box-linux-x86_64.deb   # Debian、Ubuntu；按需修改 
 sudo systemctl enable --now honk-box
 ```
 
+> **升级注意（`honk-box-server` → `honk-box`）：** 从旧版 `honk-box-server` 软件包升级时，旧包卸载阶段会停止并禁用原服务，升级后**不会**自动启用或自动启动 `honk-box.service`。升级完成后请手动执行一次 `sudo systemctl enable --now honk-box`。
+
 使用 tar.gz 归档部署时，请参考[使用 systemd 运行](#使用-systemd-运行)。honk 与 dae 挂接到同一批网卡上，不能同时运行。
 
 ### OpenWrt

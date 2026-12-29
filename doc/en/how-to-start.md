@@ -130,6 +130,8 @@ sudo apt install ./honk-box-linux-x86_64.deb   # Debian, Ubuntu; edit /etc/honk-
 sudo systemctl enable --now honk-box
 ```
 
+> **Upgrade warning (`honk-box-server` → `honk-box`):** Upgrading from the legacy `honk-box-server` package disables and stops the old unit during package replacement and does **not** auto-enable or auto-start `honk-box.service`. After upgrading, run `sudo systemctl enable --now honk-box` once.
+
 For tarball installations, see [Run with systemd](#run-with-systemd). honk and dae attach to the same interfaces and cannot run at the same time.
 
 ### OpenWrt

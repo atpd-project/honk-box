@@ -55,6 +55,7 @@ def main() -> None:
   - **Tarballs**: `honk-box-linux-x86_64-musl.tar.gz`, `honk-box-linux-aarch64-musl.tar.gz`
   - **Debian / Ubuntu packages**: `honk-box-linux-x86_64.deb` (`amd64`), `honk-box-linux-aarch64.deb` (`arm64`)
     - Installs `/usr/bin/honk-box`, `/usr/lib/systemd/system/honk-box.service` (with `Alias=honk-box-server.service`), and `/etc/honk-box/config.json` (auto-migrates `/etc/honk-box/server.json` on upgrade from `honk-box-server`).
+    - **Upgrade warning:** Replacing legacy `honk-box-server` stops and disables the old unit and does **not** auto-enable or auto-start `honk-box.service`; run `sudo systemctl enable --now honk-box` once after upgrading.
     - Quick install:
       ```bash
       sudo dpkg -i honk-box-linux-x86_64.deb
