@@ -12,17 +12,21 @@ use honk_ebpf_common::conn::{FRAGMENT_VERDICT_TTL_NS, FragmentKey, FragmentVerdi
 
 #[inline(always)]
 fn key(pkt: &ParsedPacket) -> FragmentKey {
-    let mut key: FragmentKey = unsafe { mem::zeroed() };
-    key.src_ip = pkt.tuples.five.src_ip;
-    key.dst_ip = pkt.tuples.five.dst_ip;
-    key.id = pkt.frag_id;
-    // RFC 8200 reassembles on source, destination and identification alone. A
-    // later fragment stops at the Fragment header, so after extension headers
-    // its parsed protocol differs from the first fragment's.
-    if key.src_ip.is_v4_mapped() {
-        key.l4proto = pkt.tuples.five.l4proto;
+    let mut key_slot = mem::MaybeUninit::<FragmentKey>::uninit();
+    unsafe {
+        honk_ebpf_common::conn::zero_in_place_volatile(key_slot.as_mut_ptr());
+        let key = &mut *key_slot.as_mut_ptr();
+        key.src_ip = pkt.tuples.five.src_ip;
+        key.dst_ip = pkt.tuples.five.dst_ip;
+        key.id = pkt.frag_id;
+        // RFC 8200 reassembles on source, destination and identification alone. A
+        // later fragment stops at the Fragment header, so after extension headers
+        // its parsed protocol differs from the first fragment's.
+        if key.src_ip.is_v4_mapped() {
+            key.l4proto = pkt.tuples.five.l4proto;
+        }
+        key_slot.assume_init()
     }
-    key
 }
 
 /// True for a non-first fragment of a datagram whose first fragment was
@@ -31,10 +35,14 @@ fn key(pkt: &ParsedPacket) -> FragmentKey {
 // which already sits near the 512-byte BPF stack limit.
 #[inline(never)]
 pub fn condemned(pkt: &ParsedPacket) -> bool {
-    FRAG_VERDICT.get_ptr(&key(pkt)).is_some_and(|recorded| {
+    let hit = FRAG_VERDICT.get_ptr(&key(pkt)).is_some_and(|recorded| {
         let age = unsafe { bpf_ktime_get_ns() }.wrapping_sub(unsafe { (*recorded).ktime_ns });
         age <= FRAGMENT_VERDICT_TTL_NS
-    })
+    });
+    if hit {
+        crate::maps::increment_bpf_stat(honk_ebpf_common::conn::BpfStatsKey::FragmentVerdictHits);
+    }
+    hit
 }
 
 /// Entry-wrapper hook: remember a first fragment's SHOT or REDIRECT, or forget
@@ -63,6 +71,10 @@ pub fn record(verdict: i32) -> i32 {
         padding: 0,
         ktime_ns: unsafe { bpf_ktime_get_ns() },
     };
-    let _ = FRAG_VERDICT.insert(&key(pkt), &value, 0);
+    if FRAG_VERDICT.insert(&key(pkt), &value, 0).is_ok() {
+        crate::maps::increment_bpf_stat(
+            honk_ebpf_common::conn::BpfStatsKey::FragmentVerdictRecords,
+        );
+    }
     verdict
 }

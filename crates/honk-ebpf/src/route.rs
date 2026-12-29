@@ -4,7 +4,7 @@
 //! hand a fixed POD input to exactly one generation-selected extension slot;
 //! there is deliberately no interpreter or fallback evaluator here.
 
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 use aya_ebpf::bindings::__sk_buff;
 
 use aya_ebpf_cty::c_long;
@@ -12,7 +12,8 @@ use honk_ebpf_common::{
     DATAPATH_FLAG_OFFLOAD_RULE_DIRECT, DATAPATH_FLAG_TRACE_ENABLED, L4ProtoType,
     ROUTE_TRACE_AMBIGUOUS, ROUTE_TRACE_DNS_OVERRIDE, ROUTE_TRACE_ENABLED, ROUTE_TRACE_LOST,
     ROUTE_TRACE_VERSION, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
-    ROUTING_INPUT_MAC_PRESENT, ROUTING_PROCESS_MAX_LEN, RoutingDecision, RoutingInput,
+    ROUTING_INPUT_MAC_PRESENT, ROUTING_INPUT_MODE_MASK, ROUTING_PROCESS_MAX_LEN, RoutingDecision,
+    RoutingInput, conn::zero_in_place_volatile_u32,
 };
 use honk_ebpf_common::{KernelRouteOutput, KernelRouteWitness};
 
@@ -91,6 +92,36 @@ pub unsafe extern "C" fn honk_route_slot1(
     }
 }
 
+/// Rewrites every decision word, and with `trace` every trace word, of the
+/// route output through volatile accesses. A global subprogram, so the
+/// verifier walks these word loops once per program, not once per caller path.
+///
+/// # Safety
+/// Non-null `output` must be writable for its ABI type.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_route_retain_output(
+    output: *mut KernelRouteOutput,
+    trace: u32,
+) -> i32 {
+    if output.is_null() {
+        return -EFAULT;
+    }
+    unsafe {
+        for word in 0..DECISION_WORDS {
+            let pointer = output.cast::<u32>().add(word);
+            core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
+        }
+        if trace != 0 {
+            for word in DECISION_WORDS..OUTPUT_WORDS {
+                let pointer = output.cast::<u32>().add(word);
+                core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
+            }
+        }
+    }
+    0
+}
+
 #[unsafe(no_mangle)]
 pub static mut ROUTING_SLOT0_ERROR: i32 = -ENOEXEC;
 #[unsafe(no_mangle)]
@@ -124,21 +155,30 @@ pub unsafe extern "C" fn honk_normalize_process_name(
     if input.is_null() || output.is_null() {
         return 0;
     }
-    unsafe { (*output).fill(0) };
-    let mut state = Default::default();
+    unsafe { zero_routing_process_name(output) };
+    // All-zero is `Default`; a plain default lowers to a memset loop.
+    let mut state_slot = core::mem::MaybeUninit::uninit();
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(state_slot.as_mut_ptr()) };
+    let state = unsafe { &mut *state_slot.as_mut_ptr() };
     for _ in 0..16 {
-        if unsafe { honk_normalize_process_step(&mut state, input, output) } != 0 {
+        if unsafe { honk_normalize_process_step(state, input, output) } != 0 {
             break;
         }
     }
     state.normalized_len() as u32
 }
 
+// Keep the fixed stores out of the large TC entry frames that call routing.
+#[inline(never)]
+unsafe fn zero_routing_process_name(input: *mut [u8; ROUTING_PROCESS_MAX_LEN]) {
+    unsafe { zero_in_place_volatile_u32::<_, 0>(input) };
+}
+
 /// Evaluate one input against the committed descriptor and slot. Production
 /// supplies raw fixed-width pname metadata; the optional differential target
 /// supplies an already-canonical input and reaches this same root/slot path.
 #[inline(always)]
-fn evaluate_policy(
+fn evaluate_policy<const USE_PNAME_SUBPROGRAM: bool>(
     input: &mut RoutingInput,
     pname: Option<&[u8; 16]>,
     input_is_canonical: bool,
@@ -159,15 +199,20 @@ fn evaluate_policy(
             && let Some(pname) = pname
         {
             input.pname_len = unsafe { honk_normalize_process_name(pname, &mut input.pname) };
+        } else if USE_PNAME_SUBPROGRAM {
+            unsafe { zero_routing_process_name(&raw mut input.pname) };
+            input.pname_len = 0;
         } else {
-            input.pname = [0; ROUTING_PROCESS_MAX_LEN];
+            unsafe { zero_in_place_volatile_u32::<_, 0>(&raw mut input.pname) };
             input.pname_len = 0;
         }
     }
     if trace_enabled {
         output.flags = ROUTE_TRACE_VERSION | ROUTE_TRACE_ENABLED;
     }
+    // The mode id keeps its datapath bit position (ROUTING_INPUT_MODE_SHIFT).
     input.flags = (input.flags & ROUTING_INPUT_MAC_PRESENT)
+        | (flags & ROUTING_INPUT_MODE_MASK)
         | if flags & DATAPATH_FLAG_OFFLOAD_RULE_DIRECT != 0 {
             ROUTING_INPUT_ALLOW_DIRECT_FINALITY
         } else {
@@ -179,18 +224,7 @@ fn evaluate_policy(
         _ => -EINVAL,
     };
     // freplace writes are opaque to LLVM; retain the replacement's whole output.
-    unsafe {
-        for word in 0..DECISION_WORDS {
-            let pointer = core::ptr::from_mut(output).cast::<u32>().add(word);
-            core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
-        }
-        if trace_enabled {
-            for word in DECISION_WORDS..OUTPUT_WORDS {
-                let pointer = core::ptr::from_mut(output).cast::<u32>().add(word);
-                core::ptr::write_volatile(pointer, core::ptr::read_volatile(pointer));
-            }
-        }
-    }
+    unsafe { honk_route_retain_output(output, u32::from(trace_enabled)) };
     if trace_enabled {
         output.generation = generation;
         output.policy_id = policy_id;
@@ -217,7 +251,25 @@ pub fn route(
     flags: u32,
     output: &mut KernelRouteOutput,
 ) -> Result<(RoutingDecision, u64), c_long> {
-    let (status, decision, generation) = evaluate_policy(input, pname, false, flags, output);
+    let (status, decision, generation) =
+        evaluate_policy::<true>(input, pname, false, flags, output);
+    if status == 0 {
+        Ok((decision, generation))
+    } else if status < 0 {
+        Err(status as c_long)
+    } else {
+        Err(-(EINVAL as c_long))
+    }
+}
+
+/// Invoke the committed policy for a LAN packet without process metadata.
+#[inline(always)]
+pub fn route_lan(
+    input: &mut RoutingInput,
+    flags: u32,
+    output: &mut KernelRouteOutput,
+) -> Result<(RoutingDecision, u64), c_long> {
+    let (status, decision, generation) = evaluate_policy::<true>(input, None, false, flags, output);
     if status == 0 {
         Ok((decision, generation))
     } else if status < 0 {
@@ -228,7 +280,7 @@ pub fn route(
 }
 
 /// Test-run-only classifier for real generated-policy differential checks.
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[unsafe(no_mangle)]
 #[unsafe(link_section = "classifier")]
 pub fn routing_test(_ctx: *mut __sk_buff) -> c_long {
@@ -240,7 +292,7 @@ pub fn routing_test(_ctx: *mut __sk_buff) -> c_long {
         result.status = -EFAULT;
         return crate::action::TC_ACT_OK;
     };
-    let (status, decision, _) = evaluate_policy(
+    let (status, decision, _) = evaluate_policy::<false>(
         unsafe { &mut *input },
         None,
         true,
@@ -323,7 +375,7 @@ pub fn build_input(
     ip_version: u8,
     is_wan: bool,
 ) {
-    *input = RoutingInput::default();
+    unsafe { zero_in_place_volatile_u32::<_, 0>(input) };
     input.src_ip = *tuples.five.src_ip.as_bytes();
     input.dst_ip = *tuples.five.dst_ip.as_bytes();
     input.src_port = tuples.five.src_port as u32;

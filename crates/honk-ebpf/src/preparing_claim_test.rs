@@ -1,4 +1,4 @@
-#![cfg(feature = "routing-test")]
+#![cfg(feature = "routing_test")]
 
 //! Controlled admitted claim -> later fence interleavings, not parallel-reader proof.
 

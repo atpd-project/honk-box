@@ -5,9 +5,7 @@ use super::{
 };
 use crate::{
     event::{send_dae_event, send_flow_expired},
-    maps::{
-        BPF_STATS_MAP, CONN_STATE_MAP, CONNTRACK_ARGS_MAP, UDP_DECISION_SEQUENCE, tuple_retiring,
-    },
+    maps::{CONN_STATE_MAP, CONNTRACK_ARGS_MAP, UDP_DECISION_SEQUENCE, tuple_retiring},
 };
 use aya_ebpf_bindings::{
     bindings::BPF_NOEXIST,
@@ -32,27 +30,34 @@ pub fn claim_udp_preparing(key: &TuplesKey, mac: &[u8; 6]) -> Option<u64> {
         return None;
     }
     let incarnation = allocate_flow_incarnation()?;
-    let mut state: ConnState = unsafe { core::mem::zeroed() };
+    let slot = conntrack_output()?;
+    unsafe {
+        (&raw mut (*slot).lock_val).write_volatile(0);
+        (&raw mut (*slot).padding).write_volatile(0);
+    }
+    let output = unsafe { &raw mut (*slot).value };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
+    let state = unsafe { &mut *output };
     state.state = UdpDecisionState::Preparing as u8;
     state.incarnation = incarnation;
     state.last_seen_ns = unsafe { bpf_ktime_get_ns() };
     state.mac.copy_from_slice(mac);
 
     if CONN_STATE_MAP
-        .insert(key, &FlowMapValue::new(state), BPF_NOEXIST as u64)
+        .insert(
+            key,
+            unsafe { &*slot.cast::<FlowMapValue<ConnState>>() },
+            BPF_NOEXIST as u64,
+        )
         .is_ok()
     {
         occupancy_add(OCCUPANCY_INSERTS);
+        crate::maps::increment_bpf_stat(BpfStatsKey::UdpFlowsAdmitted);
         return Some(incarnation);
     }
 
     if CONN_STATE_MAP.get_ptr(key).is_none() {
-        let stats_key = BpfStatsKey::UdpConnOverflow as u32;
-        if let Some(counter) = BPF_STATS_MAP.get_ptr_mut(stats_key) {
-            unsafe {
-                *counter += 1;
-            }
-        }
+        crate::maps::increment_bpf_stat(BpfStatsKey::UdpConnOverflow);
         send_dae_event(
             honk_ebpf_common::event::DaeEventType::UdpConnOverflow as u32,
             0,
@@ -122,7 +127,7 @@ pub fn populate_udp_conn_state(
     decision_token: u32,
     incarnation: u64,
 ) {
-    *conn = unsafe { core::mem::zeroed() };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(conn) };
     conn.state = state as u8;
     conn.decision_token = decision_token;
     conn.incarnation = incarnation;
@@ -187,7 +192,8 @@ fn lookup_udp_seen_at(key: &TuplesKey, now: u64) -> Option<&'static mut ConnStat
     if tuple_retiring(key) {
         return None;
     }
-    let output = conntrack_output()?;
+    let slot = conntrack_output()?;
+    let output = unsafe { &raw mut (*slot).value };
     let ptr = CONN_STATE_MAP.get_ptr_mut(key)?;
     unsafe { bpf_spin_lock(&mut (*ptr).lock) };
     let state = unsafe { &mut (*ptr).value };
@@ -266,6 +272,7 @@ pub fn renew_udp_reply(
 }
 
 /// Returns an invocation-local snapshot after publication, never a map payload pointer.
+#[inline(never)]
 fn __mark_udp_seen(
     key: *const TuplesKey,
     is_wan_ingress_direction: u8,
@@ -289,16 +296,21 @@ fn __mark_udp_seen(
 
     // Build the immutable publication in the existing invocation snapshot, not on
     // the WAN classifier's near-limit stack. No map element is touched before claim.
-    let Some(output) = conntrack_output() else {
-        return core::ptr::null_mut();
-    };
-    let mac = if args.has_mac() { args.mac } else { [0; 6] };
+    let mut mac = args.mac;
+    if !args.has_mac() {
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(&raw mut mac) };
+    }
     let Some(incarnation) = claim_udp_preparing(key, &mac) else {
         return core::ptr::null_mut();
     };
+    let Some(slot) = conntrack_output() else {
+        abort_udp_preparing(key, incarnation, 0);
+        return core::ptr::null_mut();
+    };
+    let output = unsafe { &raw mut (*slot).value };
     let has_rt = args.has_routing();
 
-    unsafe { core::ptr::write_bytes(output, 0, 1) };
+    unsafe { honk_ebpf_common::conn::zero_in_place_volatile(output) };
     let new_state = unsafe { &mut *output };
     new_state.is_wan_ingress_direction = (is_wan_ingress_direction != 0) as u8;
     new_state.state = UdpDecisionState::None as u8;
@@ -383,12 +395,31 @@ pub fn observe_reverse_udp(key: &TuplesKey) {
     }
 }
 
+/// Returns true when `key` points to a non-retiring, expired native-direct
+/// (offload or `direct(must)`) UDP entry with no userspace proxy or staging
+/// state. Callers may re-evaluate live policy instead of blackholing packets
+/// while awaiting janitor reclamation.
+#[inline(always)]
+pub(crate) fn is_expired_native_direct_udp(key: &TuplesKey) -> bool {
+    if tuple_retiring(key) {
+        return false;
+    }
+    let Some(lc) = crate::flow::conn_lifecycle(key) else {
+        return false;
+    };
+    if !lc.is_native_direct || lc.state != UdpDecisionState::None as u8 {
+        return false;
+    }
+    let now = unsafe { bpf_ktime_get_ns() };
+    now.saturating_sub(lc.last_seen_ns) > UDP_CONN_STATE_TIMEOUT_NS
+}
+
 /// Established replies decide availability and renewal in one lock. Only a
 /// genuine miss reaches learning, and dae0 replies remain lookup-only.
 #[inline(always)]
 pub fn reverse_udp_available(key: &TuplesKey, learn: bool) -> bool {
     match lookup_udp_available(key) {
-        Err(()) => false,
+        Err(()) => is_expired_native_direct_udp(key),
         Ok(Some(_)) => true,
         Ok(None) => {
             if learn {
@@ -405,8 +436,9 @@ pub fn local_udp_reply_seen(key: &TuplesKey) -> bool {
     if super::is_short_lived_udp_traffic(key) {
         return false;
     }
-    let mut reversed = TuplesKey::default();
-    super::copy_reversed_tuples(key, &mut reversed);
+    let mut reversed = core::mem::MaybeUninit::<TuplesKey>::uninit();
+    unsafe { super::init_reversed_tuples(key, reversed.as_mut_ptr()) };
+    let reversed = unsafe { reversed.assume_init() };
     lookup_udp_seen(&reversed).is_some_and(|state| state.is_wan_ingress_direction != 0)
 }
 

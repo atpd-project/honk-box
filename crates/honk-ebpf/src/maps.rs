@@ -1,9 +1,10 @@
 use aya_ebpf::Global;
 use aya_ebpf::btf_maps::{
-    Array, ArrayOfMaps, HashMap, LruHashMap, LruPerCpuHashMap, PerCpuArray, RingBuf, SkStorage,
-    SockMap,
+    Array, ArrayOfMaps, HashMap, LpmTrie, LruHashMap, LruPerCpuHashMap, PerCpuArray, RingBuf,
+    SkStorage, SockMap,
 };
 use aya_ebpf::macros::btf_map;
+use core::intrinsics::{AtomicOrdering, atomic_xadd};
 use honk_ebpf_common::conn::{
     BpfStatsKey, ConnState, FlowIncarnationSequence, FlowMapValue, FragmentKey, FragmentVerdict,
     MAX_CONN_STATE_NUM, ParseTransportCtx, RetirementFence, UdpDecisionSequence,
@@ -13,8 +14,10 @@ use honk_ebpf_common::event::DaeEvent;
 use honk_ebpf_common::redirect_need::{
     RoutingHandoffEntry, SocketIdentity, TcpSocketBinding, TuplesKey,
 };
-use honk_ebpf_common::{DaeParam, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor};
-#[cfg(feature = "routing-test")]
+use honk_ebpf_common::{
+    BypassMarkTable, DaeParam, RedirectEntry, RedirectTuple, RoutingPolicyDescriptor,
+};
+#[cfg(feature = "routing_test")]
 use honk_ebpf_common::{RoutingInput, RoutingTestResult};
 
 use crate::transport::ParsedPacket;
@@ -33,8 +36,54 @@ pub struct UdpDecisionScratch {
     pub state: ConnState,
 }
 
+// The fields tile the struct with no gaps, so zeroing each one zeroes it all.
+const _: () = assert!(
+    core::mem::size_of::<UdpDecisionScratch>()
+        == core::mem::size_of::<RedirectTuple>()
+            + 8
+            + core::mem::size_of::<RedirectEntry>()
+            + 8
+            + core::mem::size_of::<RoutingHandoffEntry>()
+            + core::mem::size_of::<ConnState>()
+);
+
+/// Zero the whole scratch with unrolled stores; `ptr::write_bytes` on its
+/// 240 bytes lowers to a byte-at-a-time `memset` loop the verifier walks.
+///
+/// # Safety
+/// `scratch` must point to a writable, 8-byte aligned `UdpDecisionScratch`.
+#[inline(always)]
+pub unsafe fn zero_udp_decision_scratch(scratch: *mut UdpDecisionScratch) {
+    use honk_ebpf_common::conn::zero_in_place_volatile as zero;
+    unsafe {
+        zero(&raw mut (*scratch).redirect_key);
+        zero(&raw mut (*scratch).redirect_header);
+        zero(&raw mut (*scratch).redirect);
+        zero(&raw mut (*scratch).handoff_header);
+        zero(&raw mut (*scratch).handoff);
+        zero(&raw mut (*scratch).state);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub static PARAM: Global<DaeParam> = Global::new(DaeParam::DEFAULT);
+
+#[unsafe(no_mangle)]
+pub static BYPASS_MARKS: Global<BypassMarkTable> = Global::new(BypassMarkTable::EMPTY);
+
+/// Checks extra user-configured `mark/mask` bypass rules in its own stack frame
+/// so callers stay well below the 512-byte BPF stack limit.
+#[inline(never)]
+pub fn matches_bypass_marks(skb_mark: u32) -> bool {
+    let table = BYPASS_MARKS.load();
+    if table.count == 0 {
+        return false;
+    }
+    table.matches(skb_mark)
+}
+
+#[unsafe(no_mangle)]
+pub static ANDROID_SOCKET_OWNERSHIP: Global<u8> = Global::new(0);
 
 #[unsafe(no_mangle)]
 pub static WAN_IFINDEX: Global<u32> = Global::new(0);
@@ -188,11 +237,11 @@ pub static ROUTE_TRACE_MAP: LruHashMap<
 #[btf_map]
 pub static ROUTING_POLICY_ROOT: ArrayOfMaps<Array<RoutingPolicyDescriptor, 1>, 1> =
     ArrayOfMaps::new();
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[btf_map]
 pub static ROUTING_TEST_INPUT: Array<RoutingInput, 1> = Array::new();
 
-#[cfg(feature = "routing-test")]
+#[cfg(feature = "routing_test")]
 #[btf_map]
 pub static ROUTING_TEST_OUTPUT: Array<RoutingTestResult, 1> = Array::new();
 
@@ -232,9 +281,9 @@ pub static BPF_STATS_MAP: Array<u64, { BpfStatsKey::COUNT as usize }> = Array::n
 #[inline(always)]
 pub fn increment_bpf_stat(key: BpfStatsKey) {
     if let Some(counter) = BPF_STATS_MAP.get_ptr_mut(key as u32) {
-        unsafe {
-            *counter += 1;
-        }
+        // Every CPU shares this slot, so a plain add would lose counts. `AtomicU64::fetch_add`
+        // does not exist on this target, which has no compare-and-swap in its baseline.
+        unsafe { atomic_xadd::<_, _, { AtomicOrdering::Relaxed }>(counter, 1u64) };
     }
 }
 
@@ -263,6 +312,11 @@ pub struct FlowExpiryHint {
 pub static FLOW_EXPIRY_HINT: LruPerCpuHashMap<TuplesKey, FlowExpiryHint, 4096> =
     LruPerCpuHashMap::new();
 
+/// Key handoff into the global flow-expiry subprogram: a map value is a valid
+/// map key on Linux 6.1, where a global's pointer argument is not.
+#[btf_map]
+pub static FLOW_EXPIRED_KEY: PerCpuArray<TuplesKey, 1> = PerCpuArray::new();
+
 #[btf_map]
 pub static PKT_SCRATCH_KEY: PerCpuArray<ParsedPacket, 1> = PerCpuArray::new();
 
@@ -276,4 +330,47 @@ pub static PARSE_CTX_MAP: PerCpuArray<ParseTransportCtx, 1> = PerCpuArray::new()
 pub static UDP_DECISION_SCRATCH_MAP: PerCpuArray<UdpDecisionScratch, 1> = PerCpuArray::new();
 
 #[btf_map]
-pub static CONNTRACK_SNAPSHOT_MAP: PerCpuArray<ConnState, 1> = PerCpuArray::new();
+pub static CONNTRACK_SNAPSHOT_MAP: PerCpuArray<ConntrackSnapshotSlot, 1> = PerCpuArray::new();
+
+// Per-CPU arrays cannot contain bpf_spin_lock. This plain prefix lets TCP
+// insert a complete, zero-lock value without an 80-byte stack copy.
+#[repr(C)]
+pub struct ConntrackSnapshotSlot {
+    pub lock_val: u32,
+    pub padding: u32,
+    pub value: ConnState,
+}
+
+const _: () = {
+    assert!(core::mem::size_of::<ConntrackSnapshotSlot>() == 80);
+    assert!(core::mem::align_of::<ConntrackSnapshotSlot>() == 8);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, lock_val) == 0);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, padding) == 4);
+    assert!(core::mem::offset_of!(ConntrackSnapshotSlot, value) == 8);
+    assert!(
+        core::mem::size_of::<ConntrackSnapshotSlot>()
+            == core::mem::size_of::<FlowMapValue<ConnState>>()
+    );
+    assert!(
+        core::mem::align_of::<ConntrackSnapshotSlot>()
+            == core::mem::align_of::<FlowMapValue<ConnState>>()
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, lock_val)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, lock)
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, padding)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, padding)
+    );
+    assert!(
+        core::mem::offset_of!(ConntrackSnapshotSlot, value)
+            == core::mem::offset_of!(FlowMapValue<ConnState>, value)
+    );
+};
+
+#[btf_map]
+pub static VPN_SERVER_IP: LpmTrie<[u32; 4], u8, 4096> = LpmTrie::new();
+
+#[btf_map]
+pub static VPN_SERVER_PORT: HashMap<u32, u8, 4096, 1> = HashMap::new();

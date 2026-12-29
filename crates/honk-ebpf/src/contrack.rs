@@ -15,11 +15,10 @@ use crate::{
     },
 };
 use aya_ebpf_bindings::helpers::{bpf_ktime_get_ns, bpf_spin_lock, bpf_spin_unlock};
-use core::mem;
 use honk_ebpf_common::{
     RoutingMeta, TASK_COMM_LEN,
     conn::{
-        ConnState, FLOW_INCARNATION_MAX, TCP_CONN_STATE_CLOSING_TIMEOUT_NS, TcpState,
+        FLOW_INCARNATION_MAX, TCP_CONN_STATE_CLOSING_TIMEOUT_NS, TcpState,
         UDP_CONN_STATE_TIMEOUT_NS, UdpDecisionState,
     },
     redirect_need::TuplesKey,
@@ -45,10 +44,13 @@ pub struct ConntrackArgs {
     padding: [u8; 2],
     pname: [u8; TASK_COMM_LEN],
     trace_id: u32,
-    incarnation: u64,
+    pub(crate) incarnation: u64,
     tcp_syn_isn: u32,
     tcp_padding: [u8; 4],
 }
+
+const _: () = assert!(core::mem::size_of::<ConntrackArgs>() == 56);
+const _: () = assert!(core::mem::align_of::<ConntrackArgs>() == 8);
 
 impl ConntrackArgs {
     #[inline(always)]
@@ -75,7 +77,9 @@ impl ConntrackArgs {
         mac: Option<&[u8; 6]>,
         pname: Option<&[u8; TASK_COMM_LEN]>,
     ) {
-        *self = unsafe { mem::zeroed() };
+        // The per-CPU slot is exclusive; fixed stores avoid a byte-clearing
+        // loop across the older verifier's routing histories.
+        unsafe { honk_ebpf_common::conn::zero_in_place_volatile(core::ptr::from_mut(self)) };
         self.dscp = dscp;
         self.pid = pid;
 
@@ -182,16 +186,29 @@ pub fn build_routing_meta_with_offload(
     RoutingMeta { raw }
 }
 
+/// Copy a [`TuplesKey`] with src↔dst and sport↔dport swapped into raw storage,
+/// preserving `l4proto`.
+///
+/// # Safety
+/// `dst` must be valid, writable, and 8-byte aligned.
+#[inline(always)]
+pub unsafe fn init_reversed_tuples(key: &TuplesKey, dst: *mut TuplesKey) {
+    unsafe {
+        honk_ebpf_common::conn::zero_in_place_volatile(dst);
+        let dst = &mut *dst;
+        dst.dst_ip = key.src_ip;
+        dst.src_ip = key.dst_ip;
+        dst.dst_port = key.src_port;
+        dst.src_port = key.dst_port;
+        dst.l4proto = key.l4proto;
+    }
+}
+
 /// Copy a [`TuplesKey`] with src↔dst and sport↔dport swapped,
 /// preserving `l4proto`.  Zero-initialises `dst` first.
 #[inline(always)]
 pub fn copy_reversed_tuples(key: &TuplesKey, dst: &mut TuplesKey) {
-    *dst = unsafe { core::mem::zeroed() };
-    dst.dst_ip = key.src_ip;
-    dst.src_ip = key.dst_ip;
-    dst.dst_port = key.src_port;
-    dst.src_port = key.dst_port;
-    dst.l4proto = key.l4proto;
+    unsafe { init_reversed_tuples(key, core::ptr::from_mut(dst)) };
 }
 
 /// DNS queries/replies are short-lived; skipping conntrack for them
@@ -248,7 +265,7 @@ pub(crate) fn available_tuple_lifecycle(
 }
 
 #[inline(always)]
-fn conntrack_output() -> Option<*mut ConnState> {
+fn conntrack_output() -> Option<*mut crate::maps::ConntrackSnapshotSlot> {
     // Keep array keys on stack, away from overridable zero-valued globals.
     let mut zero = 0u32;
     unsafe { core::ptr::write_volatile(&mut zero, 0) };

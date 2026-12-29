@@ -1,12 +1,18 @@
-use crate::ctx::raw_skb;
+use crate::ctx::{raw_skb, tc_context};
 use crate::maps::PARSE_CTX_MAP;
 use aya_ebpf::{
     bindings::{__be16, __be32, bpf_hdr_start_off::BPF_HDR_START_NET},
     programs::TcContext,
 };
-use aya_ebpf_bindings::helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative};
+use aya_ebpf_bindings::{
+    bindings::__sk_buff,
+    helpers::{bpf_skb_load_bytes, bpf_skb_load_bytes_relative},
+};
 use core::{ffi::c_long, mem, ptr};
-use honk_ebpf_common::{Tuples, conn::ParseTransportCtx, dae_ip::In6Addr};
+use honk_ebpf_common::{
+    Tuples,
+    conn::{ParseTransportCtx, zero_in_place_volatile, zero_in_place_volatile_u32},
+};
 use network_types::{
     eth::EthHdr,
     icmp::Icmpv6Hdr,
@@ -73,6 +79,13 @@ pub struct ParsedPacket {
     pub trace_id: u32,
     pub frag_id: u32,
     pub incarnation: u64,
+    pub handoff_pid: u32,
+    pub direct_mark_index: u32,
+    pub wan_routing_meta: u64,
+    pub wan_routing_generation: u64,
+    pub wan_decision_token: u32,
+    pub handoff_pname: [u8; honk_ebpf_common::TASK_COMM_LEN],
+    pub handoff_mac: [u8; 6],
 }
 
 /// Malformed packet: invalid header, bad length, too many extension headers.
@@ -136,12 +149,15 @@ fn network_header_at_eth_hlen(ctx: &TcContext, head: u32) -> u32 {
 }
 
 /// True when an Ethernet frame still carries a non-zero-VID tag (hwaccel
-/// `vlan_tci`, cleared by `vlan_do_receive` before the VLAN device's own TC).
-/// Redirecting it into daens would drop it as OTHERHOST, so the VLAN device
-/// must classify it instead. VID 0 priority tags are delivered normally.
+/// `vlan_tci`, whose stale value may remain with `vlan_present == 0` after
+/// `vlan_do_receive` on Linux 6.1). Redirecting it into daens would drop it as
+/// OTHERHOST, so the VLAN device must classify it instead. VID 0 priority tags
+/// are delivered normally.
 #[inline(always)]
 pub fn is_vlan_tagged(ctx: &TcContext, link_h_len: u32) -> bool {
-    link_h_len == ETH_HLEN && unsafe { (*raw_skb(ctx)).vlan_tci } & VLAN_VID_MASK != 0
+    link_h_len == ETH_HLEN
+        && unsafe { (*raw_skb(ctx)).vlan_present } != 0
+        && unsafe { (*raw_skb(ctx)).vlan_tci } & VLAN_VID_MASK != 0
 }
 
 /// Destinations that must never enter routing/conntrack: L2
@@ -167,8 +183,23 @@ pub fn dst_is_special(pkt: &ParsedPacket, link_h_len: u32) -> bool {
 }
 
 /// Proxy preliminaries need a userspace domain decision only for QUIC long headers.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_udp_has_quic_long_header(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let tc_ctx = tc_context(ctx);
+    let Some(pkt_ptr) = crate::maps::PKT_SCRATCH_KEY.get_ptr(0) else {
+        return 0;
+    };
+    let pkt = unsafe { &*pkt_ptr };
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    i32::from(udp_has_quic_long_header_inner(&tc_ctx, link_h_len, pkt))
+}
+
 #[inline(always)]
-pub fn udp_has_quic_long_header(ctx: &TcContext, link_h_len: u32, pkt: &ParsedPacket) -> bool {
+fn udp_has_quic_long_header_inner(ctx: &TcContext, link_h_len: u32, pkt: &ParsedPacket) -> bool {
     if pkt.l4proto != IPPROTO_UDP {
         return false;
     }
@@ -200,19 +231,19 @@ pub fn udp_has_quic_long_header(ctx: &TcContext, link_h_len: u32, pkt: &ParsedPa
                 break;
             }
             if nexthdr == IPPROTO_FRAGMENT {
-                let mut fragment: FragHdr = unsafe { mem::zeroed() };
+                let mut fragment = [0u8; mem::size_of::<FragHdr>()];
                 if unsafe {
                     bpf_skb_load_bytes(
                         skb,
                         offset,
-                        &mut fragment as *mut FragHdr as *mut _,
-                        mem::size_of::<FragHdr>() as u32,
+                        fragment.as_mut_ptr() as *mut _,
+                        fragment.len() as u32,
                     )
                 } != 0
                 {
                     return false;
                 }
-                nexthdr = fragment.nexthdr;
+                nexthdr = fragment[0];
                 offset += mem::size_of::<FragHdr>() as u32;
                 continue;
             }
@@ -284,13 +315,7 @@ impl ParseTransportExt for ParseTransportCtx {
             }
             offset += mem::size_of::<EthHdr>() as u32;
         } else {
-            unsafe {
-                ptr::write_bytes(
-                    &mut self.ethh as *mut _ as *mut u8,
-                    0,
-                    mem::size_of::<EthHdr>(),
-                )
-            };
+            unsafe { zero_in_place_volatile_u32::<_, 0>(&raw mut self.ethh) };
             self.ethh.ether_type = ctx.skb.protocol() as u16;
         }
 
@@ -299,31 +324,11 @@ impl ParseTransportExt for ParseTransportCtx {
         self.listener_l4proto = 0;
         self.is_fragmented = 0;
         unsafe {
-            ptr::write_bytes(
-                &mut self.iph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Ipv4Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.ipv6h as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Ipv6Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.icmp6h as *mut _ as *mut u8,
-                0,
-                mem::size_of::<Icmpv6Hdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.tcph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<TcpHdr>(),
-            );
-            ptr::write_bytes(
-                &mut self.udph as *mut _ as *mut u8,
-                0,
-                mem::size_of::<UdpHdr>(),
-            );
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.iph);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.ipv6h);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.icmp6h);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.tcph);
+            zero_in_place_volatile_u32::<_, 2>(&raw mut self.udph);
         }
 
         if self.ethh.ether_type == ETH_P_IP.to_be() {
@@ -437,27 +442,21 @@ impl ParseTransportExt for ParseTransportCtx {
                 }
 
                 {
-                    let mut next = 0u8;
-                    ret = unsafe {
-                        bpf_skb_load_bytes(skb_ptr, offset, &mut next as *mut _ as *mut _, 1)
-                    };
-                    if ret != 0 {
-                        return Err(ERR_MALFORMED);
-                    }
-                    let mut hdr_ext_len = 0u8;
+                    // Next header and length in one load: it fails exactly when either byte is absent.
+                    let mut extension = [0u8; 2];
                     ret = unsafe {
                         bpf_skb_load_bytes(
                             skb_ptr,
-                            offset + 1,
-                            &mut hdr_ext_len as *mut _ as *mut _,
-                            1,
+                            offset,
+                            extension.as_mut_ptr() as *mut _,
+                            extension.len() as u32,
                         )
                     };
                     if ret != 0 {
                         return Err(ERR_MALFORMED);
                     }
-                    nexthdr = next;
-                    offset += ipv6_optlen(hdr_ext_len);
+                    nexthdr = extension[0];
+                    offset += ipv6_optlen(extension[1]);
                     self.l4proto = nexthdr;
                 }
             }
@@ -526,13 +525,7 @@ impl ParseTransportExt for ParseTransportCtx {
         let data_end = ctx.data_end() as *const u8;
         let mut offset = 0u32;
 
-        unsafe {
-            ptr::write_bytes(
-                self as *mut _ as *mut u8,
-                0,
-                mem::size_of::<ParseTransportCtx>(),
-            );
-        }
+        unsafe { zero_in_place_volatile(self as *mut ParseTransportCtx) };
 
         if link_h_len == ETH_HLEN {
             let eth_ptr = data as *const EthHdr;
@@ -608,44 +601,12 @@ impl ParseTransportExt for ParseTransportCtx {
             self.ihl = (mem::size_of::<Ipv6Hdr>() / 4) as u8;
             offset += mem::size_of::<Ipv6Hdr>() as u32;
 
-            let mut nexthdr = ipv6h.next_hdr;
-
-            for _ in 0..IPV6_MAX_EXTENSIONS {
-                if nexthdr == IPPROTO_NONE {
-                    return Err(ERR_MALFORMED);
-                }
-                if nexthdr == IPPROTO_FRAGMENT {
-                    let fragh_ptr = unsafe { data.add(offset as usize) as *const FragHdr };
-                    if unsafe { data.add(offset as usize + mem::size_of::<FragHdr>()) } > data_end {
-                        return Err(ERR_FALLBACK);
-                    }
-                    let fragh = unsafe { &*fragh_ptr };
-                    nexthdr = fragh.nexthdr;
-                    self.l4proto = nexthdr;
-                    self.frag_id = u32::from_be(fragh.identification);
-                    offset += mem::size_of::<FragHdr>() as u32;
-                    let frag_off = u16::from_be(fragh.frag_off);
-                    self.is_fragmented |= (frag_off & 0x0001) as u8;
-                    if frag_off & 0xFFF8 != 0 {
-                        return Err(PARSE_FRAGMENT as c_long);
-                    }
-                    continue;
-                }
-                if !is_extension_header(nexthdr) {
-                    break;
-                }
-                let ext_hdr = unsafe { data.add(offset as usize) };
-                if unsafe { data.add(offset as usize + 2) } > data_end {
-                    return Err(ERR_FALLBACK);
-                }
-                nexthdr = unsafe { *ext_hdr };
-                let hdr_ext_len = unsafe { *ext_hdr.add(1) };
-                offset += ipv6_optlen(hdr_ext_len);
-                self.l4proto = nexthdr;
-            }
-
-            if is_extension_header(nexthdr) {
+            let nexthdr = ipv6h.next_hdr;
+            if nexthdr == IPPROTO_NONE {
                 return Err(ERR_MALFORMED);
+            }
+            if is_extension_header(nexthdr) {
+                return Err(ERR_FALLBACK);
             }
 
             self.l4proto = nexthdr;
@@ -686,23 +647,36 @@ impl ParseTransportExt for ParseTransportCtx {
     #[inline(always)]
     fn parse(&mut self, ctx: &TcContext, link_h_len: u32) -> Result<(), c_long> {
         match self.parse_fast(ctx, link_h_len) {
-            Err(ERR_FALLBACK) => self.parse_slow(ctx, link_h_len),
+            Err(ERR_FALLBACK) => {
+                let ret = unsafe { honk_parse_slow(raw_skb(ctx), link_h_len) } as c_long;
+                if ret == 0 { Ok(()) } else { Err(ret) }
+            }
             other => other,
         }
     }
 
     #[inline(always)]
     fn fill_tuples(&self, tuples: &mut Tuples) {
-        unsafe { ptr::write_bytes(tuples as *mut _ as *mut u8, 0, mem::size_of::<Tuples>()) };
+        unsafe { zero_in_place_volatile(tuples as *mut Tuples) };
         tuples.five.l4proto = self.l4proto;
 
         if self.iph.version() == 4 {
-            tuples.five.src_ip = In6Addr::from_ipv4_bytes(self.iph.src_addr);
-            tuples.five.dst_ip = In6Addr::from_ipv4_bytes(self.iph.dst_addr);
+            unsafe {
+                tuples.five.src_ip.u6_addr32[2] = 0x0000FFFF_u32.to_be();
+                tuples.five.src_ip.u6_addr32[3] = u32::from_be_bytes(self.iph.src_addr).to_be();
+                tuples.five.dst_ip.u6_addr32[2] = 0x0000FFFF_u32.to_be();
+                tuples.five.dst_ip.u6_addr32[3] = u32::from_be_bytes(self.iph.dst_addr).to_be();
+            }
             tuples.dscp = self.iph.dscp();
         } else {
-            tuples.five.src_ip = In6Addr::from_ipv6_addr(self.ipv6h.src_addr());
-            tuples.five.dst_ip = In6Addr::from_ipv6_addr(self.ipv6h.dst_addr());
+            let src = self.ipv6h.src_addr().octets();
+            let dst = self.ipv6h.dst_addr().octets();
+            unsafe {
+                let s = src.as_ptr().cast::<u64>();
+                tuples.five.src_ip.u6_addr64 = [s.read_unaligned(), s.add(1).read_unaligned()];
+                let d = dst.as_ptr().cast::<u64>();
+                tuples.five.dst_ip.u6_addr64 = [d.read_unaligned(), d.add(1).read_unaligned()];
+            }
             tuples.dscp = self.ipv6h.dscp();
         }
 
@@ -720,14 +694,49 @@ impl ParseTransportExt for ParseTransportCtx {
     }
 }
 
-/// Parse the packet into `out` via the scratch-map-based fast/slow path.
+/// Shared cold-path packet parser for fragmented/non-linear skbs and IPv6
+/// extension chains that exceed the linear fast-pull header window.
 ///
-/// Flow (mirroring C's `parse_lan_ingress_packet`):
-///   1. Obtain `ParseTransportCtx` from `PARSE_CTX_MAP` (PerCpuArray)
-///   2. Call `parse_transport` (fast → fallback to slow)
-///   3. Copy headers + compute 5-tuple into `ParsedPacket`
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_slow(ctx: *mut __sk_buff, link_h_len: u32) -> i32 {
+    let ctx = tc_context(ctx);
+    let Some(ptr) = PARSE_CTX_MAP.get_ptr_mut(0) else {
+        return ERR_MALFORMED as i32;
+    };
+    let tctx = unsafe { &mut *ptr };
+    match tctx.parse_slow(&ctx, link_h_len) {
+        Ok(()) => 0,
+        Err(code) => code as i32,
+    }
+}
+
+/// Parse the packet into `PKT_SCRATCH_KEY[0]` once across all TC programs so
+/// each classifier's verifier walk stays small and duplicate `memmove` loops are eliminated.
+///
+/// # Safety
+/// `ctx` must be the TC `__sk_buff` context supplied by the kernel.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_packet(ctx: *mut __sk_buff, is_l2: u32) -> i32 {
+    let tc_ctx = tc_context(ctx);
+    let Some(pkt_ptr) = crate::maps::PKT_SCRATCH_KEY.get_ptr_mut(0) else {
+        return ERR_MALFORMED as i32;
+    };
+    let link_h_len = if is_l2 != 0 { ETH_HLEN } else { 0 };
+    parse_packet_inner(&tc_ctx, link_h_len, unsafe { &mut *pkt_ptr }) as i32
+}
+
+/// Parse the packet into `out` via the shared `honk_parse_packet` subprogram.
 #[inline(always)]
-pub fn parse_packet(ctx: &TcContext, link_h_len: u32, out: &mut ParsedPacket) -> c_long {
+pub fn parse_packet(ctx: &TcContext, link_h_len: u32, _out: &mut ParsedPacket) -> c_long {
+    unsafe { honk_parse_packet(raw_skb(ctx), u32::from(link_h_len == ETH_HLEN)) as c_long }
+}
+
+#[inline(always)]
+fn parse_packet_inner(ctx: &TcContext, link_h_len: u32, out: &mut ParsedPacket) -> c_long {
     let scratch_key: u32 = 0;
     let tctx = match PARSE_CTX_MAP.get_ptr_mut(scratch_key) {
         Some(ptr) => unsafe { &mut *ptr },
@@ -753,10 +762,27 @@ pub fn parse_packet(ctx: &TcContext, link_h_len: u32, out: &mut ParsedPacket) ->
         };
     }
 
+    unsafe { honk_parse_publish() as c_long }
+}
+
+/// Publishes the parse scratch into the packet scratch. A global subprogram, so
+/// the verifier checks these copies once instead of once per parse path.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub unsafe extern "C" fn honk_parse_publish() -> i32 {
+    let (Some(tctx), Some(out)) = (
+        PARSE_CTX_MAP.get_ptr_mut(0),
+        crate::maps::PKT_SCRATCH_KEY.get_ptr_mut(0),
+    ) else {
+        return ERR_MALFORMED as i32;
+    };
+    let (tctx, out) = unsafe { (&*tctx, &mut *out) };
     // Miss-only routing scratch must not add clearing work to cached packets.
-    out.ethh = tctx.ethh;
-    out.tcph = tctx.tcph;
-    out.udph = tctx.udph;
+    unsafe {
+        ptr::copy_nonoverlapping(&tctx.ethh, &mut out.ethh, 1);
+        ptr::copy_nonoverlapping(&tctx.tcph, &mut out.tcph, 1);
+        ptr::copy_nonoverlapping(&tctx.udph, &mut out.udph, 1);
+    }
     out.l4proto = tctx.l4proto;
     out.listener_l4proto = tctx.listener_l4proto;
     out.is_fragmented = tctx.is_fragmented;
