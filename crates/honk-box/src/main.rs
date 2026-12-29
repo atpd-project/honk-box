@@ -228,6 +228,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
 
     let mut data_dir_lock = None;
     let mut db_startup: Option<honk_native_api::gateway::PortableDbStartup> = None;
+    let mut pending_db_open: Option<std::path::PathBuf> = None;
 
     let mut cfg = match daemon.store {
         launch::ConfigStoreArg::File => {
@@ -241,18 +242,33 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                 .data_dir
                 .clone()
                 .unwrap_or_else(honk_config::paths::default_data_dir);
-            data_dir_lock = Some(honk_platform::secure_fs::acquire_data_dir_instance_lock(
-                &data_dir,
-                std::time::Duration::ZERO,
-            )?);
-            let entry = std::fs::canonicalize(&daemon.config_path)
-                .or_else(|_| std::path::absolute(&daemon.config_path))?;
-            let mut diags = Vec::new();
-            let opened =
-                honk_native_api::gateway::PortableDbStartup::open(&entry, &data_dir, &mut diags)?;
-            let loaded = opened.config().clone();
-            db_startup = Some(opened);
-            loaded
+            let db_path = data_dir
+                .join(honk_provider::state::STATE_DIR)
+                .join(honk_provider::state::DB_FILE);
+            if db_path.exists() {
+                data_dir_lock = Some(honk_platform::secure_fs::acquire_data_dir_instance_lock(
+                    &data_dir,
+                    std::time::Duration::ZERO,
+                )?);
+                let entry = std::fs::canonicalize(&daemon.config_path)
+                    .or_else(|_| std::path::absolute(&daemon.config_path))?;
+                let mut diags = Vec::new();
+                let opened = honk_native_api::gateway::PortableDbStartup::open(
+                    &entry, &data_dir, &mut diags,
+                )?;
+                let loaded = opened.config().clone();
+                db_startup = Some(opened);
+                loaded
+            } else {
+                // Fresh DB: load and validate `-c` in memory before touching `data_dir`,
+                // acquiring locks, or creating `state/honk.db`.
+                let path_str = launch::config_path_str(&daemon.config_path)?;
+                let loaded = honk_config::Config::from_file(path_str).with_context(|| {
+                    format!("failed to parse config '{}'", daemon.config_path.display())
+                })?;
+                pending_db_open = Some(data_dir);
+                loaded
+            }
         }
     };
 
@@ -281,6 +297,35 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
 
     match backend {
         launch::DatapathBackend::Userspace => {
+            if let Some(data_dir) = pending_db_open {
+                data_dir_lock = Some(honk_platform::secure_fs::acquire_data_dir_instance_lock(
+                    &data_dir,
+                    std::time::Duration::ZERO,
+                )?);
+                let entry = std::fs::canonicalize(&daemon.config_path)
+                    .or_else(|_| std::path::absolute(&daemon.config_path))?;
+                let mut diags = Vec::new();
+                let opened = honk_native_api::gateway::PortableDbStartup::open(
+                    &entry, &data_dir, &mut diags,
+                )?;
+                // Re-synthesize CLI TUN onto the DB-opened config in case another
+                // process initialized the DB between the check and lock acquisition.
+                let mut opened_cfg = opened.config().clone();
+                honk_config::inbound::synthesize_cli_tun(&mut opened_cfg, daemon.cli_tun.as_ref())
+                    .with_context(|| {
+                        format!(
+                            "CLI --tun conflict with config '{}'",
+                            daemon.config_path.display()
+                        )
+                    })?;
+                honk_core::box_runtime::admit_compiled_features(&opened_cfg)?;
+                anyhow::ensure!(
+                    !opened_cfg.has_ebpf_inbound(),
+                    "configuration db was concurrently initialized with an ebpf inbound; restart honk-box"
+                );
+                cfg = opened_cfg;
+                db_startup = Some(opened);
+            }
             let runtime = launch::build_tokio_runtime(true, false)?;
             let result =
                 runtime.block_on(run_userspace_daemon(daemon, cfg, data_dir_lock, db_startup));

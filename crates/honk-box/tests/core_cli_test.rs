@@ -601,7 +601,12 @@ fn duplicate_ebpf_inbounds_fail_before_creating_data_dir() {
     )
     .unwrap();
 
-    for extra_args in [&[][..], &["--mock-ebpf"][..]] {
+    for extra_args in [
+        &[][..],
+        &["--mock-ebpf"][..],
+        &["--store", "db"][..],
+        &["--store", "db", "--mock-ebpf"][..],
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_honk-box"))
             .arg("-c")
             .arg(&config_path)
@@ -698,23 +703,29 @@ fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
         .to_string(),
     )
     .unwrap();
-    let rejected = Command::new(env!("CARGO_BIN_EXE_honk-box"))
-        .arg("-c")
-        .arg(&ebpf_config)
-        .arg("--mock-ebpf")
-        .arg("--outbound")
-        .arg("direct")
-        .arg("--data-dir")
-        .arg(&ebpf_data_dir)
-        .output()
-        .unwrap();
-    assert!(!rejected.status.success(), "{rejected:?}");
-    let stderr = String::from_utf8_lossy(&rejected.stderr);
-    assert!(
-        stderr.contains("--outbound is not supported with ebpf inbounds"),
-        "{stderr}"
-    );
-    assert!(!ebpf_data_dir.exists());
+    for extra_args in [&[][..], &["--store", "db"][..]] {
+        let rejected = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("-c")
+            .arg(&ebpf_config)
+            .arg("--mock-ebpf")
+            .arg("--outbound")
+            .arg("direct")
+            .arg("--data-dir")
+            .arg(&ebpf_data_dir)
+            .args(extra_args)
+            .output()
+            .unwrap();
+        assert!(!rejected.status.success(), "{extra_args:?}: {rejected:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains("--outbound is not supported with ebpf inbounds"),
+            "{extra_args:?}: {stderr}"
+        );
+        assert!(
+            !ebpf_data_dir.exists(),
+            "{extra_args:?}: --outbound rejection on ebpf must not create data_dir"
+        );
+    }
 }
 
 #[test]
