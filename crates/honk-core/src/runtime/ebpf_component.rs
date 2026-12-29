@@ -1,4 +1,6 @@
 //! Unix eBPF datapath lifecycle boundary hosting `ControlPlane`.
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
@@ -43,6 +45,9 @@ pub(crate) struct EbpfDatapathHandle {
     router: parking_lot::Mutex<Option<Weak<dyn InboundRouter>>>,
     running: Arc<AtomicBool>,
     drained: AtomicBool,
+    drain_timed_out: AtomicBool,
+    #[cfg(test)]
+    drain_attempts: AtomicUsize,
 }
 
 impl EbpfDatapathHandle {
@@ -62,7 +67,15 @@ impl EbpfDatapathHandle {
             router: parking_lot::Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             drained: AtomicBool::new(false),
+            drain_timed_out: AtomicBool::new(false),
+            #[cfg(test)]
+            drain_attempts: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn mark_drain_timed_out(&self) {
+        self.drain_timed_out.store(true, Ordering::Release);
+        self.running.store(false, Ordering::Release);
     }
 
     pub(crate) fn tag(&self) -> &str {
@@ -163,6 +176,11 @@ impl EbpfDatapathHandle {
     /// `BoxRuntime::close()` timeout (including unbounded `join_retirement_owner`).
     /// Idempotent across `pre_close_drain`, `abort_startup`, and normal shutdown.
     pub(crate) async fn drain_and_retire(&self, fatal: bool) -> anyhow::Result<()> {
+        if self.drain_timed_out.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        #[cfg(test)]
+        self.drain_attempts.fetch_add(1, Ordering::AcqRel);
         self.core.set_datapath_executor(None);
         self.core.close_inflight_mutations();
         self.core.wait_inflight_mutations().await;
@@ -210,8 +228,29 @@ impl EbpfDatapathHandle {
     }
 
     /// Perform the single `Drained -> Closed` transition and stop `InboundStatus`.
-    /// Idempotent across repeated calls.
+    /// Idempotent across repeated calls. After a drain timeout, skips re-drain and
+    /// avoids blocking on a slot lock held by the background drain task.
     pub(crate) async fn finalize_shutdown(&self) -> anyhow::Result<()> {
+        if self.drain_timed_out.load(Ordering::Acquire) {
+            if let Some(router) = self.router.lock().take().and_then(|w| w.upgrade()) {
+                router.inbound_stopped(&self.tag);
+            }
+            return match self.slot.try_lock() {
+                Ok(mut slot) => match std::mem::replace(&mut *slot, EbpfSlot::Closed) {
+                    EbpfSlot::Drained(mut plane) => plane.finalize_shutdown().await,
+                    other => {
+                        *slot = other;
+                        Ok(())
+                    }
+                },
+                Err(_) => {
+                    tracing::warn!(
+                        "skipping eBPF re-drain and slot finalization after drain timeout; background drain task still owns slot"
+                    );
+                    Ok(())
+                }
+            };
+        }
         let drain_res = if !self.drained.load(Ordering::Acquire) {
             self.drain_and_retire(true).await
         } else {
@@ -259,6 +298,7 @@ impl InboundHandle for EbpfInboundHandle {
 pub(crate) struct GatewayEbpfFactory {
     slot: parking_lot::Mutex<Option<(ControlPlane, oneshot::Sender<anyhow::Error>)>>,
     active: parking_lot::Mutex<Option<Arc<EbpfDatapathHandle>>>,
+    drain_timed_out: AtomicBool,
 }
 
 impl GatewayEbpfFactory {
@@ -266,6 +306,38 @@ impl GatewayEbpfFactory {
         Self {
             slot: parking_lot::Mutex::new(Some((plane, fatal_tx))),
             active: parking_lot::Mutex::new(None),
+            drain_timed_out: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn mark_drain_timed_out(&self) {
+        self.drain_timed_out.store(true, Ordering::Release);
+        if let Some(handle) = self.active.lock().clone() {
+            handle.mark_drain_timed_out();
+        }
+    }
+
+    pub(crate) async fn drain_with_timeout(
+        self: &Arc<Self>,
+        fatal: bool,
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        let factory = Arc::clone(self);
+        let drain_task = tokio::spawn(async move { factory.drain_and_retire(fatal).await });
+        match tokio::time::timeout(timeout, drain_task).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(join_err)) => Err(anyhow::anyhow!("eBPF drain task panicked: {join_err}")),
+            Err(_) => {
+                self.mark_drain_timed_out();
+                tracing::error!(
+                    timeout_secs = timeout.as_secs(),
+                    "eBPF drain exceeded deadline; leaving drain task running and proceeding to close and finalize persistence"
+                );
+                Err(anyhow::anyhow!(
+                    "eBPF drain exceeded {}s deadline",
+                    timeout.as_secs()
+                ))
+            }
         }
     }
 
@@ -300,6 +372,9 @@ impl GatewayEbpfFactory {
         if let Some(handle) = active {
             return handle.drain_and_retire(fatal).await;
         }
+        if self.drain_timed_out.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let unconsumed = self.slot.lock().take();
         if let Some((plane, fatal_tx)) = unconsumed {
             let handle = Arc::new(EbpfDatapathHandle::new(
@@ -319,6 +394,9 @@ impl GatewayEbpfFactory {
         let active = self.active.lock().clone();
         if let Some(handle) = active {
             return handle.finalize_shutdown().await;
+        }
+        if self.drain_timed_out.load(Ordering::Acquire) {
+            return Ok(());
         }
         let unconsumed = self.slot.lock().take();
         if let Some((plane, fatal_tx)) = unconsumed {
@@ -584,5 +662,187 @@ mod tests {
         };
         assert!(second_err.to_string().contains(FACTORY_CONSUMED_MSG));
         handle.close().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn real_handle_concurrent_double_finalize_and_drain_race_are_idempotent() {
+        let plane = test_plane();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
+        let ib_cfg = InboundConfig::from_ebpf(
+            "ebpf-in".into(),
+            honk_config::inbound::EbpfInboundConfig {
+                nfqueue_enable: false,
+                ..Default::default()
+            },
+        );
+        let handle = factory.create_and_prepare(&ib_cfg, &router).await.unwrap();
+        handle.open(&router).await.unwrap();
+        let active = factory.active.lock().clone().expect("active handle");
+        assert!(active.running.load(Ordering::Acquire));
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let (r1, r2, r3, r4) = tokio::join!(
+            {
+                let (b, f) = (Arc::clone(&barrier), Arc::clone(&factory));
+                async move {
+                    b.wait().await;
+                    f.drain_and_retire(false).await
+                }
+            },
+            {
+                let (b, f) = (Arc::clone(&barrier), Arc::clone(&factory));
+                async move {
+                    b.wait().await;
+                    f.drain_and_retire(true).await
+                }
+            },
+            {
+                let (b, h) = (Arc::clone(&barrier), Arc::clone(&handle));
+                async move {
+                    b.wait().await;
+                    h.close().await
+                }
+            },
+            {
+                let (b, f) = (Arc::clone(&barrier), Arc::clone(&factory));
+                async move {
+                    b.wait().await;
+                    f.finalize_shutdown().await
+                }
+            },
+        );
+        r1.expect("first drain_and_retire succeeds");
+        r2.expect("second drain_and_retire succeeds");
+        r3.expect("handle.close succeeds");
+        r4.expect("factory.finalize_shutdown succeeds");
+        assert!(active.drained.load(Ordering::Acquire));
+        assert!(!active.running.load(Ordering::Acquire));
+        assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn real_handle_prepared_abort_vs_close_race_is_idempotent() {
+        let plane = test_plane();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
+        let ib_cfg = InboundConfig::from_ebpf(
+            "ebpf-in".into(),
+            honk_config::inbound::EbpfInboundConfig {
+                nfqueue_enable: false,
+                ..Default::default()
+            },
+        );
+        let handle = factory.create_and_prepare(&ib_cfg, &router).await.unwrap();
+        let active = factory.active.lock().clone().expect("active handle");
+        assert!(matches!(
+            *active.slot.lock().await,
+            EbpfSlot::Prepared { .. }
+        ));
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let (r1, r2) = tokio::join!(
+            {
+                let (b, f) = (Arc::clone(&barrier), Arc::clone(&factory));
+                async move {
+                    b.wait().await;
+                    f.drain_and_retire(true).await
+                }
+            },
+            {
+                let (b, h) = (Arc::clone(&barrier), Arc::clone(&handle));
+                async move {
+                    b.wait().await;
+                    h.close().await
+                }
+            },
+        );
+        r1.expect("prepared drain_and_retire succeeds");
+        r2.expect("prepared handle.close succeeds");
+        assert!(active.drained.load(Ordering::Acquire));
+        assert!(!active.running.load(Ordering::Acquire));
+        assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drain_timeout_skips_re_drain_and_unblocks_box_runtime_close() {
+        let plane = test_plane();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
+        let (fatal_tx, _fatal_rx) = oneshot::channel();
+        let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
+        let cfg = honk_config::inbound::EbpfInboundConfig {
+            nfqueue_enable: false,
+            ..Default::default()
+        };
+        let inbounds = Arc::new(
+            InboundComponent::new(
+                vec![InboundConfig::from_ebpf("ebpf-in".into(), cfg)],
+                router,
+            )
+            .with_ebpf_factory(Some(Arc::clone(&factory) as Arc<dyn InboundFactory>)),
+        );
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::clone(&inbounds) as Arc<dyn honk_adapter::Lifecycle>);
+        rt.start().await.expect("BoxRuntime starts real handle");
+
+        let active = factory.active.lock().clone().expect("active handle");
+        assert!(active.running.load(Ordering::Acquire));
+
+        let locked = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let holder = {
+            let active = Arc::clone(&active);
+            let locked = Arc::clone(&locked);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                let _guard = active.slot.lock().await;
+                locked.notify_one();
+                release.notified().await;
+            })
+        };
+        locked.notified().await;
+
+        let err = factory
+            .drain_with_timeout(false, std::time::Duration::from_millis(100))
+            .await
+            .expect_err("drain_with_timeout must expire while slot lock is held");
+        assert!(err.to_string().contains("deadline"), "{err:#}");
+        assert!(active.drain_timed_out.load(Ordering::Acquire));
+        assert!(!active.running.load(Ordering::Acquire));
+        let attempts_after_timeout = active.drain_attempts.load(Ordering::Acquire);
+        assert!(
+            attempts_after_timeout <= 1,
+            "expected at most 1 drain attempt, got {attempts_after_timeout}"
+        );
+
+        let close_outcome = tokio::time::timeout(std::time::Duration::from_millis(250), rt.close())
+            .await
+            .expect("rt.close() must not block after drain timeout");
+        close_outcome.expect("rt.close() succeeds without re-drain");
+        assert_eq!(
+            active.drain_attempts.load(Ordering::Acquire),
+            attempts_after_timeout,
+            "finalize_shutdown must not attempt a second drain after timeout"
+        );
+
+        release.notify_one();
+        holder.await.unwrap();
+        // Allow the background drain task to complete (if it entered before timeout),
+        // then finalize idempotently so no ControlPlane task leaks.
+        if attempts_after_timeout == 1 {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !active.drained.load(Ordering::Acquire) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("background drain task completes once slot lock releases");
+        }
+        factory
+            .finalize_shutdown()
+            .await
+            .expect("post-release finalize_shutdown succeeds");
     }
 }
