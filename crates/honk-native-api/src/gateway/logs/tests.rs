@@ -484,13 +484,134 @@ fn native_server_failures_are_admitted_at_their_emitting_module() {
         "native HTTP sampler stopped unexpectedly",
         "native HTTP connection task failed",
         "native HTTP listener failed",
+        "native HTTP listener recovered",
     ] {
         assert_eq!(
-            project(message).finish("honk_core::native_api::server").0,
+            project(message)
+                .finish("honk_native_api::gateway::server")
+                .0,
             message
         );
-        assert_eq!(project(message).finish("honk_core::native_api").0, WITHHELD);
+        assert_eq!(
+            project(message).finish("honk_core::native_api::server").0,
+            WITHHELD
+        );
+        assert_eq!(
+            project(message).finish("honk_native_api::gateway").0,
+            WITHHELD
+        );
     }
+    for withheld in [
+        "native HTTP rejected public peer IP",
+        "native HTTP peer connection limit reached",
+    ] {
+        let (message, fields) = project(withheld).finish("honk_native_api::gateway::server");
+        assert_eq!(message, WITHHELD, "{withheld}");
+        assert!(fields.is_none(), "{withheld}");
+    }
+}
+
+#[test]
+fn extracted_targets_admit_audited_events_and_withhold_security_domain_and_status() {
+    let (mode_msg, mode_fields) = Projection {
+        message: audited_message("Runtime mode updated"),
+        mode: Some("rule".into()),
+        ..Projection::default()
+    }
+    .finish("honk_native_api::gateway");
+    assert_eq!(mode_msg, "Runtime mode updated");
+    assert_eq!(
+        mode_fields,
+        Some(serde_json::Map::from_iter([("mode".into(), json!("rule"))]))
+    );
+    assert_eq!(
+        Projection {
+            message: audited_message("Runtime mode updated"),
+            mode: Some("rule".into()),
+            ..Projection::default()
+        }
+        .finish("honk_core::native_api")
+        .0,
+        WITHHELD
+    );
+
+    let (clash_msg, clash_fields) = Projection {
+        message: audited_message("clash mode updated"),
+        mode: Some("global".into()),
+        ..Projection::default()
+    }
+    .finish("honk_clash_api::gateway::config");
+    assert_eq!(clash_msg, "clash mode updated");
+    assert_eq!(
+        clash_fields,
+        Some(serde_json::Map::from_iter([(
+            "mode".into(),
+            json!("global")
+        )]))
+    );
+    assert_eq!(
+        Projection {
+            message: audited_message("clash mode updated"),
+            mode: Some("global".into()),
+            ..Projection::default()
+        }
+        .finish("honk_core::clash_api")
+        .0,
+        WITHHELD
+    );
+
+    for literal in [
+        "native_api: rejected disallowed Host header",
+        "native_api: rejected Origin not in allow_origins",
+        "native_api: rejected cross-site request without allowed Origin",
+        "native_api: rejected anonymous write request",
+        "native_api: authentication failed",
+    ] {
+        for target in [
+            "honk_native_api::gateway::security",
+            "honk_core::native_api::security",
+        ] {
+            let (msg, fields) = Projection {
+                message: audited_message(literal),
+                domain: Some("secret.example".into()),
+                status: Some(403),
+                ..Projection::default()
+            }
+            .finish(target);
+            assert_eq!(msg, literal, "{target}");
+            let fields = fields.expect("fields map");
+            assert!(!fields.contains_key("domain"), "{target}: {literal}");
+            assert!(!fields.contains_key("status"), "{target}: {literal}");
+            assert_eq!(
+                fields.get("native_withheld_fields"),
+                Some(&json!(true)),
+                "{target}: {literal}"
+            );
+        }
+    }
+
+    assert_eq!(
+        Projection {
+            message: audited_message("native HTTP request"),
+            reason: Some(WriteRefusal::WritesDisabled),
+            status: Some(403),
+            ..Projection::default()
+        }
+        .finish("honk_native_api::gateway::server")
+        .0,
+        WITHHELD
+    );
+    assert_eq!(
+        Projection {
+            message: audited_message("native HTTP request"),
+            reason: Some(WriteRefusal::WritesDisabled),
+            status: Some(403),
+            ..Projection::default()
+        }
+        .finish("honk_native_api::gateway::security")
+        .0,
+        "native HTTP request"
+    );
 }
 
 #[tokio::test]
@@ -624,7 +745,7 @@ async fn audited_runtime_and_routed_connection_events_project_safely() {
             message = "Configuration applied",
         );
         tracing::info!(
-            target: "honk_core::native_api",
+            target: "honk_native_api::gateway",
             mode = "rule",
             message = "Runtime mode updated",
         );
