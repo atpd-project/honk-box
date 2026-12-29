@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "crates/honk-ebpf-common",
     "crates/honk-nfqueue",
+    "crates/honk-netstack",
 ]
 exclude = [
     "crates/honk-ebpf",
