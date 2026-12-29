@@ -42,10 +42,8 @@ async fn start(mut service: Value) -> Running {
         .expect("build EngineCore for sing_api test");
         Engine::from_core(core)
     };
-    let addr = listeners
-        .add(&api, &engine, "info", data.path())
-        .await
-        .unwrap();
+    let (listener, addr) = bind_one(&api).await.unwrap();
+    listeners.serve_one(&api, listener, addr, &engine, "info", data.path());
     Running {
         addr,
         listeners,
