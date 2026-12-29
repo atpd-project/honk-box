@@ -34,11 +34,20 @@ impl<T: Default> Default for FlowMapValue<T> {
 
 // SAFETY: Only these payloads have an audited padding-free wrapper layout.
 // A generic T: Pod could require alignment greater than the eight-byte prefix.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FlowMapValue<ConnState> {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FlowMapValue<crate::RedirectEntry> {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FlowMapValue<crate::RoutingHandoffEntry> {}
 
 /// Connection-state payload stored inside [`FlowMapValue`] in CONN_STATE_MAP.
@@ -124,10 +133,16 @@ pub enum BpfStatsKey {
     TcpPublisherClaimFailure = 6,
     NewFlowRateLimited = 7,
     UdpReverseLearningSuspended = 8,
+    TcpFlowsAdmitted = 9,
+    UdpFlowsAdmitted = 10,
+    SkLookupAssigns = 11,
+    SkLookupFailures = 12,
+    FragmentVerdictHits = 13,
+    FragmentVerdictRecords = 14,
 }
 
 impl BpfStatsKey {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 15] = [
         Self::UdpConnOverflow,
         Self::TcpConnOverflow,
         Self::RedirectTrackInsertFailure,
@@ -137,6 +152,12 @@ impl BpfStatsKey {
         Self::TcpPublisherClaimFailure,
         Self::NewFlowRateLimited,
         Self::UdpReverseLearningSuspended,
+        Self::TcpFlowsAdmitted,
+        Self::UdpFlowsAdmitted,
+        Self::SkLookupAssigns,
+        Self::SkLookupFailures,
+        Self::FragmentVerdictHits,
+        Self::FragmentVerdictRecords,
     ];
     pub const COUNT: u32 = Self::ALL.len() as u32;
 
@@ -151,13 +172,20 @@ impl BpfStatsKey {
             Self::TcpPublisherClaimFailure => "tcp_publisher_claim_failure",
             Self::NewFlowRateLimited => "new_flow_rate_limited",
             Self::UdpReverseLearningSuspended => "udp_reverse_learning_suspended",
+            Self::TcpFlowsAdmitted => "tcp_flows_admitted",
+            Self::UdpFlowsAdmitted => "udp_flows_admitted",
+            Self::SkLookupAssigns => "sk_lookup_assigns",
+            Self::SkLookupFailures => "sk_lookup_failures",
+            Self::FragmentVerdictHits => "fragment_verdict_hits",
+            Self::FragmentVerdictRecords => "fragment_verdict_records",
         }
     }
 }
 
-/// New flows (pure SYN, first non-DNS UDP packet, every UDP/53 packet) one LAN
-/// source may start per second on each CPU before further attempts are dropped.
-pub const NEW_FLOW_LIMIT_PER_CPU_SECOND: u32 = 1024;
+/// New flows (pure SYN, first non-DNS UDP packet, first packet of an uncached
+/// UDP/53 tuple) one LAN source may start per second on each CPU before further
+/// attempts are dropped.
+pub const NEW_FLOW_LIMIT_PER_CPU_SECOND: u32 = 8192;
 
 /// How long a redirected or blocked first fragment condemns the rest of its datagram.
 pub const FRAGMENT_VERDICT_TTL_NS: u64 = 30_000_000_000;
@@ -343,6 +371,133 @@ pub struct ParseTransportCtx {
     pub frag_id: u32, // IPv4 identification or IPv6 fragment identification, host order
 }
 
+const _: () = {
+    assert!(core::mem::align_of::<ParseTransportCtx>() >= 4);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ethh) % 4 == 0);
+    assert!(core::mem::offset_of!(ParseTransportCtx, iph) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, ipv6h) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, icmp6h) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, tcph) % 4 == 2);
+    assert!(core::mem::offset_of!(ParseTransportCtx, udph) % 4 == 2);
+};
+
+macro_rules! write_volatile_zeros {
+    ($base:expr, $size:expr, $word:ty; $($offset:expr),+ $(,)?) => {
+        $(
+            #[allow(clippy::int_plus_one)]
+            if $offset + core::mem::size_of::<$word>() <= $size {
+                $base.add($offset).cast::<$word>().write_volatile(0);
+            }
+        )+
+    };
+}
+
+macro_rules! write_volatile_u32_zeros {
+    ($base:expr, $size:expr, $prefix:expr; $($offset:expr),+ $(,)?) => {
+        $(
+            if $prefix + $offset + core::mem::size_of::<u32>() <= $size {
+                $base.add($prefix + $offset).cast::<u32>().write_volatile(0);
+            }
+        )+
+    };
+}
+
+macro_rules! zero_in_place_volatile_impl {
+    ($ptr:expr, $align:expr, $type:ty) => {{
+        const {
+            assert!(core::mem::size_of::<$type>() != 0);
+            assert!(core::mem::size_of::<$type>() <= 128);
+        }
+
+        let base = $ptr.cast::<u8>();
+        let size = core::mem::size_of::<$type>();
+        let align = $align;
+        unsafe {
+            if align >= 8 {
+                write_volatile_zeros!(
+                    base, size, u64;
+                    0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120
+                );
+            } else if align >= 4 {
+                write_volatile_zeros!(
+                    base, size, u32;
+                    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+                    64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
+                );
+            } else if align >= 2 {
+                write_volatile_zeros!(
+                    base, size, u16;
+                    0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30,
+                    32, 34, 36, 38, 40, 42, 44, 46, 48, 50, 52, 54, 56, 58, 60, 62,
+                    64, 66, 68, 70, 72, 74, 76, 78, 80, 82, 84, 86, 88, 90, 92, 94,
+                    96, 98, 100, 102, 104, 106, 108, 110, 112, 114, 116, 118, 120, 122,
+                    124, 126
+                );
+            } else {
+                write_volatile_zeros!(
+                    base, size, u8;
+                    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+                    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+                    48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
+                    64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79,
+                    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+                    96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109,
+                    110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123,
+                    124, 125, 126, 127
+                );
+            }
+        }
+    }};
+}
+
+/// Zero one fixed-size eBPF value without letting LLVM emit a loop.
+///
+/// # Safety
+///
+/// `T` must have a valid all-zero representation and a size in `1..=128`.
+/// `ptr` must be non-null, aligned for `T`, and valid for exclusive writes of
+/// exactly `size_of::<T>()` bytes. No alias may observe the value until every
+/// volatile store has completed.
+#[inline(always)]
+pub unsafe fn zero_in_place_volatile<T: Copy>(ptr: *mut T) {
+    zero_in_place_volatile_impl!(ptr, core::mem::align_of::<T>(), T);
+}
+
+/// Zero one fixed-size value with aligned u32 stores at a proven field address.
+///
+/// # Safety
+///
+/// The requirements of [`zero_in_place_volatile`] apply. `ADDRESS_MOD_4` must
+/// equal the pointer address modulo four and be zero or two. The value size
+/// must be even.
+#[inline(always)]
+pub unsafe fn zero_in_place_volatile_u32<T: Copy, const ADDRESS_MOD_4: usize>(ptr: *mut T) {
+    const {
+        assert!(core::mem::size_of::<T>() != 0);
+        assert!(core::mem::size_of::<T>() <= 128);
+        assert!(core::mem::size_of::<T>().is_multiple_of(2));
+        assert!(ADDRESS_MOD_4 == 0 || ADDRESS_MOD_4 == 2);
+    }
+
+    let base = ptr.cast::<u8>();
+    let size = core::mem::size_of::<T>();
+    let prefix = (4 - ADDRESS_MOD_4) % 4;
+    unsafe {
+        if prefix == 2 {
+            base.cast::<u16>().write_volatile(0);
+        }
+        write_volatile_u32_zeros!(
+            base, size, prefix;
+            0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+            64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124
+        );
+        if (size - prefix) % 4 == 2 {
+            base.add(size - 2).cast::<u16>().write_volatile(0);
+        }
+    }
+}
+
 // Every field is counted, including explicit padding and the lock's u32 value.
 const _: () = {
     use aya_ebpf_bindings::bindings::bpf_spin_lock;
@@ -386,22 +541,166 @@ const _: () = {
 // SAFETY: The sums above exclude implicit padding. RoutingMeta and In6Addr
 // recursively contain only full-width integer variants; all other leaves are
 // integer scalars/arrays. State and flag fields are integers, not Rust enums.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for ConnState {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for UdpDecisionSequence {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FlowIncarnationSequence {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RetirementFence {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FragmentKey {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for FragmentVerdict {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy)]
+    struct Aligned8([u8; 24]);
+
+    #[repr(C, align(4))]
+    #[derive(Clone, Copy)]
+    struct Aligned4([u8; 12]);
+
+    #[repr(C, align(2))]
+    #[derive(Clone, Copy)]
+    struct Aligned2([u8; 6]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Aligned1([u8; 3]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct EvenAligned1([u8; 6]);
+
+    #[repr(C, align(8))]
+    #[derive(Clone, Copy)]
+    struct FullAligned8([u8; 128]);
+
+    #[repr(C, align(4))]
+    #[derive(Clone, Copy)]
+    struct FullAligned4([u8; 128]);
+
+    #[repr(C, align(2))]
+    #[derive(Clone, Copy)]
+    struct FullAligned2([u8; 128]);
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FullAligned1([u8; 128]);
+
+    fn assert_volatile_zero_stays_within_value<T: Copy>(zero: unsafe fn(*mut T)) {
+        #[repr(C, align(8))]
+        struct Guarded<T> {
+            before: [u8; 16],
+            value: T,
+            after: [u8; 16],
+        }
+
+        let mut guarded = core::mem::MaybeUninit::<Guarded<T>>::uninit();
+        unsafe {
+            guarded
+                .as_mut_ptr()
+                .cast::<u8>()
+                .write_bytes(0xa5, core::mem::size_of::<Guarded<T>>());
+            let value = core::ptr::addr_of_mut!((*guarded.as_mut_ptr()).value);
+            zero(value);
+
+            let start = guarded.as_ptr().cast::<u8>();
+            let value_start = value.cast::<u8>().offset_from(start) as usize;
+            let value_end = value_start + core::mem::size_of::<T>();
+            let bytes = core::slice::from_raw_parts(start, core::mem::size_of::<Guarded<T>>());
+            assert!(bytes[..value_start].iter().all(|byte| *byte == 0xa5));
+            assert!(bytes[value_start..value_end].iter().all(|byte| *byte == 0));
+            assert!(bytes[value_end..].iter().all(|byte| *byte == 0xa5));
+        }
+    }
+
+    #[test]
+    fn volatile_zero_covers_fixed_alignment_widths_without_overwrite() {
+        assert_volatile_zero_stays_within_value::<Aligned8>(zero_in_place_volatile::<Aligned8>);
+        assert_volatile_zero_stays_within_value::<Aligned4>(zero_in_place_volatile::<Aligned4>);
+        assert_volatile_zero_stays_within_value::<Aligned2>(zero_in_place_volatile::<Aligned2>);
+        assert_volatile_zero_stays_within_value::<Aligned1>(zero_in_place_volatile::<Aligned1>);
+        assert_volatile_zero_stays_within_value::<FullAligned8>(
+            zero_in_place_volatile::<FullAligned8>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned4>(
+            zero_in_place_volatile::<FullAligned4>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned2>(
+            zero_in_place_volatile::<FullAligned2>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned1>(
+            zero_in_place_volatile::<FullAligned1>,
+        );
+    }
+
+    #[test]
+    fn volatile_zero_uses_proven_u32_slots_without_overwrite() {
+        assert_volatile_zero_stays_within_value::<EvenAligned1>(
+            zero_in_place_volatile_u32::<EvenAligned1, 0>,
+        );
+        assert_volatile_zero_stays_within_value::<FullAligned1>(
+            zero_in_place_volatile_u32::<FullAligned1, 0>,
+        );
+
+        #[repr(C, align(4))]
+        struct Shifted<T> {
+            before: [u8; 2],
+            value: T,
+            after: [u8; 16],
+        }
+
+        unsafe fn assert_shifted<T: Copy>() {
+            let mut guarded = core::mem::MaybeUninit::<Shifted<T>>::uninit();
+            unsafe {
+                guarded
+                    .as_mut_ptr()
+                    .cast::<u8>()
+                    .write_bytes(0xa5, core::mem::size_of::<Shifted<T>>());
+                let value = core::ptr::addr_of_mut!((*guarded.as_mut_ptr()).value);
+                assert_eq!(value.addr() % 4, 2);
+                zero_in_place_volatile_u32::<T, 2>(value);
+
+                let start = guarded.as_ptr().cast::<u8>();
+                let value_start = value.cast::<u8>().offset_from(start) as usize;
+                let value_end = value_start + core::mem::size_of::<T>();
+                let bytes = core::slice::from_raw_parts(start, core::mem::size_of::<Shifted<T>>());
+                assert!(bytes[..value_start].iter().all(|byte| *byte == 0xa5));
+                assert!(bytes[value_start..value_end].iter().all(|byte| *byte == 0));
+                assert!(bytes[value_end..].iter().all(|byte| *byte == 0xa5));
+            }
+        }
+
+        unsafe {
+            assert_shifted::<EvenAligned1>();
+            assert_shifted::<FullAligned1>();
+        }
+    }
 
     #[test]
     fn tcp_active_never_expires() {

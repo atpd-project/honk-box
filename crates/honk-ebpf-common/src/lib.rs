@@ -26,9 +26,9 @@ pub use routing_policy::{
     ROUTE_TRACE_SKIPPED, ROUTE_TRACE_UNAVAILABLE, ROUTE_TRACE_VALUES, ROUTE_TRACE_VERSION,
     ROUTE_TRACE_VERSION_MASK, ROUTE_TRACE_WORDS, ROUTING_FACT_CAPACITY, ROUTING_FEATURE_DOMAIN,
     ROUTING_FEATURE_DOMAIN_REROUTE, ROUTING_FEATURE_PROCESS, ROUTING_INPUT_ALLOW_DIRECT_FINALITY,
-    ROUTING_INPUT_MAC_PRESENT, ROUTING_POLICY_ROOT_NAME, ROUTING_PROCESS_MAX_LEN,
-    ROUTING_SLOT_NAMES, RoutingDecision, RoutingInput, RoutingPolicyDescriptor, RoutingTestResult,
-    normalize_process_name,
+    ROUTING_INPUT_MAC_PRESENT, ROUTING_INPUT_MODE_MASK, ROUTING_INPUT_MODE_SHIFT,
+    ROUTING_POLICY_ROOT_NAME, ROUTING_PROCESS_MAX_LEN, ROUTING_SLOT_NAMES, RoutingDecision,
+    RoutingInput, RoutingPolicyDescriptor, RoutingTestResult, normalize_process_name,
 };
 
 pub const TASK_COMM_LEN: usize = 16;
@@ -214,6 +214,74 @@ pub const fn extract_nfqueue_token(mark: u32) -> Option<u32> {
 /// pass its own traffic through without re-routing it.
 pub const DAE_BYPASS_MARK: u32 = 0x100;
 pub const MAX_OUTBOUNDS: u32 = 256;
+pub const MAX_BYPASS_MARK_RULES: usize = 16;
+
+/// One `mark/mask` bypass rule evaluated as `(skb_mark & mask) == mark`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BypassMarkRule {
+    pub mark: u32,
+    pub mask: u32,
+}
+
+/// Bounded table of extra `mark/mask` bypass rules stored in a separate BPF global
+/// so [`DaeParam`] keeps its 44-byte ABI unchanged.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BypassMarkTable {
+    pub count: u32,
+    pub _pad: u32,
+    pub rules: [BypassMarkRule; MAX_BYPASS_MARK_RULES],
+}
+
+impl BypassMarkTable {
+    pub const EMPTY: Self = Self {
+        count: 0,
+        _pad: 0,
+        rules: [BypassMarkRule { mark: 0, mask: 0 }; MAX_BYPASS_MARK_RULES],
+    };
+
+    pub fn from_rules(rules: &[(u32, u32)]) -> Result<Self, &'static str> {
+        if rules.len() > MAX_BYPASS_MARK_RULES {
+            return Err("bypass_mark supports at most 16 rules");
+        }
+        let mut table = Self::EMPTY;
+        for (i, &(mark, mask)) in rules.iter().enumerate() {
+            if mask == 0 {
+                return Err("bypass_mark mask cannot be zero");
+            }
+            if (mark & !mask) != 0 {
+                return Err("bypass_mark mark has bits outside mask");
+            }
+            table.rules[i] = BypassMarkRule { mark, mask };
+        }
+        table.count = rules.len() as u32;
+        Ok(table)
+    }
+
+    #[inline(always)]
+    pub fn matches(&self, skb_mark: u32) -> bool {
+        let count = (self.count as usize).min(MAX_BYPASS_MARK_RULES);
+        let mut i = 0;
+        while i < MAX_BYPASS_MARK_RULES {
+            if i >= count {
+                break;
+            }
+            let rule = self.rules[i];
+            if rule.mask != 0 && (skb_mark & rule.mask) == rule.mark {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+impl Default for BypassMarkTable {
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
 
 // Rust struct with a memory layout identical to the C struct.
 #[repr(C)]
@@ -269,8 +337,21 @@ impl Default for DaeParam {
 
 // Pod impls are only needed on the userspace side (honk-core).
 // The BPF side (honk-ebpf) uses aya-ebpf which doesn't have a Pod trait.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for DaeParam {}
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
+unsafe impl aya::Pod for BypassMarkRule {}
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
+unsafe impl aya::Pod for BypassMarkTable {}
 
 /// Outbound indices written into eBPF `match_set.outbound`.
 ///
@@ -377,7 +458,7 @@ pub struct RoutingMetaData {
     pub mark: u32,    // offset 1 → u64 bits 8-39
     pub must: u8,     // offset 5 → u64 bit 40
     pub dscp: u8,     // offset 6 → u64 bits 48-55
-    pub _pad: u8,     // offset 7 → u64 bits 56-63 (published, offload, WAN userspace)
+    pub _pad: u8,     // offset 7 → u64 bits 56-63 (published, offload, WAN userspace, VPN bypass)
 }
 
 /// Bit 57 of `RoutingMeta::raw`: a cached native direct decision. LAN sets
@@ -396,6 +477,10 @@ pub const ROUTING_META_FLAG_PUBLISHED: u64 = 1 << 56;
 /// Unlike native LAN direct/must decisions, its endpoint owns retirement of
 /// conn state and token-zero handoff/redirect metadata under the UDP reader fence.
 pub const ROUTING_META_FLAG_WAN_USERSPACE: u64 = 1 << 58;
+
+/// Bit 59 of `RoutingMeta::raw`: a WAN UDP direct decision made by the VPN
+/// server gate, so a readiness drop retires only the gate's own flows.
+pub const ROUTING_META_FLAG_VPN_BYPASS: u64 = 1 << 59;
 
 impl RoutingMeta {
     /// Whether the datapath has published a routing decision (bit 56).
@@ -443,6 +528,10 @@ pub struct RedirectTuple {
 
 impl RedirectTuple {
     /// Construct the directional key from the parsed datapath five-tuple.
+    ///
+    /// The padding is copied, not rebuilt: `TuplesKey` padding is already zero
+    /// (it is a map key itself), and a literal `[0; 3]` becomes a `memset` loop
+    /// the eBPF verifier walks byte by byte.
     #[inline(always)]
     pub const fn from_tuples(tuples: &crate::redirect_need::TuplesKey) -> Self {
         Self {
@@ -451,7 +540,7 @@ impl RedirectTuple {
             src_port: tuples.src_port,
             dst_port: tuples.dst_port,
             l4proto: tuples.l4proto,
-            padding: [0; 3],
+            padding: tuples.padding,
         }
     }
 
@@ -464,7 +553,7 @@ impl RedirectTuple {
             src_port: self.dst_port,
             dst_port: self.src_port,
             l4proto: self.l4proto,
-            padding: [0; 3],
+            padding: self.padding,
         }
     }
 }
@@ -523,8 +612,9 @@ const _: () = assert!(core::mem::offset_of!(RedirectEntry, incarnation) == 32);
 /// `lan_ingress` and `wan_egress`. Established flows retain their decision and
 /// captured witness; UDP staging re-reads only the NFQUEUE readiness fence.
 ///
-/// `DATAPATH_FLAG_OFFLOAD_RULE_DIRECT`: the effective clash mode is `Rule`
-/// (including "clash API disabled", where no mode override ever applies).
+/// `DATAPATH_FLAG_OFFLOAD_RULE_DIRECT`: the effective clash mode is `Rule` or
+/// a custom mode (including "clash API disabled", where no mode override ever
+/// applies).
 /// `lan_ingress` may offload a non-must direct result only when that same
 /// compiled decision reports `domain_final`.
 pub const DATAPATH_FLAG_OFFLOAD_RULE_DIRECT: u32 = 1 << 0;
@@ -547,6 +637,18 @@ pub const DATAPATH_FLAG_NFQ_ENABLED: u32 = 1 << 3;
 /// The queue and its owned nftables rule are ready to hold staged packets.
 pub const DATAPATH_FLAG_NFQ_READY: u32 = 1 << 4;
 
+/// VPN server bypass gate is configured; when clear the datapath never touches the gate maps.
+pub const DATAPATH_FLAG_VPN_GATE: u32 = 1 << 5;
+
+/// VPN connection is ready; matching new flows go direct.
+pub const DATAPATH_FLAG_VPN_READY: u32 = 1 << 6;
+
+/// Active Clash mode id (index in the effective mode list: `Rule` 0,
+/// `Global` 1, `Direct` 2, custom modes from 3). The static routing caller
+/// copies it unchanged into `RoutingInput.flags` for `clash_mode(...)`.
+pub const DATAPATH_FLAG_MODE_SHIFT: u32 = 16;
+pub const DATAPATH_FLAG_MODE_MASK: u32 = 0xff << DATAPATH_FLAG_MODE_SHIFT;
+
 /// LPM trie key for IP/CIDR routing.
 /// Matches the kernel's `struct bpf_lpm_trie_key` layout:
 /// prefixlen (u32) + data (4 × u32 = IPv6 / IPv4-mapped).
@@ -557,7 +659,10 @@ pub struct LpmKey {
     pub data: [u32; 4],
 }
 
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for LpmKey {}
 
 /// One per-CPU `OUTBOUND_STATS` value for an outbound. Keeping the four
@@ -572,7 +677,10 @@ pub struct OutboundStatsCounters {
     pub rx_bytes: u64,
 }
 
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for OutboundStatsCounters {}
 
 impl OutboundStatsCounters {
@@ -648,9 +756,15 @@ const _: () = {
 
 // SAFETY: Integer leaves admit every bit pattern; the recursive field-size
 // checks exclude implicit padding in both these structs and their unions.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RedirectTuple {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RedirectEntry {}
 
 #[cfg(test)]
@@ -832,5 +946,28 @@ mod outbound_stats_counter_tests {
         assert_eq!(counters.tx_bytes, 0);
         assert_eq!(counters.rx_packets, 0);
         assert_eq!(counters.rx_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod bypass_mark_table_tests {
+    use super::*;
+
+    #[test]
+    fn bypass_mark_table_validates_and_matches() {
+        let empty = BypassMarkTable::EMPTY;
+        assert!(!empty.matches(0x100));
+
+        let table = BypassMarkTable::from_rules(&[(0x100, 0x0f00), (0x42, u32::MAX)]).unwrap();
+        assert!(table.matches(0x100));
+        assert!(table.matches(0x1ff));
+        assert!(!table.matches(0x200));
+        assert!(table.matches(0x42));
+        assert!(!table.matches(0x43));
+
+        assert!(BypassMarkTable::from_rules(&[(0, 0)]).is_err());
+        assert!(BypassMarkTable::from_rules(&[(0x101, 0x0f00)]).is_err());
+        let too_many = [(1u32, 1u32); MAX_BYPASS_MARK_RULES + 1];
+        assert!(BypassMarkTable::from_rules(&too_many).is_err());
     }
 }

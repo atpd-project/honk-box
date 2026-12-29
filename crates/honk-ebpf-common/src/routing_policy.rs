@@ -34,6 +34,14 @@ pub const ROUTE_FACT_PRESENT_SHIFT: u32 = 16;
 pub const ROUTING_INPUT_MAC_PRESENT: u32 = 1;
 /// Rule-mode permission captured by the static caller, never a second map read.
 pub const ROUTING_INPUT_ALLOW_DIRECT_FINALITY: u32 = 1 << 1;
+/// Active Clash mode id, copied from the same `DATAPATH_FLAGS_MAP` snapshot at
+/// the same bit position.
+pub const ROUTING_INPUT_MODE_SHIFT: u32 = crate::DATAPATH_FLAG_MODE_SHIFT;
+pub const ROUTING_INPUT_MODE_MASK: u32 = crate::DATAPATH_FLAG_MODE_MASK;
+const _: () = assert!(
+    ROUTING_INPUT_MODE_MASK & (ROUTING_INPUT_MAC_PRESENT | ROUTING_INPUT_ALLOW_DIRECT_FINALITY)
+        == 0
+);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +57,8 @@ pub struct RoutingInput {
     pub dscp: u32,
     pub is_wan: u32,
     pub pname_len: u32,
-    /// MAC provenance and captured direct-finality permission.
+    /// MAC provenance, captured direct-finality permission, and the active
+    /// Clash mode id in bits 16..23.
     pub flags: u32,
 }
 
@@ -99,8 +108,16 @@ impl RoutingDecision {
         }
     }
 
+    /// The VPN server gate may replace any decision except a final `must` or
+    /// `block`. It also wins over a rule left to userspace, which has no gate.
+    #[inline(always)]
+    pub fn vpn_gate_may_override(&self) -> bool {
+        self.must == 0 && self.outbound != crate::OutboundIndex::Block as u32
+    }
+
     /// Clash all-direct mode (`DATAPATH_FLAG_OFFLOAD_ALL`): DNS, `must` and
-    /// `block` stay as routed; every other flow becomes a final `direct`,
+    /// `block` stay as routed, and so does a flow left to userspace, whose rule
+    /// may be one of those; every other flow becomes a final `direct`,
     /// keeping the rule mark only when the rule itself routed `direct`. Unlike
     /// userspace, this skips sniffed-domain rerouting, so a `block` or `must`
     /// rule reachable only through SNI does not apply.
@@ -110,6 +127,7 @@ impl RoutingDecision {
             || dst_port == 53
             || self.must != 0
             || self.outbound == crate::OutboundIndex::Block as u32
+            || self.outbound == crate::OutboundIndex::ControlPlaneRouting as u32
         {
             return;
         }
@@ -183,7 +201,7 @@ pub struct KernelRouteWitness {
 #[cfg(test)]
 #[test]
 fn all_direct_mode_matches_userspace_override() {
-    use crate::OutboundIndex::{Block, Direct, UserBase};
+    use crate::OutboundIndex::{Block, ControlPlaneRouting as Undecided, Direct, UserBase};
     use crate::{DATAPATH_FLAG_OFFLOAD_ALL as ALL, DATAPATH_FLAG_OFFLOAD_RULE_DIRECT as RULE};
     // (flags, dport, routed outbound, mark, must) -> (outbound, mark, handoff)
     for (flags, dport, outbound, mark, must, expected) in [
@@ -191,6 +209,7 @@ fn all_direct_mode_matches_userspace_override() {
         (ALL, 443, Direct, 0x10, 0, (Direct, 0x10, Direct)),
         (ALL, 443, UserBase, 0x400, 1, (UserBase, 0x400, UserBase)),
         (ALL, 443, Block, 0x400, 0, (Block, 0x400, Block)),
+        (ALL, 443, Undecided, 0, 0, (Undecided, 0, Undecided)),
         (ALL, 53, UserBase, 0x400, 0, (UserBase, 0x400, UserBase)),
         (RULE, 443, UserBase, 0x400, 0, (UserBase, 0x400, UserBase)),
     ] {
@@ -318,17 +337,35 @@ const _: () = {
 // SAFETY: The recursive field-size sums exclude implicit padding. All leaves
 // are integer scalars/arrays (including flags and decisions), never Rust enums,
 // bools, pointers or references, so every byte pattern is a valid value.
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RoutingInput {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RoutingDecision {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RoutingPolicyDescriptor {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for RoutingTestResult {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for KernelRouteOutput {}
-#[cfg(not(target_arch = "bpf"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android"),
+    not(target_arch = "bpf")
+))]
 unsafe impl aya::Pod for KernelRouteWitness {}
 
 /// Canonicalize the fixed process-name handoff without allocation.
@@ -346,7 +383,7 @@ pub fn normalize_process_name(input: &[u8], output: &mut [u8; ROUTING_PROCESS_MA
     state.normalized_len()
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct ProcessNameNormalizer {
     pos: usize,
     written: usize,
@@ -479,7 +516,10 @@ unsafe fn read_name_byte(input: &[u8], offset: usize) -> u8 {
 #[inline(always)]
 unsafe fn write_name_byte(output: &mut [u8; ROUTING_PROCESS_MAX_LEN], offset: usize, byte: u8) {
     // Linux 6.12 does not bound BPF_MOD results; check before deriving the pointer.
-    let offset = unsafe { core::ptr::read_volatile(&offset) };
+    // Masking breaks scalar-ID aliasing from `read_volatile` so Linux 6.1's
+    // verifier cannot propagate an unreachable branch bound back into `written`.
+    debug_assert!(offset <= 0x3f);
+    let offset = unsafe { core::ptr::read_volatile(&offset) } & 0x3f;
     if offset < ROUTING_PROCESS_MAX_LEN {
         unsafe { *output.as_mut_ptr().add(offset) = byte };
     }
@@ -560,5 +600,30 @@ mod normalization_tests {
         check(&[0xf0, 0x90, 0x80, 0x80]);
         check(&[0xf4, 0x8f, 0xbf, 0xbf]);
         check(&[0xed, 0xa0, 0x80]);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn vpn_gate_never_overrides_must_or_block() {
+    use crate::OutboundIndex::{Block, ControlPlaneRouting, Direct, UserBase};
+    for (outbound, must, expected) in [
+        (ControlPlaneRouting, 0, true),
+        (UserBase, 0, true),
+        (Direct, 0, true),
+        (UserBase, 1, false),
+        (Direct, 1, false),
+        (Block, 0, false),
+    ] {
+        let decision = RoutingDecision {
+            outbound: outbound as u32,
+            must,
+            ..Default::default()
+        };
+        assert_eq!(
+            decision.vpn_gate_may_override(),
+            expected,
+            "{outbound:?} must={must}"
+        );
     }
 }
