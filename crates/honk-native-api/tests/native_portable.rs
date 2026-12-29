@@ -864,7 +864,7 @@ async fn userspace_b1_parity_matrix() {
             .unwrap();
         if let Some(s) = status["status"].as_str() {
             final_status = s.to_owned();
-            if s == "succeeded" || s == "failed" {
+            if matches!(s, "succeeded" | "failed" | "rejected") {
                 break;
             }
         }
