@@ -110,6 +110,8 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: never
+      # Unified Linux shipped recipe (matches .github/workflows/build.yml LINUX_FEATURES).
+      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,7 +142,7 @@ jobs:
             . -> target
             crates/honk-ebpf -> target
 
-      - name: Build eBPF object and ${{ inputs.build_profile }} honk-core & honk server
+      - name: Build eBPF object and unified ${{ inputs.build_profile }} honk-box
         run: |
           set -euo pipefail
           profile="${{ inputs.build_profile }}"
@@ -149,27 +151,21 @@ jobs:
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
+              --no-default-features --features "$LINUX_SHIPPED_FEATURES"
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-box
           else
             cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-            cp "target/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
-            cp "target/$profile/honk-box" target/release/honk-server
+              --no-default-features --features "$LINUX_SHIPPED_FEATURES"
+            if [[ "$profile" != "release" ]]; then
+              cp "target/$profile/honk-box" target/release/honk-box
+            fi
           fi
 
-      - name: Upload honk binaries for bench job
+      - name: Upload honk-box binary for bench job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stress-honk-binaries-${{ github.run_id }}
-          path: |
-            target/release/honk-core
-            target/release/honk-server
+          path: target/release/honk-box
           retention-days: 1
           if-no-files-found: error
 
@@ -190,6 +186,8 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: never
+      # Unified Linux shipped recipe (matches .github/workflows/build.yml LINUX_FEATURES).
+      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - name: Check AWS runner
         id: cloud-gate
@@ -310,23 +308,19 @@ jobs:
           mkdir -p target/release
           if ldd --version 2>&1 | grep -qi musl; then
             cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" --target x86_64-unknown-linux-musl -p honk-box --bin honk-box \
-              --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
-            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-server
+              --no-default-features --features "$LINUX_SHIPPED_FEATURES"
+            cp "target/x86_64-unknown-linux-musl/$profile/honk-box" target/release/honk-box
           else
             cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
-            cp "target/$profile/honk-box" target/release/honk-core
-            cargo build --profile "$profile" -p honk-box --bin honk-box \
-              --no-default-features --features jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
-            cp "target/$profile/honk-box" target/release/honk-server
+              --no-default-features --features "$LINUX_SHIPPED_FEATURES"
+            if [[ "$profile" != "release" ]]; then
+              cp "target/$profile/honk-box" target/release/honk-box
+            fi
           fi
 
-      - name: Make honk binaries executable
+      - name: Make honk-box binary executable
         if: steps.cloud-gate.outputs.skip != 'true'
-        run: chmod +x target/release/honk-core target/release/honk-server && ls -l target/release/
+        run: chmod +x target/release/honk-box && ls -l target/release/
 
       - name: Prepare kernel networking & bpffs
         if: steps.cloud-gate.outputs.skip != 'true'
@@ -386,8 +380,8 @@ jobs:
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
           python3 ci/stress-compare.py \
-            --honk-bin "$PWD/target/release/honk-core" \
-            --honk-server-bin "$PWD/target/release/honk-server" \
+            --honk-bin "$PWD/target/release/honk-box" \
+            --honk-server-bin "$PWD/target/release/honk-box" \
             --singbox-bin "$SING_BOX_BIN" \
             --out-dir "$PWD/target/stress-compare" \
             --duration "${{ inputs.duration }}" \
@@ -399,6 +393,11 @@ jobs:
             $concord_flags \
             $meow_flags \
             "${proto_flags[@]}"
+          {
+            printf '> **Honk recipe:** `--no-default-features --features %s` (`profile=%s`, single-package `honk-box` on both ends)\n\n' "$LINUX_SHIPPED_FEATURES" "${{ inputs.build_profile }}"
+            cat "$PWD/target/stress-compare/summary.md"
+          } > "$PWD/target/stress-compare/summary.md.tmp"
+          mv "$PWD/target/stress-compare/summary.md.tmp" "$PWD/target/stress-compare/summary.md"
           cat "$PWD/target/stress-compare/summary.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Clean bpf pins
