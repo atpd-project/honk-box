@@ -67,6 +67,7 @@ pub(super) fn kind_names() -> [&'static str; KINDS.len()] {
     KINDS.map(Kind::name)
 }
 
+#[cfg(feature = "mcp")]
 pub(in crate::gateway) fn events_filter(
     kinds: Option<&[String]>,
     flow_id: Option<String>,

@@ -177,6 +177,7 @@ fn build_ssl_acceptor(
     Ok(builder.build())
 }
 
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 pub(crate) struct QuicTlsReloader {
     label: String,
     cert_path: PathBuf,
@@ -189,6 +190,7 @@ pub(crate) struct QuicTlsReloader {
     last_checked: Instant,
 }
 
+#[cfg_attr(not(feature = "quic"), allow(dead_code))]
 impl QuicTlsReloader {
     pub(crate) fn maybe_reload(
         &mut self,
