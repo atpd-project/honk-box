@@ -11,6 +11,7 @@ members = [
     "crates/honk-platform",
     "crates/honk-mcp",
     "crates/honk-tailscale",
+    "crates/honk-transport",
 ]
 exclude = [
     "crates/honk-ebpf",
