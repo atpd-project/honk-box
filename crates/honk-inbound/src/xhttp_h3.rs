@@ -22,9 +22,9 @@ use tokio_util::task::TaskTracker;
 use tracing::debug;
 
 use crate::h3_stop::{self, Stopped};
+use crate::transport::check_path_match;
 #[cfg(test)]
-use crate::transport::wants_xhttp_h3;
-use crate::transport::{ServerTransport, check_path_match};
+use crate::transport::{ServerTransport, wants_xhttp_h3};
 use crate::xhttp_session::{
     Bridge, ClientGone, DownloadBody, GRACE, Sessions, UploadBody, run_session, send_download,
     session_and_seq, start_handler, upload_while_handled,

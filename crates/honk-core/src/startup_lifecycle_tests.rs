@@ -704,11 +704,15 @@ fn masque_endpoint_names_wireguard_shared_engine() {
         "endpoints": [{
             "type": "masque",
             "tag": "mq0",
-            "address": ["172.16.0.2/32"],
-            "private_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
-            "peer_public_key": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
-            "server": "162.159.198.1",
-            "server_port": 443
+            "listen": "0.0.0.0",
+            "listen_port": 8443,
+            "address": ["10.77.0.1/24"],
+            "tls": {
+                "certificate_path": "/tmp/cert.pem",
+                "key_path": "/tmp/key.pem"
+            },
+            "username": "alice",
+            "password": "secret"
         }]
     });
     let error = admission(&ROOTED_ANDROID, masque.clone()).unwrap_err();

@@ -18,6 +18,7 @@ pub use crate::logging::console_log_layer;
 use crate::logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, console_ansi, resolved_log_file_path,
 };
+#[cfg(feature = "clash_api")]
 use crate::mode;
 use crate::native_bridge;
 use crate::rule_set_remote;
