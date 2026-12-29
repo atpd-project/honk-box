@@ -303,7 +303,7 @@ impl ControlPlane {
         Arc::clone(&self.janitor_telemetry)
     }
 
-    pub(crate) fn core(&self) -> &Arc<crate::engine::EngineCore> {
+    pub fn core(&self) -> &Arc<crate::engine::EngineCore> {
         &self.core
     }
 
