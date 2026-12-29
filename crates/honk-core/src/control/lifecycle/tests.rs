@@ -466,6 +466,7 @@ async fn init_cache_db_shares_state_and_cache_handles_with_engine_core() -> anyh
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     config.experimental.cache_file.enabled = Some(true);
+    config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
     let dir = tempfile::tempdir()?;
     let state = Arc::new(honk_provider::state::StateDb::open(dir.path())?);
     let mut plane = crate::control::tests::support::control_plane(config);
@@ -502,23 +503,23 @@ async fn attach_subscriptions_forwards_handle_to_engine_core() -> anyhow::Result
 async fn reload_keeps_control_plane_and_engine_core_handles_identical() -> anyhow::Result<()> {
     let mut config = Config::default();
     config.ensure_builtin_nodes();
+    let expected_tolerance = config.runtime().check_tolerance_ms + 1;
     let plane = crate::control::tests::support::control_plane(config.clone());
     let mut next = config;
-    let node = canonical_socks5("reload-peer", "127.0.0.1", 1080, None);
-    let node_id = node.id;
-    next.set_nodes(vec![node]);
-    next.ensure_builtin_nodes();
-    next.set_groups(vec![Group {
-        name: "proxy".into(),
-        nodes: vec![node_id],
-        policy: GroupPolicy::Selector,
-        ..Default::default()
-    }]);
+    next.runtime_mut().check_tolerance_ms = expected_tolerance;
     let outcome = plane
         .apply_runtime_config(next, Default::default(), &DrainTracker::new())
         .await;
-    assert!(outcome.accepted());
+    assert!(outcome.accepted(), "{outcome:?}");
     let core = plane.core();
+    assert_eq!(
+        core.config_handle()
+            .read()
+            .await
+            .runtime()
+            .check_tolerance_ms,
+        expected_tolerance
+    );
     assert!(Arc::ptr_eq(&plane.config_handle(), &core.config_handle()));
     assert!(Arc::ptr_eq(&plane.traffic_router(), &core.router_handle()));
     assert!(Arc::ptr_eq(&plane.group_manager(), &core.group_manager()));
