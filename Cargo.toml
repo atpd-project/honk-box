@@ -9,6 +9,7 @@ members = [
     "crates/honk-config",
     "crates/honk-adapter",
     "crates/honk-platform",
+    "crates/honk-mcp",
 ]
 exclude = [
     "crates/honk-ebpf",
