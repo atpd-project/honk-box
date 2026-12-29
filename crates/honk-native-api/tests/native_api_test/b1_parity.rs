@@ -14,19 +14,59 @@ async fn gateway_b1_parity_matrix() {
     for (idx, node) in nodes.iter_mut().enumerate() {
         node.name = format!("b1-node-{idx}");
     }
-    let app = TestApp::new(|config| {
-        config.experimental.native_api.record_logs = true;
-        config.experimental.native_api.record_flows = true;
-        config.extend_nodes(nodes.clone());
-        config.set_groups(vec![Group {
-            name: "b1-auto".into(),
-            policy: GroupPolicy::URLTest,
-            nodes: nodes.iter().map(|node| node.id).collect(),
-            default: Some(nodes[1].name.clone()),
-            ..Default::default()
-        }]);
-    })
-    .await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = Config::default();
+    config.ebpf_inbound_mut().nfqueue_enable = false;
+    config.runtime_mut().store_subscribe = false;
+    config.experimental.native_api.enabled = true;
+    config.experimental.native_api.listen = addr.to_string();
+    config.experimental.native_api.secret = SECRET.into();
+    config.ensure_builtin_nodes();
+    config.experimental.native_api.record_logs = true;
+    config.experimental.native_api.record_flows = true;
+    config.extend_nodes(nodes.clone());
+    config.set_groups(vec![Group {
+        name: "b1-auto".into(),
+        policy: GroupPolicy::URLTest,
+        nodes: nodes.iter().map(|node| node.id).collect(),
+        default: Some(nodes[1].name.clone()),
+        ..Default::default()
+    }]);
+    let mut control = control_plane(config);
+    let modes: Arc<[String]> = honk_router::builtin_clash_modes().into();
+    let mode_state = Arc::new(parking_lot::RwLock::new(
+        honk_core::mode::ModeState::native(modes),
+    ));
+    control.set_mode_state(mode_state);
+    control.start_datapath_flags_coordinator().unwrap();
+    control
+        .datapath_flags_handle()
+        .unwrap()
+        .initialize(false, false, false)
+        .await
+        .unwrap();
+    let state = Arc::new(
+        NativeState::new(&mut control, addr, SystemTime::now(), Instant::now())
+            .await
+            .unwrap(),
+    );
+    let weak = Arc::downgrade(&state);
+    let server = NativeServer::start(listener, state);
+    let app = TestApp {
+        addr,
+        client: contract::ContractClient(
+            Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(IO_TIMEOUT)
+                .build()
+                .unwrap(),
+        ),
+        control,
+        state: weak,
+        server,
+    };
 
     let TestApp {
         addr,
