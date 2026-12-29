@@ -433,7 +433,7 @@ Native cold/warm HTTP probe 与 URLTest 共用 dial/TLS/ALPN 和 H1/H2 exchange�
 
 显式激活已提交 routing/config 后，若 backend mode 重置失败，保留先前 mode/source，但设置已恢复配置值。事务报告 committed-degraded 并关闭 admission，operation 失败。这不表示 mode 已重置为 Rule，也不表示旧配置仍 active。
 
-原生 `GET/PUT /api/v1/x-honk/runtime/mode` 已按 `gateway.rs` 启用：读写与 Clash 共用 `DatapathFlagsHandle` / `EngineCore::mode_controller()`；无模式 owner 时返回 `503 temporarily_unavailable`，非法模式返回 `422 unsupported_value`。内部临时模式、Clash 控制与上述激活 reset 不受影响。
+原生 mode 资源暂缓提供：固定 PUT 契约无法表达生命周期冲突，也无法表达 owner/backend 不可用；同一 capability 覆盖读写，所以 GET/HEAD/PUT 均返回 `404 capability_not_supported`。内部临时模式、Clash 控制与上述激活 reset 不受影响。
 
 ### 通用单例 `ebpf` inbound 生命周期（`BoxRuntime`）
 

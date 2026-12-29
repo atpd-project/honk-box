@@ -64,19 +64,22 @@ pub fn shared_restart_required_fields(current: &Config, candidate: &Config) -> V
 /// datapath policy (`control::reload::restart_required_fields`).
 pub fn restart_required_fields(current: &Config, candidate: &Config) -> Vec<RestartField> {
     let mut changed = shared_restart_required_fields(current, candidate);
-    let old_ebpf = current
+    let old_ebpfs: Vec<_> = current
         .inbounds
         .iter()
-        .find_map(crate::inbound::InboundConfig::as_ebpf);
-    let new_ebpf = candidate
+        .filter_map(crate::inbound::InboundConfig::as_ebpf)
+        .collect();
+    let new_ebpfs: Vec<_> = candidate
         .inbounds
         .iter()
-        .find_map(crate::inbound::InboundConfig::as_ebpf);
-    let ebpf_changed = match (old_ebpf, new_ebpf) {
-        (None, None) => false,
-        (Some(a), Some(b)) => !a.structural_eq(b),
-        _ => true,
-    };
+        .filter_map(crate::inbound::InboundConfig::as_ebpf)
+        .collect();
+    let ebpf_changed = old_ebpfs.len() != new_ebpfs.len()
+        || old_ebpfs.len() > 1
+        || old_ebpfs
+            .iter()
+            .zip(new_ebpfs.iter())
+            .any(|(a, b)| !a.structural_eq(b));
     if ebpf_changed {
         changed.push(RestartField {
             path: "inbounds.ebpf",

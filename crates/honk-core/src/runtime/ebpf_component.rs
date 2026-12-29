@@ -69,11 +69,6 @@ impl EbpfDatapathHandle {
         &self.tag
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
-    }
-
     pub(crate) async fn prepare(&self) -> anyhow::Result<()> {
         let mut slot = self.slot.lock().await;
         let EbpfSlot::Idle(mut plane) = std::mem::replace(&mut *slot, EbpfSlot::Closed) else {

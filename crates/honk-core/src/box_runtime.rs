@@ -1844,7 +1844,12 @@ mod tests {
         // dial_mode-only change is hot-reloadable.
         let mut dial_only = cfg.clone();
         dial_only.ebpf_inbound_mut().dial_mode = "ip".into();
-        assert!(rt.prepare_reload(&cfg, &dial_only).await.unwrap().is_none());
+        assert!(
+            rt.prepare_reload(&cfg, &dial_only)
+                .await
+                .unwrap()
+                .is_empty()
+        );
 
         // Live ebpf and socks inbounds stay registered after rejected reloads.
         let tags: Vec<_> = flow_router

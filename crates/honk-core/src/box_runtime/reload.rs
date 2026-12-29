@@ -536,10 +536,12 @@ impl Lifecycle for InboundComponent {
         "inbounds"
     }
     async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        let resolved =
-            resolve_inbound_certificate_providers(&self.inbounds, &self.certificate_providers)?;
         match stage {
             StartStage::Initialize => {
+                let resolved = resolve_inbound_certificate_providers(
+                    &self.inbounds,
+                    &self.certificate_providers,
+                )?;
                 let mut ebpf_count = 0usize;
                 for cfg in &resolved {
                     if cfg.kind() == honk_config::inbound::InboundType::Ebpf {
@@ -559,6 +561,10 @@ impl Lifecycle for InboundComponent {
                 Ok(())
             }
             StartStage::Start => {
+                let resolved = resolve_inbound_certificate_providers(
+                    &self.inbounds,
+                    &self.certificate_providers,
+                )?;
                 // Prepare singleton eBPF inbound first (or userspace_only control fallback on gateway).
                 let ebpf_cfg = resolved
                     .iter()
@@ -635,8 +641,15 @@ impl Reloadable for InboundComponent {
     ) -> anyhow::Result<Option<Box<dyn PreparedReload>>> {
         let next_inbounds =
             resolve_inbound_certificate_providers(&next.inbounds, &next.certificate_providers)?;
-        let next_ebpf = next_inbounds.iter().find_map(InboundCfg::as_ebpf);
-        let ebpf_changed = match (self.ebpf_configured.as_ref(), next_ebpf) {
+        let next_ebpfs: Vec<_> = next_inbounds
+            .iter()
+            .filter_map(InboundCfg::as_ebpf)
+            .collect();
+        anyhow::ensure!(
+            next_ebpfs.len() <= 1,
+            "duplicate-ebpf-inbound: at most one ebpf inbound is allowed"
+        );
+        let ebpf_changed = match (self.ebpf_configured.as_ref(), next_ebpfs.first().copied()) {
             (None, None) => false,
             (Some(old), Some(new)) => !old.structural_eq(new),
             _ => true,
