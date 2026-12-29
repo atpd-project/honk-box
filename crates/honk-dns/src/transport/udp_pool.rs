@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use honk_outbound::SharedError;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
-use tokio::sync::{Mutex as TokioMutex, OwnedSemaphorePermit, oneshot};
+use tokio::sync::{Mutex as TokioMutex, Notify, OwnedSemaphorePermit, oneshot};
 
 use super::budget::{DnsSocketBudget, IdlePressureRelease};
 use super::owned_task::OwnedTask;
@@ -79,7 +79,7 @@ struct Pending {
 enum Received {
     Datagram(usize),
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    ErrorQuote(usize, Option<io::Error>),
+    ErrorQuote(usize, Option<error_queue::QueuedError>),
 }
 
 #[cfg(unix)]
@@ -124,6 +124,7 @@ fn send_invalidated_socket(error: &io::Error) -> bool {
                     | libc::EADDRNOTAVAIL
                     | libc::ENETDOWN
                     | libc::ECONNREFUSED
+                    | libc::EACCES
                     | libc::EPERM
             )
         )
@@ -141,6 +142,13 @@ fn send_invalidated_socket(error: &io::Error) -> bool {
                 | io::ErrorKind::ConnectionRefused
                 | io::ErrorKind::PermissionDenied
         )
+}
+
+fn clone_io_error(error: &io::Error) -> io::Error {
+    error
+        .raw_os_error()
+        .map(io::Error::from_raw_os_error)
+        .unwrap_or_else(|| io::Error::new(error.kind(), error.to_string()))
 }
 
 struct State {
@@ -173,6 +181,7 @@ impl State {
 pub struct UdpPool {
     socket: Arc<SocketOwner>,
     state: Mutex<State>,
+    stop_notify: Arc<Notify>,
     receive_task: TokioMutex<Option<OwnedTask>>,
     timeout: Duration,
 }
@@ -296,14 +305,16 @@ impl UdpPool {
             _extra: extra,
         });
         socket.connect(address).await?;
+        let stop_notify = Arc::new(Notify::new());
         let pool = Arc::new(Self {
             socket: Arc::clone(&socket),
             state: Mutex::new(State::new()),
+            stop_notify: Arc::clone(&stop_notify),
             receive_task: TokioMutex::new(None),
             timeout,
         });
         let receive_task = OwnedTask::spawn(
-            Self::receive_loop(Arc::downgrade(&pool), socket, budget),
+            Self::receive_loop(Arc::downgrade(&pool), socket, stop_notify, budget),
             active_tasks,
         );
         pool.receive_task.lock().await.replace(receive_task);
@@ -336,6 +347,7 @@ impl UdpPool {
                 Self::retire_id(&mut state, *id, Retirement::Abandoned, now);
             }
         }
+        self.stop_notify.notify_waiters();
         let mut receive_task = self.receive_task.lock().await;
         if let Some(task) = receive_task.as_ref() {
             task.shutdown(Duration::ZERO).await;
@@ -395,11 +407,7 @@ impl UdpPool {
         tokio::time::timeout(self.timeout, async {
             if let Err(error) = self.socket.send(&wire).await {
                 if send_invalidated_socket(&error) {
-                    let stop_err = error
-                        .raw_os_error()
-                        .map(io::Error::from_raw_os_error)
-                        .unwrap_or_else(|| io::Error::new(error.kind(), error.to_string()));
-                    self.stop(stop_err);
+                    self.stop(clone_io_error(&error));
                 }
                 return Err(error.into());
             }
@@ -423,6 +431,11 @@ impl UdpPool {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn stop_for_test(&self, error: io::Error) {
+        self.stop(error);
+    }
+
     fn stop(&self, error: io::Error) {
         let failure =
             SharedError::fanout(anyhow::Error::new(error).context("UDP DNS receive failed"));
@@ -435,6 +448,7 @@ impl UdpPool {
             }
             pending
         };
+        self.stop_notify.notify_waiters();
         for pending in pending.into_values() {
             let _ = pending.reply.send(Err(failure.clone()));
         }
@@ -452,25 +466,42 @@ impl UdpPool {
         pending
     }
 
-    async fn receive_loop(pool: Weak<Self>, socket: Arc<SocketOwner>, budget: DnsSocketBudget) {
+    async fn receive_loop(
+        pool: Weak<Self>,
+        socket: Arc<SocketOwner>,
+        stop_notify: Arc<Notify>,
+        budget: DnsSocketBudget,
+    ) {
         let mut buffer = vec![0; 65535];
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let mut quote = [0; 512];
         loop {
-            let receive = async {
-                #[cfg(any(target_os = "linux", target_os = "android"))]
-                {
-                    tokio::select! {
-                        datagram = error_queue::receive_datagram(&socket, &mut buffer) => datagram.map(Received::Datagram),
-                        error = error_queue::receive(&socket, &mut quote) => error.map(|(length, error)| Received::ErrorQuote(length, error)),
-                    }
+            let event = {
+                let stopped = stop_notify.notified();
+                tokio::pin!(stopped);
+                stopped.as_mut().enable();
+                if pool.upgrade().is_none_or(|pool| pool.is_stopped()) {
+                    break;
                 }
-                #[cfg(not(any(target_os = "linux", target_os = "android")))]
-                {
-                    socket.recv(&mut buffer).await.map(Received::Datagram)
+                let receive = async {
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    {
+                        tokio::select! {
+                            datagram = error_queue::receive_datagram(&socket, &mut buffer) => datagram.map(Received::Datagram),
+                            error = error_queue::receive(&socket, &mut quote) => error.map(|(length, error)| Received::ErrorQuote(length, error)),
+                        }
+                    }
+                    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                    {
+                        socket.recv(&mut buffer).await.map(Received::Datagram)
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = &mut stopped => break,
+                    event = receive => event,
                 }
             };
-            let event = receive.await;
             let _release = IdlePressureRelease(&budget);
             let Some(pool) = pool.upgrade() else {
                 break;
@@ -489,15 +520,23 @@ impl UdpPool {
                     }
                 }
                 #[cfg(any(target_os = "linux", target_os = "android"))]
-                Ok(Received::ErrorQuote(length, error)) => {
-                    if let Some(error) = error
+                Ok(Received::ErrorQuote(length, queued)) => {
+                    let stop_error = queued.as_ref().and_then(|queued| {
+                        (queued.local_origin && send_invalidated_socket(&queued.error))
+                            .then(|| clone_io_error(&queued.error))
+                    });
+                    if let Some(queued) = queued
                         && let Some(pending) =
                             pool.take_pending(&quote[..length], Retirement::Abandoned)
                     {
                         let failure = SharedError::new(
-                            anyhow::Error::new(error).context("UDP DNS receive failed"),
+                            anyhow::Error::new(queued.error).context("UDP DNS receive failed"),
                         );
                         let _ = pending.reply.send(Err(failure));
+                    }
+                    if let Some(error) = stop_error {
+                        pool.stop(error);
+                        break;
                     }
                     tokio::task::yield_now().await;
                 }
@@ -1009,6 +1048,39 @@ mod tests {
         assert_eq!(budget.available_sockets(), 1);
     }
 
+    #[tokio::test]
+    async fn stop_wakes_receive_loop_and_releases_budget_permit() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let budget = DnsSocketBudget::new(1);
+        let permit = budget.try_acquire().unwrap();
+        let active = Arc::new(AtomicUsize::new(0));
+        let pool = UdpPool::new_budgeted(
+            server.local_addr().unwrap(),
+            Duration::from_secs(60),
+            Duration::from_secs(1),
+            permit,
+            None,
+            &budget,
+            Arc::clone(&active),
+        )
+        .await
+        .unwrap();
+        assert_eq!(active.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(budget.available_sockets(), 0);
+        // Let receive_loop park before stopping the pool.
+        tokio::task::yield_now().await;
+        pool.stop(io::Error::from(io::ErrorKind::NetworkUnreachable));
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while active.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("stop() must wake and exit receive_loop immediately");
+        drop(pool);
+        assert_eq!(budget.available_sockets(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn send_invalidated_socket_classifies_route_errors() {
@@ -1019,6 +1091,7 @@ mod tests {
             libc::ENETDOWN,
             libc::ECONNREFUSED,
             libc::ECONNRESET,
+            libc::EACCES,
             libc::EPERM,
             libc::EBADF,
             libc::ENOTSOCK,

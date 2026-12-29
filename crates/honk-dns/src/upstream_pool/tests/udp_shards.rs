@@ -409,3 +409,131 @@ async fn process_extra_shards_stay_bounded_across_generations() {
     echo.abort();
     let _ = echo.await;
 }
+
+#[tokio::test]
+async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permit_budget() {
+    let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = server.local_addr().unwrap();
+    let budget = DnsSocketBudget::new(1);
+    let pool = pool(address, &budget);
+    let entry = &pool.entries["shards"];
+
+    // Warm the cached primary shard on the single-permit budget.
+    let mut wire = [0; 512];
+    let warm = pool.exchange_udp_shards(entry, address, &mock_dns_query(0x1111));
+    let serve_warm = async {
+        let (_, peer) = server.recv_from(&mut wire).await.unwrap();
+        let response = mock_dns_response(u16::from_be_bytes([wire[0], wire[1]]));
+        server.send_to(&response, peer).await.unwrap();
+    };
+    let (warm, ()) = tokio::join!(warm, serve_warm);
+    assert_eq!(warm.unwrap(), mock_dns_response(0x1111));
+    assert_eq!(budget.available_sockets(), 0);
+
+    // Stop the cached shard while an exchange is in flight; exchange_udp_shards
+    // must evict it, free the single permit, rebuild once, and complete the query.
+    let exchange_pool = Arc::clone(&pool);
+    let retry_ok = tokio::spawn(async move {
+        exchange_pool
+            .exchange_udp_shards(
+                &exchange_pool.entries["shards"],
+                address,
+                &mock_dns_query(0x2222),
+            )
+            .await
+    });
+    server.recv_from(&mut wire).await.unwrap();
+    let old = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
+        .clone()
+        .unwrap();
+    let old_weak = Arc::downgrade(&old);
+    old.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
+    drop(old);
+
+    let (_, rebuilt_peer) =
+        tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut wire))
+            .await
+            .expect("stopped cached shard must rebuild on the single-permit budget")
+            .unwrap();
+    let response = mock_dns_response(u16::from_be_bytes([wire[0], wire[1]]));
+    server.send_to(&response, rebuilt_peer).await.unwrap();
+    assert_eq!(retry_ok.await.unwrap().unwrap(), mock_dns_response(0x2222));
+    assert!(old_weak.upgrade().is_none());
+
+    // If the already-stopped shard is replaced through query(), it also recovers cleanly.
+    let cached = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
+        .clone()
+        .unwrap();
+    let cached_weak = Arc::downgrade(&cached);
+    cached.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
+    drop(cached);
+    let query_fut = pool.query("shards", &mock_dns_query(0x3333));
+    let serve_query = async {
+        let (_, peer) = server.recv_from(&mut wire).await.unwrap();
+        let response = mock_dns_response(u16::from_be_bytes([wire[0], wire[1]]));
+        server.send_to(&response, peer).await.unwrap();
+    };
+    let (response, ()) = tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::join!(query_fut, serve_query)
+    })
+    .await
+    .expect("query() must replace a pre-stopped shard under a single-permit budget");
+    assert_eq!(response.unwrap(), mock_dns_response(0x3333));
+    assert!(cached_weak.upgrade().is_none());
+
+    // If the rebuilt shard also stops immediately, exchange_udp_shards evicts it
+    // and returns the error without retrying a second time.
+    let exchange_pool = Arc::clone(&pool);
+    let retry_fail = tokio::spawn(async move {
+        exchange_pool
+            .exchange_udp_shards(
+                &exchange_pool.entries["shards"],
+                address,
+                &mock_dns_query(0x4444),
+            )
+            .await
+    });
+    server.recv_from(&mut wire).await.unwrap();
+    let stale = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
+        .clone()
+        .unwrap();
+    stale.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
+    drop(stale);
+
+    tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut wire))
+        .await
+        .expect("rebuilt shard should send the single retry")
+        .unwrap();
+    let rebuilt = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
+        .clone()
+        .unwrap();
+    rebuilt.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
+    drop(rebuilt);
+
+    let error = tokio::time::timeout(Duration::from_secs(1), retry_fail)
+        .await
+        .expect("stopped rebuilt shard must return immediately without looping")
+        .unwrap()
+        .unwrap_err();
+    assert!(error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::NetworkUnreachable)
+    }));
+    assert_eq!(
+        server.try_recv_from(&mut wire).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(
+        entry.udp.lock().pools[0]
+            .as_ref()
+            .unwrap()
+            .shards
+            .iter()
+            .all(Option::is_none)
+    );
+
+    pool.close().await;
+    assert_eq!(pool.lifecycle_stats().tasks, 0);
+    assert_eq!(budget.available_sockets(), 1);
+}

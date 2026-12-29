@@ -87,6 +87,18 @@ impl UpstreamPool {
         attempted: &[Option<Arc<UdpPool>>],
         expand: bool,
     ) -> anyhow::Result<Arc<UdpPool>> {
+        self.select_udp_pool_with_reuse(entry, address, attempted, expand)
+            .await
+            .map(|(pool, _)| pool)
+    }
+
+    async fn select_udp_pool_with_reuse(
+        &self,
+        entry: &UpstreamEntry,
+        address: SocketAddr,
+        attempted: &[Option<Arc<UdpPool>>],
+        expand: bool,
+    ) -> anyhow::Result<(Arc<UdpPool>, bool)> {
         let family = usize::from(address.is_ipv6());
         let choose = || {
             let state = entry.udp.lock();
@@ -224,10 +236,36 @@ impl UpstreamPool {
                 },
             );
         }
-        Ok(pool)
+        Ok((pool, reused))
     }
 
-    async fn exchange_udp_shards(
+    fn evict_stopped_udp_pools(&self, entry: &UpstreamEntry, address: SocketAddr) {
+        let family = usize::from(address.is_ipv6());
+        let retired = {
+            let mut state = entry.udp.lock();
+            let Some(pools) = state.pools[family]
+                .as_mut()
+                .filter(|pools| pools.address == address)
+            else {
+                return;
+            };
+            let mut retired = Vec::new();
+            for shard in &mut pools.shards {
+                if shard.as_ref().is_some_and(|pool| pool.is_stopped()) {
+                    retired.extend(shard.take());
+                }
+            }
+            if state.current == Some(address) && pools.shards.iter().all(Option::is_none) {
+                state.current = None;
+            }
+            retired
+        };
+        if !retired.is_empty() {
+            self.retire_udp_pools(retired);
+        }
+    }
+
+    pub(super) async fn exchange_udp_shards(
         &self,
         entry: &UpstreamEntry,
         address: SocketAddr,
@@ -238,15 +276,15 @@ impl UpstreamPool {
         let mut attempted: [Option<Arc<UdpPool>>; super::MAX_UDP_SHARDS] =
             std::array::from_fn(|_| None);
         let mut last_capacity = None;
-        for attempt in 0..super::MAX_UDP_SHARDS {
-            let selected = if attempt == 0 {
-                self.udp_pool(entry, address).await
-            } else {
-                self.select_udp_pool(entry, address, &attempted[..attempt], true)
-                    .await
-            };
-            let pool = match selected {
-                Ok(pool) => pool,
+        let mut attempt = 0;
+        let mut rebuilt_stale = false;
+        while attempt < super::MAX_UDP_SHARDS {
+            let expand = attempt > 0;
+            let selected = self
+                .select_udp_pool_with_reuse(entry, address, &attempted[..attempt], expand)
+                .await;
+            let (pool, reused) = match selected {
+                Ok(selected) => selected,
                 Err(error) if error.is::<UdpPoolCapacity>() => {
                     return Err(last_capacity.unwrap_or(error));
                 }
@@ -257,8 +295,25 @@ impl UpstreamPool {
                 Err(error) if error.is::<UdpPoolCapacity>() => {
                     attempted[attempt] = Some(pool);
                     last_capacity = Some(error);
+                    attempt += 1;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    let stopped = pool.is_stopped();
+                    drop(pool);
+                    if stopped {
+                        for slot in &mut attempted[..attempt] {
+                            if slot.as_ref().is_some_and(|pool| pool.is_stopped()) {
+                                *slot = None;
+                            }
+                        }
+                        self.evict_stopped_udp_pools(entry, address);
+                        if reused && !rebuilt_stale {
+                            rebuilt_stale = true;
+                            continue;
+                        }
+                    }
+                    return Err(error);
+                }
             }
         }
         Err(last_capacity.expect("every UDP shard rejected registration"))
