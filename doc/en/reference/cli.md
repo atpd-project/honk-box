@@ -16,7 +16,7 @@ Global options (accepted before or after the subcommand; see `crates/honk-box/sr
 
 | Key | Meaning |
 | --- | --- |
-| `-D`, `--directory DIR` | Create if missing and switch working directory. |
+| `-D`, `--directory DIR` | Create if missing and switch working directory. On Windows (and with `--store db` on all platforms), `-D` alone does not select a config file; see [`--config`](#--config). |
 | `-c`, `--config PATH` | JSON configuration file (repeatable; fragments deep-merge). |
 | `-C`, `--config-directory DIR` | Directory of `*.json` fragments (repeatable). |
 | `--disable-color` | Disable ANSI color output (sets `NO_COLOR`). |
@@ -25,7 +25,7 @@ Engine options:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `-c`, `--config PATH` | Omitted; `/etc/honk/config.json` | Configuration entry file. See [`--config`](#--config). |
+| `-c`, `--config PATH` | Unix file mode: `/etc/honk/config.json`; Windows / `--store db`: required | Configuration entry file. See [`--config`](#--config). |
 | `--log-file PATH` | Omitted; unset | Override `global.log_file` for this engine process. See [`--log-file`](#--log-file). |
 | `-b`, `--bpf-object PATH` | Omitted; embedded object | Replace the object embedded by an `ebpf` build; only the real backend reads it. |
 | `--bpf-pin-root PATH` | Omitted; `/sys/fs/bpf` | Root for pinned eBPF maps, passed to the real backend. |
@@ -45,7 +45,9 @@ honk-box --config /etc/honk/config.json
 
 Configuration entry file.
 
-With `--store db`, the file is read only while the db is empty, or by an API import. `mode`, `proxy`, and `delay` also read this path in file mode.
+In file mode on Unix, omitting `-c`/`-C` defaults to `/etc/honk/config.json`. On Windows, file mode requires an explicit `-c`/`--config` or `-C`/`--config-directory` (there is no `%ProgramData%\honk\config.json` default); passing `-D`/`--directory` alone is rejected with `"on Windows, -D/--directory alone does not select a config file; pass explicit -c/--config or -C/--config-directory"`, and omitting both `-c` and `-C` is rejected with `"on Windows, an explicit -c/--config or -C/--config-directory is required"`.
+
+With `--store db` on all platforms, a single explicit `-c`/`--config <file>` path is required (`-C`/`--config-directory`, `-D`/`--directory` alone, multiple `-c` paths, and `stdin` are rejected). The file is read only while the db is empty, or by an API import. `mode`, `proxy`, and `delay` also read this path in file mode.
 
 `reload` reads it only to find the running instance. That instance reloads its own startup path.
 
@@ -86,10 +88,10 @@ If the configuration requests `global.nfqueue_enable: true`, honk logs a warning
 ### --store
 
 ```text
-honk-box --store db --data-dir /var/lib/honk
+honk-box --store db -c /etc/honk/config.json --data-dir /var/lib/honk
 ```
 
-`db` runs from the revisions in `<data-dir>/state/honk.db` and imports `-c` into an empty db. See the [configuration db](./api.md#configuration-db---store-db).
+`db` runs from the revisions in `<data-dir>/state/honk.db` and requires a single explicit `-c`/`--config <file>` path (imported into an empty db; `-C`, `-D` alone, multiple `-c` paths, and `stdin` are rejected). See the [configuration db](./api.md#configuration-db---store-db).
 
 ### --data-dir
 
@@ -381,15 +383,15 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 | `rule-set` | Rule-set tools. |
 | `generate warp-masque` | WARP/MASQUE registration (formerly part of `honk-tool`). |
 | `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash-API client commands. |
-| `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `core` feature only. |
-| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale inspection/control (formerly `honk-tool tailscale`); Unix + `core` feature only. |
+| `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `ebpf` feature only. |
+| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale inspection/control (formerly `honk-tool tailscale`); Unix + `ebpf` feature only. |
 | `tools <connect\|dns\|fetch\|stun>` | Small network probes. |
 
 Subscription probing formerly exposed as `honk-tool sub` was retired with `honk-tool` and has no current subcommand equivalent; see below.
 
 ### Build and deployment
 
-Diagnostics ship in the same `honk-box` binary and release archives as the engine; there is no separate tool to build or copy. `api ebpf` / `api tailscale` require a Unix build with the `core` feature.
+Diagnostics ship in the same `honk-box` binary and release archives as the engine; there is no separate tool to build or copy. `api ebpf` / `api tailscale` require a Unix build with the `ebpf` feature.
 
 ### Command families (former honk-tool names)
 

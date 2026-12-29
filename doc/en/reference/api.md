@@ -10,8 +10,7 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 | --- | --- | --- |
 | `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | Yes |
 | `honk-box-server-linux-*` | Yes | Yes |
-| `honk-box-windows-x86_64` (client) | [Part](#userspace-engine) | [Part](#userspace-engine) |
-| `honk-box-server-windows-x86_64` | [Part](#userspace-engine) | No |
+| `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
@@ -1485,7 +1484,7 @@ These exceptions can extend total shutdown beyond nominal per-stage or HTTP grac
 
 ## Userspace engine
 
-Windows, and every build without the `core` feature, runs the userspace engine. It serves part of both APIs.
+Windows, and every build without the `ebpf` feature on Unix, runs the userspace engine. It serves part of both APIs.
 
 - **Clash API:** every route of the [endpoint map](#endpoint-map) except `/stats`, `/dns/query`, `/cache/*` and `PUT /providers/rules/{name}`. `PUT /configs` with a `path` loads that file. A file that fails validation or names an undefined outbound gets a 400 and the running configuration stays. A name that a subscription may provide is only logged; `/api/v1/reload` does the same. `/memory` and the `memory` field are 0 on Windows. `external_ui` serves an existing folder; this engine does not download a dashboard.
 - **Native API:** the routes below, plus the MCP path. Use a Clash dashboard via `clash_api` for a full web UI.
@@ -1508,7 +1507,7 @@ This engine runs one configuration file, whose source ID is `main`. A `PUT` need
 
 An error is `{"error": "..."}`, not the error object of the gateway. Callers without a credential get only `GET` routes, with credentials removed.
 
-The Cargo features are `clash_api` and `native_api`.
+`clash_api` is opt-in (`--features clash_api`); `native_api` is always compiled.
 
 ## Enablement and authentication
 

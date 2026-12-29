@@ -20,7 +20,7 @@ Both modes share the same canonical tool definitions (`honk_adapter::mcp_tools::
 
 ## Userspace Engine (Windows)
 
-Windows, and every build without the `core` feature, serves the same endpoint with 30 of the 43 tools, all resources and all prompts:
+Windows, and every build without the `ebpf` feature on Unix, serves the same endpoint with 30 of the 43 tools, all resources and all prompts:
 
 - **Read-only:** `get_status`, `get_config`, `validate_config`, `trace_route`, `list_rules`, `list_rule_sets`, `list_dns_rules`, `list_dns_cache`, `query_dns`, `list_groups`, `get_group`, `list_nodes`, `get_node`, `list_providers`, `list_connections`, `get_memory`, `get_outbounds`, `get_tailscale_status`, `get_datapath_diagnostics` and `run_diagnostics`.
 - **Mutating:** `set_mode`, `select_group_node`, `probe_delay` (kind `http`), `close_connection`, `close_all_connections`, `flush_dns_cache`, `reload_config`, `refresh_provider`, `update_config_source` and `patch_config_source`.

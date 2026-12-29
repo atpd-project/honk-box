@@ -146,15 +146,14 @@ Explicit per-platform shipped recipe feature sets (no silent slimming; `native_a
 | Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
 | Linux server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 10 |
 | Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 10 |
-| Windows client (`build-windows` client) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
-| Windows server | `quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 7 |
+| Windows (`build-windows`) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
 
 Intentional deviations from sing-box:
 - `ebpf` is included in Linux/Android release recipes (sing-box does not ship `with_ebpf` in releases).
 - `naive_outbound` is included in all release recipes (sing-box `OTHERS` omits `with_naive_outbound`).
 - `grpc` is included in all release recipes with no lite fallback (sing-box omits `with_grpc` in releases and uses `v2raygrpclite`).
 - `jemalloc` and `mcp` are honk-specific; honk does not have `dhcp`, `usbip`, `openvpn`, `openconnect`, `ikev2`, or `sstp`.
-- Temporary `core = ["ebpf"]` was removed in 4e (use `--features ebpf`); Windows dual packaging (client/server) is tracked for 4f.
+- Temporary `core = ["ebpf"]` was removed in 4e (use `--features ebpf`); Windows dual packaging (client/server) was retired in 4f in favor of a single unified `honk-box-windows-x86_64.zip`.
 
 Deleted and changed Cargo features:
 

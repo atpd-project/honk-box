@@ -20,7 +20,7 @@
 
 ## 使用者態引擎（Windows）
 
-Windows 以及所有不含 `core` 功能的建置也提供此端點，支援 43 個工具中的 30 個，以及全部資源與提示詞：
+Windows 以及所有未在 Unix 上啟用 `ebpf` feature 的建置也提供此端點，支援 43 個工具中的 30 個，以及全部資源與提示詞：
 
 - **唯讀：** `get_status`、`get_config`、`validate_config`、`trace_route`、`list_rules`、`list_rule_sets`、`list_dns_rules`、`list_dns_cache`、`query_dns`、`list_groups`、`get_group`、`list_nodes`、`get_node`、`list_providers`、`list_connections`、`get_memory`、`get_outbounds`、`get_tailscale_status`、`get_datapath_diagnostics` 與 `run_diagnostics`。
 - **修改：** `set_mode`、`select_group_node`、`probe_delay`（僅 `http`）、`close_connection`、`close_all_connections`、`flush_dns_cache`、`reload_config`、`refresh_provider`、`update_config_source` 與 `patch_config_source`。
