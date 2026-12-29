@@ -641,6 +641,12 @@ fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
             "inbounds": [],
             "route": { "final": "direct" },
             "experimental": {
+                "native_api": {
+                    "enabled": true,
+                    "listen": "127.0.0.1:0",
+                    "config_write": true,
+                    "secret": "test-store-db-secret"
+                },
                 "runtime": {
                     "data_dir": data_dir.display().to_string(),
                     "tcp_check_url": ["http://127.0.0.1:1/"],

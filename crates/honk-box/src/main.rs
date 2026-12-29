@@ -163,7 +163,7 @@ impl DaemonArgs {
             }
             None => anyhow::bail!("explicit -c/--config <file> is required"),
         };
-        let cli_tun = cli.tun.then(|| honk_config::inbound::CliTunOptions {
+        let cli_tun = cli.tun.then_some(honk_config::inbound::CliTunOptions {
             name: cli.tun_name,
             ip: cli.tun_ip,
             auto_route: cli.auto_route,
@@ -233,9 +233,13 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
     let mut cfg = match daemon.store {
         launch::ConfigStoreArg::File => {
             let path_str = launch::config_path_str(&daemon.config_path)?;
-            honk_config::Config::from_file(path_str).with_context(|| {
+            let loaded = honk_config::Config::from_file(path_str).with_context(|| {
                 format!("failed to parse config '{}'", daemon.config_path.display())
-            })?
+            })?;
+            loaded
+                .validate()
+                .with_context(|| format!("invalid config '{}'", daemon.config_path.display()))?;
+            loaded
         }
         launch::ConfigStoreArg::Db => {
             let data_dir = daemon
@@ -265,6 +269,9 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                 let path_str = launch::config_path_str(&daemon.config_path)?;
                 let loaded = honk_config::Config::from_file(path_str).with_context(|| {
                     format!("failed to parse config '{}'", daemon.config_path.display())
+                })?;
+                loaded.validate().with_context(|| {
+                    format!("invalid config '{}'", daemon.config_path.display())
                 })?;
                 pending_db_open = Some(data_dir);
                 loaded
