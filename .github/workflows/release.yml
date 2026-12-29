@@ -135,7 +135,8 @@ jobs:
             test "$(dpkg-deb -f "$deb" Package)" = "honk-box"
             test "$(dpkg-deb -f "$deb" Architecture)" = "$expected_arch"
             for field in Provides Replaces Conflicts; do
-              dpkg-deb -f "$deb" "$field" | tr ', ' '\n' | grep -Fxq 'honk-box-server'
+              field_val=$(dpkg-deb -f "$deb" "$field")
+              grep -Eq '(^|[,[:space:]])honk-box-server([,[:space:]]|$)' <<<"$field_val"
             done
           done
           # Verify Linux musl binaries are 100% static (zero INTERP / NEEDED).
