@@ -454,6 +454,7 @@ pub(super) fn discovery(auth: AuthDiscovery, admitted: bool) -> Value {
                 "config_import": "/api/v1/x-honk/config/import",
                 "config_revisions": "/api/v1/x-honk/config/revisions",
                 "datapath_diagnostics": "/api/v1/x-honk/datapath/diagnostics",
+                "runtime_mode": "/api/v1/x-honk/runtime/mode",
             },
         },
         "auth": {

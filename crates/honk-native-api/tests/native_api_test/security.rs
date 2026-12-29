@@ -101,6 +101,7 @@ async fn discovery_withholds_detail_from_callers_without_a_credential() {
             "config_import": "/api/v1/x-honk/config/import",
             "config_revisions": "/api/v1/x-honk/config/revisions",
             "datapath_diagnostics": "/api/v1/x-honk/datapath/diagnostics",
+            "runtime_mode": "/api/v1/x-honk/runtime/mode",
         })
     );
     assert!(full["links"].get("config_export").is_none());
