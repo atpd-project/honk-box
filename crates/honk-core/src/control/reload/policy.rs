@@ -85,8 +85,10 @@ pub fn restart_required_changes(
     let new_ebpf = candidate.ebpf_inbound();
     let old_runtime = current.runtime();
     let new_runtime = candidate.runtime();
-    if old_ebpf.effective_tag() != new_ebpf.effective_tag()
-        || old_ebpf.disable_waiting_network != new_ebpf.disable_waiting_network
+    if current.has_ebpf_inbound()
+        && candidate.has_ebpf_inbound()
+        && (old_ebpf.effective_tag() != new_ebpf.effective_tag()
+            || old_ebpf.disable_waiting_network != new_ebpf.disable_waiting_network)
     {
         changed.push(field!("inbounds.ebpf"));
     }
