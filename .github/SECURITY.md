@@ -6,7 +6,7 @@ Fixes land on `main` and ship in the next release and Debug build. Only the newe
 
 ## Reporting a vulnerability
 
-Report privately through [GitHub private vulnerability reporting](https://github.com/daeuniverse/honk/security/advisories/new) (**Security → Report a vulnerability**). Do not open a public issue or discussion.
+Report privately through [GitHub private vulnerability reporting](https://github.com/atpd-project/honk-box/security/advisories/new) (**Security → Report a vulnerability**). Do not open a public issue or discussion.
 
 Include:
 

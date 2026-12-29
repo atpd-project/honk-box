@@ -2,10 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, stable, testing]
   pull_request:
-    branches: [main, dev]
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    branches: [main, stable, testing, android]
+    # Not `labeled`: a PR opened with a label would start two runs. `changes` reads the labels itself.
+    types: [opened, synchronize, reopened]
+  # Daily windows/android cache prewarm on the default branch (testing):
+  # heavy lanes never run on testing pushes, so their rust-cache was never
+  # saved where PRs can restore it (base-branch scope) and every PR run
+  # cold-compiled. The schedule runs only windows+android (see decide).
+  schedule:
+    - cron: '43 2 * * *'
   workflow_dispatch:
     inputs:
       ebpf:
@@ -20,8 +27,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-{0}-pr-{1}', github.workflow, github.event.pull_request.number) || format('ci-{0}-{1}', github.workflow, github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'schedule' && format('ci-{0}-prewarm-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
 env:
@@ -29,86 +36,83 @@ env:
 
 jobs:
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.filter.outputs.code }}
-      docs: ${{ steps.filter.outputs.docs }}
-      ebpf: ${{ steps.filter.outputs.ebpf }}
-      parser: ${{ steps.filter.outputs.parser }}
-      full: ${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}
-      ebpf_label: ${{ contains(github.event.pull_request.labels.*.name, 'ci:ebpf') }}
+      run_code: ${{ steps.decide.outputs.run_code }}
+      run_docs: ${{ steps.decide.outputs.run_docs }}
+      run_scripts: ${{ steps.decide.outputs.run_scripts }}
+      run_ebpf: ${{ steps.decide.outputs.run_ebpf }}
+      run_ebpf_recent: ${{ steps.decide.outputs.run_ebpf_recent }}
+      run_heavy: ${{ steps.decide.outputs.run_heavy }}
+      run_windows: ${{ steps.decide.outputs.run_windows }}
+      run_android: ${{ steps.decide.outputs.run_android }}
+      run_ebpf_object: ${{ steps.decide.outputs.run_ebpf_object }}
+      ebpf_build_main: ${{ steps.decide.outputs.ebpf_build_main }}
+      ebpf_build_rt: ${{ steps.decide.outputs.ebpf_build_rt }}
+      ebpf_object_key: ${{ steps.obj-keys.outputs.key }}
+      routing_test_object_key: ${{ steps.obj-keys.outputs.rt_key }}
+      intended_lanes: ${{ steps.decide.outputs.intended_lanes }}
+      features_matrix: ${{ steps.decide.outputs.features_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Test changelog scripts
-        run: bash .github/ci/test-changelog.sh
-      - name: Test release scripts
-        run: for t in artifacts prune assets version notes; do bash .github/ci/test-release-$t.sh; done
-      - name: Check PR changelog fragments
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          NO_CHANGELOG: ${{ contains(github.event.pull_request.labels.*.name, 'no-changelog') }}
-        run: bash .github/ci/check-changelog.sh
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && !github.event.forced && github.event.before != '0000000000000000000000000000000000000000')
         id: filter
         with:
+          # The default quantifier ignores `!` exclusions once `**` matches.
+          predicate-quantifier: some-with-excludes
           filters: |
+            # Blacklist: every path triggers fast-gate code checks unless explicitly docs/metadata/non-gate workflow.
             code:
-              - 'crates/**'
-              - 'tools/dae-parse/**'
-              - 'fuzz/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'config.dae'
-              - 'config.min.dae'
-              - 'example.dae'
+              - '**'
+              - '!**/*.md'
+              - '!.agents/**'
+              - '!doc/**'
+              - '!changes/**'
+              - '!LICENSE*'
+              - '!.github/ISSUE_TEMPLATE/**'
+              - '!.github/PULL_REQUEST_TEMPLATE.md'
+              - '!.github/workflows/cache-gc.yml'
+              - '!.github/workflows/bench.yml'
+              - '!.github/workflows/bench-*.yml'
+              - '!.github/workflows/stress-compare.yml'
+              - '!.github/workflows/nfqueue-bench.yml'
+              - '!.github/workflows/reload-benchmark.yml'
+            scripts:
               - 'ci/**'
-              - '.github/ci/pins.env'
+              - '.github/ci/**'
               - '.github/workflows/**'
-              - 'Justfile'
-              - '.config/**'
-              - '.cargo/**'
-              - 'rust-toolchain*'
+              - 'tools/**'
             docs:
               - '*.md'
               - '.agents/**'
               - 'doc/**'
               - 'changes/**'
-            parser:
-              - 'crates/honk-config/**'
-              - 'tools/dae-parse/**'
-              - 'fuzz/**'
-              - 'doc/en/reference/dialect.md'
-              - 'doc/zh/reference/dialect.md'
-              - 'example.dae'
-              - 'config.dae'
-              - 'config.min.dae'
-              - 'doc/**/*.md'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'rust-toolchain.toml'
+            ebpf-object:
+              - 'crates/honk-ebpf/**'
+              - 'crates/honk-ebpf-common/**'
+              - 'crates/honk-ebpf/rust-toolchain.toml'
+              - 'crates/honk-ebpf/Cargo.lock'
               - '.github/ci/pins.env'
-              - 'Justfile'
-              - '.github/workflows/ci.yml'
             ebpf:
               - 'crates/honk-ebpf*/**'
               - 'crates/honk-core/src/ebpf/**'
+              - 'crates/honk-core/src/ebpf_routing_tests.rs'
+              - 'crates/honk-core/src/ebpf_routing_tests/**'
+              - 'crates/honk-router/**'
               - 'crates/honk-core/src/control/routing_matcher/**'
               - 'crates/honk-core/src/control/routing_matcher.rs'
               - 'crates/honk-core/src/control/tests.rs'
               - 'crates/honk-core/src/control/tests/**'
               - 'crates/honk-core/src/routing/**'
               - 'crates/honk-config/src/routing.rs'
-              - 'crates/honk-config/src/parser/routing.rs'
               - 'crates/honk-core/build.rs'
               - 'crates/honk-core/tests/**'
               - 'crates/honk-outbound/src/util.rs'
@@ -120,45 +124,135 @@ jobs:
               - 'Justfile'
               - '.github/ci/pins.env'
               - '.github/ci/run-vm-gate.sh'
+              - '.github/ci/prepare-kernel-test-bins.sh'
+              - '.github/ci/install-vm-deps.sh'
               - '.github/ci/ebpf-vm-tests.sh'
               - 'rust-toolchain.toml'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
+      - name: Compute content-addressed eBPF object cache keys
+        id: obj-keys
+        env:
+          INPUT_HASH: ${{ hashFiles('crates/honk-ebpf/**', 'crates/honk-ebpf-common/**', 'crates/honk-ebpf/rust-toolchain.toml', 'crates/honk-ebpf/Cargo.lock', '.github/ci/pins.env') }}
+        run: |
+          set -euo pipefail
+          if [ -z "$INPUT_HASH" ]; then
+            echo "ebpf object input hash is empty" >&2
+            exit 1
+          fi
+          echo "key=ci-ebpf-obj-${INPUT_HASH}" >> "$GITHUB_OUTPUT"
+          echo "rt_key=ci-ebpf-rt-obj-${INPUT_HASH}" >> "$GITHUB_OUTPUT"
+      - name: Check exact eBPF object cache hit
+        id: ebpf-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Same list as the save step: the cache version hashes these paths.
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ steps.obj-keys.outputs.key }}
+          lookup-only: true
+      - name: Check exact routing-test eBPF object cache hit
+        id: ebpf-rt-cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          # Same list as the save step: the cache version hashes these paths.
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ steps.obj-keys.outputs.rt_key }}
+          lookup-only: true
       - name: Record lane selection
+        id: decide
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           FILTER_OUTPUTS: ${{ toJSON(steps.filter.outputs) }}
           FILTER_OUTCOME: ${{ steps.filter.outcome }}
           DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+          EVENT_BEFORE: ${{ github.event.before || '' }}
+          EVENT_FORCED: ${{ github.event.forced || false }}
+          EBPF_CACHE_HIT: ${{ steps.ebpf-cache-check.outputs.cache-hit || 'false' }}
+          EBPF_RT_CACHE_HIT: ${{ steps.ebpf-rt-cache-check.outputs.cache-hit || 'false' }}
         with:
           script: |
             const fs = require("node:fs");
             const filters = JSON.parse(process.env.FILTER_OUTPUTS);
             const inputs = JSON.parse(process.env.DISPATCH_INPUTS);
-            const labels = (context.payload.pull_request?.labels ?? []).map(label => label.name);
             const pr = context.eventName === "pull_request";
+            // Read live: the event may predate a label added with the PR, and a re-run must see a later one.
+            const labels = pr ? (await github.paginate(github.rest.issues.listLabelsOnIssue, {
+              ...context.repo, issue_number: context.payload.pull_request.number, per_page: 100,
+            })).map(label => label.name) : [];
             const push = context.eventName === "push";
             const dispatch = context.eventName === "workflow_dispatch";
-            const failed = pr && process.env.FILTER_OUTCOME !== "success";
+            const schedule = context.eventName === "schedule"; // cache prewarm: windows+android only
+            const filterRan = process.env.FILTER_OUTCOME === "success";
+            const filterFailed = (pr || (push && process.env.EVENT_FORCED !== "true" && process.env.EVENT_BEFORE !== "0000000000000000000000000000000000000000")) && !filterRan;
+            const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
-            const code = !pr || failed || filters.code === "true" || full;
-            const parser = !pr || failed || filters.parser === "true" || full;
-            const floor = push || (dispatch && (inputs.ebpf || inputs.full)) ||
-              (pr && (failed || filters.ebpf === "true" || labels.includes("ci:ebpf") || full));
-            const docs = !pr || failed || filters.code === "true" || filters.docs === "true" || full;
+            const code = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
+            const scripts = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
+            const docs = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
+            const releaseBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/stable";
+            const protectedBranch = releaseBranch || context.ref === "refs/heads/testing";
+            // Fast gate on PRs and testing pushes keeps fmt/clippy/unit tests/scripts/eBPF object cache only.
+            // Heavy lanes (smoke/aarch64/features-*/windows/android/ebpf-recent) are decoupled from testing pushes
+            // and run on main/stable pushes, manual dispatch (full=true), or opt-in PR labels.
+            const heavy = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const floor = schedule ? false : dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            const ebpfRecent = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
+            const windows = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const android = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
+            const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
+            const ebpfObjChanged = filters["ebpf-object"] === "true";
+            const needMainObj = code || floor || heavy || android || ebpfRecent;
+            const needRtObj = floor || ebpfRecent;
+            const buildMain = needMainObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_CACHE_HIT !== "true");
+            const buildRt = needRtObj && (ebpfForce || ebpfObjChanged || process.env.EBPF_RT_CACHE_HIT !== "true");
+            const runEbpfObject = buildMain || buildRt;
+            core.setOutput("run_code", String(code));
+            core.setOutput("run_docs", String(docs));
+            core.setOutput("run_scripts", String(scripts));
+            core.setOutput("run_ebpf", String(floor));
+            core.setOutput("run_ebpf_recent", String(ebpfRecent));
+            core.setOutput("run_heavy", String(heavy));
+            core.setOutput("run_windows", String(windows));
+            core.setOutput("run_android", String(android));
+            core.setOutput("run_ebpf_object", String(runEbpfObject));
+            core.setOutput("ebpf_build_main", String(buildMain));
+            core.setOutput("ebpf_build_rt", String(buildRt));
             const lanes = ["changes"];
-            if (code) lanes.push("lint", "test", "smoke", "ebpf-check");
-            if (parser) lanes.push("parser");
-            if (floor) lanes.push("ebpf");
-            const heavy = push || (dispatch && inputs.full) || (pr && (failed || full));
-            if (heavy) lanes.push("ebpf-recent", "aarch64", "features", "cross-musl");
+            if (code) lanes.push("lint", "test");
+            if (scripts) lanes.push("scripts");
+            if (windows) lanes.push("windows-clippy", "windows-lint");
+            if (android) lanes.push("android-lint");
+            if (runEbpfObject) lanes.push("build-ebpf");
+            if (floor) lanes.push("ebpf-build", "ebpf");
+            if (ebpfRecent) lanes.push("ebpf-recent");
+            if (heavy || floor) lanes.push("features-check");
+            if (heavy) lanes.push("smoke", "aarch64", "features-native", "features-boundaries", "features-matrix");
             if (docs) lanes.push("docs");
-            if (pr) lanes.push("review-bot");
+            core.setOutput("intended_lanes", JSON.stringify(lanes));
+            // Matrix legs for the features job: check runs on ebpf/heavy,
+            // native/boundaries on heavy only (job-level if cannot see matrix).
+            const featuresInclude = [];
+            if (heavy || floor) featuresInclude.push({ lane: "check", name: "Independent feature sets & eBPF compile checks", "cache-key": "features-check", timeout: 25 });
+            if (heavy) featuresInclude.push(
+              { lane: "native", name: "Independent feature sets (native API tests)", "cache-key": "features-native", timeout: 15 },
+              { lane: "boundaries", name: "Independent feature sets (acceptance & interop)", "cache-key": "features-boundaries", timeout: 15 },
+              { lane: "matrix", shard: "0/5", name: "Feature matrix & tree assertions (shard 0/5)", "cache-key": "features-matrix-5-0", timeout: 25 },
+              { lane: "matrix", shard: "1/5", name: "Feature matrix (shard 1/5)", "cache-key": "features-matrix-5-1", timeout: 25 },
+              { lane: "matrix", shard: "2/5", name: "Feature matrix (shard 2/5)", "cache-key": "features-matrix-5-2", timeout: 25 },
+              { lane: "matrix", shard: "3/5", name: "Feature matrix (shard 3/5)", "cache-key": "features-matrix-5-3", timeout: 25 },
+              { lane: "matrix", shard: "4/5", name: "Feature matrix (shard 4/5)", "cache-key": "features-matrix-5-4", timeout: 25 });
+            core.setOutput("features_matrix", JSON.stringify({ include: featuresInclude }));
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
-              filters: { code: filters.code ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, parser: filters.parser ?? null },
+              filters: { code: filters.code ?? null, scripts: filters.scripts ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
+              ebpf_cache: { main_hit: process.env.EBPF_CACHE_HIT, rt_hit: process.env.EBPF_RT_CACHE_HIT, force: ebpfForce, build_main: buildMain, build_rt: buildRt },
               filter_outcome: process.env.FILTER_OUTCOME,
               intended_lanes: lanes, run_id: context.runId, run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
             }, null, 2) + "\n");
@@ -171,131 +265,154 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  parser:
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.parser == 'true' || needs.changes.outputs.full == 'true') }}
-    name: dae-config parser (conformance + fuzz replay)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchain
-        id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: parser
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tools/dae-parse/go.mod
-          cache-dependency-path: tools/dae-parse/go.sum
-      - name: Build dae oracle
-        working-directory: tools/dae-parse
-        run: |
-          go build -o "$RUNNER_TEMP/dae-parse" .
-          "$RUNNER_TEMP/dae-parse" -version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/conformance-src
-          key: conformance-src-${{ hashFiles('crates/honk-config/conformance/manifest.toml') }}
-      - name: Fetch and verify pinned dae sources
-        run: python3 tools/dae-parse/fetch.py "$RUNNER_TEMP/conformance-src"
-      - name: Compare parser conformance
-        env:
-          DAE_PARSE_BIN: ${{ runner.temp }}/dae-parse
-          CONFORMANCE_SRC: ${{ runner.temp }}/conformance-src
-          CONFORMANCE_RESULT: ${{ runner.temp }}/conformance-result.json
-        run: cargo test -p honk-config --features conformance --test conformance -- --nocapture
-      - name: Replay saved inputs on stable
-        if: ${{ !cancelled() }}
-        env:
-          FUZZ_REPLAY_RESULT: ${{ runner.temp }}/fuzz-replay-result.json
-        run: env -u DAE_PARSE_BIN cargo test -p honk-config --features fuzz-checks --test fuzz_replay -- --nocapture
-      - name: Write parser CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const read = name => {
-              try { return JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/${name}.json`, "utf8")); }
-              catch { return null; }
-            };
-            const conformance = read("conformance-result");
-            const replay = read("fuzz-replay-result");
-            const bounded = text => Buffer.from(String(text).replace(/```/g, "'''")).subarray(0, 280).toString("utf8");
-            const counts = conformance && Object.fromEntries(
-              ["total", "equal", "bounded", "rejected_as_expected"].map(key => [key, conformance[key]]));
-            let failure = null;
-            if (conformance?.failure) {
-              failure = {summary: bounded(`parser case ${conformance.failure.case}`),
-                detail_lines: [bounded(conformance.failure.path), bounded(conformance.failure.detail)]};
-            } else if (replay?.failure) {
-              failure = {summary: "parser fuzz replay failed",
-                detail_lines: [bounded(replay.failure.path), bounded(replay.failure.detail)]};
-            } else if (!conformance || !replay) {
-              failure = {summary: "parser lane missing conformance or replay results; see job steps", detail_lines: []};
-            } else if (process.env.JOB_STATUS !== "success") {
-              failure = {summary: bounded(`parser lane ${process.env.JOB_STATUS}; see job steps`), detail_lines: []};
-            }
-            const observation = (value, unit, reason) => value === null
-              ? {value: null, unit, available: false, reason}
-              : {value, unit, available: true};
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            fs.writeFileSync("target/ci-report/parser.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "parser",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null,
-              units: {conformance_cases: "cases", fuzz_replay_inputs: "inputs"},
-              values: {
-                conformance_cases: observation(counts, "cases", "conformance did not produce a result"),
-                fuzz_replay_inputs: observation(replay?.inputs ?? null, "inputs", "replay did not produce a result"),
-              },
-              signals: [], failure,
-            }, null, 2) + "\n");
-            if (failure) core.setFailed(failure.summary);
-      - name: Upload parser CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-parser
-          path: target/ci-report/parser.json
-          retention-days: 30
-          if-no-files-found: error
-
   docs:
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.docs == 'true' || needs.changes.outputs.full == 'true') }}
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_docs == 'true') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
+          lycheeVersion: v0.24.2
           args: --offline --include-fragments --hidden '*.md' '.agents/**/*.md' 'doc/**/*.md' 'changes/*.md'
           fail: true
 
-  lint:
+  scripts:
+    name: scripts (actionlint + shellcheck + python)
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.full == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_scripts == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read script linter cache key
+        id: linter-pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=${ACTIONLINT_SHA256}-${SHELLCHECK_SHA256}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/script-linters
+          key: script-linters-${{ runner.os }}-${{ steps.linter-pins.outputs.key }}
+      - name: Install pinned actionlint and shellcheck
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          cache_dir="$RUNNER_TEMP/script-linters"
+          bin_dir="$RUNNER_TEMP/script-linters-bin"
+          mkdir -p "$cache_dir" "$bin_dir"
+          al_tar="$cache_dir/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          if [ ! -f "$al_tar" ]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$al_tar" \
+              "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          fi
+          echo "${ACTIONLINT_SHA256}  ${al_tar}" | sha256sum -c -
+          tar -xzf "$al_tar" -C "$bin_dir" actionlint
+          chmod +x "$bin_dir/actionlint"
+
+          sc_tar="$cache_dir/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          if [ ! -f "$sc_tar" ]; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$sc_tar" \
+              "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          fi
+          echo "${SHELLCHECK_SHA256}  ${sc_tar}" | sha256sum -c -
+          tar -xJf "$sc_tar" -C "$bin_dir" --strip-components=1 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
+          chmod +x "$bin_dir/shellcheck"
+
+          echo "$bin_dir" >> "$GITHUB_PATH"
+          "$bin_dir/actionlint" -version
+          "$bin_dir/shellcheck" --version
+      - name: Test changelog scripts
+        run: bash .github/ci/test-changelog.sh
+      - name: Test release scripts
+        run: for t in artifacts prune assets version notes body; do bash .github/ci/test-release-$t.sh; done
+      - name: Test Python CI scripts
+        run: |
+          set -euo pipefail
+          python3 ci/check-shipped-recipes.py
+          python3 .github/ci/test-prepare-kernel-test-bins.py
+          python3 ci/test-android-ebpf-object-report.py
+          python3 ci/test-compare-reload-benchmark.py
+      - name: Run Python compileall
+        run: python3 -m compileall -q ci .github/ci
+      - name: Run shellcheck (warnings)
+        run: shellcheck -S warning ci/*.sh .github/ci/*.sh
+      - name: Run actionlint
+        run: |
+          set -euo pipefail
+          wrapper="$RUNNER_TEMP/script-linters-bin/shellcheck-error"
+          printf '#!/usr/bin/env bash\nexec shellcheck -S error "$@"\n' > "$wrapper"
+          chmod +x "$wrapper"
+          actionlint -color -shellcheck="$wrapper"
+      - name: Write scripts CI report
+        if: always()
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          JOB_STATUS: ${{ job.status }}
+          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        with:
+          script: |
+            const fs = require("node:fs");
+            fs.mkdirSync("target/ci-report", { recursive: true });
+            const status = process.env.JOB_STATUS;
+            fs.writeFileSync("target/ci-report/scripts.json", JSON.stringify({
+              schema_version: 1, run_id: context.runId,
+              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "scripts",
+              measured_sha: process.env.MEASURED_SHA, baseline_sha: null,
+              units: {}, values: {}, signals: [],
+              failure: status === "success" ? null : { summary: `scripts lane ${status}`, detail_lines: [] },
+            }, null, 2) + "\n");
+      - name: Upload scripts CI report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-report-scripts
+          path: target/ci-report/scripts.json
+          retention-days: 30
+          if-no-files-found: error
+
+  lint:
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     name: fmt + clippy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check architecture & file-size limits
+        run: python3 ci/check-arch-limits.py --strict-files
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -304,7 +421,7 @@ jobs:
         id: rust-cache
         with:
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
         run: |
           set -euo pipefail
@@ -312,14 +429,14 @@ jobs:
           # at either fails apt-get update, and the jobs install nothing from them.
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          dir=$(ci/fetch-doona.sh)
-          echo "HONK_DOONA_DIR=$dir" >> "$GITHUB_ENV"
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --all --all-targets --features honk-core/native-ui,honk-core/dns-syslog,honk-core/udp-bench,honk-core/dns-bench -- -D warnings
+      - run: cargo clippy --locked --all --all-targets --features honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/mcp,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale -- -D warnings
+      - run: cargo clippy --locked -p honk-box -p honk-core -p honk-clash-api --no-deps --all-targets --features honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-core/ebpf,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -361,16 +478,47 @@ jobs:
           if-no-files-found: error
 
   test:
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.full == 'true') }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_code == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     name: cargo nextest (workspace)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
+    env:
+      WORKSPACE_FEATURES: honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/ebpf,honk-native-api/mcp,honk-core/ebpf,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -378,8 +526,8 @@ jobs:
         id: rust-cache
         with:
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
@@ -387,74 +535,34 @@ jobs:
           set -euo pipefail
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
-      # routing::tests::test_geosite_* need geo assets (locally found at
-      # /etc/dae/geosite.dat; the runner has none).
-      - name: Read geo cache key
-        id: geo-pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/geo-assets
-          key: geo-${{ steps.geo-pins.outputs.key }}
-      - name: Install geo assets for the geosite tests
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          geo_dir="$RUNNER_TEMP/geo-assets"
-          mkdir -p "$geo_dir"
-          if ! test -f "$geo_dir/geosite.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geosite.dat" \
-              "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
-          fi
-          if ! test -f "$geo_dir/geoip.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geoip.dat" \
-              "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
-          fi
-          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
-          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
-          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
-          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          dir=$(ci/fetch-doona.sh)
-          echo "HONK_DOONA_DIR=$dir" >> "$GITHUB_ENV"
-      - name: List workspace tests
+      - name: List workspace tests and assert golden suite present
         run: |
           set -euo pipefail
           mkdir -p target/ci-report
-          cargo nextest list --workspace --features honk-core/native-ui,honk-core/dns-syslog --profile ci --message-format json \
+          cargo nextest list --locked --workspace --features "$WORKSPACE_FEATURES" --profile ci --message-format json \
             > target/ci-report/nextest-list.json
-      # Named first so a PR shows rule-matching failures on their own; the
-      # root-gated kernel half runs in the ebpf lane from the same tables.
-      - name: Routing rule-matching goldens
-        run: cargo nextest run -p honk-core --features native-ui,dns-syslog --lib --profile ci --no-tests=fail -E 'test(/^routing::golden::/)'
-      - name: Configured TCP chain interoperability (pinned loopback peers)
-        run: |
-          set -euo pipefail
-          peers="$RUNNER_TEMP/chain-interop"
-          ci/fetch-chain-interop-peers.sh "$peers"
-          HONK_SING_BOX_BIN="$peers/sing-box" \
-          HONK_XRAY_BIN="$peers/xray" \
-          HONK_JUICITY_SERVER_BIN="$peers/juicity-server" \
-            ci/run-exact-ignored-tests.sh --test chain_interop official_peers_carry_configured_tcp_chains
-      - run: cargo nextest run --workspace --features honk-core/native-ui,honk-core/dns-syslog --profile ci
-      - name: Test DNS syslog feature boundaries independently
-        run: |
-          set -euo pipefail
-          for test_name in audit_feature_tests::disabled_feature_uses_zero_sized_inert_hooks audit_feature_tests::enabling_without_feature_is_rejected_before_sender_start; do
-            test "$(cargo test -p honk-core --no-default-features --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          done
-          cargo test -p honk-core --no-default-features --lib audit_feature_tests::
-          for test_name in audit::tests::fixed_json_frames_preserve_events_with_and_without_cee control::dns_control::tests::udp::transparent_udp_completion_is_exported_to_dns_syslog; do
-            test "$(cargo test -p honk-core --no-default-features --features dns-syslog --lib "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          done
-          cargo test -p honk-core --no-default-features --features dns-syslog --lib -- audit:: syslog
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          listing = json.loads(Path("target/ci-report/nextest-list.json").read_text())
+          goldens = [
+              name
+              for suite in listing.get("rust-suites", {}).values()
+              if suite.get("package-name") == "honk-router"
+              for name in suite.get("testcases", {})
+              if name.startswith("golden::")
+          ]
+          assert goldens, "honk-router golden:: tests missing from workspace nextest listing"
+          print(f"Verified {len(goldens)} honk-router golden:: tests in workspace run")
+          PY
+      - name: Run workspace nextest suite
+        run: cargo nextest run --locked --workspace --features "$WORKSPACE_FEATURES" --profile ci
       - name: Upload workspace JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -562,17 +670,47 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Heavy lanes depend only on `changes` (+ build-ebpf for the shared object)
+  # and run in parallel with lint/test; ci-ok is the single gate. Waiting for
+  # lint/test first added ~12m of wall clock to a full run for no coverage.
   smoke:
     name: DNS smoke (release honk-core)
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.full == 'true') }}
-    runs-on: ubuntu-latest
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchain
         id: toolchain
-        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
@@ -580,29 +718,42 @@ jobs:
         id: rust-cache
         with:
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
         run: |
           set -euo pipefail
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
-      # The shipping profile (opt-level s, fat LTO): the smoke measures the
-      # binary users run, and every code PR now proves that profile builds.
-      - run: cargo build --release -p honk-core --bin honk-core
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      # The shipping profile (opt-level s, fat LTO) on main/stable pushes; PRs,
+      # testing pushes, and manual dispatches use thin LTO + 16 CGUs (~3x faster link).
+      - name: Build honk-box (release, core gateway)
+        env:
+          CARGO_PROFILE_RELEASE_LTO: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable')) && 'fat' || 'thin' }}
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable')) && '1' || '16' }}
+        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       - name: Run DNS smoke
         env:
-          HONK_CORE_BIN: target/release/honk-core
+          HONK_CORE_BIN: target/release/honk-box
           HONK_SMOKE_REPORT: target/ci-report/dns-smoke.json
         run: |
           set -euo pipefail
           mkdir -p target/ci-report
           python3 ci/dns-smoke.py
+      - name: Check the packet bridge between network namespaces
+        run: |
+          set -euo pipefail
+          command -v nft >/dev/null || sudo apt-get -o Acquire::Retries=5 install -y nftables
+          sudo python3 ci/linux-tun-e2e.py target/release/honk-box --only-bridge
       - name: Write smoke CI report
         if: always()
         env:
           CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          HONK_CORE_BIN: target/release/honk-core
+          HONK_CORE_BIN: target/release/honk-box
           JOB_STATUS: ${{ job.status }}
           MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
@@ -695,245 +846,30 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  ebpf:
+  build-ebpf:
+    name: Build shared eBPF objects
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.ebpf || inputs.full)) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.ebpf == 'true' || needs.changes.outputs.ebpf_label == 'true' || needs.changes.outputs.full == 'true'))) }}
-    name: eBPF object + real VM kernel tests
-    # These tests attach TC/cgroup programs and therefore cannot run in a job container.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
-        id: toolchain
-        run: |
-          set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.ebpf }}
-          components: rust-src, llvm-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-          cache-directories: target/honk-ebpf-routing-test
-      - name: Install build and VM dependencies
-        run: |
-          set -euo pipefail
-          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            busybox-static clang cmake coreutils file iproute2 iptables jq kbd kmod \
-            libbpf-dev libclang-dev libvirt-clients llvm pkg-config python3-argcomplete \
-            python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
-      - name: Configure KVM
-        run: |
-          set -euo pipefail
-          if test -e /dev/kvm; then
-            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | \
-              sudo tee /etc/udev/rules.d/99-kvm4all.rules
-            sudo udevadm control --reload-rules
-            sudo udevadm trigger --name-match=kvm || true
-            sudo chmod 666 /dev/kvm || true
-            if test -r /dev/kvm -a -w /dev/kvm; then
-              echo "HONK_CI_VNG_DISABLE_KVM=0" >> "$GITHUB_ENV"
-              exit 0
-            fi
-          fi
-          echo "KVM unavailable on this runner; using virtme-ng software emulation"
-          echo "HONK_CI_VNG_DISABLE_KVM=1" >> "$GITHUB_ENV"
-      - name: Install pinned virtme-ng
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          wheel="$RUNNER_TEMP/${VIRTME_NG_WHEEL_URL##*/}"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
-          echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
-          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
-          "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps \
-            "$wheel"
-          echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
-      - name: Install pinned bpf-linker
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$RUNNER_TEMP/bpf-linker.tar.zst" \
-            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          echo "$BPF_LINKER_SHA256  $RUNNER_TEMP/bpf-linker.tar.zst" | sha256sum -c -
-          zstd -dc "$RUNNER_TEMP/bpf-linker.tar.zst" | tar -xf - -C "$CARGO_HOME/bin"
-          bpf-linker --version
-      - name: Read download cache keys
-        id: pins
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-          echo "kernel=$KERNEL_FLOOR_IMAGE_SHA256-$KERNEL_FLOOR_MODULES_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/geo-assets
-          key: geo-${{ steps.pins.outputs.geo }}
-      - name: Install geo assets for eBPF-feature unit tests
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          geo_dir="$RUNNER_TEMP/geo-assets"
-          mkdir -p "$geo_dir"
-          if ! test -f "$geo_dir/geosite.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geosite.dat" \
-              "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
-          fi
-          if ! test -f "$geo_dir/geoip.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geoip.dat" \
-              "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
-          fi
-          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
-          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
-          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
-          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - name: Build eBPF object
-        run: |
-          set -euo pipefail
-          cd crates/honk-ebpf
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-      - name: Build routing-test eBPF object separately
-        run: |
-          set -euo pipefail
-          cd crates/honk-ebpf
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
-            cargo build --release --features routing-test \
-              -Zbuild-std=core --target bpfel-unknown-none
-      # aya refuses objects without BTF ("no BTF parsed for object") — fail
-      # here instead of at runtime on a gateway.
-      - name: Verify eBPF objects have BTF
-        run: |
-          set -euo pipefail
-          readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf | grep -q '\.BTF'
-          readelf -S target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf | grep -q '\.BTF'
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: nextest
-      - name: Run eBPF-feature unit tests
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-        run: cargo nextest run -p honk-core --features ebpf,native-api --lib --profile ci
-      - name: Upload eBPF unit-test JUnit
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ebpf-unit-junit
-          path: target/nextest/ci/junit.xml
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/kernel-floor/*.deb
-          key: kernel-floor-${{ steps.pins.outputs.kernel }}
-      - name: Run all real-kernel gates on Linux 6.12
-        timeout-minutes: 45
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-        run: .github/ci/run-vm-gate.sh floor
-      - name: Upload guest output
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: vm-tests-floor
-          path: target/vm-tests/floor
-      - name: Write floor-VM CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            try {
-              const summary = fs.readFileSync("target/vm-tests/floor/summary.md", "utf8");
-              const kernel = summary.match(/^Guest uname -r: (.+)$/m)?.[1];
-              if (kernel) {
-                units.vm_environment = "kernel-accelerator";
-                values.vm_environment = {
-                  value: {kernel, accelerator: process.env.HONK_CI_VNG_DISABLE_KVM === "1" ? "TCG" : "KVM"},
-                  unit: "kernel-accelerator", available: true,
-                };
-              }
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/ebpf.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "ebpf",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: "floor"},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `ebpf lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload floor-VM CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-ebpf
-          path: target/ci-report/ebpf.json
-          retention-days: 30
-          if-no-files-found: error
-
-  ebpf-check:
-    name: eBPF feature compile guard
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.full == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_object == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
+      - name: Read eBPF Rust toolchain
         id: toolchain
         run: |
           set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
           echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.ebpf }}
           components: rust-src, llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
         with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
+          key: ci-ebpf-${{ steps.toolchain.outputs.ebpf }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' }}
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev clang llvm zstd
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          workspaces: crates/honk-ebpf -> target
+          cache-directories: target/honk-ebpf-routing-test
       - name: Read bpf-linker cache key
         id: linker-pin
         run: |
@@ -942,70 +878,93 @@ jobs:
           echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/bpf-linker
-          key: bpf-linker-${{ github.job }}-${{ steps.linker-pin.outputs.sha256 }}
+          path: ${{ runner.temp }}/tool-cache
+          key: bpf-linker-${{ runner.os }}-${{ steps.linker-pin.outputs.sha256 }}
       - name: Install pinned bpf-linker
         run: |
           set -euo pipefail
           source .github/ci/pins.env
-          archive="$RUNNER_TEMP/bpf-linker/bpf-linker.tar.zst"
-          mkdir -p "$(dirname "$archive")"
-          if ! test -f "$archive"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
-              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          fi
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y zstd
+          tool_cache="$RUNNER_TEMP/tool-cache"
+          mkdir -p "$tool_cache"
+          archive="$tool_cache/bpf-linker.tar.zst"
+          test -f "$archive" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
+            "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
           echo "$BPF_LINKER_SHA256  $archive" | sha256sum -c -
           zstd -dc "$archive" | tar -xf - -C "$CARGO_HOME/bin"
           bpf-linker --version
-      - run: cargo check -p honk-core --features ebpf,native-api --tests
-      # The release native-api-only artifact drops the default-on clash-api.
-      - run: cargo check -p honk-core --no-default-features --features ebpf,native-api,rprx,jemalloc
-      - name: Write eBPF compile-guard CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Build and verify eBPF objects
+        working-directory: crates/honk-ebpf
         env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+          BUILD_MAIN: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+          BUILD_RT: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
+        run: |
+          set -euo pipefail
+          objects=()
+          if [ "$BUILD_MAIN" = "true" ]; then
+            cargo build --release -Zbuild-std=core --target bpfel-unknown-none
+            objects+=(target/bpfel-unknown-none/release/honk-ebpf)
+          fi
+          if [ "$BUILD_RT" = "true" ]; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
+              cargo build --locked --release --features routing_test \
+                -Zbuild-std=core --target bpfel-unknown-none
+            objects+=("$GITHUB_WORKSPACE/target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf")
+          fi
+          sysroot=$(rustc +"$EBPF_TOOLCHAIN" --print sysroot)
+          objcopy=$(find "$sysroot" -name rust-objcopy -type f | head -n 1)
+          test -n "$objcopy"
+          for object in "${objects[@]}"; do
+            LD_LIBRARY_PATH="$sysroot/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+              "$objcopy" --remove-section='.debug_*' --remove-section='.rel.debug_*' "$object"
+            readelf -S "$object" | grep -q '\.BTF'
+            printf '%s' "$EBPF_TOOLCHAIN" > "${object}.toolchain"
+          done
+      - name: Save shared eBPF object cache
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/ebpf-check.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "ebpf-check",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, features: "ebpf-tests"},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `ebpf-check lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload eBPF compile-guard CI report
-        if: always()
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+      - name: Save shared routing-test eBPF object cache
+        if: ${{ (needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.routing_test_object_key }}
+      - name: Upload shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-report-ebpf-check
-          path: target/ci-report/ebpf-check.json
-          retention-days: 30
+          name: ci-honk-ebpf
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          retention-days: 1
+          if-no-files-found: error
+      - name: Upload shared routing-test eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-honk-ebpf-routing-test
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          retention-days: 1
           if-no-files-found: error
 
-  ebpf-recent:
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true'))) }}
-    name: eBPF real VM tests (recent kernel)
-    # These tests attach TC/cgroup programs and therefore cannot run in a job container.
+  ebpf-build:
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
+    name: Real-kernel test build
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Read Rust toolchains
@@ -1017,30 +976,113 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.ebpf }}
-          components: rust-src, llvm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
         with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
+          shared-key: ebpf
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-          cache-directories: target/honk-ebpf-routing-test
-      - name: Install build and VM dependencies
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          workspaces: . -> target
+      - name: Install build dependencies
+        run: .github/ci/install-vm-deps.sh build
+      - name: Select the linker and generator
+        run: |
+          {
+            echo "CMAKE_GENERATOR=Ninja"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang"
+            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold"
+          } >> "$GITHUB_ENV"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Download shared routing-test eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_rt == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf-routing-test
+          path: target/honk-ebpf-routing-test/bpfel-unknown-none/release
+      - name: Restore cached routing-test eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_rt != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.routing_test_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF objects
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
         run: |
           set -euo pipefail
-          echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install --yes --no-install-recommends \
-            busybox-static clang cmake coreutils file iproute2 iptables jq kbd kmod \
-            libbpf-dev libclang-dev libvirt-clients llvm pkg-config python3-argcomplete \
-            python3-requests python3-venv qemu-kvm rsync udev util-linux virtiofsd zstd
+          for object in \
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+          do
+            readelf -S "$object" | grep -q '\.BTF'
+            cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+            touch "$object" "${object}.toolchain"
+          done
+      - name: Build and archive kernel VM test binaries and eBPF objects
+        env:
+          CARGO_PROFILE_TEST_DEBUG: 0
+        run: |
+          set -euo pipefail
+          bash .github/ci/prepare-kernel-test-bins.sh
+          source target/kernel-test-bins.env
+          tar -I 'zstd -T0 -3' -cf target/ci-kernel-test-bins.tar.zst \
+            target/kernel-test-bins.env \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_CORE_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_DATAPATH_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_EBPF_RUNTIME_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_NFQUEUE_TEST_BIN")" \
+            "$(realpath --relative-to="$GITHUB_WORKSPACE" "$HONK_OUTBOUND_TEST_BIN")" \
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
+            target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf
+      - name: Upload shared kernel VM test binary archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-kernel-test-bins
+          path: target/ci-kernel-test-bins.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+
+  ebpf:
+    needs: [changes, ebpf-build]
+    if: ${{ !cancelled() && needs.ebpf-build.result == 'success' }}
+    name: eBPF real VM tests (${{ matrix.kernel }} kernel, shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ${{ fromJSON((needs.changes.result != 'success' || needs.changes.outputs.run_ebpf_recent == 'true') && '["floor","recent"]' || '["floor"]') }}
+        shard: [0, 1]
+    # These tests attach TC/cgroup programs and therefore cannot run in a job container.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KERNEL: ${{ matrix.kernel }}
+      LANE: ${{ matrix.kernel == 'floor' && 'ebpf' || 'ebpf-recent' }}
+      HONK_CI_VM_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Install VM dependencies
+        run: .github/ci/install-vm-deps.sh vm
       - name: Configure KVM
         run: |
           set -euo pipefail
@@ -1057,140 +1099,69 @@ jobs:
           fi
           echo "KVM unavailable on this runner; using virtme-ng software emulation"
           echo "HONK_CI_VNG_DISABLE_KVM=1" >> "$GITHUB_ENV"
-      - name: Install pinned virtme-ng
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          wheel="$RUNNER_TEMP/${VIRTME_NG_WHEEL_URL##*/}"
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
-          echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
-          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
-          "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps \
-            "$wheel"
-          echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
-      - name: Read bpf-linker cache key
-        id: linker-pin
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bpf-linker
-          key: bpf-linker-${{ github.job }}-${{ steps.linker-pin.outputs.sha256 }}
-      - name: Install pinned bpf-linker
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          archive="$RUNNER_TEMP/bpf-linker/bpf-linker.tar.zst"
-          mkdir -p "$(dirname "$archive")"
-          if ! test -f "$archive"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
-              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          fi
-          echo "$BPF_LINKER_SHA256  $archive" | sha256sum -c -
-          zstd -dc "$archive" | tar -xf - -C "$CARGO_HOME/bin"
-          bpf-linker --version
       - name: Read download cache keys
         id: pins
         run: |
           set -euo pipefail
           source .github/ci/pins.env
-          echo "geo=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-          echo "kernel=$KERNEL_RECENT_IMAGE_SHA256-$KERNEL_RECENT_MODULES_SHA256" >> "$GITHUB_OUTPUT"
+          image="KERNEL_${KERNEL^^}_IMAGE_SHA256" modules="KERNEL_${KERNEL^^}_MODULES_SHA256"
+          echo "virtme=$VIRTME_NG_SHA256" >> "$GITHUB_OUTPUT"
+          echo "kernel=${!image}-${!modules}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/geo-assets
-          key: geo-${{ steps.pins.outputs.geo }}
-      - name: Install geo assets for eBPF-feature unit tests
+          path: ${{ runner.temp }}/virtme-wheel
+          key: virtme-${{ runner.os }}-${{ steps.pins.outputs.virtme }}
+      - name: Install pinned virtme-ng
         run: |
           set -euo pipefail
           source .github/ci/pins.env
-          geo_dir="$RUNNER_TEMP/geo-assets"
-          mkdir -p "$geo_dir"
-          if ! test -f "$geo_dir/geosite.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geosite.dat" \
-              "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
-          fi
-          if ! test -f "$geo_dir/geoip.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geoip.dat" \
-              "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
-          fi
-          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
-          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
-          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
-          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - name: Build eBPF object
-        run: |
-          set -euo pipefail
-          cd crates/honk-ebpf
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-      - name: Build routing-test eBPF object separately
-        run: |
-          set -euo pipefail
-          cd crates/honk-ebpf
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/honk-ebpf-routing-test" \
-            cargo build --release --features routing-test \
-              -Zbuild-std=core --target bpfel-unknown-none
-      # aya refuses objects without BTF ("no BTF parsed for object") — fail
-      # here instead of at runtime on a gateway.
-      - name: Verify eBPF objects have BTF
-        run: |
-          set -euo pipefail
-          readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf | grep -q '\.BTF'
-          readelf -S target/honk-ebpf-routing-test/bpfel-unknown-none/release/honk-ebpf | grep -q '\.BTF'
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
-        with:
-          tool: nextest
-      - name: Run eBPF-feature unit tests
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-        run: cargo nextest run -p honk-core --features ebpf,native-api --lib --profile ci
-      - name: Upload eBPF unit-test JUnit
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ebpf-recent-unit-junit
-          path: target/nextest/ci/junit.xml
+          wheel_dir="$RUNNER_TEMP/virtme-wheel"
+          mkdir -p "$wheel_dir"
+          wheel="$wheel_dir/${VIRTME_NG_WHEEL_URL##*/}"
+          test -f "$wheel" || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$wheel" "$VIRTME_NG_WHEEL_URL"
+          echo "$VIRTME_NG_SHA256  $wheel" | sha256sum -c -
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/virtme-ng"
+          "$RUNNER_TEMP/virtme-ng/bin/pip" --disable-pip-version-check install --no-deps \
+            "$wheel"
+          echo "$RUNNER_TEMP/virtme-ng/bin" >> "$GITHUB_PATH"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/kernel-recent/*.deb
-          key: kernel-recent-${{ steps.pins.outputs.kernel }}
-      - name: Run all real-kernel gates on the recent kernel
+          path: ${{ runner.temp }}/kernel-${{ matrix.kernel }}/*.deb
+          key: kernel-${{ matrix.kernel }}-${{ steps.pins.outputs.kernel }}
+      - name: Download shared kernel VM test binary archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-kernel-test-bins
+          path: target
+      # The paths in the archive stay valid: every job checks out to the same directory.
+      - name: Extract shared kernel VM test binary archive
+        run: tar -I zstd -xf target/ci-kernel-test-bins.tar.zst -C "$GITHUB_WORKSPACE"
+      - name: Run all real-kernel gates
         timeout-minutes: 45
         env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-        run: .github/ci/run-vm-gate.sh recent
+          HONK_PREBUILT_KERNEL_BINS: "1"
+        run: .github/ci/run-vm-gate.sh "$KERNEL"
       - name: Upload guest output
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vm-tests-recent
-          path: target/vm-tests/recent
-      - name: Write recent-VM CI report
+          name: vm-tests-${{ matrix.kernel }}-shard${{ matrix.shard }}
+          path: target/vm-tests/${{ matrix.kernel }}
+      - name: Write VM CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
           JOB_STATUS: ${{ job.status }}
           MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
         with:
           script: |
             const fs = require("node:fs");
-            const cp = require("node:child_process");
             fs.mkdirSync("target/ci-report", {recursive: true});
             const values = {};
             const units = {};
             try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            try {
-              const summary = fs.readFileSync("target/vm-tests/recent/summary.md", "utf8");
+              const summary = fs.readFileSync(`target/vm-tests/${process.env.KERNEL}/summary.md`, "utf8");
               const kernel = summary.match(/^Guest uname -r: (.+)$/m)?.[1];
               if (kernel) {
                 units.vm_environment = "kernel-accelerator";
@@ -1201,25 +1172,25 @@ jobs:
               }
             } catch {}
             const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/ebpf-recent.json", JSON.stringify({
+            fs.writeFileSync(`target/ci-report/${process.env.LANE}.json`, JSON.stringify({
               schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "ebpf-recent",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: "recent"},
+              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: process.env.LANE,
+              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, kernel: process.env.KERNEL},
               measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `ebpf-recent lane ${status}`, detail_lines: []},
+              failure: status === "success" ? null : {summary: `${process.env.LANE} lane ${status}`, detail_lines: []},
             }, null, 2) + "\n");
-      - name: Upload recent-VM CI report
+      - name: Upload VM CI report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-report-ebpf-recent
-          path: target/ci-report/ebpf-recent.json
+          name: ci-report-${{ env.LANE }}-shard${{ matrix.shard }}
+          path: target/ci-report/${{ env.LANE }}.json
           retention-days: 30
           if-no-files-found: error
 
   aarch64:
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true'))) }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_heavy == 'true') }}
     name: cargo nextest (aarch64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -1236,8 +1207,8 @@ jobs:
         with:
           key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
@@ -1245,40 +1216,23 @@ jobs:
           set -euo pipefail
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          arch_upper=$(uname -m | tr '[:lower:]' '[:upper:]')
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
 
-      # routing::tests::test_geosite_* need geo assets (locally found at
-      # /etc/dae/geosite.dat; the runner has none).
-      - name: Read geo cache key
-        id: geo-pins
+      # Only crates with architecture-dependent code (CPU detection, SIMD, kernel or
+      # C ABI); the x86_64 `test` lane runs the rest. The features are the ones a
+      # workspace build turns on, so no gated test drops out.
+      - name: Run architecture-sensitive tests
         run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "key=$GEOSITE_SHA256-$GEOIP_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/geo-assets
-          key: geo-${{ steps.geo-pins.outputs.key }}
-      - name: Install geo assets for the geosite tests
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          geo_dir="$RUNNER_TEMP/geo-assets"
-          mkdir -p "$geo_dir"
-          if ! test -f "$geo_dir/geosite.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geosite.dat" \
-              "https://github.com/v2fly/domain-list-community/releases/download/$GEOSITE_TAG/dlc.dat"
-          fi
-          if ! test -f "$geo_dir/geoip.dat"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$geo_dir/geoip.dat" \
-              "https://github.com/v2fly/geoip/releases/download/$GEOIP_TAG/geoip.dat"
-          fi
-          echo "$GEOSITE_SHA256  $geo_dir/geosite.dat" | sha256sum -c -
-          echo "$GEOIP_SHA256  $geo_dir/geoip.dat" | sha256sum -c -
-          sudo install -D -m 0644 "$geo_dir/geosite.dat" /etc/dae/geosite.dat
-          sudo install -D -m 0644 "$geo_dir/geoip.dat" /etc/dae/geoip.dat
-      - run: cargo nextest run --workspace --profile ci
-      - name: Upload workspace JUnit
+          cargo nextest run --locked --profile ci \
+            -p honk-ebpf-common -p honk-netstack -p honk-nfqueue -p honk-platform \
+            -p honk-transport -p honk-tun -p honk-proto-shadowsocks \
+            -p honk-proto-shadowtls -p honk-proto-vless -p honk-proto-vmess \
+            --features honk-netstack/sharded,honk-transport/flow_observation,honk-transport/owned_tasks,honk-transport/test_util,honk-proto-shadowtls/test_util,honk-proto-vless/test_util,honk-proto-vmess/test_util
+      - name: Upload aarch64 JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1323,425 +1277,397 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # Three independent feature-set legs as one matrix job (display grouping
+  # only): per-leg rust-cache keys, lane gating and step sets are unchanged.
+  # fail-fast is off so one leg's failure does not cancel the others.
   features:
-    name: Independent feature sets
+    name: ${{ matrix.name }}
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_ebpf == 'true' || needs.changes.outputs.run_heavy == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      # Legs are selected by `changes` (check on ebpf/heavy, native and
+      # boundaries on heavy only); if change detection itself failed, the
+      # fallback runs all three legs rather than hiding coverage.
+      matrix: ${{ fromJSON(needs.changes.outputs.features_matrix || '{"include":[{"lane":"check","name":"Independent feature sets & eBPF compile checks","cache-key":"features-check","timeout":25},{"lane":"native","name":"Independent feature sets (native API tests)","cache-key":"features-native","timeout":15},{"lane":"boundaries","name":"Independent feature sets (acceptance & interop)","cache-key":"features-boundaries","timeout":15}]}') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchains
+        id: toolchain
+        run: |
+          set -euo pipefail
+          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: rust-cache
+        with:
+          key: ${{ matrix.cache-key }}-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          workspaces: . -> target
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build mold clang
+          echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Verify and stamp eBPF object
+        env:
+          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
+        run: |
+          set -euo pipefail
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          readelf -S "$object" | grep -q '\.BTF'
+          cmp -s "${object}.toolchain" <(printf '%s' "$EBPF_TOOLCHAIN")
+          touch "$object" "${object}.toolchain"
+      # Minimal non-overlapping feature checks (`test` already runs the full
+      # honk-core unit suite with ebpf,quic,wireguard,... enabled).
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --features ebpf --tests
+      # The release native-api-only artifact drops the default-on clash-api.
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --no-default-features --features ebpf
+      # Portable Native API observation without kernel trace dictionaries.
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo check --locked -p honk-core --no-default-features --lib
+      # The feature set of the Android release (build.yml), run instead of only linted.
+      - if: ${{ matrix.lane == 'check' }}
+        run: cargo test --locked -p honk-box --no-default-features --features ebpf,clash_api,tailscale --test core_cli_test
+
+      # The `test` lane runs the whole suite with every feature on. Each build here
+      # runs only the case that its own feature set changes.
+      - if: ${{ matrix.lane == 'native' }}
+        name: Test independent native API
+        run: |
+          set -euo pipefail
+          run_one() {
+            local features=$1 test_name=$2
+            test "$(cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
+            env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test --locked -p honk-native-api --no-default-features --features "$features" --test native_api_test "$test_name" -- --exact
+          }
+          run_one ebpf disabled_actions_unknown_resources_and_methods_are_distinct_json_errors
+          run_one ebpf,clash_api security::native_and_clash_tokens_do_not_cross_authorize
+
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Test minimal feature acceptance (issue #362)
+        run: cargo test --locked -p honk-box --no-default-features --test feature_acceptance_test
+      - if: ${{ matrix.lane == 'boundaries' }}
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+      - if: ${{ matrix.lane == 'matrix' }}
+        name: Check feature metadata, tree assertions, and matrix
+        run: python3 ci/check-feature-matrix.py --shard ${{ matrix.shard }}
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Read chain-interop peer cache key
+        id: interop-pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=$SING_BOX_SHA256-$XRAY_SHA256" >> "$GITHUB_OUTPUT"
+      - if: ${{ matrix.lane == 'boundaries' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/chain-interop
+          key: chain-interop-${{ runner.os }}-${{ steps.interop-pins.outputs.key }}
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Configured TCP chain interoperability (pinned loopback peers)
+        run: |
+          set -euo pipefail
+          peers="$RUNNER_TEMP/chain-interop"
+          if ! test -x "$peers/sing-box" || ! test -x "$peers/xray"; then
+            ci/fetch-chain-interop-peers.sh "$peers"
+          fi
+          HONK_SING_BOX_BIN="$peers/sing-box" \
+          HONK_XRAY_BIN="$peers/xray" \
+            ci/run-exact-ignored-tests.sh -p honk-group --features honk-outbound/quic,honk-outbound/grpc,honk-outbound/reality,honk-outbound/naive_outbound,honk-outbound/wireguard,honk-outbound/tailscale --test chain_interop official_peers_carry_configured_tcp_chains
+
+  # Windows clippy and unit tests+e2e are parallel matrix legs: serially
+  # they were 14m18s + 17m41s + 3m38s cold / 4m44s + 7m57s + 2m50s warm.
+  # Separate rust-cache keys per leg: a shared key would let whichever leg
+  # saves first (clippy, no test artifacts) block the other's save (immutable).
+  # fail-fast is off so one leg's failure does not cancel the other.
+  windows:
+    name: ${{ matrix.name }}
     needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true'))) }}
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_windows == 'true') }}
+    runs-on: windows-2025
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: clippy
+            name: Windows clippy
+            cache-key: windows-clippy
+            timeout: 25
+            components: clippy
+          - lane: tests
+            name: Windows unit tests & WinDivert e2e
+            cache-key: windows-lint
+            timeout: 35
+            components: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        shell: bash
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+          components: ${{ matrix.components }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.cache-key }}-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          # Save on PRs too (PR-scoped, same-PR re-push reuse) and on the
+          # daily schedule/protected pushes (base-branch scope PRs restore).
+          # Previously save-if excluded PRs while the lane never ran on
+          # testing pushes, so no windows cache ever existed.
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
+      - name: Download & verify the drivers honk-box.exe embeds
+        shell: pwsh
+        run: ci/fetch-windows-drivers.ps1
+      - if: ${{ matrix.lane == 'clippy' }}
+        name: Run Windows clippy (-D warnings)
+        shell: pwsh
+        run: |
+          cargo clippy --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked -p honk-box --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked -p honk-adapter -p honk-inbound -p honk-endpoint -p honk-netstack -p honk-tun -p honk-outbound -p honk-platform -p honk-router --lib -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --locked -p honk-core --no-default-features --features tailscale,wireguard,quic --lib -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $errEbpf = (cargo check --locked -p honk-box --no-default-features --features ebpf 2>&1 | Out-String)
+          $exitEbpf = $LASTEXITCODE
+          Write-Host "=== Windows --features ebpf check (exit=$exitEbpf) ==="
+          Write-Host $errEbpf
+          if ($exitEbpf -eq 0 -or $errEbpf -notmatch "feature 'ebpf' is not supported on this target") {
+            Write-Host "::error::Expected named compile_error! for --features ebpf on Windows; exit=$exitEbpf"
+            exit 1
+          }
+          $errJemalloc = (cargo check --locked -p honk-box --features jemalloc 2>&1 | Out-String)
+          $exitJemalloc = $LASTEXITCODE
+          Write-Host "=== Windows --features jemalloc check (exit=$exitJemalloc) ==="
+          Write-Host $errJemalloc
+          if ($exitJemalloc -eq 0 -or $errJemalloc -notmatch "feature 'jemalloc' is not supported on this target") {
+            Write-Host "::error::Expected named compile_error! for --features jemalloc on Windows; exit=$exitJemalloc"
+            exit 1
+          }
+          exit 0
+
+      - if: ${{ matrix.lane == 'tests' }}
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+
+      # honk-adapter, honk-endpoint and most of honk-router have no Windows-specific
+      # code, so the Linux `test` lane covers their tests; the clippy leg still builds them.
+      # Single cargo-nextest invocation with one fixed `-p` set and one `--features`
+      # unification (shipped Windows recipe + honk-native-api/mcp): compiles all
+      # workspace crates once instead of 5 times (varying `-p` changes dev-dep
+      # unification and forces full workspace recompilation), runs every Windows
+      # lib/bin/integration suite, and builds target\debug\honk-box.exe for WinDivert.
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows unit & integration tests (unified nextest)
+        shell: pwsh
+        run: |
+          cargo nextest run --locked --profile ci `
+            -p honk-box -p honk-config -p honk-platform -p honk-netstack -p honk-tun `
+            -p honk-transport -p honk-router -p honk-core -p honk-native-api -p honk-clash-api `
+            --no-default-features `
+            --features honk-box/clash_api,honk-box/tailscale,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-native-api/mcp `
+            --lib --bins --tests `
+            -E 'package(honk-box) | package(honk-native-api) | package(honk-clash-api) | ((package(honk-config) | package(honk-platform) | package(honk-netstack) | package(honk-tun) | package(honk-core)) & kind(lib)) | (package(honk-transport) & kind(lib) & test(system_dns::)) | (package(honk-router) & kind(lib) & test(srs_mmap::))'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Deliberately separate unification: the no-features portable surface.
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Run Windows honk-native-api portable tests (--no-default-features)
+        shell: pwsh
+        run: |
+          cargo test --locked -p honk-native-api --no-default-features --test native_portable -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - if: ${{ matrix.lane == 'tests' }}
+        name: Pass packets of a TUN through the WinDivert driver
+        shell: pwsh
+        run: |
+          if (-not (Test-Path .\target\debug\honk-box.exe)) {
+            Write-Host "::error::target\debug\honk-box.exe missing; unified nextest step should have built it"
+            exit 1
+          }
+          python ci/windows-tun-e2e.py .\target\debug\honk-box.exe --only-bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  android-lint:
+    name: Android clippy gate (arm64 + eBPF)
+    needs: [changes, build-ebpf]
+    if: ${{ !cancelled() && needs.changes.result != 'skipped' && (needs.changes.result != 'success' || needs.changes.outputs.run_android == 'true') && (needs.build-ebpf.result == 'success' || needs.build-ebpf.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      ANDROID_NDK_VERSION: 29.0.14206865
+      ANDROID_API_LEVEL: 29
+      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_CLIPPY_ONLY: "1"
+      CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
+      - name: Read Rust toolchain
         id: toolchain
         run: |
-          set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+          echo "stable=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.ebpf }}
-          components: rust-src, llvm-tools
+          components: clippy
+          targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
         with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
+          key: android-lint-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' }}
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-      - name: Install build dependencies
+          # Same cache-save fix as the windows legs (see there).
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Restore Android NDK cache
+        id: ndk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}
+      - name: Install build dependencies and Android NDK
         run: |
           set -euo pipefail
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev clang llvm zstd
-      - name: Read bpf-linker cache key
-        id: linker-pin
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bpf-linker
-          key: bpf-linker-${{ github.job }}-${{ steps.linker-pin.outputs.sha256 }}
-      - name: Install pinned bpf-linker
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          archive="$RUNNER_TEMP/bpf-linker/bpf-linker.tar.zst"
-          mkdir -p "$(dirname "$archive")"
-          if ! test -f "$archive"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
-              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev ninja-build
+          ndk_root="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          if [ ! -d "${ndk_root}/toolchains" ]; then
+            sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
           fi
-          echo "$BPF_LINKER_SHA256  $archive" | sha256sum -c -
-          zstd -dc "$archive" | tar -xf - -C "$CARGO_HOME/bin"
-          bpf-linker --version
-      - name: Prepare eBPF object
-        working-directory: crates/honk-ebpf
-        env:
-          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
-        run: |
-          set -euo pipefail
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-          readelf -S target/bpfel-unknown-none/release/honk-ebpf | grep '\.BTF'
-          # build.rs requires the compiler identity as well as source freshness.
-          printf '%s' "$EBPF_TOOLCHAIN" > target/bpfel-unknown-none/release/honk-ebpf.toolchain
-      - run: cargo check -p honk-core --no-default-features
-      - run: cargo check -p honk-core --no-default-features --features udp-bench --bench udp_io
-      - run: cargo check -p honk-core --no-default-features --features dns-syslog
-      - run: cargo check -p honk-core --no-default-features --features clash-api
-      - run: cargo check -p honk-core --no-default-features --features native-api
-      - run: cargo check -p honk-core --no-default-features --features native-api,clash-api
-      - name: Fetch doona for the native-ui feature
-        run: |
-          set -euo pipefail
-          dir=$(ci/fetch-doona.sh)
-          echo "HONK_DOONA_DIR=$dir" >> "$GITHUB_ENV"
-      - run: cargo check -p honk-core --no-default-features --features native-ui
-      - name: Test independent native API
-        run: |
-          set -euo pipefail
-          test_name=security::authentication_precedes_capability_and_query_validation
-          test "$(cargo test -p honk-core --no-default-features --features native-api --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-core --no-default-features --features native-api --test native_api_test
-          test_name=security::native_and_clash_tokens_do_not_cross_authorize
-          test "$(cargo test -p honk-core --no-default-features --features native-api,clash-api --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-core --no-default-features --features native-api,clash-api --test native_api_test "$test_name" -- --exact
-          test_name=ui::embedded_ui_preserves_assets_head_and_safe_navigation
-          test "$(cargo test -p honk-core --no-default-features --features native-ui --test native_api_test "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY cargo test -p honk-core --no-default-features --features native-ui --test native_api_test ui::
-      - run: cargo check -p honk-core --no-default-features --features ebpf
-      - run: cargo check -p honk-tool
-      - name: Test outbound without rprx
-        run: |
-          set -euo pipefail
-          test_name=parsed_vless_has_no_backend_without_rprx
-          test "$(cargo test -p honk-outbound --no-default-features --test feature_boundary "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-outbound --no-default-features --test feature_boundary
-      - name: Test toolbox without rprx
-        run: |
-          set -euo pipefail
-          test_name=sub::tests::unavailable_vless_handler_refuses_before_target_resolution
-          test "$(cargo test -p honk-tool --no-default-features --bin honk-tool "$test_name" -- --exact --list --format terse)" = "$test_name: test"
-          cargo test -p honk-tool --no-default-features
-      - name: Write feature-set CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
+          test -d "$ndk_root"
+          echo "ANDROID_NDK_HOME=$ndk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ndk_root" >> "$GITHUB_ENV"
+      - name: Save Android NDK cache
+        if: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') && steps.ndk-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/features.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "features",
-              matrix: {target: "x86_64-unknown-linux-gnu", toolchain: process.env.TOOLCHAIN, features: "independent"},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `features lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload feature-set CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          path: ${{ env.ANDROID_HOME }}/ndk/${{ env.ANDROID_NDK_VERSION }}
+          key: android-ndk-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}
+      - name: Download shared eBPF object
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.ebpf_build_main == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-report-features
-          path: target/ci-report/features.json
-          retention-days: 30
-          if-no-files-found: error
-
-  cross-musl:
-    name: x86_64 musl release path
-    needs: [changes]
-    if: ${{ !cancelled() && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full) || (github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.full == 'true'))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Read Rust toolchains
-        id: toolchain
+          name: ci-honk-ebpf
+          path: crates/honk-ebpf/target/bpfel-unknown-none/release
+      - name: Restore cached shared eBPF object
+        if: ${{ needs.changes.result == 'success' && needs.changes.outputs.ebpf_build_main != 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+            crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf.toolchain
+          key: ${{ needs.changes.outputs.ebpf_object_key }}
+          fail-on-cache-miss: true
+      - name: Run Android clippy (-D warnings)
         run: |
           set -euo pipefail
-          echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-          echo "ebpf=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' crates/honk-ebpf/rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.stable }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
-        with:
-          toolchain: ${{ steps.toolchain.outputs.ebpf }}
-          components: rust-src, llvm-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        id: rust-cache
-        with:
-          key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}-${{ steps.toolchain.outputs.ebpf }}
-          cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' }}
-          workspaces: |
-            . -> target
-            crates/honk-ebpf -> target
-      - name: Install build dependencies
-        run: |
-          set -euo pipefail
-          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y zstd
-      - name: Read bpf-linker cache key
-        id: linker-pin
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          echo "sha256=$BPF_LINKER_SHA256" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/bpf-linker
-          key: bpf-linker-${{ github.job }}-${{ steps.linker-pin.outputs.sha256 }}
-      - name: Install pinned bpf-linker
-        run: |
-          set -euo pipefail
-          source .github/ci/pins.env
-          archive="$RUNNER_TEMP/bpf-linker/bpf-linker.tar.zst"
-          mkdir -p "$(dirname "$archive")"
-          if ! test -f "$archive"; then
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$archive" \
-              "https://github.com/aya-rs/bpf-linker/releases/download/v$BPF_LINKER_VERSION/bpf-linker-x86_64-unknown-linux-musl.tar.zst"
-          fi
-          echo "$BPF_LINKER_SHA256  $archive" | sha256sum -c -
-          zstd -dc "$archive" | tar -xf - -C "$CARGO_HOME/bin"
-          bpf-linker --version
-      - name: Prepare eBPF object
-        working-directory: crates/honk-ebpf
-        env:
-          EBPF_TOOLCHAIN: ${{ steps.toolchain.outputs.ebpf }}
-        run: |
-          set -euo pipefail
-          cargo build --release -Zbuild-std=core --target bpfel-unknown-none
-          readelf -S target/bpfel-unknown-none/release/honk-ebpf | grep '\.BTF'
-          # build.rs requires the compiler identity as well as source freshness.
-          printf '%s' "$EBPF_TOOLCHAIN" > target/bpfel-unknown-none/release/honk-ebpf.toolchain
-      - name: Build core and toolbox in Alpine 3.24
-        run: |
-          set -euo pipefail
-          ci/build-musl.sh honk-core --no-default-features --features clash-api,ebpf,rprx,jemalloc
-          ci/build-musl.sh honk-tool
-      - name: Start the musl binaries
-        working-directory: target/x86_64-unknown-linux-musl/release
-        run: |
-          set -euo pipefail
-          ./honk-core --version
-          ./honk-tool --version
-      - name: Write musl CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          TOOLCHAIN: ${{ steps.toolchain.outputs.stable }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            const values = {};
-            const units = {};
-            try {
-              const rustc = cp.execFileSync("rustc", ["-V"], {encoding: "utf8"}).trim();
-              const raw = process.env.CACHE_HIT;
-              const cache = raw === "true" ? true : raw === "false" ? false : null;
-              units.toolchain = "rustc-cache";
-              values.toolchain = {value: {rustc, cache_hit: cache}, unit: "rustc-cache", available: true};
-            } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/cross-musl.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "cross-musl",
-              matrix: {target: "x86_64-unknown-linux-musl", toolchain: process.env.TOOLCHAIN},
-              measured_sha: process.env.MEASURED_SHA, baseline_sha: null, units, values, signals: [],
-              failure: status === "success" ? null : {summary: `cross-musl lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload musl CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-cross-musl
-          path: target/ci-report/cross-musl.json
-          retention-days: 30
-          if-no-files-found: error
-
-  review-bot:
-    name: mechanical PR review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: read
-    steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        id: review
-        with:
-          script: |
-            const pr = context.payload.pull_request;
-            const files = await github.paginate(github.rest.pulls.listFiles, {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: pr.number,
-              per_page: 100,
-            });
-
-            const paths = files.map((f) => f.filename);
-            const crates = new Set(
-              paths
-                .filter((p) => p.startsWith("crates/"))
-                .map((p) => p.split("/")[1]),
-            );
-
-            const warnings = [];
-            const notes = [];
-            const signals = [];
-
-            // AGENTS.md invariant: honk-ebpf-common layout changes must move
-            // together with the eBPF program and the userspace map writers.
-            const has = (prefix) => paths.some((p) => p.startsWith(prefix));
-            if (
-              has("crates/honk-ebpf-common/") &&
-              !has("crates/honk-ebpf/") &&
-              !has("crates/honk-core/src/ebpf/")
-            ) {
-              const detail = "`crates/honk-ebpf-common` changed without matching changes in `crates/honk-ebpf` or `crates/honk-core/src/ebpf` — shared kernel/userspace layouts must move together.";
-              warnings.push(detail);
-              signals.push({kind: "shared_layout_changed", detail});
-            }
-            if (has(".github/workflows/")) {
-              const detail = "CI workflow files changed.";
-              notes.push(detail);
-              signals.push({kind: "workflow_changed", detail});
-            }
-            if (crates.size > 0 && !has("AGENTS.md") && !has(".agents/rules/")) {
-              const detail = "Code changed but neither `AGENTS.md` nor `.agents/rules/` was updated — check whether any documented behavior/convention changed.";
-              notes.push(detail);
-              signals.push({kind: "rules_not_updated", detail});
-            }
-            const changedPaths = new Set(files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)));
-            const unpaired = [];
-            for (const path of changedPaths) {
-              const peer = path === "README.md" ? "README.zh.md" :
-                path === "README.zh.md" ? "README.md" :
-                path.startsWith("doc/en/") ? path.replace("doc/en/", "doc/zh/") :
-                path.startsWith("doc/zh/") ? path.replace("doc/zh/", "doc/en/") : null;
-              if (peer && !changedPaths.has(peer)) unpaired.push(path);
-            }
-            if (unpaired.length) {
-              const detail = "English/Chinese documentation changed without its paired page — check translation parity: " +
-                unpaired.map(path => `\`${path}\``).join(", ") + ".";
-              notes.push(detail);
-              signals.push({kind: "docs_language_mismatch", detail});
-            }
-
-            const additions = files.reduce((s, f) => s + f.additions, 0);
-            const deletions = files.reduce((s, f) => s + f.deletions, 0);
-            const lines = [
-              `**mechanical review** (bot)`,
-              ``,
-              `Files: ${paths.length} (+${additions}/-${deletions})` +
-                (crates.size
-                  ? ` · crates: ${[...crates].map((c) => `\`${c}\``).join(", ")}`
-                  : ""),
-            ];
-            for (const w of warnings) lines.push(`- ⚠️ ${w}`);
-            for (const n of notes) lines.push(`- ℹ️ ${n}`);
-            if (!warnings.length && !notes.length) {
-              lines.push("", "No structural issues detected.");
-            }
-
-            const body = lines.join("\n");
-            await core.summary.addRaw(body).write();
-            core.setOutput("signals", JSON.stringify(signals));
-      - name: Write review CI report
-        if: always()
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          JOB_STATUS: ${{ job.status }}
-          MEASURED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          REVIEW_SIGNALS: ${{ steps.review.outputs.signals }}
-        with:
-          script: |
-            const fs = require("node:fs");
-            fs.mkdirSync("target/ci-report", {recursive: true});
-            let signals = [];
-            try { signals = JSON.parse(process.env.REVIEW_SIGNALS || "[]"); } catch {}
-            const status = process.env.JOB_STATUS;
-            fs.writeFileSync("target/ci-report/review.json", JSON.stringify({
-              schema_version: 1, run_id: context.runId,
-              run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), lane: "review",
-              matrix: {}, measured_sha: process.env.MEASURED_SHA, baseline_sha: null,
-              units: {}, values: {}, signals,
-              failure: status === "success" ? null : {summary: `review lane ${status}`, detail_lines: []},
-            }, null, 2) + "\n");
-      - name: Upload review CI report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-report-review
-          path: target/ci-report/review.json
-          retention-days: 30
-          if-no-files-found: error
+          object=crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf
+          touch "$object" "${object}.toolchain"
+          ci/build-android.sh
 
   ci-ok:
     name: ci-ok
     needs:
       - changes
-      - parser
       - docs
+      - scripts
       - lint
       - test
+      - build-ebpf
       - smoke
+      - ebpf-build
       - ebpf
-      - ebpf-check
-      - ebpf-recent
       - aarch64
       - features
-      - cross-musl
-      - review-bot
+      - windows
+      - android-lint
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Require every selected lane to pass
         env:
           NEEDS: ${{ toJSON(needs) }}
+          INTENDED_LANES: ${{ needs.changes.outputs.intended_lanes }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "- `\(.key)`: \(.value.result)"' <<<"${NEEDS}" >> "${GITHUB_STEP_SUMMARY}"
-          # A skipped lane was not selected; failure, cancellation or failed change detection is not a pass.
-          bad="$(jq -r '
-            to_entries
-            | map(select(.value.result == "failure" or .value.result == "cancelled"
-                or (.key == "changes" and .value.result != "success")))
-            | map(.key + "=" + .value.result)
+          echo "" >> "${GITHUB_STEP_SUMMARY}"
+          echo "Intended lanes: \`${INTENDED_LANES:-<missing>}\`" >> "${GITHUB_STEP_SUMMARY}"
+          # Every lane in intended_lanes must succeed; any failure, cancellation, or skipped intended lane fails ci-ok.
+          bad="$(jq -r --argjson intended "${INTENDED_LANES:-null}" '
+            . as $needs
+            | (
+                if ($needs.changes.result // "missing") != "success" then
+                  ["changes=" + ($needs.changes.result // "missing")]
+                elif ($intended | type) != "array" or ($intended | length) == 0 then
+                  ["intended_lanes=missing"]
+                else
+                  ($intended | map(
+                    . as $lane
+                    # Matrix legs share one job result: ebpf-recent -> ebpf,
+                    # features-* -> features, windows-* -> windows.
+                    | ($needs[if $lane == "ebpf-recent" then "ebpf"
+                              elif ($lane | startswith("features-")) then "features"
+                              elif ($lane | startswith("windows-")) then "windows"
+                              else $lane end].result // "missing") as $res
+                    | select($res != "success")
+                    | "\($lane)=\($res)(intended)"
+                  ))
+                end
+              )
+              + (
+                $needs
+                | to_entries
+                | map(select(.value.result == "failure" or .value.result == "cancelled")
+                    | "\(.key)=\(.value.result)")
+              )
+            | unique
             | join(", ")' <<<"${NEEDS}")"
           if [ -n "${bad}" ]; then
             echo "ci-ok: ${bad}" | tee -a "${GITHUB_STEP_SUMMARY}"
             exit 1
           fi
-          echo "ci-ok: all selected lanes passed" | tee -a "${GITHUB_STEP_SUMMARY}"
+          echo "ci-ok: all intended lanes passed" | tee -a "${GITHUB_STEP_SUMMARY}"
