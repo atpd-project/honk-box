@@ -391,6 +391,23 @@ pub async fn run_with_clash_api(
     .await
 }
 
+#[cfg(feature = "clash_api")]
+fn parse_external_controller(raw: &str) -> anyhow::Result<Option<std::net::SocketAddr>> {
+    let controller = raw.trim();
+    if controller.is_empty() {
+        return Ok(None);
+    }
+    let listen_str = if controller.starts_with(':') {
+        format!("0.0.0.0{controller}")
+    } else {
+        controller.to_owned()
+    };
+    listen_str
+        .parse::<std::net::SocketAddr>()
+        .map(Some)
+        .map_err(|error| anyhow::anyhow!("invalid clash_api external_controller '{raw}': {error}"))
+}
+
 pub async fn run_with_apis(
     cli: Cli,
     #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
@@ -413,6 +430,8 @@ pub async fn run_with_apis(
     #[cfg(feature = "ebpf")]
     let mut btf_preload = None;
     let (mut userspace_only, mut mock_mode) = (false, true);
+    #[cfg(feature = "clash_api")]
+    let mut clash_listen = None;
     let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
         let mut config = if cli.store == ConfigStore::Db {
@@ -456,6 +475,11 @@ pub async fn run_with_apis(
             "--outbound is not supported with ebpf inbounds"
         );
         CompiledFeatures::THIS_BUILD.admit(&config)?;
+        #[cfg(feature = "clash_api")]
+        {
+            clash_listen =
+                parse_external_controller(&config.experimental.clash_api.external_controller)?;
+        }
         platform::validate_android_datapath_config(
             &config,
             cfg!(target_os = "android") && !mock_mode,
@@ -993,7 +1017,7 @@ pub async fn run_with_apis(
         .next()
         .is_some();
     #[cfg(feature = "clash_api")]
-    if !clash_cfg.external_controller.trim().is_empty() || has_api_services {
+    if clash_listen.is_some() || has_api_services {
         let external_ui = if clash_cfg.external_ui.is_empty() {
             String::new()
         } else {
@@ -1001,23 +1025,7 @@ pub async fn run_with_apis(
                 .to_string_lossy()
                 .into_owned()
         };
-        let controller = clash_cfg.external_controller.trim();
-        let listen_str = if controller.starts_with(':') {
-            format!("0.0.0.0{controller}")
-        } else {
-            controller.to_owned()
-        };
-        let listen = match listen_str.parse::<std::net::SocketAddr>() {
-            Ok(listen) => Some(listen),
-            Err(_) if controller.is_empty() => None,
-            Err(error) => {
-                fail!(anyhow::anyhow!(
-                    "invalid clash_api external_controller '{}': {}",
-                    clash_cfg.external_controller,
-                    error
-                ));
-            }
-        };
+        let listen = clash_listen;
         if listen.is_some() || has_api_services {
             let Some(factory) = clash_api_factory else {
                 fail!(anyhow::anyhow!(
