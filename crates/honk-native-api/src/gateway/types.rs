@@ -87,6 +87,7 @@ pub(crate) enum WriteRefusal {
 }
 
 impl WriteRefusal {
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     const ALL: [Self; 9] = [
         Self::WritesDisabled,
         Self::ConfigurationUnavailable,
@@ -100,6 +101,7 @@ impl WriteRefusal {
     ];
 
     /// The code spelled `text`, if it is one.
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(crate) fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|reason| reason.as_str() == text)
     }
@@ -277,6 +279,9 @@ pub(super) struct Runtime {
 }
 
 /// A contract `SafeError` plus the reduced component and when it degraded.
+// Kept compiled across non-eBPF builds so `Runtime.degradations: Vec<Degradation>`
+// retains a uniform serialized schema.
+#[cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 #[derive(Clone, Serialize)]
 pub(super) struct Degradation {
     pub(super) code: &'static str,

@@ -45,6 +45,8 @@ pub(crate) enum WriteError {
     SecretContent,
     #[error("configuration source is not UTF-8")]
     InvalidUtf8,
+    // Cross-platform error enum matched in `coordinator.rs`; only produced by the Unix `fsync` durability path.
+    #[cfg_attr(not(unix), allow(dead_code))]
     #[error("configuration source changed but durability is unconfirmed")]
     ChangedButNotDurable,
 }
@@ -496,6 +498,7 @@ mod unix_impl {
 
     /// Removes temporary files a killed process left in `directory` and returns their paths.
     /// Only call this before any write of this process can have staged one.
+    #[cfg(any(feature = "ebpf", test))]
     pub(crate) fn remove_stale_temporaries(directory: &Path) -> Vec<PathBuf> {
         let Ok(entries) = std::fs::read_dir(directory) else {
             return Vec::new();

@@ -50,6 +50,7 @@ enum Kind {
     FlowGap,
     OperationUpdated,
     GenerationChanged,
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     Log,
 }
 
@@ -109,6 +110,7 @@ impl Kind {
             Self::FlowGap => "flow.gap",
             Self::OperationUpdated => "operation.updated",
             Self::GenerationChanged => "generation.changed",
+            #[cfg(any(all(unix, feature = "ebpf"), test))]
             Self::Log => "log",
         }
     }
@@ -362,6 +364,7 @@ impl EventHub {
         self.publish_record(payload, Some(flow_id), None, epoch);
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(super) fn publish_log(&self, level: u8, target: &'static str, payload: Bytes, epoch: u64) {
         self.publish_record(
             Some((Kind::Log, payload)),
@@ -371,6 +374,7 @@ impl EventHub {
         );
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(super) fn reject_log(&self, epoch: u64) {
         self.publish_record(None, None, None, epoch);
     }
@@ -480,6 +484,7 @@ impl EventHub {
         out
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(super) fn capture_epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
     }

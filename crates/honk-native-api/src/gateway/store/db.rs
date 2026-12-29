@@ -5,7 +5,7 @@
 //! crash in between restarts from the old `head` that the client never saw replaced.
 
 use std::collections::HashMap;
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "ebpf", test)))]
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use honk_config::Config;
 use honk_config::diagnostic::{DetailedDiagnostic, DiagnosticSources, SettingPath};
 use honk_config::error::{DetailedConfigError, ErrorCategory};
+#[cfg(all(unix, any(feature = "ebpf", test)))]
 use honk_config::json_edit::{inline_sources, restore_listener_secrets};
 use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 use parking_lot::Mutex;
@@ -193,6 +194,7 @@ impl DbStore {
         Self::open(Arc::new(StateDb::open(data_dir)?), entry)
     }
 
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn state(&self) -> Arc<StateDb> {
         Arc::clone(&self.state)
     }
@@ -624,6 +626,7 @@ impl DbStore {
 
 /// The active revision as one runnable document, read without writing the db
 /// whether or not a daemon holds it open.
+#[cfg(all(unix, any(feature = "ebpf", test)))]
 pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, StoreError> {
     let (_directory, mut connection) = honk_provider::state::open_read_only(data_dir)?;
     let (root, revision, secrets) = {
@@ -659,6 +662,7 @@ pub(crate) fn export(data_dir: &Path, with_secrets: bool) -> Result<String, Stor
 }
 
 /// Writes `export` to a new private file; an existing `out` is never replaced.
+#[cfg(all(unix, any(feature = "ebpf", test)))]
 pub(crate) fn export_to(data_dir: &Path, out: &Path, with_secrets: bool) -> anyhow::Result<()> {
     let text = export(data_dir, with_secrets)
         .map_err(|error| anyhow::anyhow!("configuration db: {error}"))?;
@@ -698,6 +702,7 @@ pub(crate) fn export_to(data_dir: &Path, out: &Path, with_secrets: bool) -> anyh
 }
 
 /// A bare relative `out` has an empty parent, which names the current directory.
+#[cfg(all(unix, any(feature = "ebpf", test)))]
 fn publication_dir(out: &Path) -> &Path {
     out.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
