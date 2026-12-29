@@ -1,0 +1,80 @@
+[package]
+name = "honk-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Subscription/provider fetching, caching, state database, routed HTTP downloads, and configuration diagnostics (mirroring sing-box/provider/)"
+
+[lib]
+name = "honk_provider"
+path = "src/lib.rs"
+
+[features]
+default = []
+native_api = ["honk-dns/native_api", "honk-router/native_api"]
+test_support = ["honk-dns/test_support"]
+# Mirrors of the `honk-core` features that gate provider code paths.
+clash_api = ["dep:tracing-subscriber"]
+tailscale = []
+ebpf = ["dep:honk-ebpf-runtime"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-dns.workspace = true
+honk-ebpf-common.workspace = true
+honk-group = { workspace = true, default-features = false }
+honk-outbound = { workspace = true, default-features = false }
+honk-platform.workspace = true
+honk-router.workspace = true
+honk-transport.workspace = true
+
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+boring.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-boring.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, optional = true }
+url.workspace = true
+uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+honk-ebpf-runtime = { workspace = true, optional = true }
+libc.workspace = true
+nix.workspace = true
+
+[dev-dependencies]
+honk-dns = { workspace = true, features = ["test_support"] }
+honk-router = { workspace = true, features = ["test_support"] }
+tokio = { workspace = true, features = ["test-util"] }
+reqwest.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+futures-util = "0.3"
+h2.workspace = true
+rcgen.workspace = true
+tokio-tungstenite.workspace = true
+
+[lints]
+workspace = true

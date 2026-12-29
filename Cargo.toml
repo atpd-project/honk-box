@@ -21,6 +21,7 @@ members = [
     "crates/honk-service",
     "crates/honk-dns",
     "crates/honk-ebpf-runtime",
+    "crates/honk-provider",
 ]
 exclude = [
     "crates/honk-ebpf",
