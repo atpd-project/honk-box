@@ -70,7 +70,8 @@ test "$(dpkg-deb -f "$deb" Package)" = "honk-box"
 test "$(dpkg-deb -f "$deb" Architecture)" = "$deb_arch"
 test "$(dpkg-deb -f "$deb" Version)" = "0.1.0~rc.1-1"
 for field in Provides Replaces Conflicts; do
-  dpkg-deb -f "$deb" "$field" | grep -qw 'honk-box-server'
+  field_val=$(dpkg-deb -f "$deb" "$field")
+  grep -Eq '(^|[,[:space:]])honk-box-server([,[:space:]]|$)' <<<"$field_val"
 done
 
 contents=$(dpkg-deb --contents "$deb")
