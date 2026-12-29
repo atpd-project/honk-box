@@ -427,6 +427,7 @@ fn audited_message(message: &str) -> Option<&'static str> {
         }
         "native HTTP connection task failed" => Some("native HTTP connection task failed"),
         "native HTTP listener failed" => Some("native HTTP listener failed"),
+        "native HTTP listener recovered" => Some("native HTTP listener recovered"),
         "Publishing accepted subscription body" => Some("Publishing accepted subscription body"),
         "Subscription runtime publication applied" => {
             Some("Subscription runtime publication applied")
@@ -471,6 +472,9 @@ fn audited_message(message: &str) -> Option<&'static str> {
         "native_api: rejected cross-site request without allowed Origin" => {
             Some("native_api: rejected cross-site request without allowed Origin")
         }
+        "native_api: rejected anonymous write request" => {
+            Some("native_api: rejected anonymous write request")
+        }
         "native_api: authentication failed" => Some("native_api: authentication failed"),
         _ => None,
     }
@@ -483,7 +487,7 @@ impl Projection {
             return (WITHHELD, None);
         };
         let allowed = match target {
-            "honk_core::native_api::server" => {
+            "honk_native_api::gateway::server" => {
                 message.starts_with("native HTTP ") && message != "native HTTP request"
             }
             "honk_core::control::runtime" => matches!(
@@ -495,13 +499,16 @@ impl Projection {
             ),
             "honk_core" => message == "native API listener ready",
             // Only the refused-write line: other request lines stay withheld.
-            "honk_core::native_api::security" => {
+            // `log_request` pins `honk_core::native_api::security`, while
+            // throttled rejection warnings emit from `honk_native_api::gateway::security`.
+            "honk_core::native_api::security" | "honk_native_api::gateway::security" => {
                 (message == "native HTTP request" && self.reason.is_some())
                     || matches!(
                         message,
                         "native_api: rejected disallowed Host header"
                             | "native_api: rejected Origin not in allow_origins"
                             | "native_api: rejected cross-site request without allowed Origin"
+                            | "native_api: rejected anonymous write request"
                             | "native_api: authentication failed"
                     )
             }
@@ -513,8 +520,8 @@ impl Projection {
                     | "Configuration unchanged — retaining active runtime generation"
                     | "failed to reopen NFQUEUE after reload"
             ),
-            "honk_core::native_api" => message == "Runtime mode updated",
-            "honk_core::clash_api" => message == "clash mode updated",
+            "honk_native_api::gateway" => message == "Runtime mode updated",
+            "honk_clash_api::gateway::config" => message == "clash mode updated",
             "honk_provider::subscription::supervisor" => matches!(
                 message,
                 "Subscription runtime publication acknowledged"
