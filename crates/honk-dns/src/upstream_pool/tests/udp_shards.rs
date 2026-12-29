@@ -420,7 +420,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
 
     // Warm the cached primary shard on the single-permit budget.
     let mut wire = [0; 512];
-    let warm = pool.exchange_udp_shards(entry, address, &mock_dns_query(0x1111));
+    let warm_query = mock_dns_query(0x1111);
+    let warm = pool.exchange_udp_shards(entry, address, &warm_query);
     let serve_warm = async {
         let (_, peer) = server.recv_from(&mut wire).await.unwrap();
         let response = mock_dns_response(u16::from_be_bytes([wire[0], wire[1]]));
@@ -469,7 +470,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
     let cached_weak = Arc::downgrade(&cached);
     cached.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
     drop(cached);
-    let query_fut = pool.query("shards", &mock_dns_query(0x3333));
+    let query_3333 = mock_dns_query(0x3333);
+    let query_fut = pool.query("shards", &query_3333);
     let serve_query = async {
         let (_, peer) = server.recv_from(&mut wire).await.unwrap();
         let response = mock_dns_response(u16::from_be_bytes([wire[0], wire[1]]));

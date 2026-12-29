@@ -72,6 +72,7 @@ fn admit_score_attempt(
 }
 
 impl UpstreamPool {
+    #[cfg(all(unix, test))]
     pub(super) async fn udp_pool(
         &self,
         entry: &UpstreamEntry,
@@ -80,6 +81,7 @@ impl UpstreamPool {
         self.select_udp_pool(entry, address, &[], false).await
     }
 
+    #[cfg(all(unix, test))]
     pub(super) async fn select_udp_pool(
         &self,
         entry: &UpstreamEntry,
