@@ -38,7 +38,9 @@ FORBIDDEN_CORE_DEPS = {
 
 
 def prod_lines(text: str) -> int:
-    m = re.search(r"(?m)^#\[cfg\(test\)\]", text)
+    m = re.search(r"(?m)^#\[cfg\(test\)\]", text) or re.search(
+        r"(?m)^#\[cfg\(all\([^)\n]*\btest\b[^)\n]*\)\)\]\s*mod\s+tests\b", text
+    )
     return len((text[: m.start()] if m else text).splitlines())
 
 
