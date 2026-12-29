@@ -1613,4 +1613,279 @@ mod tests {
             ["inbounds", "endpoints", "engine_background"]
         );
     }
+
+    struct MockEbpfHandle {
+        tag: String,
+        fail_open: bool,
+        log: Arc<Mutex<Vec<&'static str>>>,
+        drain_count: Arc<std::sync::atomic::AtomicUsize>,
+        close_count: Arc<std::sync::atomic::AtomicUsize>,
+        drained: std::sync::atomic::AtomicBool,
+        closed: std::sync::atomic::AtomicBool,
+        router: parking_lot::Mutex<Option<Arc<dyn honk_inbound::InboundRouter>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl InboundHandle for MockEbpfHandle {
+        fn tag(&self) -> &str {
+            &self.tag
+        }
+        fn kind(&self) -> &'static str {
+            "ebpf"
+        }
+        async fn open(&self, router: &Arc<dyn honk_inbound::InboundRouter>) -> anyhow::Result<()> {
+            self.log.lock().push("ebpf_open");
+            if self.fail_open {
+                anyhow::bail!("injected ebpf open_epoch failure");
+            }
+            *self.router.lock() = Some(Arc::clone(router));
+            router.inbound_started(honk_adapter::InboundStatus {
+                tag: self.tag.clone(),
+                kind: "ebpf",
+                listen: None,
+                running: Box::new(|| true),
+                tun: None,
+            });
+            Ok(())
+        }
+        async fn pre_close_drain(&self, _fatal: bool) -> anyhow::Result<()> {
+            if !self.drained.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                self.drain_count
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.log.lock().push("ebpf_drain");
+            }
+            Ok(())
+        }
+        async fn close(&self) -> anyhow::Result<()> {
+            self.pre_close_drain(true).await?;
+            if let Some(router) = self.router.lock().take() {
+                router.inbound_stopped(&self.tag);
+            }
+            if !self.closed.swap(true, std::sync::atomic::Ordering::AcqRel) {
+                self.close_count
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                self.log.lock().push("ebpf_close");
+            }
+            Ok(())
+        }
+    }
+
+    struct MockEbpfFactory {
+        handle: Arc<MockEbpfHandle>,
+        taken: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl InboundFactory for MockEbpfFactory {
+        async fn create_and_prepare(
+            &self,
+            _cfg: &honk_config::inbound::InboundConfig,
+            _router: &Arc<dyn honk_inbound::InboundRouter>,
+        ) -> anyhow::Result<Arc<dyn InboundHandle>> {
+            anyhow::ensure!(
+                !self.taken.swap(true, std::sync::atomic::Ordering::AcqRel),
+                "ebpf inbound factory was already consumed; recovering or adding an ebpf inbound requires restarting honk-box"
+            );
+            Ok(Arc::clone(&self.handle) as Arc<dyn InboundHandle>)
+        }
+    }
+
+    fn free_loopback_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn open_failure_unwinds_prepared_ebpf_and_started_sockets() {
+        let directory = tempfile::tempdir().unwrap();
+        let socks_port = free_loopback_port();
+        let cfg = Config::from_json_str(
+            &serde_json::json!({
+                "experimental": {"runtime": {"data_dir": directory.path()}},
+                "inbounds": [
+                    {"type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false},
+                    {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socks_port}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let core =
+            crate::engine::EngineCore::build_with_options(&cfg, None, None, None, true, None)
+                .unwrap();
+        let flow_router = core.flow_router();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let drain_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let close_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handle = Arc::new(MockEbpfHandle {
+            tag: "ebpf-in".into(),
+            fail_open: true,
+            log: Arc::clone(&log),
+            drain_count: Arc::clone(&drain_count),
+            close_count: Arc::clone(&close_count),
+            drained: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            router: parking_lot::Mutex::new(None),
+        });
+        let factory = Arc::new(MockEbpfFactory {
+            handle,
+            taken: std::sync::atomic::AtomicBool::new(false),
+        });
+        let rt = assemble_box_runtime(
+            &cfg,
+            RuntimeAssembly {
+                core: Arc::clone(&core),
+                inbound_router: Arc::clone(&flow_router) as Arc<dyn honk_inbound::InboundRouter>,
+                ebpf_factory: Some(factory),
+                background: EngineBackgroundComponent::new(core),
+            },
+        )
+        .unwrap();
+
+        let err = rt.start().await.expect_err("open failure must unwind");
+        assert!(err.to_string().contains("injected ebpf open_epoch failure"));
+        assert_eq!(*log.lock(), vec!["ebpf_open", "ebpf_drain", "ebpf_close"]);
+        assert_eq!(drain_count.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(close_count.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert!(flow_router.inbounds().is_empty());
+        // Socket port must be released cleanly after rollback.
+        let _rebound = std::net::TcpListener::bind(("127.0.0.1", socks_port))
+            .expect("socks socket must be closed on open-fail unwind");
+    }
+
+    #[tokio::test]
+    async fn double_close_and_abort_close_race_are_idempotent() {
+        let drain_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let close_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handle = Arc::new(MockEbpfHandle {
+            tag: "ebpf-in".into(),
+            fail_open: false,
+            log: Arc::new(Mutex::new(Vec::new())),
+            drain_count: Arc::clone(&drain_count),
+            close_count: Arc::clone(&close_count),
+            drained: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            router: parking_lot::Mutex::new(None),
+        });
+        let (r1, r2, r3) =
+            tokio::join!(handle.pre_close_drain(true), handle.close(), handle.close(),);
+        r1.unwrap();
+        r2.unwrap();
+        r3.unwrap();
+        assert_eq!(drain_count.load(std::sync::atomic::Ordering::Acquire), 1);
+        assert_eq!(close_count.load(std::sync::atomic::Ordering::Acquire), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_reload_leaves_live_ebpf_and_sockets_untouched() {
+        let directory = tempfile::tempdir().unwrap();
+        let socks_port = free_loopback_port();
+        let cfg = Config::from_json_str(
+            &serde_json::json!({
+                "experimental": {"runtime": {"data_dir": directory.path()}},
+                "inbounds": [
+                    {"type": "ebpf", "tag": "ebpf-in", "nfqueue_enable": false, "dial_mode": "domain"},
+                    {"type": "socks", "tag": "socks-in", "listen": "127.0.0.1", "listen_port": socks_port}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let core =
+            crate::engine::EngineCore::build_with_options(&cfg, None, None, None, true, None)
+                .unwrap();
+        let flow_router = core.flow_router();
+        let handle = Arc::new(MockEbpfHandle {
+            tag: "ebpf-in".into(),
+            fail_open: false,
+            log: Arc::new(Mutex::new(Vec::new())),
+            drain_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            close_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            drained: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            router: parking_lot::Mutex::new(None),
+        });
+        let factory = Arc::new(MockEbpfFactory {
+            handle,
+            taken: std::sync::atomic::AtomicBool::new(false),
+        });
+        let rt = assemble_box_runtime(
+            &cfg,
+            RuntimeAssembly {
+                core: Arc::clone(&core),
+                inbound_router: Arc::clone(&flow_router) as Arc<dyn honk_inbound::InboundRouter>,
+                ebpf_factory: Some(factory),
+                background: EngineBackgroundComponent::new(core),
+            },
+        )
+        .unwrap();
+        rt.start().await.unwrap();
+
+        // Structural change must fail closed.
+        let mut bad = cfg.clone();
+        bad.ebpf_inbound_mut().tproxy_port += 1;
+        let err = match rt.prepare_reload(&cfg, &bad).await {
+            Ok(_) => panic!("structural ebpf change must be rejected"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("inbounds.ebpf"), "{err:#}");
+
+        // Removal must fail closed.
+        let mut removed = cfg.clone();
+        removed
+            .inbounds
+            .retain(|i| i.kind() != honk_config::inbound::InboundType::Ebpf);
+        let err = match rt.prepare_reload(&cfg, &removed).await {
+            Ok(_) => panic!("removing ebpf inbound must be rejected"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("inbounds.ebpf"), "{err:#}");
+
+        // dial_mode-only change is hot-reloadable.
+        let mut dial_only = cfg.clone();
+        dial_only.ebpf_inbound_mut().dial_mode = "ip".into();
+        assert!(rt.prepare_reload(&cfg, &dial_only).await.unwrap().is_none());
+
+        // Live ebpf and socks inbounds stay registered after rejected reloads.
+        let tags: Vec<_> = flow_router
+            .inbounds()
+            .into_iter()
+            .map(|i| i.tag.clone())
+            .collect();
+        assert!(tags.contains(&"ebpf-in".to_owned()), "{tags:?}");
+        assert!(tags.contains(&"socks-in".to_owned()), "{tags:?}");
+        rt.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_ebpf_inbound_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut cfg = Config::from_json_str(
+            &serde_json::json!({
+                "experimental": {"runtime": {"data_dir": directory.path()}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for tag in ["ebpf-1", "ebpf-2"] {
+            cfg.inbounds
+                .push(honk_config::inbound::InboundConfig::from_ebpf(
+                    tag.into(),
+                    honk_config::inbound::EbpfInboundConfig::default(),
+                ));
+        }
+        let core =
+            crate::engine::EngineCore::build_with_options(&cfg, None, None, None, true, None)
+                .unwrap();
+        let router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
+        let comp = InboundComponent::new(cfg.inbounds, router);
+        let err = comp
+            .start(StartStage::Initialize)
+            .await
+            .expect_err("duplicate ebpf inbound must fail Initialize");
+        assert!(
+            err.to_string().contains("duplicate-ebpf-inbound"),
+            "{err:#}"
+        );
+    }
 }

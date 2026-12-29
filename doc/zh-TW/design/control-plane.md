@@ -433,7 +433,17 @@ Native cold/warm HTTP probe 與 URLTest 共用 dial/TLS/ALPN 和 H1/H2 exchange�
 
 顯式啟用已提交 routing/config 後，若 backend mode 重置失敗，保留先前的 mode/source，但各項設定已恢復為已接受的值。交易報告 committed-degraded 並關閉 admission，operation 失敗。這不表示 mode 已重置為 Rule，也不表示舊設定仍生效。
 
-原生 mode 資源暫緩提供：固定 PUT 契約無法表達生命週期衝突，也無法表達 owner/backend 不可用；同一 capability 覆蓋讀寫，所以 GET/HEAD/PUT 均傳回 `404 capability_not_supported`。內部臨時模式、Clash 控制與上述啟用 reset 不受影響。
+原生 `GET/PUT /api/v1/x-honk/runtime/mode` 已依 `gateway.rs` 啟用：讀寫與 Clash 共用 `DatapathFlagsHandle` / `EngineCore::mode_controller()`；無模式 owner 時傳回 `503 temporarily_unavailable`，非法模式傳回 `422 unsupported_value`。內部臨時模式、Clash 控制與上述啟用 reset 不受影響。
+
+### 通用單例 `ebpf` inbound 生命週期（`BoxRuntime`）
+
+`BoxRuntime` 在 `[1]` 槽位無條件註冊 `InboundComponent`（`[ntp, inbounds, tailscale?, endpoints, engine_background]`），不再依 `InboundType::Ebpf` 過濾。socket/TUN 監聽器保留在可熱切換的 `LiveSet` 中；**永久單執行個體**的 `ebpf` inbound 透過無環 trait `InboundHandle` / `InboundFactory`（`crates/honk-core/src/box_runtime/inbound_handle.rs`）與 `GatewayEbpfFactory`（`crates/honk-core/src/runtime/ebpf_component.rs`）統一託管：
+
+- **缺失 / 重複 / 已消費均 fail-closed：** 多個 `ebpf` 條目在驗證與 `Initialize` 階段以 `duplicate-ebpf-inbound` 拒絕；無 `ebpf_factory` 的建置傳回 `"eBPF inbound is not included in this build"`；直接經 `honk-inbound` 啟動傳回 `"inbound '<tag>' (ebpf) requires a registered datapath factory"`。`GatewayEbpfFactory` 僅持有一次性 `(ControlPlane, fatal_tx)`，一旦消費（含 `prepare` 失敗後），只能透過重新啟動行程恢復。
+- **冪等狀態機與回復：** `EbpfDatapathHandle` 沿 `Idle -> Prepared -> Running -> Drained -> Closed` 單調轉移。`open()` 的 Step A（`open_epoch`）失敗時尚未來得及安裝 executor 或 spawn 任務，`BoxRuntime::start()` 立即執行 `pre_close_drain(true)` 並先關閉 socket/TUN 再呼叫 `finalize_shutdown()`。`ebpf_live` 使用同步 `parking_lot::Mutex`，絕不跨 `.await` 持鎖。
+- **Drain 逾時與二次訊號升級：** `pre_close_drain` 執行於 `close_within_limit` 10s 之外，受 25s `EBPF_DRAIN_TIMEOUT` 約束（位於 systemd `TimeoutStopSec=30` 內）；關閉期間收到第二個 `SIGINT`/`SIGTERM` 時記錄警告並立即結束（`130`/`143`）。
+- **`userspace_only` 回退：** Linux/Android 啟用 `ebpf` 特性但設定不含 `ebpf` inbound 時，`prepare_control_fallback` 仍準備 `ControlPlane`，但不向 `FlowRouter` 發布偽造的 `"ebpf"` `InboundStatus`。
+- **重載守衛（`inbounds.ebpf`）：** `EbpfInboundConfig::structural_eq` 透過窮盡解構比較除 `dial_mode` 外的全部 11 個欄位（含 `effective_tag()`）；`dial_mode` 保持可熱重載，結構變更或增刪（含全預設 `ebpf` inbound）均需重新啟動。
 
 ### 終止所有權
 

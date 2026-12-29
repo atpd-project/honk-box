@@ -437,7 +437,10 @@ impl InboundEntry {
         cfg.validate().map_err(anyhow::Error::msg)?;
         let cfg = cfg.clone();
         if matches!(cfg, InboundConfig::Ebpf(_)) {
-            anyhow::bail!("ebpf inbound is managed by the gateway datapath");
+            anyhow::bail!(
+                "inbound '{}' (ebpf) requires a registered datapath factory",
+                cfg.tag()
+            );
         }
         let (shutdown_tx, shutdown) = InboundShutdown::new_pair();
         let tracker = TaskTracker::new();
