@@ -635,6 +635,11 @@ fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
     let config_path = directory.path().join("config.json");
     let data_dir = directory.path().join("data");
     let log_path = directory.path().join("log");
+    let api_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
     std::fs::write(
         &config_path,
         serde_json::json!({
@@ -643,7 +648,7 @@ fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
             "experimental": {
                 "native_api": {
                     "enabled": true,
-                    "listen": "127.0.0.1:0",
+                    "listen": format!("127.0.0.1:{api_port}"),
                     "config_write": true,
                     "secret": "test-store-db-secret"
                 },
