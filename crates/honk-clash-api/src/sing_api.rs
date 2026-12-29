@@ -129,18 +129,6 @@ impl Listeners {
         Ok(Self::serve(bound, config, engine))
     }
 
-    async fn add(
-        &mut self,
-        config: &ApiServiceConfig,
-        engine: &Engine,
-        log_level: &str,
-        data_dir: &Path,
-    ) -> anyhow::Result<SocketAddr> {
-        let (listener, listen) = bind_one(config).await?;
-        self.serve_one(config, listener, listen, engine, log_level, data_dir);
-        Ok(listen)
-    }
-
     fn serve_one(
         &mut self,
         config: &ApiServiceConfig,

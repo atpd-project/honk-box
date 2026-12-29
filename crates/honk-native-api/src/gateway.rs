@@ -1962,10 +1962,26 @@ mod tests {
         cfg.experimental.native_api.allow_anonymous = true;
         cfg.ensure_builtin_nodes();
 
-        let resolver = honk_dns::DnsResolver::new(&cfg.dns).unwrap();
+        let err = ControlPlane::new(
+            cfg.clone(),
+            Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
+            honk_router::Router::new(&[], "direct").unwrap(),
+            Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
+            honk_dns::DnsResolver::new(&cfg.dns).unwrap(),
+            honk_dns::DnsResolver::new(&cfg.dns).unwrap().forwarder(),
+        )
+        .err()
+        .expect("non-loopback allow_anonymous must be rejected at admission");
+        assert!(err.to_string().contains("allow_anonymous"), "{err}");
+
+        // Even if constructed directly without admission, Security refuses anonymous
+        // access on non-loopback binds (and deny_public never bypasses auth).
+        let mut runtime_cfg = cfg.clone();
+        runtime_cfg.experimental.native_api.secret = "non-loopback-secret".into();
+        let resolver = honk_dns::DnsResolver::new(&runtime_cfg.dns).unwrap();
         let forwarder = resolver.forwarder();
         let mut control = ControlPlane::new(
-            cfg,
+            runtime_cfg,
             Box::new(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()),
             honk_router::Router::new(&[], "direct").unwrap(),
             Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap()),
@@ -1973,16 +1989,25 @@ mod tests {
             forwarder,
         )
         .unwrap();
-        let non_loopback_state = Arc::new(
-            NativeState::new(
-                &mut control,
-                "0.0.0.0:9080".parse().unwrap(),
-                SystemTime::now(),
-                Instant::now(),
-            )
-            .await
-            .unwrap(),
-        );
+        let mut non_loopback_state = NativeState::new(
+            &mut control,
+            "0.0.0.0:9080".parse().unwrap(),
+            SystemTime::now(),
+            Instant::now(),
+        )
+        .await
+        .unwrap();
+        let anon_cfg = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            allow_anonymous: true,
+            ..NativeApiConfig::default()
+        };
+        non_loopback_state.security = Arc::new(security::Security::new(
+            &anon_cfg,
+            "0.0.0.0:9080".parse().unwrap(),
+        ));
+        let non_loopback_state = Arc::new(non_loopback_state);
         let app = router(non_loopback_state)
             .layer(axum::Extension(Peer("192.168.1.50".parse().unwrap())));
 

@@ -56,6 +56,7 @@ fn test_config() -> Config {
         ..Default::default()
     };
     let mut config = Config::default();
+    config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
     config.extend_nodes([a, b]);
     config.push_group(group);
     config
@@ -1931,6 +1932,7 @@ async fn test_nested_group_delay_endpoints() {
         ..Default::default()
     };
     let mut config = Config::default();
+    config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
     config.extend_nodes([a, b]);
     config.extend_groups([parent, sub]);
     let app = spawn_app_with_config(config, "", "").await;

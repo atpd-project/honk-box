@@ -122,7 +122,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
             let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
             return honk_core::handle_clash_command_with_native(&cli, Some(&bridge)).await;
         }
-        let result = honk_core::run_with_apis(
+        let result = Box::pin(honk_core::run_with_apis(
             cli,
             #[cfg(feature = "clash_api")]
             Some(Box::new(honk_clash_api::gateway::from_launch)),
@@ -131,7 +131,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
             Some(Box::new(
                 honk_native_api::gateway::GatewayNativeApiBridge::new(),
             )),
-        )
+        ))
         .await;
         launch::log_fatal_result(result)
     })
