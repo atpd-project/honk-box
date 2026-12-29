@@ -286,6 +286,7 @@ impl Settings {
             );
         }
     }
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     pub(crate) fn flow_recording(&self) -> bool {
         self.values.lock().active()[0]
     }
