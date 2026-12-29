@@ -141,10 +141,8 @@ impl Security {
         let anonymous_loopback = config.secret.is_empty()
             && !config.password_auth
             && config.allow_anonymous_loopback
-            && listen.ip().is_loopback();
-        let anonymous = config.secret.is_empty()
-            && !config.password_auth
-            && (config.allow_anonymous || anonymous_loopback || config.deny_public);
+            && listen.ip().to_canonical().is_loopback();
+        let anonymous = anonymous_loopback;
         Self {
             guesses: SecretGuesses::default(),
             expected: (!config.secret.is_empty())

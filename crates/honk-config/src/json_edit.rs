@@ -387,7 +387,7 @@ pub fn remove_subscription_source(
 }
 
 /// Remove every `secret` key inside `experimental.native_api`, `experimental.clash_api`
-/// and the `services[]` of type `api`.
+/// and the `services[]` of type `api` or `mcp`.
 pub fn strip_listener_secrets(content: &str) -> Result<String, SourceEditError> {
     let mut root: Value = serde_json::from_str(content).map_err(|_| SourceEditError::default())?;
     if let Some(exp) = root
@@ -658,4 +658,32 @@ fn is_sing_box_group_type(kind: &str) -> bool {
         kind.to_ascii_lowercase().as_str(),
         "selector" | "urltest" | "loadbalance" | "roundrobin" | "fallback" | "score"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    #[test]
+    fn mcp_service_secret_is_visited_and_stripped() {
+        let raw = r#"{"services":[{"type":"mcp","enabled":true,"secret":"mcp-secret-token-123"}]}"#;
+        let snapshot = SourceSnapshot {
+            path: PathBuf::from("config.json"),
+            content: Arc::from(raw),
+            parent: None,
+            source: crate::diagnostic::DiagnosticSources::new(None).root(),
+            contains_api_secret: true,
+            loaded_at: SystemTime::now(),
+        };
+        let mut seen = Vec::new();
+        visit_listener_secret_values(&snapshot, |value| seen.push(value.to_owned())).unwrap();
+        assert_eq!(seen, vec!["mcp-secret-token-123"]);
+
+        let stripped = strip_listener_secrets(raw).unwrap();
+        assert!(!stripped.contains("mcp-secret-token-123"));
+        assert!(!stripped.contains("\"secret\""));
+    }
 }

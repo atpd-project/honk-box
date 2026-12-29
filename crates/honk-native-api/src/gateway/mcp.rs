@@ -3,7 +3,6 @@
 //! Reuses the in-process Native API handlers without extra network hops,
 //! external binaries, or duplicated business logic.
 
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +42,7 @@ pub(super) fn route() -> MethodRouter<Arc<NativeState>> {
 async fn handle_post(
     State(state): State<Arc<NativeState>>,
     Extension(id): Extension<RequestId>,
+    Extension(peer): Extension<Peer>,
     request: Request,
 ) -> Response {
     let anonymous = request.extensions().get::<AnonymousCaller>().is_some();
@@ -56,6 +56,7 @@ async fn handle_post(
     let api = Embedded {
         state,
         id,
+        peer,
         anonymous,
     };
     mcp::answer(&server, &api, &raw).await
@@ -65,6 +66,7 @@ async fn handle_post(
 struct Embedded {
     state: Arc<NativeState>,
     id: RequestId,
+    peer: Peer,
     anonymous: bool,
 }
 
@@ -72,8 +74,7 @@ impl McpApi for Embedded {
     async fn call(&self, request: ApiRequest) -> Result<Value, String> {
         let mut req = mcp::http_request(request)?;
         req.extensions_mut().insert(self.id.clone());
-        req.extensions_mut()
-            .insert(Peer(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        req.extensions_mut().insert(self.peer);
         if self.anonymous {
             req.extensions_mut().insert(AnonymousCaller);
         }
@@ -116,5 +117,40 @@ impl McpApi for Embedded {
             }
         }
         Ok(watch.finish(timed_out))
+    }
+}
+
+#[cfg(test)]
+#[cfg(all(unix, feature = "ebpf"))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn embedded_call_forwards_real_peer() {
+        let data = tempfile::tempdir().unwrap();
+        let db = Arc::new(honk_provider::state::StateDb::open(data.path()).unwrap());
+        let auth = Arc::new(crate::gateway::auth::Auth::open(db).unwrap());
+        let mut state = crate::gateway::tests::state().await;
+        Arc::get_mut(&mut state).unwrap().auth = Some(auth);
+        let api = Embedded {
+            state,
+            id: RequestId("mcp-peer-test".into()),
+            peer: Peer("8.8.8.8".parse().unwrap()),
+            anonymous: false,
+        };
+        let err = api
+            .call(ApiRequest {
+                method: "POST",
+                path: "/api/v1/auth/setup".into(),
+                body: Some(json!({"username":"admin","password":"correct horse battery"})),
+                headers: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("HTTP 403"),
+            "expected public peer rejection, got {err}"
+        );
     }
 }

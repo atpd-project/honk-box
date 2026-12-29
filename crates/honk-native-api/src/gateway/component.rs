@@ -85,10 +85,8 @@ impl UnifiedNativeApiComponent {
         })?;
         anyhow::ensure!(
             settings.credentialed()
-                || settings.allow_anonymous
-                || settings.deny_public
                 || (settings.allow_anonymous_loopback && listen.ip().to_canonical().is_loopback()),
-            "native API requires a secret, password login, or explicitly anonymous access"
+            "native API requires a secret or password login; loopback read-only access requires allow_anonymous_loopback=true"
         );
         Ok(Some(Self {
             engine,

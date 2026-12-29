@@ -1235,10 +1235,6 @@ async fn set_runtime_mode(
         mode = updated.mode.as_str(),
         message = "Runtime mode updated"
     );
-    state
-        .observation
-        .events
-        .publish("runtime.updated", serde_json::json!({}), None);
     Ok(Json(runtime_mode_response(&updated)).into_response())
 }
 
@@ -1872,6 +1868,17 @@ mod tests {
         control.publish_phase(EnginePhase::Running);
         let control_client = honk_core::control::ControlClient::new(control.command_sender());
         let control_task = tokio::spawn(async move { control.serve_control_commands().await });
+        state.observation.attach_for_test();
+        let runtime_updates = || {
+            state
+                .observation
+                .events
+                .buffered_kinds()
+                .into_iter()
+                .filter(|kind| *kind == "runtime.updated")
+                .count()
+        };
+        let updates_before = runtime_updates();
 
         let switched_resp = app
             .clone()
@@ -1888,6 +1895,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(switched_resp.status(), StatusCode::OK);
+        assert_eq!(runtime_updates(), updates_before + 1);
         let switched: serde_json::Value = serde_json::from_slice(
             &axum::body::to_bytes(switched_resp.into_body(), 65536)
                 .await
@@ -1943,7 +1951,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn allow_anonymous_admits_non_loopback_without_credentials_and_blocks_cross_site() {
+    async fn non_loopback_anonymous_and_deny_public_do_not_bypass_auth() {
         use tower::ServiceExt as _;
 
         let mut cfg = Config::default();
@@ -1965,7 +1973,7 @@ mod tests {
             forwarder,
         )
         .unwrap();
-        let state = Arc::new(
+        let non_loopback_state = Arc::new(
             NativeState::new(
                 &mut control,
                 "0.0.0.0:9080".parse().unwrap(),
@@ -1975,7 +1983,7 @@ mod tests {
             .await
             .unwrap(),
         );
-        let app = router(Arc::clone(&state))
+        let app = router(non_loopback_state)
             .layer(axum::Extension(Peer("192.168.1.50".parse().unwrap())));
 
         let discovery_resp = app
@@ -1996,11 +2004,10 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(discovery["auth"]["anonymous"], true);
+        assert_eq!(discovery["auth"]["anonymous"], false);
         assert_eq!(discovery["auth"]["anonymous_loopback"], false);
 
         let version_resp = app
-            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
@@ -2010,14 +2017,44 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(version_resp.status(), StatusCode::OK);
+        assert_eq!(version_resp.status(), StatusCode::UNAUTHORIZED);
 
-        let cross_site = app
+        let deny_public_cfg = NativeApiConfig {
+            enabled: true,
+            listen: "0.0.0.0:9080".into(),
+            deny_public: true,
+            ..NativeApiConfig::default()
+        };
+        let deny_public_security =
+            security::Security::new(&deny_public_cfg, "0.0.0.0:9080".parse().unwrap());
+        assert!(!deny_public_security.anonymous());
+        assert!(!deny_public_security.anonymous_loopback());
+        assert!(deny_public_security.allows_peer("192.168.1.50".parse().unwrap()));
+        assert!(!deny_public_security.allows_peer("8.8.8.8".parse().unwrap()));
+
+        let loopback_state = state().await;
+        let loopback_app =
+            router(loopback_state).layer(axum::Extension(Peer("127.0.0.1".parse().unwrap())));
+
+        let loopback_ok = loopback_app
             .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
-                    .header("host", "192.168.1.1:9080")
+                    .header("host", "127.0.0.1:9080")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(loopback_ok.status(), StatusCode::OK);
+
+        let cross_site = loopback_app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/v1/version")
+                    .header("host", "127.0.0.1:9080")
                     .header("sec-fetch-site", "cross-site")
                     .body(axum::body::Body::empty())
                     .unwrap(),
@@ -2026,11 +2063,11 @@ mod tests {
             .unwrap();
         assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
 
-        let stray_bearer = app
+        let stray_bearer = loopback_app
             .oneshot(
                 axum::http::Request::builder()
                     .uri("/api/v1/version")
-                    .header("host", "192.168.1.1:9080")
+                    .header("host", "127.0.0.1:9080")
                     .header("authorization", "Bearer unexpected")
                     .body(axum::body::Body::empty())
                     .unwrap(),

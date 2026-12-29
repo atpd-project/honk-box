@@ -141,7 +141,8 @@ async fn every_masked_listener_secret_is_refused_in_written_content() {
                     "clash_api": {"secret": QUOTED}
                 },
                 "services": [
-                    {"type": "api", "listen": "127.0.0.1:9095", "secret": "api-service-token"}
+                    {"type": "api", "listen": "127.0.0.1:9095", "secret": "api-service-token"},
+                    {"type": "mcp", "enabled": false, "secret": "mcp-service-token"}
                 ]
             }))
             .unwrap(),
@@ -171,6 +172,7 @@ async fn every_masked_listener_secret_is_refused_in_written_content() {
         "overridden-listener-token",
         QUOTED,
         "api-service-token",
+        "mcp-service-token",
     ] {
         let copied = format!(
             "{}\n",
@@ -205,5 +207,62 @@ async fn stored_listener_secret_is_refused_in_written_content_in_db_mode() {
         json!({"reason":"listener_secret_in_content"})
     );
     assert_eq!(store.head(), Ok(Some(1)));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn redacted_placeholder_is_rejected_with_bad_request_and_no_write() {
+    let fixture = Fixture::new_custom(Access::Admin, false, |root, files| {
+        std::fs::create_dir_all(root.join("config.d")).unwrap();
+        let main = files.get_mut("main.json").unwrap();
+        let mut parsed: Value = serde_json::from_str(main).unwrap();
+        parsed["include"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("config.d/*.json"));
+        *main = serde_json::to_string_pretty(&parsed).unwrap();
+        files.insert("editable.json", GROUP.into());
+    })
+    .await;
+    let config = fixture.get(CONFIG).await;
+    let locked = source(&config, &fixture.originals["locked.json"]);
+    let before = disk(fixture.directory.path());
+    let poisoned = "{\"_note\":\"<redacted>\"}\n";
+    error(
+        fixture.replace(locked, poisoned).send().await.unwrap(),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    error(
+        create(&fixture, "config.d/poisoned.json", poisoned)
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    let group = &fixture.get("/api/v1/groups").await[0];
+    let path = format!("/api/v1/groups/{}", group["id"].as_str().unwrap());
+    let revision = fixture.get(&path).await["config_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    error(
+        fixture
+            .request(Method::PATCH, &format!("{path}/config"))
+            .header("if-match", format!("\"{revision}\""))
+            .header("content-type", "application/json-patch+json")
+            .body(json!([{"op":"replace","path":"/config/final","value":"<redacted>"}]).to_string())
+            .send()
+            .await
+            .unwrap(),
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+    )
+    .await;
+    assert_eq!(disk(fixture.directory.path()), before);
+    assert_eq!(fixture.reloads.load(Ordering::SeqCst), 0);
     fixture.shutdown().await;
 }

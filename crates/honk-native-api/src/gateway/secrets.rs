@@ -51,11 +51,15 @@ impl ListenerSecrets {
 
     /// Adds the effective secrets of `config`.
     pub(crate) fn with_config(self, config: &Config) -> Self {
-        config.api_services().fold(
+        let secrets = config.api_services().fold(
             self.with_secret(&config.experimental.native_api.secret)
                 .with_secret(&config.experimental.clash_api.secret),
             |secrets, api| secrets.with_secret(&api.secret),
-        )
+        );
+        match config.mcp() {
+            Some(mcp) => secrets.with_secret(&mcp.secret),
+            None => secrets,
+        }
     }
 
     pub(crate) fn merged(self, other: &Self) -> Self {
@@ -282,6 +286,22 @@ mod tests {
         assert_eq!(
             secrets.mask("ordinary content"),
             ("ordinary content".into(), false)
+        );
+    }
+
+    #[test]
+    fn with_config_masks_mcp_secret() {
+        let mut config = Config::default();
+        config.set_mcp(Some(honk_config::experimental::McpServiceConfig {
+            enabled: true,
+            secret: "mcp-config-secret-123".into(),
+            ..Default::default()
+        }));
+        let secrets = ListenerSecrets::from_config(&config);
+        assert!(secrets.contains("Bearer mcp-config-secret-123"));
+        assert_eq!(
+            secrets.mask("token=mcp-config-secret-123"),
+            ("token=<redacted>".into(), true)
         );
     }
 }
