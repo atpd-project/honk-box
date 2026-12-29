@@ -15,6 +15,7 @@ members = [
     "crates/honk-router",
     "crates/protocol/*",
     "crates/honk-outbound",
+    "crates/honk-group",
 ]
 exclude = [
     "crates/honk-ebpf",
