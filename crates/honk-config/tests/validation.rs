@@ -666,6 +666,13 @@ mod native_api {
         for native in [
             serde_json::json!({"enabled":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous_loopback":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":"192.168.1.1:9080","allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":"169.254.1.1:9080","allow_anonymous":true}),
+            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","deny_public":true}),
+            serde_json::json!({"enabled":true,"listen":"192.168.1.1:9080","deny_public":true}),
+            serde_json::json!({"enabled":true,"listen":"169.254.1.1:9080","deny_public":true}),
+            serde_json::json!({"enabled":true,"listen":"127.0.0.1:9080","deny_public":true}),
             serde_json::json!({"enabled":true,"password_auth":true,"allow_anonymous":true}),
             serde_json::json!({"enabled":true,"listen":":9080","secret":"PRIVATE"}),
             serde_json::json!({"enabled":true,"listen":"localhost:9080","secret":"PRIVATE"}),
@@ -704,7 +711,6 @@ mod native_api {
             serde_json::json!({}),
             serde_json::json!({"enabled":true,"allow_anonymous_loopback":true}),
             serde_json::json!({"enabled":true,"listen":"[::1]:9080","allow_anonymous_loopback":true}),
-            serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","allow_anonymous":true}),
             serde_json::json!({"enabled":true,"listen":"0.0.0.0:9080","secret":"PRIVATE-TOKEN"}),
         ] {
             let config: Config =

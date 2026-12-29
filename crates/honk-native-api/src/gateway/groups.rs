@@ -414,6 +414,9 @@ pub(super) async fn patch(
     let path = request.uri().path().to_owned();
     let bytes = super::body::buffered(request.into_body()).await;
     let operations = super::body::value(&bytes, invalid)?;
+    if honk_adapter::refuse_placeholder(&operations.to_string()).is_err() {
+        return Err(config::redacted_placeholder());
+    }
     let reservation = state.observation.operations.reserve(
         state.principal(),
         "PATCH",

@@ -253,6 +253,11 @@ pub(super) async fn mutate(
                         json!({"resource":"/nodes","field":"link"}),
                     ));
                 }
+                if honk_adapter::refuse_placeholder(&input.name).is_err()
+                    || honk_adapter::refuse_placeholder(&input.link).is_err()
+                {
+                    return Err(config::redacted_placeholder());
+                }
                 Mutation::CreateNode(input)
             }
             Action::CreateProvider => {
@@ -314,6 +319,15 @@ pub(super) async fn mutate(
                         "Provider cache requires global.store_subscribe",
                         json!({"resource":"/providers","field":"cache"}),
                     ));
+                }
+                if honk_adapter::refuse_placeholder(&input.name).is_err()
+                    || honk_adapter::refuse_placeholder(&input.url).is_err()
+                    || input
+                        .user_agent
+                        .as_deref()
+                        .is_some_and(|agent| honk_adapter::refuse_placeholder(agent).is_err())
+                {
+                    return Err(config::redacted_placeholder());
                 }
                 Mutation::CreateProvider(input)
             }

@@ -643,14 +643,19 @@ impl NativeApiConfig {
                 ));
             }
             if !self.credentialed()
-                && !(self.allow_anonymous
-                    || self.deny_public
-                    || (self.allow_anonymous_loopback && listen.ip().is_loopback()))
+                && !(self.allow_anonymous_loopback && listen.ip().to_canonical().is_loopback())
             {
-                return Err(invalid(
-                    "secret",
-                    "native API requires a secret, password login, or explicitly anonymous access",
-                ));
+                return if self.allow_anonymous {
+                    Err(invalid(
+                        "allow_anonymous",
+                        "experimental.native_api.allow_anonymous cannot bypass authentication on non-loopback addresses; configure secret or password_auth, or bind to loopback with allow_anonymous_loopback=true",
+                    ))
+                } else {
+                    Err(invalid(
+                        "secret",
+                        "native API requires a secret or password login; loopback read-only access requires allow_anonymous_loopback=true",
+                    ))
+                };
             }
         }
         if self

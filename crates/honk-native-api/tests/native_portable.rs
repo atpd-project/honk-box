@@ -166,9 +166,10 @@ async fn masked_edit_rejected_without_write() {
         .send()
         .await
         .unwrap();
-    assert!(
-        put_resp.status().is_client_error(),
-        "masked write-back must be rejected, got {}",
+    assert_eq!(
+        put_resp.status(),
+        reqwest::StatusCode::BAD_REQUEST,
+        "masked write-back must be rejected with 400 Bad Request, got {}",
         put_resp.status()
     );
     assert_eq!(

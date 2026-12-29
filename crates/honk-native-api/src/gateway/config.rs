@@ -620,6 +620,14 @@ pub(super) fn invalid() -> ApiError {
         None,
     )
 }
+pub(super) fn redacted_placeholder() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        ErrorCode::InvalidRequest,
+        "Configuration content contains the <redacted> placeholder; supply the real value",
+        None,
+    )
+}
 fn exists() -> ApiError {
     ApiError::new(
         StatusCode::CONFLICT,

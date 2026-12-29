@@ -153,6 +153,9 @@ pub(in crate::gateway) async fn replace(
     if replacement.content.len() > MAX_CONTENT_BYTES {
         return Err(too_large());
     }
+    if honk_adapter::refuse_placeholder(&replacement.content).is_err() {
+        return Err(redacted_placeholder());
+    }
     admit(state, "PUT", &path, key.as_deref(), &bytes, |reservation| {
         Work::Replace {
             source_id,
@@ -189,6 +192,9 @@ pub(in crate::gateway) async fn create(
     }
     if !new_source_path(&creation.path) {
         return Err(invalid());
+    }
+    if honk_adapter::refuse_placeholder(&creation.content).is_err() {
+        return Err(redacted_placeholder());
     }
     admit(
         state,
