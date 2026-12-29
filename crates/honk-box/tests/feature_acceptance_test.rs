@@ -1,0 +1,430 @@
+//! Feature-set acceptance tests for issue #362 (light protocols always on,
+//! heavy protocols fail closed with named feature errors, naive inbound stays
+//! independent of `naive_outbound`).
+
+use std::io::{Read as _, Write as _};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn serve_socks_echo() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut greeting = [0u8; 2];
+                if stream.read_exact(&mut greeting).is_err() {
+                    return;
+                }
+                let mut methods = vec![0u8; greeting[1].into()];
+                if stream.read_exact(&mut methods).is_err() {
+                    return;
+                }
+                if stream.write_all(&[5, 0]).is_err() {
+                    return;
+                }
+                let mut req = [0u8; 10];
+                if stream.read_exact(&mut req).is_err() {
+                    return;
+                }
+                if stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).is_err() {
+                    return;
+                }
+                let mut buf = [0u8; 256];
+                if let Ok(n) = stream.read(&mut buf)
+                    && n > 0
+                {
+                    let _ = stream.write_all(&buf[..n]);
+                }
+            });
+        }
+    });
+    addr
+}
+
+fn round_trip_socks_echo(inbound_port: u16, payload: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut stream = TcpStream::connect(("127.0.0.1", inbound_port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.write_all(&[5, 1, 0])?;
+    let mut method = [0u8; 2];
+    stream.read_exact(&mut method)?;
+    if method != [5, 0] {
+        return Err(std::io::Error::other("unexpected socks5 method"));
+    }
+    stream.write_all(&[5, 1, 0, 1, 192, 0, 2, 1, 0, 80])?;
+    let mut reply = [0u8; 10];
+    stream.read_exact(&mut reply)?;
+    if reply[1] != 0 {
+        return Err(std::io::Error::other("socks5 connect rejected"));
+    }
+    stream.write_all(payload)?;
+    let mut out = vec![0u8; payload.len()];
+    stream.read_exact(&mut out)?;
+    Ok(out)
+}
+
+#[test]
+fn minimal_build_serves_light_inbound_and_outbound_end_to_end() {
+    let upstream = serve_socks_echo();
+    let inbound_port = free_port();
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.json");
+    let log = directory.path().join("log");
+    let source = serde_json::json!({
+        "inbounds": [{
+            "type": "mixed",
+            "tag": "mixed-in",
+            "listen": "127.0.0.1",
+            "listen_port": inbound_port
+        }],
+        "outbounds": [{
+            "type": "socks",
+            "tag": "socks-out",
+            "server": "127.0.0.1",
+            "server_port": upstream.port()
+        }],
+        "route": { "final": "socks-out" },
+        "experimental": { "runtime": {
+            "data_dir": directory.path().join("data")
+        }}
+    });
+    std::fs::write(&config, source.to_string()).unwrap();
+    let output = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&config)
+        .env("HONK_RUNTIME_DIR", directory.path())
+        .stdin(Stdio::null())
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+    let payload = b"honk-light-loopback";
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut echoed = None;
+    while echoed.is_none() && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        match round_trip_socks_echo(inbound_port, payload) {
+            Ok(bytes) => echoed = Some(bytes),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+    let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+    assert_eq!(echoed.as_deref(), Some(payload.as_slice()), "{log}");
+}
+
+#[cfg(any(
+    not(feature = "quic"),
+    not(feature = "naive_outbound"),
+    not(feature = "mcp"),
+    not(feature = "acme"),
+    not(feature = "clash_api"),
+))]
+fn run_with_timeout(cmd: &mut Command, label: &str) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let log_path = dir.path().join("out.log");
+    let out = std::fs::File::create(&log_path).unwrap();
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let text = String::from_utf8_lossy(&std::fs::read(&log_path).unwrap()).into_owned();
+    let status = status.unwrap_or_else(|| panic!("{label} hung past 15s: {text}"));
+    (status.success(), text)
+}
+
+#[cfg(not(feature = "quic"))]
+#[test]
+fn hysteria2_inbound_and_outbound_fail_closed_without_quic() {
+    let directory = tempfile::tempdir().unwrap();
+    let cert_path = directory.path().join("cert.pem");
+    let key_path = directory.path().join("key.pem");
+    std::fs::write(&cert_path, "dummy-cert").unwrap();
+    std::fs::write(&key_path, "dummy-key").unwrap();
+
+    for (label, source) in [
+        (
+            "hysteria2 inbound",
+            serde_json::json!({
+                "inbounds": [{
+                    "type": "hysteria2",
+                    "tag": "hy2-in",
+                    "listen": "127.0.0.1:18443",
+                    "password": "pw",
+                    "tls": {
+                        "enabled": true,
+                        "certificate_path": cert_path,
+                        "key_path": key_path
+                    }
+                }],
+                "route": { "final": "direct" },
+                "experimental": { "runtime": { "data_dir": directory.path().join("data-in") } }
+            }),
+        ),
+        (
+            "hysteria2 outbound",
+            serde_json::json!({
+                "outbounds": [{
+                    "type": "hysteria2",
+                    "tag": "hy2-out",
+                    "server": "127.0.0.1",
+                    "server_port": 18443,
+                    "password": "pw"
+                }],
+                "route": { "final": "hy2-out" },
+                "experimental": { "runtime": { "data_dir": directory.path().join("data-out") } }
+            }),
+        ),
+    ] {
+        let config = directory
+            .path()
+            .join(format!("{}.json", label.replace(' ', "-")));
+        std::fs::write(&config, source.to_string()).unwrap();
+        let (ok, text) = run_with_timeout(
+            Command::new(env!("CARGO_BIN_EXE_honk-box"))
+                .arg("--config")
+                .arg(&config)
+                .env("HONK_RUNTIME_DIR", directory.path()),
+            label,
+        );
+        assert!(!ok, "{label} unexpectedly succeeded: {text}");
+        assert!(
+            text.contains("quic"),
+            "{label} error must name 'quic': {text}"
+        );
+    }
+}
+
+#[cfg(not(feature = "naive_outbound"))]
+#[test]
+fn naive_inbound_admitted_and_outbound_fails_closed_without_naive_outbound() {
+    let directory = tempfile::tempdir().unwrap();
+    let keypair = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .args(["generate", "tls-keypair", "localhost"])
+        .output()
+        .unwrap();
+    assert!(
+        keypair.status.success(),
+        "{}",
+        String::from_utf8_lossy(&keypair.stderr)
+    );
+    let pem = String::from_utf8(keypair.stdout).unwrap();
+    let split = pem
+        .find("-----BEGIN CERTIFICATE-----")
+        .expect("tls-keypair output must contain certificate PEM");
+    let cert_path = directory.path().join("cert.pem");
+    let key_path = directory.path().join("key.pem");
+    std::fs::write(&key_path, &pem[..split]).unwrap();
+    std::fs::write(&cert_path, &pem[split..]).unwrap();
+
+    let inbound_port = free_port();
+    let inbound_cfg = directory.path().join("naive-in.json");
+    let inbound_log = directory.path().join("naive-in.log");
+    std::fs::write(
+        &inbound_cfg,
+        serde_json::json!({
+            "inbounds": [{
+                "type": "naive",
+                "tag": "naive-in",
+                "listen": "127.0.0.1",
+                "listen_port": inbound_port,
+                "users": [{ "username": "u", "password": "p" }],
+                "tls": {
+                    "enabled": true,
+                    "certificate_path": cert_path,
+                    "key_path": key_path
+                }
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data-in") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = std::fs::File::create(&inbound_log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&inbound_cfg)
+        .env("HONK_RUNTIME_DIR", directory.path())
+        .stdin(Stdio::null())
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let listening = loop {
+        if TcpStream::connect(("127.0.0.1", inbound_port)).is_ok() {
+            break true;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let _ = child.kill();
+    child.wait().unwrap();
+    let log = String::from_utf8_lossy(&std::fs::read(&inbound_log).unwrap()).into_owned();
+    assert!(
+        !log.contains("naive_outbound"),
+        "naive inbound must not require naive_outbound: {log}"
+    );
+    assert!(listening, "naive inbound failed to listen: {log}");
+
+    let outbound_cfg = directory.path().join("naive-out.json");
+    std::fs::write(
+        &outbound_cfg,
+        serde_json::json!({
+            "outbounds": [{
+                "type": "naive",
+                "tag": "naive-out",
+                "server": "127.0.0.1",
+                "server_port": 443,
+                "username": "u",
+                "password": "p"
+            }],
+            "route": { "final": "naive-out" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data-out") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&outbound_cfg)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "naive outbound",
+    );
+    assert!(!ok, "naive outbound unexpectedly succeeded: {text}");
+    assert!(
+        text.contains("naive_outbound"),
+        "naive outbound error must name 'naive_outbound': {text}"
+    );
+}
+
+#[cfg(not(feature = "mcp"))]
+#[test]
+fn mcp_service_fails_closed_without_mcp_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("mcp.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "services": [{
+                "type": "mcp",
+                "enabled": true,
+                "listen": format!("127.0.0.1:{}", free_port()),
+                "secret": "test-mcp-secret"
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "mcp service",
+    );
+    assert!(!ok, "mcp service unexpectedly succeeded: {text}");
+    assert!(
+        text.contains("rebuild with --features mcp"),
+        "mcp service error must mention 'rebuild with --features mcp': {text}"
+    );
+}
+
+#[cfg(not(feature = "acme"))]
+#[test]
+fn acme_certificate_provider_fails_closed_without_acme_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("acme.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "certificate_providers": [{
+                "type": "acme",
+                "tag": "acme-test",
+                "domain": ["example.com"]
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "acme certificate provider",
+    );
+    assert!(
+        !ok,
+        "acme certificate provider unexpectedly succeeded: {text}"
+    );
+    assert!(
+        text.contains("rebuild with --features acme"),
+        "acme provider error must mention 'rebuild with --features acme': {text}"
+    );
+}
+
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn clash_api_non_controller_field_fails_closed_without_clash_api_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("clash-secret.json");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "route": { "final": "direct" },
+            "experimental": {
+                "clash_api": { "secret": "x" },
+                "runtime": { "data_dir": directory.path().join("data") }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path()),
+        "clash_api secret without external_controller",
+    );
+    assert!(!ok, "clash_api secret unexpectedly succeeded: {text}");
+    assert!(
+        text.contains("rebuild with --features clash_api"),
+        "clash_api error must mention 'rebuild with --features clash_api': {text}"
+    );
+}
