@@ -19,7 +19,6 @@ env:
   # v2ray_api is deliberately not shipped (#364); mcp ships everywhere.
   # ci/check-shipped-recipes.py enforces these relationships.
   LINUX_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
-  LINUX_SERVER_FEATURES: jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
 jobs:
   build-ebpf:
@@ -142,7 +141,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    name: Build Linux eBPF musl (${{ matrix.arch }})
+    name: Build Linux musl (${{ matrix.arch }})
     needs: [build-ebpf]
     strategy:
       fail-fast: false
@@ -197,7 +196,6 @@ jobs:
           key: musl-ebpf-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
           restore-keys: |
             musl-ebpf-${{ matrix.arch }}-
-            musl-server-${{ matrix.arch }}-
 
       - name: Build static musl honk-box (release-perf)
         run: |
@@ -219,89 +217,19 @@ jobs:
           } > "dist/${pkg}/BUILD_INFO"
           (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
-          ls -lh "dist/${pkg}.tar.gz"
+          bash .github/ci/build-deb.sh \
+            "target/${{ matrix.target }}/release-perf/honk-box" \
+            "${{ matrix.arch }}" \
+            "dist/honk-box-linux-${{ matrix.arch }}.deb"
+          ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-linux-${{ matrix.arch }}.deb"
 
       - name: Upload Linux musl artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: honk-box-linux-${{ matrix.arch }}-musl
-          path: dist/honk-box-linux-${{ matrix.arch }}-musl.tar.gz
-          retention-days: 7
-          if-no-files-found: error
-
-  build-linux-server:
-    name: Build Linux Server musl (${{ matrix.arch }}, no eBPF)
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-          - arch: aarch64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Cache Cargo & musl target artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target/${{ matrix.target }}/release-perf/deps
-            target/${{ matrix.target }}/release-perf/build
-            target/${{ matrix.target }}/release/deps
-            target/${{ matrix.target }}/release/build
-            target/release-perf/deps
-            target/release-perf/build
-            target/release/deps
-            target/release/build
-          key: musl-server-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
-          restore-keys: |
-            musl-server-${{ matrix.arch }}-
-            musl-ebpf-${{ matrix.arch }}-
-
-      - name: Build static musl honk-box server (no eBPF, release-perf)
-        run: |
-          set -euo pipefail
-          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box --no-default-features --features "${LINUX_SERVER_FEATURES}"
-
-      - name: Package Linux Server musl archive & Debian package
-        run: |
-          set -euo pipefail
-          pkg="honk-box-server-linux-${{ matrix.arch }}-musl"
-          mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
-          cp LICENSE README.md README.zh.md config.min.json "dist/${pkg}/"
-          {
-            echo "source_commit=${GITHUB_SHA}"
-            echo "target=${{ matrix.target }}"
-            echo "profile=release-perf"
-            echo "mode=userspace-server-no-ebpf"
-            echo "features=${LINUX_SERVER_FEATURES}"
-          } > "dist/${pkg}/BUILD_INFO"
-          (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
-          tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
-          bash .github/ci/build-server-deb.sh \
-            "target/${{ matrix.target }}/release-perf/honk-box" \
-            "${{ matrix.arch }}" \
-            "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
-          ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-server-linux-${{ matrix.arch }}.deb"
-
-      - name: Upload Linux Server musl & deb artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: honk-box-server-linux-${{ matrix.arch }}-musl
-          path: |
-            dist/honk-box-server-linux-${{ matrix.arch }}-musl.tar.gz
-            dist/honk-box-server-linux-${{ matrix.arch }}.deb
+            dist/honk-box-linux-${{ matrix.arch }}-musl.tar.gz
+            dist/honk-box-linux-${{ matrix.arch }}.deb
           retention-days: 7
           if-no-files-found: error
 

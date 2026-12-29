@@ -105,8 +105,7 @@ Download the archive matching the platform from [GitHub Releases](https://github
 
 | Archive | Contents |
 | --- | --- |
-| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build: static musl `honk-box` with embedded eBPF, example `config.json`/`config.min.json` |
-| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Unified Linux build: static musl `honk-box` (eBPF gateway + userspace server/client), example `config.json`/`config.min.json` |
 | `honk-box-windows-x86_64.zip` | Unified Windows build (`honk-box.exe`, TUN client + server, embedded Wintun/WinDivert, no eBPF) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
@@ -124,14 +123,14 @@ Release binaries embed the eBPF object, so `honk-ebpf` does not need to be insta
 
 ### Distribution packages
 
-Releases attach a Debian package of the standalone server build for `x86_64` and `aarch64`: `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb`. It installs `/usr/bin/honk-box`, the `honk-box-server.service` unit, and `/etc/honk-box/server.json`.
+Releases attach a Debian package of the unified Linux build for `x86_64` and `aarch64`: `honk-box-linux-x86_64.deb` / `honk-box-linux-aarch64.deb`. It installs `/usr/bin/honk-box`, the `honk-box.service` unit (with `Alias=honk-box-server.service`), and `/usr/share/doc/honk-box/config.min.json`. On fresh installs, `postinst` writes `/etc/honk-box/config.json` from that template. On upgrades from legacy `honk-box-server`, `postinst` migrates `/etc/honk-box/server.json` to `/etc/honk-box/config.json` (preserving `server.json` as backup) when `config.json` does not exist, and leaves an existing `/etc/honk-box/config.json` untouched.
 
 ```shell
-sudo apt install ./honk-box-server-linux-x86_64.deb   # Debian, Ubuntu; edit /etc/honk-box/server.json first
-sudo systemctl enable --now honk-box-server
+sudo apt install ./honk-box-linux-x86_64.deb   # Debian, Ubuntu; edit /etc/honk-box/config.json as needed
+sudo systemctl enable --now honk-box
 ```
 
-The gateway (eBPF) deployment uses the Linux musl archive above with [Run with systemd](#run-with-systemd). honk and dae attach to the same interfaces and cannot run at the same time.
+For tarball installations, see [Run with systemd](#run-with-systemd). honk and dae attach to the same interfaces and cannot run at the same time.
 
 ### OpenWrt
 

@@ -105,8 +105,7 @@ bpf /sys/fs/bpf bpf defaults 0 0
 
 | 归档 | 内容 |
 | --- | --- |
-| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 网关构建：静态 musl `honk-box`（内嵌 eBPF）与示例 `config.json`/`config.min.json` |
-| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | 统一 Linux 构建：静态 musl `honk-box`（内嵌 eBPF 网关 + 用户态服务端/客户端）与示例 `config.json`/`config.min.json` |
 | `honk-box-windows-x86_64.zip` | 统一 Windows 构建（`honk-box.exe`，TUN 客户端 + 服务端，内嵌 Wintun/WinDivert，无 eBPF） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 
@@ -124,14 +123,14 @@ honk-box --version
 
 ### 发行版软件包
 
-发布版本附带独立服务器构建的 Debian 包（`x86_64` 与 `aarch64`）：`honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb`。它安装 `/usr/bin/honk-box`、`honk-box-server.service` 和 `/etc/honk-box/server.json`。
+发布版本附带统一 Linux 构建的 Debian 包（`x86_64` 与 `aarch64`）：`honk-box-linux-x86_64.deb` / `honk-box-linux-aarch64.deb`。它安装 `/usr/bin/honk-box`、`honk-box.service`（含 `Alias=honk-box-server.service`）和 `/usr/share/doc/honk-box/config.min.json`。全新安装时，`postinst` 会从该模板创建 `/etc/honk-box/config.json`；从旧版 `honk-box-server` 升级且尚无 `config.json` 时，会把 `/etc/honk-box/server.json` 迁移到 `/etc/honk-box/config.json`（保留 `server.json` 作为备份）；若已存在 `/etc/honk-box/config.json`，则保持原样不动。
 
 ```shell
-sudo apt install ./honk-box-server-linux-x86_64.deb   # Debian、Ubuntu；先按需修改 /etc/honk-box/server.json
-sudo systemctl enable --now honk-box-server
+sudo apt install ./honk-box-linux-x86_64.deb   # Debian、Ubuntu；按需修改 /etc/honk-box/config.json
+sudo systemctl enable --now honk-box
 ```
 
-网关（eBPF）部署使用上面的 Linux musl 归档，并按[使用 systemd 运行](#使用-systemd-运行)操作。honk 与 dae 挂接到同一批网卡上，不能同时运行。
+使用 tar.gz 归档部署时，请参考[使用 systemd 运行](#使用-systemd-运行)。honk 与 dae 挂接到同一批网卡上，不能同时运行。
 
 ### OpenWrt
 

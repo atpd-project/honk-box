@@ -8,8 +8,7 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 | Release | Native API | Clash API |
 | --- | --- | --- |
-| `honk-box-linux-*` (gateway), `honk-box-android-arm64` | Yes | Yes |
-| `honk-box-server-linux-*` | Yes | Yes |
+| `honk-box-linux-*`, `honk-box-android-arm64` | Yes | Yes |
 | `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).

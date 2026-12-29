@@ -1,5 +1,5 @@
 [Unit]
-Description=honk-box Standalone Proxy Server Service
+Description=honk-box Proxy & Transparent Gateway Service
 Documentation=https://github.com/atpd-project/honk-box
 After=network-online.target systemd-sysctl.service
 Wants=network-online.target
@@ -11,11 +11,13 @@ Type=simple
 User=root
 LimitNPROC=4096
 LimitNOFILE=1048576
+LimitMEMLOCK=infinity
 OOMScoreAdjust=-100
-ExecStart=/usr/bin/honk-box -c /etc/honk-box/server.json
+ExecStart=/usr/bin/honk-box -c /etc/honk-box/config.json
 Restart=on-abnormal
 RestartSec=5s
 TimeoutStopSec=30
 
 [Install]
 WantedBy=multi-user.target
+Alias=honk-box-server.service

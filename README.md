@@ -34,9 +34,8 @@ Download an archive for your platform from [Releases](https://github.com/atpd-pr
 
 | Archive | Contents |
 | --- | --- |
-| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF gateway build (static musl `honk-box`, example JSON configs) |
-| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | Standalone userspace server build (static musl, no eBPF) |
-| `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | Debian package of the server build (`/usr/bin/honk-box`, `honk-box-server.service`, `/etc/honk-box/server.json`) |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Unified Linux build (static musl `honk-box`, eBPF gateway + userspace server/client, example JSON configs) |
+| `honk-box-linux-x86_64.deb` / `honk-box-linux-aarch64.deb` | Debian package of the unified Linux build (`/usr/bin/honk-box`, `honk-box.service`, `/etc/honk-box/config.json`) |
 | `honk-box-windows-x86_64.zip` | Unified Windows build (`honk-box.exe`, TUN client + server, embedded Wintun/WinDivert, no eBPF) |
 | `honk-box-android-arm64.tar.gz` | Android arm64 build |
 
