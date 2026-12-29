@@ -357,7 +357,7 @@ jobs:
           '{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"},"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
           $honk = Start-Process .\target\release-perf\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
           try {
-            foreach ($url in "http://127.0.0.1:19090/proxies", "http://127.0.0.1:19080/api/v1/health") {
+            foreach ($url in "http://127.0.0.1:19090/proxies", "http://127.0.0.1:19080/api/v1/version") {
               for ($try = 1; ; $try++) {
                 try {
                   Invoke-RestMethod $url -TimeoutSec 5 | ConvertTo-Json -Depth 5
