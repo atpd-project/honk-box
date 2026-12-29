@@ -1,0 +1,114 @@
+{
+  "log": { "level": "info", "timestamp": true },
+  "dns": {
+    "servers": [
+      { "tag": "hosts", "type": "hosts", "predefined": { "router.example": "192.168.1.1" } },
+      { "tag": "bootstrap", "type": "udp", "server": "192.0.2.53" },
+      { "tag": "local", "type": "https", "server": "dns.example", "domain_resolver": "bootstrap" },
+      { "tag": "remote", "type": "tls", "server": "198.51.100.53", "detour": "select" },
+      { "tag": "tailnet", "type": "tailscale", "endpoint": "ts" }
+    ],
+    "rules": [
+      { "domain": ["router.example"], "action": "route", "server": "hosts" },
+      { "domain_suffix": ["tailnet.example"], "action": "route", "server": "tailnet" },
+      { "clash_mode": "Direct", "action": "route", "server": "local" },
+      { "clash_mode": "Global", "action": "route", "server": "remote" },
+      { "query_type": ["HTTPS"], "action": "reject" },
+      { "rule_set": "geosite-cn", "action": "route", "server": "local" }
+    ],
+    "final": "remote",
+    "strategy": "prefer_ipv4",
+    "optimistic": { "enabled": true }
+  },
+  "http_clients": [{ "tag": "download", "detour": "direct" }],
+  "providers": [
+    {
+      "tag": "airport",
+      "type": "remote",
+      "url": "https://sub.example/nodes",
+      "path": "airport.json",
+      "update_interval": "24h",
+      "http_client": "download",
+      "override_dialer": {
+        "domain_resolver": { "server": "bootstrap", "strategy": "ipv4_only" }
+      }
+    },
+    { "tag": "home", "type": "local", "path": "home.json" }
+  ],
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"],
+      "auto_route": true,
+      "strict_route": true
+    },
+    { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 7890 }
+  ],
+  "endpoints": [
+    { "type": "tailscale", "tag": "ts", "auth_key": "tskey-auth-example", "hostname": "honk" }
+  ],
+  "outbounds": [
+    { "type": "selector", "tag": "select", "outbounds": ["auto", "fixed"], "providers": ["home"] },
+    { "type": "selector", "tag": "work", "outbounds": ["fixed", "direct"] },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "providers": ["airport"],
+      "include": "HK|SG",
+      "url": "https://probe.example/generate_204",
+      "interval": "10m"
+    },
+    {
+      "type": "vless",
+      "tag": "fixed",
+      "server": "203.0.113.1",
+      "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000001",
+      "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true,
+        "server_name": "www.example.com",
+        "utls": { "enabled": true, "fingerprint": "chrome" }
+      }
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rule_set": [
+      {
+        "tag": ["geosite-cn", "geoip-cn"],
+        "type": "remote",
+        "format": "binary",
+        "url": "https://rules.example/{tag}.srs",
+        "http_client": "download"
+      },
+      { "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["ads.example"] }] }
+    ],
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "ip_cidr": ["100.64.0.0/10"], "outbound": "ts" },
+      { "clash_mode": "Direct", "outbound": "direct" },
+      { "clash_mode": "Global", "outbound": "select" },
+      { "clash_mode": "Work", "domain_suffix": ["work.example"], "outbound": "work" },
+      { "rule_set": "ads", "action": "reject" },
+      { "action": "resolve", "server": "local", "route_only": true },
+      { "rule_set": ["geosite-cn", "geoip-cn"], "outbound": "direct" }
+    ],
+    "final": "select",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "bootstrap"
+  },
+  "experimental": {
+    "cache_file": { "enabled": true, "path": "cache.db" },
+    "clash_api": {
+      "external_controller": "127.0.0.1:9090",
+      "secret": "0123456789abcdef",
+      "default_mode": "Rule",
+      "access_control_allow_origin": ["https://panel.example"],
+      "access_control_allow_private_network": true
+    }
+  }
+}

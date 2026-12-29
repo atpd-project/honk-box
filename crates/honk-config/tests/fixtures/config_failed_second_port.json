@@ -1,0 +1,16 @@
+{
+  "outbounds": [
+    {
+      "tag": "first",
+      "type": "socks",
+      "server": "example.test",
+      "server_port": 1080
+    },
+    {
+      "tag": "second",
+      "type": "socks",
+      "server": "example.test",
+      "server_port": "private-port"
+    }
+  ]
+}
