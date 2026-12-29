@@ -1456,7 +1456,7 @@ API 自身不提供 TLS。请把它绑定到 localhost，或在前面放一个 T
 | GET | `/stats` | 返回下文所述的用户态出站、ready 池、热资源、Score 选路原因和 UDP 快照。 |
 | GET | `/logs` | 通过 WebSocket 或分块 JSON 行推送 tracing 事件；所有订阅者共用一个 256 槽位的广播队列，`?level=` 默认为 `info`。 |
 | GET | `/dns/query` | 经 honk DNS 解析 `?name=` 并返回 DoH 风格 JSON；`?type=` 默认为 `A`。 |
-| POST | `/cache/fakeip/flush` | 兼容性 no-op，返回 204；没有持久化 FakeIP 映射可清除。 |
+| POST | `/cache/fakeip/flush` | 清除 DNS 缓存（与 `/cache/dns/flush` 共用处理函数），返回 204；不会单独清除 FakeIP 存储。 |
 | POST | `/cache/dns/flush` | 清除存活 DNS 缓存及其持久化 DNS 状态，并将域名上游 bootstrap 缓存标为待刷新。 |
 | GET | `/providers/proxies` | 将非空组暴露为 Clash proxy provider。每个 provider 是一个代理组，不是订阅；订阅状态见 [Provider 观测与刷新](#provider-观测与刷新)。 |
 | GET | `/providers/rules` | 返回当前空桩文档 `{"providers":[]}`。 |
