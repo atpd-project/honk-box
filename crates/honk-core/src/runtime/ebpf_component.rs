@@ -4,13 +4,17 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use honk_adapter::{InboundRouter, InboundStatus, Lifecycle, StartStage};
+use honk_adapter::{InboundRouter, InboundStatus};
+use honk_config::inbound::InboundConfig;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+use crate::box_runtime::{InboundFactory, InboundHandle};
 use crate::control::{ControlPlane, RuntimeEpoch};
 use crate::engine::{ControlMutationCommand, EngineCore};
 
 type EpochTask = tokio::task::JoinHandle<(Box<ControlPlane>, Option<anyhow::Error>)>;
+
+const FACTORY_CONSUMED_MSG: &str = "ebpf inbound factory was already consumed; recovering or adding an ebpf inbound requires restarting honk-box";
 
 enum EbpfSlot {
     Idle(Box<ControlPlane>),
@@ -32,6 +36,7 @@ enum EbpfSlot {
 /// `Idle -> Prepared -> Running -> Drained -> Closed`.
 pub(crate) struct EbpfDatapathHandle {
     tag: String,
+    publish_status: bool,
     core: Arc<EngineCore>,
     slot: Mutex<EbpfSlot>,
     fatal_tx: parking_lot::Mutex<Option<oneshot::Sender<anyhow::Error>>>,
@@ -43,12 +48,14 @@ pub(crate) struct EbpfDatapathHandle {
 impl EbpfDatapathHandle {
     pub(crate) fn new(
         tag: String,
+        publish_status: bool,
         plane: ControlPlane,
         fatal_tx: oneshot::Sender<anyhow::Error>,
     ) -> Self {
         let core = Arc::clone(plane.core());
         Self {
             tag,
+            publish_status,
             core,
             slot: Mutex::new(EbpfSlot::Idle(Box::new(plane))),
             fatal_tx: parking_lot::Mutex::new(Some(fatal_tx)),
@@ -122,7 +129,9 @@ impl EbpfDatapathHandle {
         let fatal_tx = self.fatal_tx.lock().take();
         self.running.store(true, Ordering::Release);
         let running = Arc::clone(&self.running);
-        if let Some(router) = router {
+        if self.publish_status
+            && let Some(router) = router
+        {
             *self.router.lock() = Some(Arc::downgrade(router));
             let status_running = Arc::clone(&self.running);
             router.inbound_started(InboundStatus {
@@ -224,37 +233,25 @@ impl EbpfDatapathHandle {
     }
 }
 
-pub(crate) struct EbpfInboundComponent(Arc<EbpfDatapathHandle>);
-
-impl EbpfInboundComponent {
-    pub(crate) fn new(plane: ControlPlane, fatal_tx: oneshot::Sender<anyhow::Error>) -> Self {
-        let tag = plane
-            .core()
-            .state
-            .config
-            .try_read()
-            .map(|cfg| cfg.ebpf_inbound().effective_tag().to_owned())
-            .unwrap_or_else(|_| "ebpf-in".to_owned());
-        Self(Arc::new(EbpfDatapathHandle::new(tag, plane, fatal_tx)))
-    }
-
-    pub(crate) async fn drain_and_retire(&self, fatal: bool) -> anyhow::Result<()> {
-        self.0.drain_and_retire(fatal).await
-    }
-}
+/// [`InboundHandle`] adapter over the singleton [`EbpfDatapathHandle`].
+pub(crate) struct EbpfInboundHandle(Arc<EbpfDatapathHandle>);
 
 #[async_trait::async_trait]
-impl Lifecycle for EbpfInboundComponent {
-    fn name(&self) -> &str {
+impl InboundHandle for EbpfInboundHandle {
+    fn tag(&self) -> &str {
         self.0.tag()
     }
 
-    async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-        match stage {
-            StartStage::Initialize | StartStage::PostStart => Ok(()),
-            StartStage::Start => self.0.prepare().await,
-            StartStage::Started => self.0.open(None).await,
-        }
+    fn kind(&self) -> &'static str {
+        "ebpf"
+    }
+
+    async fn open(&self, router: &Arc<dyn InboundRouter>) -> anyhow::Result<()> {
+        self.0.open(Some(router)).await
+    }
+
+    async fn pre_close_drain(&self, fatal: bool) -> anyhow::Result<()> {
+        self.0.drain_and_retire(fatal).await
     }
 
     async fn close(&self) -> anyhow::Result<()> {
@@ -262,37 +259,118 @@ impl Lifecycle for EbpfInboundComponent {
     }
 }
 
+/// One-shot gateway factory owning the process's singleton `ControlPlane`.
+/// Once taken, process restart is the only recovery.
+pub(crate) struct GatewayEbpfFactory {
+    slot: parking_lot::Mutex<Option<(ControlPlane, oneshot::Sender<anyhow::Error>)>>,
+    active: parking_lot::Mutex<Option<Arc<EbpfDatapathHandle>>>,
+}
+
+impl GatewayEbpfFactory {
+    pub(crate) fn new(plane: ControlPlane, fatal_tx: oneshot::Sender<anyhow::Error>) -> Self {
+        Self {
+            slot: parking_lot::Mutex::new(Some((plane, fatal_tx))),
+            active: parking_lot::Mutex::new(None),
+        }
+    }
+
+    async fn take_and_prepare(
+        &self,
+        tag: String,
+        publish_status: bool,
+    ) -> anyhow::Result<Arc<dyn InboundHandle>> {
+        let (plane, fatal_tx) = self
+            .slot
+            .lock()
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("{FACTORY_CONSUMED_MSG}"))?;
+        let handle = Arc::new(EbpfDatapathHandle::new(
+            tag,
+            publish_status,
+            plane,
+            fatal_tx,
+        ));
+        *self.active.lock() = Some(Arc::clone(&handle));
+        if let Err(err) = handle.prepare().await {
+            let _ = handle.drain_and_retire(true).await;
+            let _ = handle.finalize_shutdown().await;
+            return Err(err);
+        }
+        Ok(Arc::new(EbpfInboundHandle(handle)))
+    }
+
+    /// Idempotent drain across pre-`Start` (unconsumed `slot`), active, or already-closed state.
+    pub(crate) async fn drain_and_retire(&self, fatal: bool) -> anyhow::Result<()> {
+        let active = self.active.lock().clone();
+        if let Some(handle) = active {
+            return handle.drain_and_retire(fatal).await;
+        }
+        let unconsumed = self.slot.lock().take();
+        if let Some((plane, fatal_tx)) = unconsumed {
+            let handle = Arc::new(EbpfDatapathHandle::new(
+                "ebpf-in".to_owned(),
+                false,
+                plane,
+                fatal_tx,
+            ));
+            *self.active.lock() = Some(Arc::clone(&handle));
+            return handle.drain_and_retire(fatal).await;
+        }
+        Ok(())
+    }
+
+    /// Idempotent finalization across pre-`Start`, active, or already-closed state.
+    pub(crate) async fn finalize_shutdown(&self) -> anyhow::Result<()> {
+        let active = self.active.lock().clone();
+        if let Some(handle) = active {
+            return handle.finalize_shutdown().await;
+        }
+        let unconsumed = self.slot.lock().take();
+        if let Some((plane, fatal_tx)) = unconsumed {
+            let handle = Arc::new(EbpfDatapathHandle::new(
+                "ebpf-in".to_owned(),
+                false,
+                plane,
+                fatal_tx,
+            ));
+            *self.active.lock() = Some(Arc::clone(&handle));
+            return handle.finalize_shutdown().await;
+        }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl InboundFactory for GatewayEbpfFactory {
+    async fn create_and_prepare(
+        &self,
+        cfg: &InboundConfig,
+        _router: &Arc<dyn InboundRouter>,
+    ) -> anyhow::Result<Arc<dyn InboundHandle>> {
+        let ebpf = cfg
+            .as_ebpf()
+            .ok_or_else(|| anyhow::anyhow!("GatewayEbpfFactory only handles ebpf inbounds"))?;
+        self.take_and_prepare(ebpf.effective_tag().to_owned(), true)
+            .await
+    }
+
+    async fn prepare_control_fallback(
+        &self,
+        _router: &Arc<dyn InboundRouter>,
+    ) -> anyhow::Result<Option<Arc<dyn InboundHandle>>> {
+        Ok(Some(
+            self.take_and_prepare("ebpf-control".to_owned(), false)
+                .await?,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::box_runtime::BoxRuntime;
+    use crate::box_runtime::{BoxRuntime, InboundComponent};
 
-    struct FailingLaterComponent {
-        log: Arc<parking_lot::Mutex<Vec<&'static str>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl Lifecycle for FailingLaterComponent {
-        fn name(&self) -> &str {
-            "failing_later"
-        }
-
-        async fn start(&self, stage: StartStage) -> anyhow::Result<()> {
-            if stage == StartStage::Start {
-                self.log.lock().push("later_start_fail");
-                anyhow::bail!("injected later component start failure");
-            }
-            Ok(())
-        }
-
-        async fn close(&self) -> anyhow::Result<()> {
-            self.log.lock().push("later_close");
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn ebpf_component_drains_prepared_plane_and_closes_idempotently_on_later_start_failure() {
+    fn test_plane() -> ControlPlane {
         let mut config = honk_config::Config::default();
         config.ensure_builtin_nodes();
         config.ebpf_inbound_mut().nfqueue_enable = false;
@@ -319,33 +397,72 @@ mod tests {
         )
         .unwrap();
         plane.startup_downgrades().record_userspace_only();
+        plane
+    }
 
+    struct FailingLaterComponent {
+        log: Arc<parking_lot::Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl honk_adapter::Lifecycle for FailingLaterComponent {
+        fn name(&self) -> &str {
+            "failing_later"
+        }
+
+        async fn start(&self, stage: honk_adapter::StartStage) -> anyhow::Result<()> {
+            if stage == honk_adapter::StartStage::Start {
+                self.log.lock().push("later_start_fail");
+                anyhow::bail!("injected later component start failure");
+            }
+            Ok(())
+        }
+
+        async fn close(&self) -> anyhow::Result<()> {
+            self.log.lock().push("later_close");
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn ebpf_component_drains_prepared_plane_and_closes_idempotently_on_later_start_failure() {
+        let plane = test_plane();
+        let router: Arc<dyn InboundRouter> = plane.core().flow_router();
         let (fatal_tx, _fatal_rx) = oneshot::channel();
-        let comp = Arc::new(EbpfInboundComponent(Arc::new(EbpfDatapathHandle::new(
-            "ebpf-in".into(),
-            plane,
-            fatal_tx,
-        ))));
+        let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
+        let cfg = honk_config::inbound::EbpfInboundConfig {
+            nfqueue_enable: false,
+            ..Default::default()
+        };
+        let inbounds = Arc::new(
+            InboundComponent::new(
+                vec![InboundConfig::from_ebpf("ebpf-in".into(), cfg)],
+                router,
+            )
+            .with_ebpf_factory(Some(Arc::clone(&factory) as Arc<dyn InboundFactory>)),
+        );
         let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
 
         let mut rt = BoxRuntime::new();
-        rt.register_component(Arc::clone(&comp) as Arc<dyn Lifecycle>);
+        rt.register_component(Arc::clone(&inbounds) as Arc<dyn honk_adapter::Lifecycle>);
         rt.register_component(Arc::new(FailingLaterComponent {
             log: Arc::clone(&log),
         }));
         {
-            let comp = Arc::clone(&comp);
+            let factory = Arc::clone(&factory);
             let log = Arc::clone(&log);
             rt.set_pre_close_drain(move || {
                 Box::pin(async move {
+                    let active = factory.active.lock().clone().expect("active handle");
                     assert!(matches!(
-                        *comp.0.slot.lock().await,
+                        *active.slot.lock().await,
                         EbpfSlot::Prepared { .. }
                     ));
-                    comp.drain_and_retire(true)
+                    factory
+                        .drain_and_retire(true)
                         .await
                         .expect("prepared plane drains cleanly");
-                    assert!(matches!(*comp.0.slot.lock().await, EbpfSlot::Drained(_)));
+                    assert!(matches!(*active.slot.lock().await, EbpfSlot::Drained(_)));
                     log.lock().push("drain_and_retire");
                 })
             });
@@ -361,13 +478,18 @@ mod tests {
             *log.lock(),
             vec!["later_start_fail", "drain_and_retire", "later_close"]
         );
-        assert!(comp.0.drained.load(Ordering::Acquire));
-        assert!(matches!(*comp.0.slot.lock().await, EbpfSlot::Closed));
+        let active = factory.active.lock().clone().expect("active handle");
+        assert!(active.drained.load(Ordering::Acquire));
+        assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
 
-        comp.drain_and_retire(true)
+        factory
+            .drain_and_retire(true)
             .await
             .expect("repeated drain_and_retire is idempotent");
-        comp.close().await.expect("repeated close is idempotent");
-        assert!(matches!(*comp.0.slot.lock().await, EbpfSlot::Closed));
+        factory
+            .finalize_shutdown()
+            .await
+            .expect("repeated finalize_shutdown is idempotent");
+        assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
     }
 }

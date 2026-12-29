@@ -640,7 +640,7 @@ async fn run_userspace_daemon(
         RuntimeAssembly {
             core: Arc::clone(&core),
             inbound_router: Arc::clone(&router),
-            inbound_slot: None,
+            ebpf_factory: None,
             background: EngineBackgroundComponent::new(Arc::clone(&core)),
         },
     )?;

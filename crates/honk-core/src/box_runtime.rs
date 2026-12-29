@@ -371,9 +371,9 @@ async fn close_within_limit(
     honk_adapter::record_close(name, closed, result);
 }
 
-mod ebpf_stub;
+mod inbound_handle;
 mod reload;
-pub use ebpf_stub::EbpfInboundStub;
+pub use inbound_handle::{InboundFactory, InboundHandle};
 pub use reload::{EndpointComponent, InboundComponent, resolve_inbound_certificate_providers};
 
 /// Cross-platform Tailscale/Headscale runtime lifecycle component for [`BoxRuntime`].
@@ -436,7 +436,7 @@ impl EngineBackgroundComponent {
         }
     }
 
-    /// Construct when startup already prepared `supervisor` and `[1] EbpfInboundComponent` owns health checks.
+    /// Construct when startup already prepared `supervisor` and the gateway eBPF inbound owns health checks.
     pub fn with_prepared_supervisor(
         core: Arc<crate::engine::EngineCore>,
         supervisor: honk_provider::subscription::SubscriptionSupervisor,
@@ -1501,19 +1501,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unprivileged_box_starts_without_ebpf_and_stub_rejects_explicit_ebpf_inbound() {
+    async fn unprivileged_box_starts_without_ebpf_and_missing_factory_fails_closed() {
         let cfg = Config::default();
         assert!(!cfg.has_ebpf_inbound());
         let rt = BoxRuntime::from_config(&cfg).expect("build unprivileged BoxRuntime");
         rt.start().await.expect("start without ebpf inbound");
         rt.close().await.expect("close without ebpf inbound");
 
-        let mut stub_rt = BoxRuntime::new();
-        stub_rt.register_component(Arc::new(EbpfInboundStub));
+        let directory = tempfile::tempdir().unwrap();
+        let base_cfg = Config::from_json_str(
+            &serde_json::json!({
+                "experimental": {"runtime": {"data_dir": directory.path()}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let core =
+            crate::engine::EngineCore::build_with_options(&base_cfg, None, None, None, true, None)
+                .unwrap();
+        let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
+        let mut ebpf_cfg = base_cfg.clone();
+        ebpf_cfg
+            .inbounds
+            .push(honk_config::inbound::InboundConfig::from_ebpf(
+                "ebpf-in".into(),
+                honk_config::inbound::EbpfInboundConfig::default(),
+            ));
+        let stub_rt = assemble_box_runtime(
+            &ebpf_cfg,
+            RuntimeAssembly {
+                core: Arc::clone(&core),
+                inbound_router,
+                ebpf_factory: None,
+                background: EngineBackgroundComponent::new(core),
+            },
+        )
+        .expect("assemble without factory");
         let err = stub_rt
             .start()
             .await
-            .expect_err("stub must reject explicit ebpf inbound");
+            .expect_err("missing factory must fail closed on explicit ebpf inbound");
         assert!(
             err.to_string()
                 .contains("eBPF inbound is not included in this build"),
@@ -1541,34 +1568,27 @@ mod tests {
                 .unwrap();
         let inbound_router: Arc<dyn honk_inbound::InboundRouter> = core.flow_router();
 
-        let with_slot = assemble_box_runtime(
+        let with_optional = assemble_box_runtime(
             &cfg,
             RuntimeAssembly {
                 core: Arc::clone(&core),
                 inbound_router: Arc::clone(&inbound_router),
-                inbound_slot: Some(Arc::new(EbpfInboundStub)),
+                ebpf_factory: None,
                 background: EngineBackgroundComponent::new(Arc::clone(&core)),
             },
         )
-        .expect("assemble with inbound slot");
-        let names: Vec<&str> = with_slot.components.iter().map(|c| c.name()).collect();
+        .expect("assemble with optional components");
+        let names: Vec<&str> = with_optional.components.iter().map(|c| c.name()).collect();
         let expected: &[&str] = if cfg!(feature = "tailscale") {
             &[
                 "ntp",
-                "ebpf_inbound",
                 "inbounds",
                 "tailscale",
                 "endpoints",
                 "engine_background",
             ]
         } else {
-            &[
-                "ntp",
-                "ebpf_inbound",
-                "inbounds",
-                "endpoints",
-                "engine_background",
-            ]
+            &["ntp", "inbounds", "endpoints", "engine_background"]
         };
         assert_eq!(names, expected);
 
@@ -1577,7 +1597,7 @@ mod tests {
             RuntimeAssembly {
                 core: Arc::clone(&core),
                 inbound_router,
-                inbound_slot: None,
+                ebpf_factory: None,
                 background: EngineBackgroundComponent::new(core),
             },
         )

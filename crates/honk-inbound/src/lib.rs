@@ -687,9 +687,6 @@ impl InboundServer {
         };
         for cfg in inbounds {
             cfg.validate().map_err(anyhow::Error::msg)?;
-            if matches!(cfg, InboundConfig::Ebpf(_)) {
-                continue;
-            }
             match InboundEntry::start_one(cfg, Arc::clone(&router)).await {
                 Ok(entry) => server.entries.push(entry),
                 Err(err) => {
