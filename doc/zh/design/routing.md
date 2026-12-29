@@ -62,7 +62,7 @@ policy 内不可变的已编译 matcher registry。规则名只用于展示，�
 
 ### 源码组织
 
-- [`crates/honk-core/src/routing/`](../../../crates/honk-core/src/routing/) — 用
+- [`crates/honk-router/src/`](../../../crates/honk-router/src/) — 用
   户态 `Router`、按优先级排序的编译规则、`route_action`，以及 `BinaryLpmTrie` 和
   Geo 资源的辅助代码。`domain.rs` 负责域名 matcher、`GeositeMatcher` 和构建期的
   内部去重表。`geo.rs` 在每次构建 `Router` 时只解析一次
@@ -70,9 +70,9 @@ policy 内不可变的已编译 matcher registry。规则名只用于展示，�
   `@` 处分开，属性 key 按不区分大小写的方式筛选。启动时，流量路由和 DNS 路由共用
   同一份 Geo 资源快照；两者编译完成后就释放原始快照，已编译的 matcher 和指纹仍由
   各自的 router 持有。
-- [`crates/honk-core/src/control/routing_matcher.rs`](../../../crates/honk-core/src/control/routing_matcher.rs)：
+- [`crates/honk-ebpf-runtime/src/routing_matcher.rs`](../../../crates/honk-ebpf-runtime/src/routing_matcher.rs)：
   把 IR 编译成 `RoutingPushPlan`，不改 map。
-  [`crates/honk-core/src/ebpf/real/routing.rs`](../../../crates/honk-core/src/ebpf/real/routing.rs)
+  [`crates/honk-ebpf-runtime/src/ebpf/real/routing.rs`](../../../crates/honk-ebpf-runtime/src/ebpf/real/routing.rs)
   负责 generation map、扩展加载、目标挂接和发布。
 - [`crates/honk-ebpf/src/route.rs`](../../../crates/honk-ebpf/src/route.rs) — 静
   态根和槽位接口，以及固定 ABI 的分派，不含解释器或备用规则引擎。静态 TC 调用方
@@ -90,6 +90,12 @@ DNS association 仍按 IP 组织，与源客户端无关，多个有效 owner �
 路由仍由用户态负责；迁移不会把 unknown 一律 punt，也不隐式改变四种 dial mode 的
 语义。
 
+只含名称的规则集是一个域名谓词。内核完全无法求值的条件（除纯目的地址以外的其他规则
+集、逻辑规则、`wifi_ssid`、`default_interface_address`，以及 `dial_mode` 允许嗅探时的嗅探协议），只要该规则的其他条件命中，
+无论是否取反，都以 `ControlPlaneRouting` 把流量交给用户态。正向协议条件只对能承载该
+协议的传输层这样做。53 端口会跳过这类规则，因为 DNS 归属由内核结果决定。随后用户态
+使用内核中该地址的域名 bitmap 对整个策略求值；有嗅探名称时以嗅探名称为准。
+
 ## 生成函数 ABI
 
 固定布局放在 `honk-ebpf-common`，字段只用固定宽度整数。Rust 的 enum 布局、引用、
@@ -104,6 +110,10 @@ DNS association 仍按 IP 组织，与源客户端无关，多个有效 owner �
 caller 从本次执行策略所用的同一份 Rule-mode flags 快照重建 permission，不再读一
 次 map。输入仍是 128 字节。loader 会拒绝最后一个字段仍是 `mac_present` 的旧外部
 eBPF 对象，所以用这个用户态 compiler 之前必须先重建这些对象。
+
+`RoutingInput.flags` 的 bit 16..23 保存当前 Clash 模式 id，由静态 caller 从同一份
+`DATAPATH_FLAGS_MAP` 快照复制；模式发布方在 map 的相同位写入它。生成的
+`clash_mode(...)` 代码屏蔽出该字段后比较 id，因此切换模式无需重新发布。
 
 `domain_final` 表示在当前 dial mode 下，后续的域名观察改变不了这一阶段的路由。三
 种情况会成立：policy 里没有域名谓词；禁用了域名重路由；或者已经取得完整的

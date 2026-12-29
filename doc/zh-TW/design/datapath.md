@@ -27,7 +27,7 @@ flowchart LR
 
 honk 用一個生命週期很短的輔助執行緒建立 `daens`：該執行緒呼叫 `unshare(CLONE_NEWNET)`，開啟 `/proc/thread-self/ns/net`，再把取得的 `OwnedFd` 交回行程。這個 FD 在整個行程生命週期內固定住 `daens`。`/var/run/netns/daens` 只是盡力建立的相容 bind 掛載，引擎不靠它持有網路名稱空間。
 
-核心支援時，honk 用 rtnetlink 建立 L2 netkit pair `dae0`/`dae0peer`；不支援時退回 veth pair。隨後 honk 透過網路名稱空間 FD 把 `dae0peer` 移入 `daens`，再設定連結、位址、鄰居、策略規則與路由。兩端的位址如下：
+核心支援時，honk 用 rtnetlink 建立 L2 netkit pair `dae0`/`dae0peer`；不支援時退回 veth pair。`dae0peer` 透過網路名稱空間 FD 直接建立在 `daens` 中，隨後 honk 設定連結、位址、鄰居、策略規則與路由。兩端的位址如下：
 
 | 一側 | IPv4 | IPv6 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ LAN TCP 與非 DNS UDP 在 bond 上被攔截時，`REDIRECT_TRACK` 記下 master
 
 `lan_ingress` 分類轉送的用戶端流量，`wan_egress` 另外分類主機自己建立的流量。拓撲提供獨立方向時，反向 ingress/egress hook 只更新既有連線狀態。TCP 狀態只由正向 SYN 發布：反向的純 SYN 既不建立也不更新它。
 
-在 Linux 6.12+ 上，honk 把介面 hook 建成 FD 持有的 TCX BPF link，排在既有 TCX 程式之後。啟動、重新繫結和關閉只釋放自己的 link。honk 不會建立或刪除實體介面上的 `clsact` qdisc 和舊式 filter；用不到的遺留項請手動刪除。啟動時 honk 重建遺留的 `dae0`/`dae0peer` 對。核心選項見[開始使用](../how-to-start.md#核心設定)。
+在 Linux 6.12+ 上，honk 把介面 hook 建成 FD 持有的 TCX BPF link，排在既有 TCX 程式之後。啟動、重新繫結和關閉只釋放自己的 link。honk 不會建立或刪除實體介面上的 `clsact` qdisc 和舊式 filter；用不到的遺留項請手動刪除。在沒有 TCX 的核心上（例如 Android 6.1），honk 改為在優先級 1 掛載名為 `honk_*` 的 direct-action `cls_bpf` filter；缺少 `clsact` qdisc 時會建立，但從不刪除它。這些 filter 在行程崩潰後仍然存在，因此每個介面的首次掛載會刪除上一個行程在該優先級遺留的 `honk_*` filter；重新繫結和關閉只在 honk 所用 handle 上的 filter 仍是 `honk_*` filter 時才刪除它。啟動時 honk 重建遺留的 `dae0`/`dae0peer` 對。核心選項見[開始使用](../how-to-start.md#核心設定)。
 
 不寫 mark、也不受所有權 guard 保護的直通出口返回 `TC_ACT_UNSPEC`（`-1`，在 TCX 等同 `NEXT`），讓後續的 TCX 程式繼續執行；反向重新整理和跳過 DNS 都屬於這類出口。在最低支援的核心上，`TC_ACT_PIPE` 不能當作繼續動作。會寫 mark 的路徑返回 `TC_ACT_OK`（`0`，在 TCX 等同 `PASS`），鏈到此為止；這類路徑包括明確寫零的 WAN 路徑，以及 LAN classified/pending 和 WAN 精確 socket-mark/classified 的所有權 guard。
 
@@ -82,7 +82,7 @@ LAN TCP 與非 DNS UDP 在 bond 上被攔截時，`REDIRECT_TRACK` 記下 master
 
 啟動序列只有一份實作，真實 eBPF VM 測試用的也是它。序列在資料路徑 admission 或 READY 之前結束。之後某個計畫第一次需要的變體在阻塞執行緒上驗證，不持有共享後端鎖；`auto` 切換到 PPP 或 WireGuard 裝置就是例子。提交時先掛上當時有效的路由 generation，再把變體釋出為可繫結。一個變體載入或擴充失敗，不影響其他獨立變體的嘗試。載入器始終持有未載入程式中嵌入的原始 map FD，日誌和事件消費者拿的是副本，因此它們失敗或取消不會讓後續載入失效。
 
-只有某項為 `auto` 時才讀 `/proc/thread-self/net/route`。讀取錯誤不等於「沒有預設路由」：啟動階段它是致命錯誤，之後算 reconcile 失敗，保留現有繫結。
+只有某項為 `auto` 時才讀 `/proc/thread-self/net/route`；main 表沒有 IPv4 預設路由時，再經 rtnetlink 轉存 IPv4 規則和預設路由，依 `auto` 的說明走訪。讀取或轉存錯誤不等於「沒有預設路由」：啟動階段它是致命錯誤，之後算 reconcile 失敗，保留現有繫結。
 
 [API 參考](../reference/api.md#原生-api)定義 `interface_binding` 降級與原因優先順序。reconcile 失敗時，繫結和降級保持最近一輪已完成 apply/commit 的結果。
 
@@ -139,14 +139,16 @@ TC 入口點是原始函式，接受 `*mut __sk_buff`，帶 `#[unsafe(no_mangle)
 | `OUTBOUND_STATS` | 直接以 `u8` 出站編號為索引的 256 項（`MAX_OUTBOUNDS`）per-CPU 陣列。每個 32-byte `OutboundStatsCounters` 值緊湊儲存 `tx_packets`、`tx_bytes`、`rx_packets`、`rx_bytes`；當前 ABI 不使用 `outbound * 4 + counter` 索引。 |
 | `LISTEN_SOCKET_MAP` | 16 槽 `SockMap`；key `0..=9` 儲存兩個 TCP 和八個 UDP 透明 listener。 |
 | `DATAPATH_STATE_MAP` | 單槽 admission 陣列。零值不改動地放行流量；非零值啟用分類與重新導向。 |
-| `DATAPATH_FLAGS_MAP` | 單槽執行時策略字，存 Rule/Direct 卸載屬性、`global.nfqueue_enable` 和 NFQUEUE ready fence。新流分類時讀它；已建立流的 direct 卸載只用快取後設資料。 |
+| `DATAPATH_FLAGS_MAP` | 單槽執行時策略字：Rule/Direct 卸載屬性、VPN 閘控位元 `DATAPATH_FLAG_VPN_GATE`（bit 5，閘控已設定）與 `DATAPATH_FLAG_VPN_READY`（bit 6，VPN 就緒），`global.nfqueue_enable` 與 NFQUEUE ready fence，以及 bit 16..23 中的目前 Clash 模式 id。新流分類時讀它；已建立流的 direct 卸載只用快取後設資料。 |
+| `VPN_SERVER_IP` | LPM trie，4096 項，IPv4 存為 `::ffff:` 對映位址，來自 `global.vpn_server_ip` 的 VPN 伺服器目的位址。 |
+| `VPN_SERVER_PORT` | Hash map，u32 鍵 `(l4proto << 16) | port`（主機位元組序埠）對映到 u8，4096 項，來自 `vpn_server_port` x `vpn_server_l4proto`。 |
 | `SOCKET_IDENTITY` | 不複製的 `SK_STORAGE`，儲存 socket 第一次被擷取時的 PID 和執行檔 basename。儲存跟著實際 socket 的生命週期走，不受固定 hash 項數和使用者態過期清理約束。WAN TC 只查詢；cgroup 的 create/connect/sendmsg 會同步補擷缺失的身分。 |
 | `CONN_STATE_OCCUPANCY` | 兩槽 per-CPU 插入和核心刪除計數，再結合使用者態的實際刪除數估算佔用。這條路徑不再由核心刪除 tuple，所以核心刪除計數一直是零。 |
 | `AUX_OCCUPANCY` | 兩槽 per-CPU 計數器，統計 redirect 和 handoff 的插入；使用者態減去實際刪除數。 |
 | `ADMISSION_PRESSURE` | janitor 寫入的 conn-state 壓力鎖存。輔助 map 有壓力不會置位它。 |
 | `NEW_FLOW_RATE` | 16,384 項 per-CPU LRU hash，key 是 LAN 源位址。每個 CPU 為單源新流限制儲存一個一秒的 `(second, count)` 視窗。 |
 | `FRAG_VERDICT` | 4,096 項 LRU，key 是源、目的和 IP identification，IPv4 還要加協定；見[分片處置記錄](#重新導向封包的分片)。 |
-| `BPF_STATS_MAP` | 由 [`honk-tool bpf stats`](../reference/cli.md#bpf) 公開的計數器。標籤與佈局不匹配的說明見該參考頁。 |
+| `BPF_STATS_MAP` | 由 [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf原-bpf) 公開的計數器。標籤與佈局不匹配的說明見該參考頁。 |
 | `EVENT_RINGBUF` | 262,144 位元組的 ring，每條記錄 80 位元組，其中有實際使用的 tuple/incarnation 過期提示。producer 直接在 ring 儲存裡預留並初始化事件，不再經過有界 TC 堆疊複製。 |
 | `FLOW_EXPIRY_HINT` | 私有的 4,096 項 per-CPU LRU hash，key 是 tuple，儲存最近一次提示的 incarnation 和時間戳。它只盡力抑制重複的 `FlowExpired` 提示，從不持有流，也沒有回收 authority。 |
 | `UDP_DECISION_SEQUENCE` | NFQUEUE 決策身分的單槽 pinned allocator 狀態。協定細節見 [NFQUEUE](./nfqueue.md)。 |
@@ -213,7 +215,7 @@ conn-state 可能已經是 Closing：TC 在任何 FIN 或 RST 上標記 Closing�
 
 `crates/honk-ebpf-common/src/event.rs` — 固定佈局的 ring event，包括 conntrack overflow 與 UDP decision-token exhaustion。
 `crates/honk-ebpf-common/src/dae_ip.rs` — `In6Addr` union 與 v4-mapped helper。
-`crates/honk-core/src/routing/ir.rs` — 規範 `CompiledPredicate` 與使用者態 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 將其轉換為生成函式 ABI。
+`crates/honk-router/src/ir.rs` — 規範 `CompiledPredicate` 與使用者態 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 將其轉換為生成函式 ABI。
 
 ## Mark 及其所有權
 
@@ -248,9 +250,9 @@ UDP53 不建立一般 UDP conn-state 或 decision token。LAN 查詢分片需要
 
 ### 單源新流限制
 
-每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 1024 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及任一埠為 53 的每個被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建，以及大量偽造或輪換的源位址。
+每個 LAN 源位址都有始終開啟、不可設定的預算：每 CPU 每秒 8192 次新流嘗試，按固定的一秒視窗計。計數範圍包括純 TCP SYN，含重傳；未快取流的第一個一般 UDP 封包；以及未在 `REDIRECT_TRACK` 中快取的任一埠為 53 的被路由 UDP 封包。direct 流和代理流共用這份預算；同一個 NAT 路由器或存取點後面的所有用戶端也共用；每個 IPv6 位址各算一個源。超額的嘗試在分配狀態前丟棄，並計入 `honk-box api ebpf stats` 的 `new_flow_rate_limited`；計數成長時 janitor 記 WARN。本機服務回覆學習也用這份預算，但請求不會被丟棄，見[反向學習](#反向-udp-學習與-conn-壓力)。LRU 淘汰會忘掉近期計數。限制不覆蓋主機發起的 WAN 流量、已快取流的輔助項重建、已快取無狀態 UDP/53 元組的原地重新整理，以及大量偽造或輪換的源位址。
 
-視窗按 CPU 計，所以有效上限是 CPU 數乘以 1024/s。這份預算只減緩、並不限制單個源佔用共享輔助 map：一個 CPU 的預算就夠一臺主機用 UDP 流佔滿 `REDIRECT_TRACK`，該 map 有 65,536 項、空閒 120 秒過期；流量分散到 3 個及以上 CPU 時，可以用任一協定的新流佔滿 `ROUTING_HANDOFF`，它有 65,536 項、30 秒過期。janitor 的壓力節奏和回收是最後防線；map 寫滿由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 計數。
+視窗按 CPU 計，所以有效上限是 CPU 數乘以 8192/s。這份預算只減緩、並不限制單個源佔用共享輔助 map：一個 CPU 的預算即可在突發下填滿 65,536 項的 `REDIRECT_TRACK`（空閒 120 秒過期）或 `ROUTING_HANDOFF`（30 秒過期）。janitor 的壓力節奏和回收是最後防線；map 寫滿由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 計數。
 
 ### 重新導向封包的分片
 
@@ -293,7 +295,7 @@ TCP 健康檢查只作用於新 SYN 的釋出；已建立的連線和快取命�
 | 有效模式 | 路由時策略 |
 | --- | --- |
 | `Rule`（也包括沒有 Clash 模式覆蓋） | 只有 SNI 不可能改變結果時才卸載非 `must` 的 `direct` 結果。滿足任一條即可：不存在網域類重新求值；DNS 學習已經提供該流的網域 bitmap；或者從首條 live 規則到當前 direct 規則，包含當前這條，字首裡沒有網域謂詞。後置的網域規則不再阻止卸載；前置或當前規則裡尚未確定的網域謂詞仍按保守處理。 |
-| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每個非 `must`、非 `block` 流當成 `direct` 卸載，不經過代理健康把關。只有規則本身路由到 `direct` 時才保留規則 mark。這裡不參考 SNI，和使用者態的模式覆蓋不同，所以只靠 sniff 網域命中的 `block` 或 `must` 規則不會生效。 |
+| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每個非 `must`、非 `block` 流當成 `direct` 卸載，不經過代理健康把關。留給使用者態判斷的流（`ControlPlaneRouting`）仍會交給使用者態，因為命中的規則可能是 `block` 或 `must`。只有規則本身路由到 `direct` 時才保留規則 mark。這裡不參考 SNI，和使用者態的模式覆蓋不同，所以只靠 sniff 網域命中的 `block` 或 `must` 規則不會生效。 |
 | `Global` | 全域選擇正好是 `direct` 時，用同一套全 direct 策略。其他全域選擇讓非 final 流留在使用者態，以便套用選出的出站。 |
 
 `direct(must)` 始終保持 direct，不需要 bit 57 標誌。一般非 DNS 的 `block` 與 `block(must)` 保持 final；一般非 `must` DNS `block` 仍交給 DNS 控制器。完整規則求值與模式語意見[路由設計](./routing.md)。

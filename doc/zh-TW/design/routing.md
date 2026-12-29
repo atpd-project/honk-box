@@ -62,7 +62,7 @@ policy 內不可變的已編譯 matcher registry。規則名只用於展示，�
 
 ### 原始碼組織
 
-- [`crates/honk-core/src/routing/`](../../../crates/honk-core/src/routing/) —
+- [`crates/honk-router/src/`](../../../crates/honk-router/src/) —
   用戶態 `Router`、按優先順序排序的編譯規則、`route_action`，以及 `BinaryLpmTrie` 和
   Geo 資源的輔助程式碼。`domain.rs` 負責網域 matcher、`GeositeMatcher` 和建構期的
   內部去重表。`geo.rs` 在每次建構 `Router` 時只解析一次
@@ -70,9 +70,9 @@ policy 內不可變的已編譯 matcher registry。規則名只用於展示，�
   `@` 處分開，屬性 key 按不區分大小寫的方式篩選。啟動時，流量路由和 DNS 路由共用
   同一份 Geo 資源快照；兩者編譯完成後就釋放原始快照，已編譯的 matcher 和指紋仍由
   各自的 router 持有。
-- [`crates/honk-core/src/control/routing_matcher.rs`](../../../crates/honk-core/src/control/routing_matcher.rs)：
+- [`crates/honk-ebpf-runtime/src/routing_matcher.rs`](../../../crates/honk-ebpf-runtime/src/routing_matcher.rs)：
   把 IR 編譯成 `RoutingPushPlan`，不改 map。
-  [`crates/honk-core/src/ebpf/real/routing.rs`](../../../crates/honk-core/src/ebpf/real/routing.rs)
+  [`crates/honk-ebpf-runtime/src/ebpf/real/routing.rs`](../../../crates/honk-ebpf-runtime/src/ebpf/real/routing.rs)
   負責 generation map、擴充載入、目標掛接和發布。
 - [`crates/honk-ebpf/src/route.rs`](../../../crates/honk-ebpf/src/route.rs) —
   靜態根和槽位介面，以及固定 ABI 的分派，不含直譯器或備用規則引擎。靜態 TC 呼叫方
@@ -90,6 +90,12 @@ DNS association 仍按 IP 組織，與來源用戶端無關，多個有效 owner
 重路由仍由使用者態負責；遷移不會把 unknown 一律 punt，也不隱式改變四種 dial mode 的
 語意。
 
+只含名稱的規則集是一個網域謂詞。核心完全無法求值的條件（除純目的位址以外的其他規則
+集、邏輯規則、`wifi_ssid`、`default_interface_address`，以及 `dial_mode` 允許嗅探時的嗅探協定），只要該規則的其他條件命中，
+無論是否取反，都以 `ControlPlaneRouting` 把流量交給使用者態。正向協定條件只對能承載該
+協定的傳輸層這樣做。53 埠會跳過這類規則，因為 DNS 歸屬由核心結果決定。隨後使用者態
+使用核心中該位址的網域 bitmap 對整個策略求值；有嗅探名稱時以嗅探名稱為準。
+
 ## 生成函式 ABI
 
 固定佈局放在 `honk-ebpf-common`，欄位只用固定寬度整數。Rust 的 enum 佈局、引用、
@@ -104,6 +110,10 @@ DNS association 仍按 IP 組織，與來源用戶端無關，多個有效 owner
 caller 從本次執行策略所用的同一份 Rule-mode flags 快照重建 permission，不再讀
 一次 map。輸入仍是 128 位元組。loader 會拒絕最後一個欄位仍是 `mac_present` 的舊外部
 eBPF 物件，所以用這個使用者態 compiler 之前必須先重建這些物件。
+
+`RoutingInput.flags` 的 bit 16..23 儲存目前 Clash 模式 id，由靜態 caller 從同一份
+`DATAPATH_FLAGS_MAP` 快照複製；模式發布方在 map 的相同位寫入它。產生的
+`clash_mode(...)` 程式碼遮罩出該欄位後比較 id，因此切換模式無需重新發布。
 
 `domain_final` 表示在目前 dial mode 下，後續的網域觀察改變不了這一階段的路由。
 三種情況會成立：policy 裡沒有網域謂詞；停用了網域重路由；或者已經取得完整的

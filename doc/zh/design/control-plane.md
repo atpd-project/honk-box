@@ -33,7 +33,7 @@
 
 启动时保持内核 admission 关闭，直到用户态能够接收每个重定向流：
 
-1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-core reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在读取配置和打开状态数据库之前退出。Mock 模式不取得进程全局锁。
+1. 真实模式取得 `/run/honk-core.lock`，最多等待 240 秒让前一个实例退出，并把进程 PID 发布到已锁文件；`honk-box reload` 读取该 PID 并发送 `SIGHUP`。未取得锁的后继实例在打开状态数据库之前退出。没有内核数据面的实例不取得这把锁，而是把 PID 发布到 `<data-dir>/run/honk-userspace.lock`。
 2. 加载并校验配置、选择 `global.data_dir`，在任何网络 I/O 前初始化进程 bypass mark，提升 `RLIMIT_NOFILE`，并取得一次不可变的描述符预算快照。
 3. 在网络刷新前恢复持久化订阅。只有没有有效已恢复内容的订阅，才参与五秒首次拉取宽限期。
 4. 真实实例完成锁交接后，再探测固定 NFQUEUE 队列的前置条件。mock 模式、不带 `ebpf` 的模式，或前置检查失败时，记 warning，只在本进程关掉 NFQUEUE；前置检查不会拒绝保留的 nftables table，因为安装阶段会回收残留的自有状态。
@@ -83,9 +83,11 @@ UDP receive-priority 的辅助元数据不可用时，真实 backend 会保留 r
 
 嗅探器向规范初始化器提供信息，能帮它解决暂存的决策，但嗅探器不持有 verdict，也没有自己的卸载路径。
 
-TCP 嗅探最多读 4096 字节，从中提取 TLS SNI 或 HTTP `Host`。返回的缓冲区属于流状态，会在中继开始前写进已选出的出站，所以嗅探不会消费应用数据。`dial_mode: ip`、最终的 direct/block 或 `must` handoff、命中 TCP negative cache，这几种情况都跳过 TCP 嗅探。连续三次失败后，同一目的地址和出站签名会被抑制十分钟；嗅探成功则移除 negative 条目。
+TCP 嗅探最多读 16 KiB，从中提取 TLS SNI 或 HTTP `Host`。返回的缓冲区属于流状态，会在中继开始前写进已选出的出站，所以嗅探不会消费应用数据。`dial_mode: ip`、服务器先发数据的邮件端口、最终的 direct/block 或 `must` handoff、命中 TCP negative cache，这几种情况都跳过 TCP 嗅探。连续三次无法识别协议后，同一客户端、目的地址和出站签名会被抑制十分钟；嗅探到名称则移除 negative 条目。
 
-UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒过期，最多检查八个 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一个 ClientHello 分片时，initializer 最多保留八个 FIFO follower，最多等 250 ms。failed-DCID cache 用来限制非 QUIC 或不可解密流量上的重复工作。
+存在 `sniff` 规则时，`Router::sniff_plan` 在没有嗅探信息的前提下匹配流量，返回首次命中之前到达的嗅探规则所要求的协议和等待时间；没有到达则不嗅探。最终匹配时，只有位于要求该协议的嗅探规则之后的规则才能看到嗅探信息。如果内核已通过嗅探规则之前的域名规则选了别的出站，则保留内核的决策。内核规则计划不包含嗅探规则。
+
+UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment，再解析 TLS ClientHello 的 SNI。每流 session 五秒过期，最多检查 16 个 Initial packet，CRYPTO stream 限制在 64 KiB。遇到第一个 ClientHello 分片时，initializer 最多保留 16 个 FIFO follower，最多等 300 ms 或嗅探规则的 `timeout`，无论结果如何都会转发。failed-DCID cache 用来限制非 QUIC 或不可解密流量上的重复工作。
 
 `dial_mode: domain` 会对嗅探到的 TCP 或 QUIC 名称做一次 DNS reality check。目的地址的同族答案精确匹配时接受；只有另一地址族的答案时，为兼容双栈仍然保留这个名称。同族不匹配、查询失败或超时，就丢弃嗅探到的名称，按 IP 继续。
 
@@ -95,7 +97,7 @@ UDP 域名发现会解密 QUIC v1/v2 的 Initial packet，重组 CRYPTO fragment
 
 权威 URLTest 建立失败时，保留按延迟排序的前三候选重赛一轮。Score 所属的建立失败可以按顺序尝试一个不同的合格叶节点，在排名之前就排除失败的身份，即使普通评分还把它排在第一。Score 的两次尝试共享一个绝对 deadline，并保留固定的 generation、Selector 选择，以及首选真正走过的 final 边。类型化拒绝、本地拨号容量耗尽、取消和关闭都是终态，排空 race 里发现的已完成拒绝也一样；应用数据写入之后，以及已经建立的 relay，从不重放。
 
-- `src/sniffing.rs` — 只处理 TCP，提取 TLS SNI 和 HTTP Host，最多 4096 字节，并返回缓冲字节供转发。`parse_client_hello_body` 与 `control/quic.rs` 里的 QUIC sniffer 共用。
+- `src/sniffing.rs` — 只处理 TCP，提取 TLS SNI、HTTP Host 和协议名，最多 16 KiB，并返回缓冲字节供转发。`parse_client_hello_body` 与 `control/quic.rs` 里的 QUIC sniffer 共用。
 
 ## UDP endpoint 流水线
 
@@ -148,8 +150,8 @@ identity、规范化 client、协议/UDP path，以及 `ActualPeer` 或
 会合并 kernel/NFQUEUE 的 flow ownership：每个规范 endpoint 仍保有独立的 decision
 token、generation、terminal transition 和五元组 retirement fence。
 
-关闭 `rprx` 时，共用的 source admission 和 shutdown join 仍然启用，只有 VLESS 分
-支受 feature gate 限制。Hy2/TUIC 经有界重组保留真实来源；它们的 QUIC send guard
+共用的 source admission 和 shutdown join 在所有协议上始终启用，包括 VLESS 和
+VMess。Hy2/TUIC 经有界重组保留真实来源；它们的 QUIC send guard
 在 source gate admission 之后开始，并由 driver 保留到最终 I/O 结果分类完成。
 
 每个透明 socket 在一次 readiness 轮次里通过 `recvmmsg` 最多收八个 datagram。每个 slot 独立保留 ORIGDST、PKTINFO 和逐报文 `SO_MARK` 元数据；packet 保持内核顺序，某条元数据异常时也只丢弃对应的 slot。队列排空后，下一次唤醒先用一个 slot；如果读取满载，就立刻恢复八 slot 的 batch，省掉稀疏流量上的准备开销。这个上限把调度公平性和 payload 存储限制在每 socket 512 KiB；现在每个地址族四个 socket，双栈全开时共 4 MiB。listener 循环只做校验、预留和入队，从不等待 `PacketTransport` I/O。Endpoint driver 持有全部 transport 调用。首次发送和稳态发送都用 transport 的 deadline：默认五秒，QUIC 用从路径 SRTT 派生的 deadline。超时或失败可能发生在部分数据已被接受之后，所以 datagram 不重放；单包拥塞可以丢掉这个包继续，终止性失败则结束受影响的流或 source。
@@ -161,15 +163,14 @@ SOCKS5 UDP 在整个 source association 生命周期内保持 TCP `UDP ASSOCIATE
 reload 在开始等待之前推进 cancellation epoch。Initializer 在 await 之前捕获这个
 epoch 和 incarnation generation；如果 cancellation 比 `commit_ready` 先线性化，
 就阻止发布。reload 会取消并排空 `Initializing` lease 及其保留资源，`Ready`
-endpoint 仍按既有生命周期走。已有原始 UDP 的 `Ready` session，只要语义分组名相同
-且符合该生命周期，就可以保留；`Initializing` 不能跨 reload 存活。编译策略发布之
+endpoint 仍按既有生命周期走。新配置仍然覆盖的 `Ready` session 会保留；
+`Initializing` 不能跨 reload 存活。编译策略发布之
 后，过期的排队路由元数据仍会被 admission 检查拒绝。每次 retirement，包括它的
 `Retiring` tombstone，以及每个 acknowledgement，都指定 token 和 generation，所以
 延迟的工作删不掉替代的 mapping。
 
-只有编译后的流量计划确实变了，而且旧策略或新策略包含直连 mark 时，才退役直连的
-`Ready` endpoint，免得后续流量复用旧的 socket mark。没有变化、不相关的 reload，
-以及新旧策略都没有直连 mark 的路由变更，都会保留这些 endpoint。显式标记为用户态
+reload 提交后，会关闭新配置不再覆盖的 `Ready` endpoint，规则见
+[reload 之后的连接](#reload-之后的连接)。显式标记为用户态
 所有的 WAN UDP 决策，包括带 mark 的 `direct(must)`，会在 tuple/reader fence 下同
 时清理 token 为零的 conn state、handoff 和 redirect track；原生 LAN
 direct/offloaded 决策和更新的非零 token 保持不变。
@@ -180,7 +181,7 @@ NFQUEUE 入口由 `PendingUdpVerdicts` 持有 token/generation、phase、FIFO ve
 
 每个 UDP 流最多保留 64 个 datagram，首包也算在内。所有流共享精确的 8 MiB payload permit 预算。admission 在复制之前取得每流 slot 和全局 byte permit；FIFO 饱和时丢弃最新的 datagram。NFQUEUE 有独立的 ingest actor，限制为 256 个条目和 8 MiB 排队 payload。
 
-启动时，`honk-core` 会尝试提升软 `RLIMIT_NOFILE`，只快照一次活动值，并把预算输入
+启动时，`honk-box` 会尝试提升软 `RLIMIT_NOFILE`，只快照一次活动值，并把预算输入
 上限设为 1,048,576。DNS socket 先独立分出 `min(transient_dials, 256)`，同时受剩
 余描述符约束。接下来按 `min(after_dns / 8, 8192)` 分配 VLESS carrier，再用剩下的
 预算决定 UDP endpoint 数量。到了上限时，固定分区如下：
@@ -306,7 +307,7 @@ SIGHUP 为每次尝试单独收集诊断。不管加载和配置校验成功与�
 
 完整重载在持有运行时注册表和 provider 发布锁时取得健康登记写锁。单独重建组则先释放注册表读锁，再在组管理器写锁内取得健康登记写锁。Clash 延迟测量完成时依次核对物理运行时和健康登记，释放两把锁后才通知健康状态变更，并在反馈前重新核对权限。只有原组管理器仍在使用时，URLTest 才能重选成员。
 
-`RoutingPushPlan::compile` 是唯一一条用户态 lowering 路径；调用方不选 slot，也没有独立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 字节、`RoutingDecision` 24 字节、`RoutingPolicyDescriptor` 24 字节。真实 eBPF 要求 Linux 6.12+；生成的进程名匹配代码在固定偏移读取之前检查 `pname_len`，以符合 6.12 的 verifier。已加载路由 slot 的 BTF 必须暴露当前的输出布局。
+`RoutingPushPlan::compile` 是唯一一条用户态 lowering 路径；调用方不选 slot，也没有独立的 domain-publication 握手。`routing_policy.rs` 的 ABI 是：`RoutingInput` 128 字节、`RoutingDecision` 24 字节、`RoutingPolicyDescriptor` 24 字节。真实 eBPF 在普通 Linux 上要求 6.12+，在 Android NDK 构建中要求 6.1+，必需能力仍在运行时检查；生成的进程名匹配代码在固定偏移读取之前检查 `pname_len`，以符合 6.12 的 verifier。Android 拒绝进程名路由。已加载路由 slot 的 BTF 必须暴露当前的输出布局。
 
 提交前失败时，保留活动代码和事实，不再重放旧的路由计划。fence 之后发布被拒绝时，控制器恢复组连通性并重开旧 generation；连通性恢复失败就继续拒绝 admission。root 切换成功后，新 generation 就算提交了；之后如果 NFQUEUE 重开失败，保留已发布的新 generation，继续 fence admission，直到后面一次成功的 reload 修好。
 
@@ -314,7 +315,7 @@ SIGHUP 为每次尝试单独收集诊断。不管加载和配置校验成功与�
 
 `control/reload/dns.rs` 负责 hosts/policy 准备、DNS router 和 hosts 的复用，以及候选 forwarder 的构建；`transaction.rs` 保留 generation 绑定、发布锁、fence 和退役顺序。
 
-`DnsServiceProvider` 是一个一致的 DNS generation pointer。请求 lease 会保留它所属 generation 的 forwarder、projection、transport pool 和出站运行时，直到退役。出站 registry 也按 generation 持有：没变化的 node runtime 只在提交点转移，旧 registry 把这些 runtime 标记为已移出，然后开始优雅退役。现有的 stream 和 `Ready` UDP endpoint 保持引用，同时旧 reusable pool 停止接受新工作并排空。
+`DnsServiceProvider` 是一个一致的 DNS generation pointer。请求 lease 会保留它所属 generation 的 forwarder、projection、transport pool 和出站运行时，直到退役。出站 registry 也按 generation 持有：没变化的 node runtime 只在提交点转移，旧 registry 把这些 runtime 标记为已移出，然后开始优雅退役。reload 没有关闭的 stream 和 `Ready` UDP endpoint 保持引用，同时旧 reusable pool 停止接受新工作并排空。
 
 编译路由的发布有自己独立于 DNS runtime generation 的[进程生命周期上限](./routing.md#同步槽与原子发布)。发布之后，排队中的 UDP53 和原始 `must` TCP53 元数据可能按上面的 admission 规则被拒绝；已经通过 admission 的 DNS 查询仍按固定的 generation 排空。
 
@@ -323,6 +324,19 @@ SIGHUP 为每次尝试单独收集诊断。不管加载和配置校验成功与�
 Selector 和 UDP warm 的所有权仍绑定 generation，见[预热所有权](./groups.md#预热与所有权)。
 
 - `src/mode.rs` — `DatapathFlagsHandle` 在同一把异步互斥锁下串行更新 `ModeState` 和 `DATAPATH_FLAGS_MAP`。Initialize、mode、GLOBAL、static 四种更新会和 NFQUEUE 的 fence、reopen、disable 协调，避免 API 更新在 reload 中重新发布 ready。fence 完成要求 READY=false、成功的同步内核 grace，以及 fenced 清理掉所有未交付的 Preparing/Pending/Aborted 状态。
+
+### reload 之后的连接
+
+已经在中继的 TCP 连接和 `Ready` UDP endpoint 不会重新匹配规则。因此新配置一发布，reload 就关闭：
+
+- `route` 设置、`dial_mode`、规则集内容或组有变化时，关闭全部连接。组的变化指新增、删除、改名、改定义，或者仍在配置中的成员离开了组。
+- 其他情况下，只关闭用到了被删除或被修改的节点、链路 hop 或组 `exit` 的连接，订阅刷新造成的也算。
+
+组增加成员、调整组的顺序、修改组图标和无关设置都不会关闭连接。被拒绝或没有变化的 reload 也不会。`connection/reload_signal.rs` 把每次已提交的 reload 通知给中继中的 TCP 连接，由各连接自行判断是否结束，与是否启用 API 无关。当时还在拨号的连接，会在拨号完成后检查。reload 不等待这些连接结束。
+
+服务端 inbound 和用户态路由器（`userspace/reload.rs`）接受的连接遵循同样的规则，由 `ConnectionTracker::close_after_reload` 关闭。只有启用了 Clash API 或原生 API，或者有组使用 `interrupt_exist_connections` 时，honk 才登记这些连接；否则 reload 不会关闭它们。reload 时仍在拨号的已登记连接，无论改了什么都会结束；在用户态路由器中，没有变化的 reload 和订阅刷新也算在内。
+
+由内核直接转发的直连流不会被关闭。
 
 ### 需要重启的变更
 
@@ -358,7 +372,7 @@ UI 和 geodata 的生效设置里，包含从 `assets.route` 继承来的值。�
 启用 `global.store_subscribe` 后，校验通过的原始响应会存进固定状态数据库 `<data_dir>/state/honk.db` 的 `subscription_body` 表。key 由请求 URL、配置的 user-agent 覆盖值和有序 headers 决定。完整内容在一次 SQLite 事务里替换，单份最多 8 MiB，总量最多 32 MiB。启动时会从 `<data_dir>`、`/var/share/honk` 和 CWD 下找到的第一个私有旧 `.sub` 目录，一次性导入已启用订阅的内容；已有行优先，复制过的文件和临时文件会被删除，没导入的内容保留，等后续符合条件的启动再处理。迁移和失败细节见[订阅参考](../reference/subscription.md#拉取持久化与恢复)。
 
 - `src/subscription.rs` 负责拉取和解析；`subscription/store.rs` 持有 SQLite 内容存储，以及相对 FD 的旧存储导入。`subscription/supervisor.rs` 持有授权和在途工作；`supervisor/schedule.rs` 管理 provider 的刷新期限，`supervisor/startup.rs` 恢复缓存内容，并执行只限 direct 的共用五秒启动宽限。启动和稳态用同一份 supervisor state；在途工作独立保留捕获的 revision 和发布确认，关闭时会等它结束，reconcile 不会丢弃可能已经提交的确认。
-- 守护进程的拉取和恢复路径，与 `honk-tool sub` 的本地文件共用内容格式检测。
+- 守护进程拉取和恢复路径的本地文件共用内容格式检测。
   `Simple`/`Custom` 接受 BOM、可换行的标准 Base64 和 URL-safe Base64、原始分享链
   接、Clash YAML/JSON、SIP008、sing-box JSON，以及 Surge、Surfboard、Loon、
   Quantumult X 的记录。`src/subscription/json.rs` 和 `records.rs` 规范化外部记录，
@@ -371,11 +385,11 @@ UI 和 geodata 的生效设置里，包含从 `assets.route` 继承来的值。�
 
 ## 原生观测 API
 
-`native-api` 是独立且需要显式编译的 feature，用 `--features native-api` 或 `native-ui` 构建；full 和 `-native-api` 的发布产物也包含它。它提供一个默认关闭的 listener，启用后在控制面 admission 之前绑定。可选的 phase watch 只在 admission 开放后才报 running，在关闭 fence 之前报 draining；现有的 health handle 可以把 running 细化为 degraded。读取 generation 和 health 期间会保留 config 发布屏障，但不改变发布锁序。HTTP 可用并不代表数据面健康。
+`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（原 `native_api` Cargo feature 已移除）。它提供一个默认关闭的 listener，通过 `experimental.native_api.enabled` 启用后在控制面 admission 之前绑定。可选的 phase watch 只在 admission 开放后才报 running，在关闭 fence 之前报 draining；现有的 health handle 可以把 running 细化为 degraded。读取 generation 和 health 期间会保留 config 发布屏障，但不改变发布锁序。HTTP 可用并不代表数据面健康。
 
 `native_api/server.rs` 完整持有 listener、64 连接的 JoinSet、唯一的一秒 sampler 和 native tracker consumer，直到关闭时 join。header 预算五秒。30 秒读空闲期限只在这条连接没有进行中的请求时生效；请求从 body 结束算到响应完成都算进行中。停滞的写入另有独立的 30 秒期限；健康 SSE 和慢 handler 可以超过 30 秒。accept 出错时记日志后重试，EMFILE、ENFILE、ENOBUFS、ENOMEM 退避 100 ms；连接任务失败只记日志，不终止 server。HTTP 关闭共享五秒 grace，然后等已通过 admission 的真实阻塞凭据任务结束。
 
-`crate::observe` 拥有进程身份和引擎侧的有界存储，独立于客户端；`observe.rs` 里的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都属于它。`native_api` 只负责 HTTP 投影。没有启用 `native-api` 时，观测 hook 会编译成零开销的 inert 替身。TCP/UDP/DNS 的 producer 在真实执行点捕获不可变的来源证据，已接受的发布在既有屏障下发出 generation 事件。逐流完整性描述的是已捕获的执行进度，与生命周期和总体覆盖无关；native-only 的 final handoff 不会重复生成旧的选路证据，也不声称完整的内核透明观测。日志直接捕获审查过的结构化安全字段，不转发 Clash 的格式化输出；`/events` 和 `/logs` 的续传都是 ready → replay → live。
+`crate::observe` 拥有进程身份和引擎侧的有界存储，独立于客户端；`observe.rs` 里的 `Observation`、flows、rules、catalog 身份和 `DnsRecorder` 都属于它。`native_api` 只负责 HTTP 投影。TCP/UDP/DNS 的 producer 在真实执行点捕获不可变的来源证据，已接受的发布在既有屏障下发出 generation 事件。逐流完整性描述的是已捕获的执行进度，与生命周期和总体覆盖无关；native-only 的 final handoff 不会重复生成旧的选路证据，也不声称完整的内核透明观测。日志直接捕获审查过的结构化安全字段，不转发 Clash 的格式化输出；`/events` 和 `/logs` 的续传都是 ready → replay → live。
 
 `native_api/handlers.rs` 为每个资源只注册一份方法分派；共用安全边界仍先于方法和资源校验执行。`observe/flows/record.rs` 持有类型化摘要、输入及证据步骤，留存预算计入实际持有的堆容量、snapshot 与有界内核字典预留，JSON 只在 wire 边界投影。核心生命周期与模式命令返回类型化结果，而不是 HTTP 错误或 JSON。
 
@@ -395,7 +409,7 @@ TCP copy 成功读取与 splice 成功写入实时累加既有逐出站 atomics�
 
 出站读取保留共用计数的 `kind/name` 与完整 UInt64，reload 不重置计数生命周期。`telemetry.rs` 复用唯一的一秒 sampler（Skip），无客户端也保留各 600 点/600 秒的流量与内存历史。关闭对应记录开关并重启后释放缓冲，不插值或补零。内存读取实际 RSS/cgroup v2 文件，未知值为 null，未实现 kernel memory 核算。
 
-`configuration/accepted.rs` 持有启动捕获的 `.dae` accepted 源及发布 fence，`native_api/config.rs` 只投影权限与 HTTP。原生协调器在读盘前串行化 API 写入和 SIGHUP 加载，`configuration::Activation` 为 native 与 nonnative 调用方共用 reload、reply、订阅 reconciliation 链。HTTP 断开不取消 daemon-owned 任务，同 scope/key/body 重放共用结果；PUT 的 202 仅代表耐久写入且真实 reload 已排队。外部编辑器仍可能在最后检查与 rename 间 race，rename 后目录 fsync 失败必须报告已写但耐久性未确认，不能称为回滚。
+`configuration/accepted.rs` 持有启动捕获的 JSON accepted 源及发布 fence，`native_api/config.rs` 只投影权限与 HTTP。原生协调器在读盘前串行化 API 写入和 SIGHUP 加载，`configuration::Activation` 为 native 与 nonnative 调用方共用 reload、reply、订阅 reconciliation 链。HTTP 断开不取消 daemon-owned 任务，同 scope/key/body 重放共用结果；PUT 的 202 仅代表耐久写入且真实 reload 已排队。外部编辑器仍可能在最后检查与 rename 间 race，rename 后目录 fsync 失败必须报告已写但耐久性未确认，不能称为回滚。
 
 `native_api/config/http.rs` 持有源 HTTP adapter。协调器持续负责数据库记录，直到 awaited blocking promotion 结束；HTTP 取消与关闭不改变该所有权。待记录的新 accepted 源不会被错误标成旧的持久化 revision。
 

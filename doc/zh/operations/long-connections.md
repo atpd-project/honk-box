@@ -14,7 +14,7 @@ honk 在达到下列任一上限时丢弃新映射：进程级 32,768 个 endpoi
 
 ## TCP：空闲不是中继期限
 
-已建立的中继没有通用的用户态空闲超时，`global.relay_idle_timeout_secs` 不起作用。已接受的中继只要仍存活，就保留它的内核记录。首次 EOF 后，剩余方向要连续 30 s 没有字节进展才结束；连接、嗅探与握手期限只作用于建立阶段。
+已建立的中继没有通用的用户态空闲超时。已接受的中继只要仍存活，就保留它的内核记录。首次 EOF 后，剩余方向要连续 30 s 没有字节进展才结束；连接、嗅探与握手期限只作用于建立阶段。
 
 Linux TCP keepalive 在面向客户端的透明 socket 上取空闲 3600 s、间隔 15 s、4 次探测，在出站 dial 和 TCP carrier 上取 15 s、10 s、3 次探测。在线的空闲对端可以一直应答；探测只证明传输可达，不证明应用层有进展。见 [TCP 中继所有权](../design/control-plane.md#tcp-中继与-conn-state-所有权)。
 
@@ -22,9 +22,9 @@ Linux TCP keepalive 在面向客户端的透明 socket 上取空闲 3600 s、间
 
 H2/gRPC 不发周期性 HTTP/2 PING，包括 VLESS H2MUX、XHTTP 和 DNS-over-HTTPS H2，只依赖实际流量和 TCP keepalive。TCP 连接健康，并不代表远端应用的 session 可用。
 
-QUIC keepalive 间隔：Hysteria2/TUIC 为 10 s，Juicity 为 5 s，DNS-over-QUIC/HTTP3 为 15 s。TUIC datagram 模式按同一间隔发送 heartbeat；UDP-over-stream 只用 QUIC keepalive。
+QUIC keepalive 间隔：Hysteria2/TUIC 为 10 s，DNS-over-QUIC/HTTP3 为 15 s。TUIC datagram 模式按同一间隔发送 heartbeat；UDP-over-stream 只用 QUIC keepalive。
 
-Hysteria2/TUIC/Juicity 在连接本地空闲 120 s 后回收，有活跃逻辑使用者的连接不会被切断。对端协商的 QUIC 空闲超时和远端应用策略各自独立。QUIC PING 和 TUIC heartbeat 都不算被封装 UDP 流的回复。
+Hysteria2/TUIC 在连接本地空闲 120 s 后回收，有活跃逻辑使用者的连接不会被切断。对端协商的 QUIC 空闲超时和远端应用策略各自独立。QUIC PING 和 TUIC heartbeat 都不算被封装 UDP 流的回复。
 
 ## 检查项
 

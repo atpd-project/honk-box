@@ -1,20 +1,31 @@
 # 命令列參考
 
-`honk-core` 提供引擎命令列介面，`honk-tool` 提供診斷工具。
+`honk-box` 是唯一的二進位檔：它執行引擎（`honk-core` 是函式庫 crate，不是可執行檔），並承載原先位於已退役 `honk-tool` crate 中的管理/診斷子命令。
 
-## `honk-core`
+## `honk-box run`（引擎）
 
-`honk-core` 載入設定、初始化控制面，然後選擇真實 eBPF 後端或 mock 後端。
+未帶管理子命令時（或帶 `run` 時），`honk-box` 載入 JSON 設定、初始化控制面，然後選擇真實 eBPF 後端或 mock 後端。
 
 ### 呼叫格式
 
 ```text
-honk-core [OPTIONS] [COMMAND]
+honk-box [GLOBAL OPTIONS] [run] [OPTIONS] [COMMAND]
 ```
+
+全域選項（可在子命令之前或之後給出；見 `crates/honk-box/src/cli/mod.rs`）：
+
+| Key | 含義 |
+| --- | --- |
+| `-D`, `--directory DIR` | 不存在時建立，並切換工作目錄。在 Windows 上（以及所有平台的 `--store db` 模式下），僅傳 `-D` 不會選擇設定檔；見 [`--config`](#--config)。 |
+| `-c`, `--config PATH` | JSON 設定檔（可重複；片段深度合併）。 |
+| `-C`, `--config-directory DIR` | `*.json` 片段所在目錄（可重複）。 |
+| `--disable-color` | 關閉 ANSI 顏色輸出（設定 `NO_COLOR`）。 |
+
+引擎選項：
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
-| `-c`, `--config PATH` | 省略，`/etc/honk/config.dae` | 設定入口檔案。見 [`--config`](#--config)。 |
+| `-c`, `--config PATH` | Unix 檔案模式：`/etc/honk/config.json`；Windows / `--store db`：必填 | 設定入口檔案。見 [`--config`](#--config)。 |
 | `--log-file PATH` | 省略，未設定 | 覆寫本次引擎行程的 `global.log_file`。見 [`--log-file`](#--log-file)。 |
 | `-b`, `--bpf-object PATH` | 省略，內嵌物件檔 | 替換 `ebpf` 建置內嵌的物件檔；只有真實後端讀取它。 |
 | `--bpf-pin-root PATH` | 省略，`/sys/fs/bpf` | eBPF map 的 pin 根目錄，傳給真實後端。 |
@@ -22,26 +33,28 @@ honk-core [OPTIONS] [COMMAND]
 | `-d`, `--debug` | 省略，關 | `RUST_LOG` 沒提供有效過濾器時，用 `debug` 作預設主控台過濾器。 |
 | `--mock-ebpf` | 省略，關 | 用 `MockEbpfBackend`，不載入核心 eBPF。見 [`--mock-ebpf`](#--mock-ebpf)。 |
 | `--store file\|db` | 省略，`file` | 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定。見 [`--store`](#--store)。 |
-| `--data-dir PATH` | 省略，`/var/lib/honk` | 資料目錄，狀態資料庫在它下面的 `state/honk.db`。見 [`--data-dir`](#--data-dir)。 |
+| `--data-dir PATH` | 省略，`/var/lib/honk` | 存放產生狀態的資料目錄。見 [`--data-dir`](#--data-dir)。 |
 
-兩個二進位檔都提供 `-h`/`--help` 和 `-v`/`--version`。
+`honk-box version` 列印版本、環境和建置標籤；引擎和診斷子命令都提供 `-h`/`--help`。
 
 ### --config
 
 ```text
-honk-core --config /etc/honk/config.dae
+honk-box --config /etc/honk/config.json
 ```
 
 設定入口檔案。
 
-用 `--store db` 時，只在資料庫為空或由 API 匯入設定時讀取。檔案模式下，`mode`、`proxy` 和 `delay` 也讀這個路徑。
+Unix 檔案模式下，省略 `-c`/`-C` 時預設讀取 `/etc/honk/config.json`。Windows 檔案模式必須明確傳遞 `-c`/`--config` 或 `-C`/`--config-directory`（沒有 `%ProgramData%\honk\config.json` 預設路徑）；僅傳 `-D`/`--directory` 會報錯 `"on Windows, -D/--directory alone does not select a config file; pass explicit -c/--config or -C/--config-directory"`，同時省略 `-c` 與 `-C` 會報錯 `"on Windows, an explicit -c/--config or -C/--config-directory is required"`。
 
-`reload` 忽略此項，只向執行中的執行個體送出訊號；執行中的執行個體按啟動時用的路徑執行 reload。
+所有平台的 `--store db` 模式都必須傳遞單一明確的 `-c`/`--config <file>` 路徑（拒絕 `-C`/`--config-directory`、僅傳 `-D`/`--directory`、多個 `-c` 路徑以及 `stdin`）。該檔案只在資料庫為空或由 API 匯入設定時讀取。檔案模式下，`mode`、`proxy` 和 `delay` 也讀這個路徑。
+
+`reload` 只用它來尋找執行中的執行個體；該執行個體按啟動時用的路徑執行 reload。
 
 ### --log-file
 
 ```text
-honk-core --log-file honk.log
+honk-box --log-file honk.log
 ```
 
 只覆寫本次引擎行程的 `global.log_file`，不改設定檔。相對路徑在 `global.data_dir` 下解析。
@@ -53,7 +66,7 @@ honk-core --log-file honk.log
 ### --disable-timestamp
 
 ```text
-honk-core --disable-timestamp
+honk-box --disable-timestamp
 ```
 
 主控台日誌行不再帶時間戳記。systemd 這類自帶時間戳記的日誌系統適用。
@@ -63,30 +76,32 @@ honk-core --disable-timestamp
 ### --mock-ebpf
 
 ```text
-honk-core --mock-ebpf
+honk-box --mock-ebpf
 ```
 
 使用 `MockEbpfBackend`，不載入核心 eBPF。
+
+設定中沒有 `ebpf` 入站時不需要此選項：honk 會在沒有核心資料面的情況下執行，不需要 `/sys/fs/bpf` 和 root，也不開啟 TPROXY 埠。之後新增 `ebpf` 入站需要重新啟動，不能靠 reload 生效。`--store db` 不做此檢查，從管道啟動（如 `-c /dev/stdin`）時也不做；這兩種情況請加 `--mock-ebpf`。
 
 設定要求 `global.nfqueue_enable: true` 時，honk 會記一條 warning，然後只在本行程關閉 NFQUEUE 暫存。
 
 ### --store
 
 ```text
-honk-core --store db --data-dir /var/lib/honk
+honk-box --store db -c /etc/honk/config.json --data-dir /var/lib/honk
 ```
 
-`db` 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定，資料庫為空時匯入 `-c`。建置時需要包含 `native-api`。見[設定資料庫](./api.md#設定資料庫--store-db)。
+`db` 從 `<data-dir>/state/honk.db` 裡的修訂版本載入設定，並要求單一明確的 `-c`/`--config <file>` 路徑（資料庫為空時匯入；拒絕 `-C`、僅傳 `-D`、多個 `-c` 路徑以及 `stdin`）。見[設定資料庫](./api.md#設定資料庫--store-db)。
 
 ### --data-dir
 
 ```text
-honk-core --store db --data-dir /var/lib/honk
+honk-box --store db --data-dir /var/lib/honk
 ```
 
-資料目錄，狀態資料庫在它下面的 `state/honk.db`。`--store db`、`config export` 和 `admin reset` 會用到。
+存放產生狀態的資料目錄：狀態資料庫 `state/honk.db`、下載的規則集和 [`reload`](#reload) 用的鎖定檔。`--store db`、`config export` 和 `admin reset` 也會用到。
 
-用 `--store db` 時必須和 `global.data_dir` 相同；檔案模式啟動忽略此選項。
+用 `--store db` 時必須和 `global.data_dir` 相同。檔案模式下，它會取代 `experimental.runtime.data_dir`；如果指定的就是預設目錄，則以設定為準。
 
 ### 日誌等級優先順序
 
@@ -116,43 +131,82 @@ honk-core --store db --data-dir /var/lib/honk
 
 | Key | 含義 |
 | --- | --- |
+| `android-check` | 載入匿名核心程式並檢查 Android 前提條件，不掛接資料平面。見 [`android-check`](#android-check)。 |
 | `reload` | 向持有引擎鎖的行程送出 `SIGHUP`。見 [`reload`](#reload)。 |
-| `mode` | 把引數字串寫進結構化格式檔案的 `experimental.clash_api.default_mode`。見 [`mode`](#mode)。 |
+| `mode` | 把引數指定的模式寫進 JSON 設定檔的 `experimental.clash_api.default_mode`。見 [`mode`](#mode)。 |
 | `proxy` | 列印按請求做出的群組和節點選擇。見 [`proxy`](#proxy)。 |
-| `config export` | 把設定資料庫目前的修訂版本寫成一份 `.dae` 檔案。見 [`config export`](#config-export)。 |
+| `config export` | 把設定資料庫目前的修訂版本寫成一份 JSON 檔案。見 [`config export`](#config-export)。 |
 | `admin reset` | 從狀態資料庫刪除密碼模式管理員。見 [`admin reset`](#admin-reset)。 |
 | `delay` | 測量到節點的直連 TCP 耗時。見 [`delay`](#delay)。 |
 
-用 `--store db` 時，`proxy` 和 `delay` 讀目前修訂版本，建置時需要包含 `native-api`；`mode` 會拒絕執行。
+用 `--store db` 時，`proxy` 和 `delay` 讀目前修訂版本；`mode` 會拒絕執行。
+
+#### android-check
+
+```text
+honk-box android-check --so-mark 256
+honk-box --bpf-object /data/local/tmp/honk-ebpf android-check --so-mark 2097152
+```
+
+需要已 root 的 Android 和包含 `ebpf` 的建置。`--so-mark` 接受十進位整數，
+預設 256（`0x100`）；應選擇設定準備使用的標記。命令忽略設定和資料庫路徑，
+檢查後結束。`--bpf-object` 等父層引數放在 `android-check` 前；拒絕 `--mock-ebpf`。
+
+命令驗證物件配置和執行中核心的 BTF，載入 17 個必要程式，查詢 6 個根 cgroup
+掛鉤及迴路介面兩個方向的 TCX，並檢查帶標記 UDP socket 在 connect 前後的身分儲存，
+目標為迴路位址，不傳送資料報、不要求外網路由，也不證明外部路由可用。
+逐項列印獨立失敗及 verifier 輸出；任一檢查失敗皆以非零狀態結束。
+程式載入使用模擬的 comm 參數：啟用 IPv6、命名空間 ID 為 0、cookie 為 1、
+`redirect_peer=0`。啟用非零 PID 的 Android socket 所有權分支。標記遭改寫會回報，
+身分儲存仍有效時不因此失敗。argv 擷取及其他執行參數組合仍未驗證。
+
+map 和程式皆為匿名資源，結束時釋放。命令不建立 pin、link、命名空間、路由或
+防火牆規則，不改 sysctl 或 SELinux。netd 的五個身分掛鉤僅作資訊顯示，
+只有外部獨占 sock_ops 掛鉤會造成共存檢查失敗。
+檢查不涵蓋路由擴充、掛接或轉發，也不會繞過正常啟動的核心版本門檻
+（Android NDK 建置為 6.1，一般 Linux 為 6.12）。
+
+Android 實模式只支援本機 WAN 攔截，在啟動和重新載入時拒絕 LAN 介面、正反程序
+名稱規則及非零 direct 路由標記。僅在 I/O 前登記 honk 自己的 socket，保留 netd
+身分掛鉤。不改主機轉發、緩衝上限和 WAN accept_ra/rp_filter；仍設定自有 dae0/daens。
+版本准入與匿名載入不代表 Android 轉發已驗證；引擎實際轉發、重新載入與清理需要獨立的
+真機證據，見 [Android 6.6 驗證紀錄](../../../ANDROID-66-EVIDENCE.md)。
 
 #### reload
 
 ```text
-honk-core reload
+honk-box reload
 ```
 
-從已加鎖的 `/run/honk-core.lock` 讀取 PID，送出 `SIGHUP`。
+透過鎖定檔找到執行中的執行個體，從中讀取 PID 並送出 `SIGHUP`。
 
-只報告訊號已成功送達；執行中的行程隨後記錄 `applied` 或 `rejected`。mock 執行個體不持有這把鎖。
+| 執行個體 | 鎖定檔 |
+| --- | --- |
+| 有核心資料面 | `/run/honk-core.lock`，每部主機一個，與 `--data-dir` 無關 |
+| 沒有核心資料面：沒有 `ebpf` 入站，或使用 `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
-真實資料面行程在整個生命週期裡持有這把鎖，`reload` 會先確認檔案仍被鎖定，再信任裡面的 PID。`kill(2)` 成功送達，並不表示候選設定通過了驗證，也不表示需重啟欄位檢查過。
+指定了 `--data-dir` 時，`<data-dir>` 取其值，否則取 `-c` 檔案中的 `data_dir`。執行 `reload` 時，`--data-dir` 和 `-c` 要與該執行個體相同。沒有核心資料面的執行個體應各用自己的資料目錄：兩個執行個體共用一個目錄時，`reload` 只能找到先啟動的那個。如果沒有這樣的執行個體持有鎖，`reload` 還會嘗試 `/run/honk-core.lock`，除非指定了 `--mock-ebpf`。命令會輸出所用的鎖定檔。無法建立鎖定檔時，執行個體記錄一條 warning，並在沒有鎖的情況下執行。
+
+只報告訊號已成功送達；執行中的行程隨後記錄 `applied` 或 `rejected`。改動了路由規則、群組或節點的 reload 生效後，會[關閉受影響的連線](../design/control-plane.md#reload-之後的連線)。
+
+行程在整個生命週期裡持有自己的鎖，`reload` 會先確認檔案仍被鎖定，再信任裡面的 PID。`kill(2)` 成功送達，並不表示候選設定通過了驗證，也不表示需重啟欄位檢查過。
 
 #### mode
 
 ```text
-honk-core mode <rule|global|direct>
+honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-載入 `--config`，把引數字串寫進 `experimental.clash_api.default_mode`，並在重寫結構化格式檔案之前完成驗證。
+載入 `--config`，將引數按不區分大小寫的方式與 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 對照，把宣告時的寫法寫進 `experimental.clash_api.default_mode`，並在重寫 JSON 檔案之前完成驗證。
 
-`.dae` 檔案會被拒絕並保持原樣，因為 writer 保留不了 dae 語法、註解和 include；這類原始檔請直接編輯，或者改用 `.toml`、`.yaml`、`.json`。
+只支援 JSON 設定檔；`.dae` 方言解析器已移除。
 
 該命令只改檔案，不聯絡執行中的引擎，也不改 dial mode。它接受的字串和正常的 dial mode 值 `ip`、`domain`、`domain+`、`domain++` 不同。
 
 #### proxy
 
 ```text
-honk-core proxy <group> <node>
+honk-box proxy <group> <node>
 ```
 
 檢查群組名稱和節點名稱都存在，然後列印按請求做出的選擇；不檢查節點是否屬於該群組。
@@ -162,10 +216,10 @@ honk-core proxy <group> <node>
 #### config export
 
 ```text
-honk-core config export --out PATH [--without-secrets]
+honk-box config export --out PATH [--without-secrets]
 ```
 
-建置時需要包含 `native-api`。把設定資料庫目前的修訂版本寫成一份 `.dae` 檔案；沒給 `--without-secrets` 時，把 listener secret 補回去。
+把設定資料庫目前的修訂版本寫成一份 JSON 檔案；沒給 `--without-secrets` 時，把 listener secret 補回去。
 
 不論常駐程式是否正在執行，都會透過一個以讀寫方式開啟的 query-only 連線讀取資料庫。關閉這個連線不會執行檢查點，也不會刪除 `honk.db-wal`；除了 SQLite 可能建立的 `-shm` 索引，唯一可能的寫入是回滾崩潰遺留的日誌。
 
@@ -174,20 +228,20 @@ honk-core config export --out PATH [--without-secrets]
 #### admin reset
 
 ```text
-honk-core admin reset
+honk-box admin reset
 ```
 
 從 `--data-dir` 下的狀態資料庫刪除密碼模式管理員，下次啟動時重新開放 setup。
 
-任何 honk-core 開啟該狀態資料庫時都會拒絕執行，mock 模式也一樣。
+任何 honk-box 引擎行程開啟該狀態資料庫時都會拒絕執行，mock 模式也一樣。
 
 #### delay
 
 ```text
-honk-core delay <node> [-u|--url HOST:PORT]
+honk-box delay <node> [-u|--url HOST:PORT]
 ```
 
-解析位址後直連 TCP，列印耗時毫秒數，含解析時間。沒給 `--url` 時用節點伺服器位址。[鏈式節點](./nodes.md#鏈式節點)沒有自己的伺服器位址，沒給 `--url` 時 `delay` 拒絕測試它。
+解析位址後直連 TCP，列印耗時毫秒數，含解析時間。沒給 `--url` 時用節點伺服器位址。[鏈式節點](./nodes.md#鏈式節點)沒有自己的伺服器位址，沒給 `--url` 時 `delay` 拒絕測試它；設定了 `detour` 的節點也一樣，因為它的伺服器只經由 `detour` 撥號。
 
 解析出的多個位址會並行競速，同時最多兩個，間隔 250 ms，每次嘗試的逾時為五秒。
 
@@ -201,28 +255,27 @@ honk-core delay <node> [-u|--url HOST:PORT]
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
-| `RUST_LOG` | 省略，`honk-tool` 用 `warn` | 兩個二進位檔的 tracing 過濾條件。見[日誌等級優先順序](#日誌等級優先順序)。 |
-| `NO_COLOR` | 省略，未設定 | `honk-core` 主控台：非空值關閉 ANSI 顏色。否則只在 stdout 是終端機時啟用顏色。 |
+| `RUST_LOG` | 省略，未設定 | tracing 過濾條件。見[日誌等級優先順序](#日誌等級優先順序)。 |
+| `NO_COLOR` | 省略，未設定 | 主控台：非空值關閉 ANSI 顏色。否則只在 stdout 是終端機時啟用顏色。 |
 | `HONK_UI_DOWNLOAD_URL` | 省略，未設定 | 優先順序最高的 dashboard ZIP URL，覆寫 `assets.ui.url`。見 [`HONK_UI_DOWNLOAD_URL`](#honk_ui_download_url)。 |
 | `HONK_POOL_DISABLE` | 省略，未設定 | 繞過 Ready 流和裸 TCP 兩類池。見 [`HONK_POOL_DISABLE`](#honk_pool_disable)。 |
 | `HONK_QUIC_GSO` | 省略，未設定 | 強制開啟或關閉 QUIC 出站的 UDP GSO。見 [`HONK_QUIC_GSO`](#honk_quic_gso)。 |
 | `HONK_QUIC_BBR` | 省略，`v3` | 選擇 `congestion_control: bbr` 背後的 BBR 實作。見 [`HONK_QUIC_BBR`](#honk_quic_bbr)。 |
-| `TOKIO_WORKER_THREADS` | 省略，核心數 | `honk-core` 的 Tokio worker 數量。見 [`TOKIO_WORKER_THREADS`](#tokio_worker_threads)。 |
+| `TOKIO_WORKER_THREADS` | 省略，核心數 | Tokio worker 數量。見 [`TOKIO_WORKER_THREADS`](#tokio_worker_threads)。 |
 | `HONK_VMLINUX_BTF` | 省略，`/sys/kernel/btf/vmlinux`，其次 `/usr/lib/debug/boot/vmlinux` | 覆寫行程名路由和原生 UDP 接收追蹤共用的原始核心 BTF。見 [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf)。 |
-| `DAE_LOCATION_ASSET` | 省略，未設定 | `honk-core` 和 `honk-tool` 最先檢查其中 `geoip.dat` 和 `geosite.dat` 的目錄。 |
 
 ### HONK_UI_DOWNLOAD_URL
 
 ```text
-HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-core
+HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-box
 ```
 
-`honk-core` 啟用 `clash-api` 時，這個變數給出優先順序最高的 dashboard ZIP URL。設定的外部 UI 目錄需要下載時，它會覆寫 `assets.ui.url`。
+啟用 `clash_api` 時優先順序最高的 dashboard ZIP URL。設定的外部 UI 目錄需要下載時，它會覆寫 `assets.ui.url`。
 
 ### HONK_POOL_DISABLE
 
 ```text
-HONK_POOL_DISABLE=1 honk-core
+HONK_POOL_DISABLE=1 honk-box
 ```
 
 繞過 Ready 流和裸 TCP 兩類池，每次都重新撥號。
@@ -232,20 +285,20 @@ HONK_POOL_DISABLE=1 honk-core
 ### HONK_QUIC_GSO
 
 ```text
-HONK_QUIC_GSO=1 honk-core
+HONK_QUIC_GSO=1 honk-box
 ```
 
 `1` 或不區分大小寫的 `true` 強制開啟 UDP GSO；其他任何值都強制關閉，空值也一樣。該值第一次使用後快取。
 
-未覆寫時，GSO 在保守的 1252 位元組 MTU 下保持關閉。明確設定更大的 `mtu` 時，honk 會自動開啟 GSO，並把批次限制在最多 16 個 segment。
+未覆寫時，GSO 預設開啟，批次限制在最多 16 個 segment（核心不支援時自動回退為單封包傳送）；若遇到會丟棄 GSO 後續分段的 PPPoE 上行鏈路，可設 `HONK_QUIC_GSO=0` 關閉。Linux 上的 Hysteria2 混淆和跳埠 socket 還會額外受 65,507 位元組 UDP 上限限制。
 
 ### HONK_QUIC_BBR
 
 ```text
-HONK_QUIC_BBR=v1 honk-core
+HONK_QUIC_BBR=v1 honk-box
 ```
 
-選擇 `bbr` 擁塞控制背後的實作，適用於 TUIC 的 `congestion_control: bbr`、Juicity，以及沒有設定上傳速率的 Hysteria2。
+選擇 `bbr` 擁塞控制背後的實作，適用於 TUIC 的 `congestion_control: bbr`，以及沒有設定上傳速率的 Hysteria2。
 
 `v3` 是 BBRv3。`v1` 是 quinn 原有的 BBR，不會對封包遺失做出反應；在高頻寬延遲乘積路徑上，quinn-proto 0.11.16 及以上的接收端可能以 `too many gaps in stream buffer` 中止它的上傳。
 
@@ -254,10 +307,10 @@ HONK_QUIC_BBR=v1 honk-core
 ### TOKIO_WORKER_THREADS
 
 ```text
-TOKIO_WORKER_THREADS=4 honk-core
+TOKIO_WORKER_THREADS=4 honk-box
 ```
 
-Tokio 的 worker 數量。`honk-core` 使用預設的多執行緒執行期，預設數量等於核心數。
+Tokio 的 worker 數量。`honk-box` 使用預設的多執行緒執行期，預設數量等於核心數。
 
 值必須是正整數：`0` 或非數字會讓 Tokio 在啟動時 panic。
 
@@ -268,7 +321,7 @@ Tokio 的 worker 數量。`honk-core` 使用預設的多執行緒執行期，預
 ### HONK_VMLINUX_BTF
 
 ```text
-HONK_VMLINUX_BTF=/path/to/vmlinux.btf honk-core
+HONK_VMLINUX_BTF=/path/to/vmlinux.btf honk-box
 ```
 
 覆寫行程名路由和原生 UDP 接收追蹤共用的原始核心 BTF。檔案必須匹配執行中的核心。
@@ -287,7 +340,6 @@ UDP NFQUEUE 沒有環境變數開關，由 `global.nfqueue_enable` 控制，預�
 | 核心 BTF | 路由和接收追蹤使用的核心型別資訊。見 [核心 BTF](#核心-btf)。 |
 | Bypass mark | 撥號、探測、DNS 和下載使用的精確 socket mark。見 [Bypass mark](#bypass-mark)。 |
 | TPROXY mark | `TPROXY_MARK = 0x08000000`；`global.tproxy_mark` 必須等於該值。 |
-| Geo 資源 | `geoip.dat` 和 `geosite.dat` 的搜尋順序。見 [Geo 資源](#geo-資源)。 |
 
 ### eBPF 物件檔
 
@@ -299,7 +351,7 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 
 未覆寫時，honk 讀 `/sys/kernel/btf/vmlinux`；不可讀時再讀 `/usr/lib/debug/boot/vmlinux`，也就是 OpenWrt 的 `vmlinux-btf` 套件。只接受原始 BTF；如果只有 ELF 格式的 debug vmlinux，先擷取它的 `.BTF` 段，再用該變數指向擷取結果。
 
-選定的 BTF 統一提供核心欄位偏移、Aya loader 的目標 BTF 和接收追蹤的函式簽章。BTF 缺失或無效時，honk 拒絕啟動。核心 argv 擷取不可用時，仍可退回執行緒的 `comm`。
+選定的 BTF 統一提供核心欄位偏移、Aya loader 的目標 BTF 和接收追蹤的函式簽章。BTF 缺失或無效時，honk 拒絕啟動。核心 argv 擷取不可用時，仍可退回執行緒的 `comm`。Android 只接受執行中核心的 `/sys/kernel/btf/vmlinux`，沒有退回：6.1 的驗證器要靠核心自帶的 BTF 才能辨識 TC 程式全域子程式的參數型別，所以建置時 `.BTF` 為空的核心（沒有 `/sys/kernel/btf`，即使 `CONFIG_DEBUG_INFO_BTF=y`）無法執行 honk。
 
 原生 UDP 接收追蹤還需要核心自帶的 BTF 和 ftrace，缺了就降級執行；外部檔案替代不了它們。
 
@@ -309,190 +361,51 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 
 修改需要重啟，見 [socket mark](./global.md#socket-mark)。
 
-### Geo 資源
+## 管理與診斷子命令
 
-honk 依序檢查 `DAE_LOCATION_ASSET`、`global.data_dir`、舊根目錄 `/var/share/honk`、工作目錄、`/usr/local/share/honk`、`/usr/share/honk`、`/usr/local/share/dae`、`/usr/share/dae`、`/etc/dae`；每個候選都必須是普通檔案。
+原 `honk-tool` 工具箱已合併進 `honk-box`（見 `crates/honk-box/src/cli/mod.rs`、`cli/api.rs`、`cli/tool/mod.rs`）：
 
-見[全域設定參考](./global.md)。
+| 子命令 | 含義 |
+| --- | --- |
+| `check` | 合併 `-c`/`-C` JSON 來源、驗證，並試運行路由與執行期組裝。被忽略或不支援的設定會在解析時以警告列印到 stderr；只有警告時結束狀態仍為 0。它不會下載任何內容：遠端規則集在 `path` 或 `initial_path` 處沒有本機檔案時，會給出提示並按空規則集檢查。 |
+| `format [-w]` | 美化列印 JSON 設定片段（`-w` 就地寫回）。 |
+| `merge [PATH]` | 把 JSON 片段深度合併到 PATH 或 stdout。 |
+| `version` | 列印版本、環境和建置標籤。 |
+| `schema` | 列印設定的 JSON Schema。 |
+| `rule-set`、`geoip`、`geosite` | 規則集與離線 Geo 資源工具（原 `honk-tool geoip/geosite`）。 |
+| `generate warp-masque` | WARP/MASQUE 註冊（原為 `honk-tool` 的一部分）。 |
+| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API 用戶端命令。 |
+| `api ebpf [diagnose\|--deep\|<map-cmd>]` | 已固定 map 檢查與健康檢查（原 `honk-tool bpf` / `honk-tool diagnose`）；僅限 Unix + `ebpf` feature。 |
+| `api tailscale <status\|set-exit-node\|reauth>` | Tailscale 檢查/控制（原 `honk-tool tailscale`）；僅限 Unix + `ebpf` feature。 |
+| `tools <connect\|dns\|fetch\|stun>` | 小型網路探測工具。 |
 
-## `honk-tool`
-
-`honk-tool` 負責訂閱探測、已固定 map 檢查、引擎健康檢查和離線 Geo 資源搜尋，不載入也不掛接 eBPF 程式。
+原先以 `honk-tool sub` 提供的訂閱探測已隨 `honk-tool` 一同退役，沒有現行子命令等價物；見下文。
 
 ### 建置與部署
 
-一般開發建置：
+診斷功能與引擎位於同一個 `honk-box` 二進位檔和發布壓縮檔中；沒有單獨的工具需要建置或複製。`api ebpf` / `api tailscale` 需要帶 `ebpf` feature 的 Unix 建置。
 
-```bash
-cargo build --release -p honk-tool
-```
-
-部署到閘道器時，建置靜態 musl 二進位檔（需要 Docker 或 Podman）並複製單一檔案：
-
-```bash
-just build-musl-tool   # 或：ci/build-musl.sh honk-tool
-scp target/x86_64-unknown-linux-musl/release/honk-tool root@GATEWAY:/tmp/
-```
-
-`aarch64` 主機輸出在 `aarch64-unknown-linux-musl` 目錄。`just build-musl` 和 `just deploy-vyos` 只處理 `honk-core`；以 GNU 連結器建置的二進位檔，可能無法在純 musl 閘道器上執行。
-
-### 命令族
+### 命令族（原 honk-tool 名稱）
 
 | Key | 含義 |
 | --- | --- |
-| `sub` | 拉取或解析節點，並探測 TCP 位址族、URLTest 和受支援的 UDP 路徑。 |
+| `sub` | 隨 `honk-tool` 一同退役；無現行等價物（見下文）。 |
 | `bpf` | 讀取並解碼執行中引擎已經 pin 的 map。 |
 | `diagnose` | 執行唯讀的引擎、網路設施、map 和 API 健康檢查。 |
-| `geosite` | 列出、檢查和反向搜尋 `geosite.dat`。 |
-| `geoip` | 列出、檢查和最長字首搜尋 `geoip.dat`。 |
+| `tailscale` | 查詢 Native API 狀態、切換或清除 `exit_node`、觸發 `reauth`，或離線檢查 `honk.db` 公鑰。 |
 
-二進位檔提供 `-h`/`--help` 和 `-v`/`--version`。每個命令族和操作也都有說明資訊。
+每個命令族和操作都有自己的 `-h`/`--help`。
 
-### `sub`
+### 訂閱探測（原 `sub`，已退役）
 
-```text
-honk-tool sub <url|file|-> [--target HOST:PORT] [--url TEST_URL]
-              [--udp-check HOST[:PORT]]
-              [--timeout SECS] [--concurrency N] [--limit N] [--ua UA]
-              [--tls-implementation tls|utls] [--utls-imitate PROFILE]
-              [--v4-target IP:PORT] [--v6-target [IP]:PORT]
-```
+原 `honk-tool sub` 命令——拉取或解析訂閱，並探測 TCP 位址族、URLTest 和受支援的 UDP 路徑——已隨 `honk-tool` crate 一同退役，在 `honk-box` 中**沒有現行子命令等價物**（`honk-box tools` 只提供 `connect`、`dns`、`fetch` 和 `stun`）。訂閱正文仍由引擎的 provider 載入路徑解析；見[訂閱參考](./subscription.md)。節點延遲探測可透過 Clash/Native API 的群組延遲端點進行。
 
-| Key | 預設值 | 含義 |
-| --- | --- | --- |
-| `<url\|file\|->` | 必填 | HTTP(S) 訂閱 URL、既有的本機訂閱檔案，或 `-`。`-` 從 stdin 讀取恰好一個 HTTP(S) 訂閱 URL，不會讀取訂閱正文。 |
-| `--target HOST:PORT` | 省略，`cp.cloudflare.com:443` | 探測目標的主機和連接埠。見 [`--target`](#--target)。 |
-| `--udp-check HOST[:PORT]` | 省略，`dns.google:53`、`8.8.8.8`、`2001:4860:4860::8888` | UDP DNS 檢查目標。見 [`--udp-check`](#--udp-check)。 |
-| `--url TEST_URL` | 省略，`https://www.gstatic.com/generate_204` | 經代理的 URLTest 目標。 |
-| `--timeout SECS` | 省略，`5` | 每項探測的逾時。`0` 表示零逾時，不表示不限時。 |
-| `--concurrency N` | 省略，`10` | 並行節點探測任務的上限。`0` 不執行任何探測，只輸出空摘要，不表示不限並行數。 |
-| `--limit N` | 省略，`0` | 僅探測前 `N` 個節點；`0` 表示全部。 |
-| `--ua UA` | 省略，未設定 | 遠端訂閱拉取使用的 `User-Agent`。 |
-| `--tls-implementation tls\|utls` | 省略，`tls` | 探測使用的行程級 TLS ClientHello 實作。 |
-| `--utls-imitate PROFILE` | 省略，`chrome_auto` | `utls` 使用的指紋設定方案；目前的驗證器只接受以 `chrome` 開頭的名稱。 |
-| `--v4-target IP:PORT` | 省略，`1.1.1.1:443` | v4 探測連線的數字 IPv4 位址，不檢查位址族。 |
-| `--v6-target [IP]:PORT` | 省略，`[2606:4700:4700::1111]:443` | v6 探測連線的數字 IPv6 位址，不檢查位址族。 |
-
-#### --target
+### `api ebpf`（原 `bpf`）
 
 ```text
-honk-tool sub nodes.txt --target one.one.one.one:443 \
-  --v4-target 1.0.0.1:443 --v6-target '[2606:4700:4700::1001]:443'
-```
-
-其中的主機用於位址族探測的 HTTPS 請求 URL、TLS SNI 和 Host header。主機和連接埠用於 QUIC 探測。
-
-位址族探測仍然連線 `--v4-target` 和 `--v6-target`，所以改目標時這兩項也要改。UDP DNS 探測目標由 `--udp-check` 單獨指定。
-
-#### --udp-check
-
-```text
-honk-tool sub nodes.txt --udp-check 'dns.google:53,8.8.8.8'
-```
-
-UDP DNS 檢查目標，預設取自 `honk-config` 裡的引擎列表。可以重複指定，也可以用逗號分隔。
-
-`honk-tool` 使用列表中第一個 IP 或 socket 位址常值。沒有常值時，它會解析第一項，且只用於支援 UDP DNS 探測的節點。省略連接埠時用 `53`。
-
-#### 訂閱源格式
-
-遠端訂閱和本機檔案共用引擎的自動格式辨識：
-
-- 編碼後的分享連結，或原始分享連結。
-- Clash YAML/JSON、SIP008 和 sing-box JSON。
-- 受支援的 Surge/Surfboard/Loon/Quantumult X 記錄。
-
-`honk-tool` 跳過不支援的節點，不列印原始輸入。使用 `-` 可以避免把含憑證的 provider URL 放進 argv 和行程列表。
-
-#### 退出狀態
-
-訂閱載入成功後，即使探測全部失敗或節點全部被跳過，退出狀態仍是 `0`。探測任務崩潰時會列印 `probe task failed`，退出狀態同樣是 `0`。指令碼要靠摘要行判斷連通性。
-
-#### 輸出
-
-對每個節點，命令報告：
-
-- 伺服器位址族。
-- 完整的代理 IPv4/IPv6 交換。
-- 經代理的 URLTest 延遲。
-- 經封包 handler 的 DNS 查詢。
-- 經該 handler 的真實 QUIC 握手。
-
-VLESS 行使用下面的去識別化格式，不含 endpoint、UUID、REALITY key、SNI 或 URL 查詢參數：
-
-```text
-vless/{plain|tls|reality}/{tcp|ws|grpc|xhttp}[/vision]/tcp={plain|h2mux|mux-cool}/{udp-fallback=auto|native|xudp|uot-v2|udp=disabled}[/padding=true|false][/mux=TCP:UDP:POLICY]
-```
-
-| VLESS 輸出欄位 | 含義 |
-| --- | --- |
-| `tcp=` | 有效 TCP 路徑。 |
-| `udp-fallback=` | 正規化後的回退值，即使 H2MUX 或 Xray 多工已經接管目標 UDP 路徑。 |
-| `udp=disabled` | 禁止封包撥號。 |
-| `padding=` | 僅在 H2MUX 中出現。 |
-| Xray 多工 `TCP` | 每條 TCP carrier 的有效邏輯 child 並行數；`0` 表示關閉。 |
-| Xray 多工 `UDP` | `protocol`、`shared`，或獨立 UDP 池中每條 carrier 的邏輯 child 並行數。 |
-| Xray 多工 `POLICY` | UDP/443 策略：`reject`、`skip` 或 `allow`。 |
-
-輸出格式範例：
-
-- `vless/tls/tcp/tcp=plain/udp-fallback=native`
-- `vless/reality/grpc/tcp=h2mux/udp-fallback=auto/padding=true`
-- `vless/tls/tcp/vision/tcp=plain/udp-fallback=auto/mux=0:8:allow`
-
-`xhttp` 表示 H2 XHTTP 傳輸；這一行不暴露 path、HTTP host、自訂 header 或填充內容。模式和受支援的參數見[節點參考](./nodes.md#h2-上的-xhttp)。
-
-#### 探測資格
-
-| 探測資格狀態碼 | 網路操作 |
-| --- | --- |
-| `supported` | 可執行探測。 |
-| `invalid-uuid`、`invalid-reality`、`invalid-config` | 條目仍然顯示，但不執行網路操作。 |
-| `unsupported-transport`、`unsupported-flow`、`vision-without-tls`、`vision-non-tcp` | 條目仍然顯示，但不執行網路操作。 |
-
-Vision 的 TCP 路徑要求符合條件的直接 carrier；只有 UDP 的 Xray 多工仍然有效。VLESS Encryption 可以和 Vision 組合。未加密的 Vision 還要求裸 TCP 使用 TLS 1.3 或 REALITY。
-
-`n/a` 表示探測不適用，例如封包撥號已關閉，或者 UDP/443 策略拒絕該目標。本機 carrier 容量拒絕發生在嘗試之後，屬於 terminal failure，會顯示成 `FAIL(...)` 而不是 `n/a`，也不影響遠端 endpoint 的健康狀態。
-
-共用的全域檔案描述元預算能容納的實體 VLESS carrier，可能少於各節點 mux 上限之和。
-
-#### 時限
-
-UDP DNS 的目標解析、封包傳輸建立、傳送和接收共用同一個 `--timeout` 預算。解析失敗或逾時只會反映在 DNS 欄，TCP、URLTest 和 QUIC 探測照常繼續。不支援 UDP 的節點會跳過這項解析；主機名稱解析失敗時，也不會改用另一個目標。
-
-| 探測欄 | 時限 |
-| --- | --- |
-| 每個非 QUIC 欄 | 各自以 `--timeout` 加一秒為上限。 |
-| QUIC | 額外留兩秒等清理完成。清理耗時不計入延遲樣本。 |
-
-URLTest 和位址族探測的撥號、目標 TLS、每次交換各有獨立的 `--timeout`。所以較慢的冷啟動 carrier 建立時，可能達到欄時限。這一欄會報告 `timeout`；UDP 策略拒絕目標時報告 `n/a`。其他欄保留各自的結果。
-
-#### DNS 目標解析
-
-UDP DNS 的主機名稱目標使用共用的非同步解析器，不做阻塞的 NSS 查詢。它會讀 `/etc/resolv.conf` 裡第一個數字形式的 nameserver，UDP 連接埠 `53`，`/etc/hosts` 存在時也載入它。這條路徑不用 NSS 外掛，也不用解析器搜尋字尾。
-
-解析器不可用時，DNS 欄會報告 `resolve`，不會退回公用解析器；常值目標不需要解析器。
-
-#### 重複使用與身分
-
-VLESS carrier 和 session 會依執行期與正規化後的線路協定形態重複使用。因此改動標準的 UDP/多工查詢參數，可能改變節點身分和連線池的重複使用。
-
-共用的實體 carrier 容量屬於全域。XUDP 的 8 位元組 Global ID 會依 honk 的執行期、用戶端、路徑和目的地來源身分劃定作用域，不是行程層級、無碰撞的 NAT key。
-
-見[節點參考](./nodes.md#vless-udp-and-multiplexing)和標準的 [VLESS 出站設計](../design/outbound.md#sourcesession-ownership-and-capacity)。
-
-#### 失敗碼
-
-探測失敗碼有 `resolve`、`timeout`、`exchange`、`handler` 和 `admission`。
-
-探測結果行絕不輸出憑證、endpoint 詳細資訊、SNI、REALITY key、URL 查詢參數資料和原始錯誤。唯一的例外在 stderr：探測執行期清理失敗時會列印 `probe runtime cleanup failed: <error>`，並附上原始錯誤。
-
-### `bpf`
-
-```text
-honk-tool bpf show <conn-state|redirect-track|domain-routing|routing-handoff>
+honk-box api ebpf show <conn-state|redirect-track|domain-routing|routing-handoff>
                    [--ip IP] [--limit N] [--pin-root PATH]
-honk-tool bpf stats [--pin-root PATH]
+honk-box api ebpf stats [--pin-root PATH]
 ```
 
 | Key | 預設值 | 含義 |
@@ -540,10 +453,10 @@ honk-tool bpf stats [--pin-root PATH]
 | `7` | `new_flow_rate_limited` | 因單一來源、每 CPU 的新流限制而被丟棄的 LAN 流嘗試。 |
 | `8` | `udp_reverse_learning_suspended` | conn 壓力下，conn-state 查詢未命中後被跳過的反向 UDP 學習嘗試。 |
 
-### `diagnose`
+### `api ebpf diagnose`（原 `diagnose`）
 
 ```text
-honk-tool diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark VALUE]
+honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark VALUE]
 ```
 
 | Key | 預設值 | 含義 |
@@ -556,7 +469,7 @@ honk-tool diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tproxy-mark
 #### --api
 
 ```text
-honk-tool diagnose --api http://127.0.0.1:9090
+honk-box api ebpf diagnose --api http://127.0.0.1:9090
 ```
 
 明文 HTTP Clash API 基礎 URL。必須寫連接埠，例如 `http://panel.example:80`；不支援 HTTPS。
@@ -571,7 +484,7 @@ API 檢查沒有逾時，對端沒有回應時會讓命令一直等待。需要�
 
 該命令為唯讀，檢查以下項目：
 
-- 名為 `honk-core`、`honk` 或 `dae` 的引擎行程；
+- 名為 `honk-box`、`honk-core`、`honk` 或 `dae` 的引擎行程；
 - `/var/run/netns/daens` 和 `/sys/class/net/dae0`；
 - `daens` 內的 fwmark 規則；
 - 必需的已固定 map，以及可讀取的佔用/溢位統計；
@@ -588,55 +501,28 @@ API 檢查沒有逾時，對端沒有回應時會讓命令一直等待。需要�
 
 統計檢查和 `bpf stats` 對 possible CPU 檔案和 pin map 佈局的要求相同。準備失敗時，命令會列印 `[FAIL] map stats read`，計入問題數量，並以非零狀態退出。
 
-### `geosite` 與 `geoip`
+### `api tailscale`（原 `tailscale`）
 
 ```text
-honk-tool geosite [--file PATH] list [FILTER]
-honk-tool geosite [--file PATH] show <category> [--attr ATTR]
-honk-tool geosite [--file PATH] find <domain>
-honk-tool geoip [--file PATH] list [FILTER]
-honk-tool geoip [--file PATH] show <code>
-honk-tool geoip [--file PATH] lookup <ip>
+honk-box api tailscale status [--api URL] [--secret TOKEN] [--config PATH] [--json]
+honk-box api tailscale set-exit-node <NAME> <EXIT_NODE> [--api URL] [--secret TOKEN] [--json]
+honk-box api tailscale set-exit-node <NAME> --clear [--api URL] [--secret TOKEN] [--json]
+honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 ```
 
-| Key | 行為 |
-| --- | --- |
-| `geosite list [FILTER]` | 列出類目 code 和條目數；過濾條件為選用，是不區分大小寫的子字串。 |
-| `geosite show <category> [--attr ATTR]` | 列印一個類目的條目。`--attr` 按不區分大小寫匹配，保留含該屬性 key 的條目，和路由裡 `category@attr` 謂詞一致。 |
-| `geosite find <domain>` | 按類目列印匹配該網域的 full、suffix、keyword 和 regex 條目。 |
-| `geoip list [FILTER]` | 列出 code 和 CIDR 數；過濾條件為選用，是不區分大小寫的子字串。 |
-| `geoip show <code>` | 列印一個 code 裡的全部 CIDR。 |
-| `geoip lookup <ip>` | 傳回最長匹配字首上並列的全部 code/CIDR。 |
-| `--file PATH` | 為對應 `.dat` 檔案提供命令族層級的覆寫路徑。 |
-
-`show` 指定的類目或 code 不存在時，命令以非零狀態退出。`list`、`find` 或 `lookup` 沒有匹配時不輸出內容，退出狀態為 `0`。
-
-未指定 `--file` 時，工具會依下列順序選出第一個既有的普通檔案：
-
-1. `$DAE_LOCATION_ASSET/<name>.dat`
-2. `/var/lib/honk/<name>.dat`
-3. `/var/share/honk/<name>.dat`，舊根目錄
-4. `./<name>.dat`
-5. `/usr/local/share/honk/<name>.dat`
-6. `/usr/share/honk/<name>.dat`
-7. `/usr/local/share/dae/<name>.dat`
-8. `/usr/share/dae/<name>.dat`
-9. `/etc/dae/<name>.dat`
-
-和 `honk-core` 不同，這個工具不載入設定，所以不知道自訂的 `global.data_dir`。每筆記錄輸出一行。下游管道關閉不會導致 panic。
-
-| 命令 | 行格式 |
-| --- | --- |
-| `geosite list` | `CATEGORY ENTRY_COUNT` |
-| `geosite show`、`geosite find` | `CATEGORY KIND VALUE [@ATTR ...]`，`KIND` 為 `domain`、`full`、`keyword` 或 `regexp` |
-| `geoip list` | `CODE CIDR_COUNT` |
-| `geoip show`、`geoip lookup` | `CODE CIDR` |
+| 鍵 | 預設值 / 環境變數 | 行為 |
+| --- | --- | --- |
+| `--api URL` | `http://127.0.0.1:9080`（`HONK_NATIVE_API`） | Native API 接聽器的基礎 HTTP URL。 |
+| `--secret TOKEN` | `HONK_NATIVE_API_SECRET` | 透過 `Authorization: Bearer <TOKEN>` 傳遞的 Bearer 憑證。 |
+| `--config PATH` | 省略 | `status` 的唯讀離線模式：解析 `<PATH>`（`advertise_tags`、`exit_node`、`control_url`）並讀取 `<data_dir>/state/honk.db` 中的公鑰（`machine_public`、`node_public`、`disco_public`），不呼叫 API 也不輸出 `auth_key` 或私鑰純量。 |
+| `--clear` | `false` | 於 `set-exit-node` 中清除 `exit_node`（`{"exit_node": null}`）。 |
+| `--json` | `false` | 輸出機器可讀的 JSON 而非人類可讀摘要。 |
 
 ## 版本與相容性
 
-CLI 和 Clash API 共用建置時決定的版本號。發布建置使用 GitHub 標籤名稱。本機 Git 建置使用 `git describe --tags --always --match 'v*'`，結果是標籤，或最近標籤加上提交距離和 hash。沒有可用的 Git 中繼資料時，使用 Cargo 套件版本。執行期不依賴 Git。
+CLI 和 Clash API 共用建置時決定的版本號。發布建置會去掉 GitHub 標籤名前導 `v`（例如標籤 `v0.1.0-beta.8` 輸出為 `0.1.0-beta.8`）。本機 Git 建置在恰好位於 `v*` 標籤上時去掉前導 `v`，領先於最近 `v*` 標籤時格式化為 `<最近標籤去掉v>-<短hash>`。沒有可用的 Git 中繼資料時，使用 Cargo 套件版本（若已知 `HEAD` 則附帶 `-<短hash>`）。執行期不依賴 Git。
 
-`honk-tool` 報告的建置版本和 `honk-core` 相同。honk-core、`honk-tool` 和 BPF 物件檔的版本要匹配；honk 會按[資料路徑 ABI 契約](../design/datapath.md#map-清單)拒絕不相容的物件檔和 pinned handoff 佈局。
+診斷功能與引擎是同一個二進位檔，版本始終一致。要使用與該二進位檔匹配的 BPF 物件檔；honk 會按[資料路徑 ABI 契約](../design/datapath.md#map-清單)拒絕不相容的物件檔和 pinned handoff 佈局。
 
 ## 相關文件
 

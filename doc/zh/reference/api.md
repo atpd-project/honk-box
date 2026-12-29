@@ -4,19 +4,19 @@
 
 ## 原生 API
 
-原生 API 不是默认功能，构建时要显式启用 `native-api` feature：加 `--features native-api`，或改用 `native-ui`。不需要 Clash API 时，用 `--no-default-features --features native-api` 单独构建。发布产物按包含的接口区分：
+`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（原 `native_api` Cargo feature 已移除）。Clash API 仍为按需启用（`--features clash_api`）。各发布产物包含的接口不同：
 
-| 发布产物 | 原生 API | 内嵌 UI | Clash API |
-| --- | --- | --- | --- |
-| Full | 有 | 有（`native-ui`） | 有 |
-| `-native-api` | 有 | 无 | 无 |
-| `-clash-api` | 无 | 无 | 有 |
+| 发布产物 | 原生 API | Clash API |
+| --- | --- | --- |
+| `honk-box-linux-*`（网关）、`honk-box-android-arm64` | 有 | 有 |
+| `honk-box-server-linux-*` | 有 | 有 |
+| `honk-box-windows-x86_64` | [部分](#用户态引擎) | [部分](#用户态引擎) |
 
-listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](./experimental.md#native_api)。配置格式仍是 `.dae`。获得写入授权后，原生 API 可以读取和替换 `-c` 指定的已接受源文件；也可以加 `--store db`，把修订记录存进 SQLite 配置数据库，见[配置数据库](#配置数据库--store-db)。
+listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](./experimental.md#native_api)。配置格式是 JSON。获得写入授权后，原生 API 可以读取和替换 `-c` 指定的已接受源文件；也可以加 `--store db`，把修订记录存进 SQLite 配置数据库，见[配置数据库](#配置数据库--store-db)。
 
 原生契约来自 [api-standardize e6b0dbab5599689d965bc18a71be67c809d99d0f](https://github.com/daeuniverse/api-standardize/tree/e6b0dbab5599689d965bc18a71be67c809d99d0f)，覆盖认证、节点与 provider 管理、geodata 和自动策略覆盖，另有 `read_only_reason`、geodata cron 计划等本地扩展。本地测试使用的契约定义在 `crates/honk-core/tests/fixtures/native_api_openapi.yaml`。原生运行模式尚未开放，honk 不声明 `full_transparency`。
 
-源管理要求 honk 从真实 `.dae` 文件启动。要写入，还需要启用 `config_write`，并配置非空 `secret` 或 `password_auth`。某个功能是否可用，看 capability 声明和每个源的权限，不要按路由名称推断。
+源管理要求 honk 从真实 JSON 文件启动。要写入，还需要启用 `config_write`，并配置非空 `secret` 或 `password_auth`。某个功能是否可用，看 capability 声明和每个源的权限，不要按路由名称推断。
 
 | 方法 | 路径 | 含义 |
 | --- | --- | --- |
@@ -38,14 +38,18 @@ listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](
 | GET | `/api/v1/groups/{groupId}/config` | 返回组的 `policy` 与 `config`，并以配置修订作为 `ETag`。 |
 | PUT | `/api/v1/groups/{groupId}/selection` | 按直接成员 ID 设置 `tcp`、`udp` 或 `both` 的选择。写入 Selector 会替换它的选择；写入自动代理组会固定成员。 |
 | DELETE | `/api/v1/groups/{groupId}/selection` | 清除自动代理组在 `tcp`、`udp` 或 `both` 上的固定成员。 |
-| PATCH | `/api/v1/groups/{groupId}/config` | 对可写的 `.dae` 来源执行受限 JSON Patch，并返回真实执行的更新操作。 |
+| PATCH | `/api/v1/groups/{groupId}/config` | 对可写的 JSON 来源执行受限 JSON Patch，并返回真实执行的更新操作。 |
 | GET | `/api/v1/events` | 有界、需认证的 SSE。续传游标绑定过滤器。 |
 | GET | `/api/v1/runtime/outbounds` | 按 `kind/name` 区分出站计数，生命周期与共用计数器一致。 |
 | GET | `/api/v1/runtime/memory` | 返回实际进程 RSS，以及可读的 cgroup v2 内存事实。 |
 | GET | `/api/v1/runtime/traffic/history`、`/api/v1/runtime/memory/history` | 可选 `window_seconds`、`max_points`，默认 600，范围 1–600。 |
 | GET / PUT | `/api/v1/x-honk/runtime/mode` | 失败响应的契约尚未完整固定，因此一律返回 `404 capability_not_supported`。 |
+| GET | `/api/v1/x-honk/tailscale` | 返回纯 Rust Tailscale/Headscale 实例实时快照、就绪态、`AuthURL`、`exit_node` 状态与对端路由。 |
+| PUT | `/api/v1/x-honk/tailscale/{name}/exit-node` | 原子切换或清除指定实例当前激活的 `exit_node` 选择器（`{"exit_node": string \| null}`）。 |
+| POST | `/api/v1/x-honk/tailscale/{name}/reauth` | 触发指定运行中实例立即轮换 `NodeKey` 并向控制面重新注册。 |
 | GET / PATCH | `/api/v1/runtime/settings` | 原子读取或合并受支持的日志、DNS 日志和流留存设置。 |
 | GET | `/api/v1/datapath?detail=summary\|full` | 有界的后端观测，默认 `summary`。 |
+| GET | `/api/v1/x-honk/datapath/diagnostics?detail=summary\|deep` | 数据面深度诊断，默认 `summary`（状态标志、Per-CPU 占用估算、内核计数与降级；`deep` 另列程序与全量映射表）。 |
 | POST | `/api/v1/probes` | 对节点或组做有界的 TCP、HTTP、DNS 测量。 |
 | POST | `/api/v1/dns/query` | 显式 DNS 诊断。 |
 | GET | `/api/v1/dns/cache`、`/api/v1/dns/log` | 精确缓存快照与客户端查询历史。 |
@@ -54,6 +58,7 @@ listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](
 | POST | `/api/v1/routing/trace` | 固定当前 generation 的离线路由模拟，只支持 `resolve=none`。 |
 | GET | `/api/v1/rules` | 返回当前 generation 的完整规则字典、回退和可用的来源位置。 |
 | GET | `/api/v1/dns/rules` | 返回当前 generation 的 DNS 请求规则和响应规则，每个列表以回退结尾。 |
+| GET | `/api/v1/rule-sets` | 运行中的配置所声明的规则集：`{"rule_sets":[{tag,type,format,rule_count,url,path,update_interval}]}`；URL 只保留协议与主机。 |
 | GET | `/api/v1/providers`、`/api/v1/providers/{id}` | 返回真实订阅 owner 的状态；读取时不拉取。 |
 | POST | `/api/v1/providers/{id}/refresh` | 显式刷新订阅，并等待真实的运行时发布操作。 |
 | POST | `/api/v1/providers` | 用 `{name,kind:"subscription",url}` 创建尚未拉取的主文件订阅，可选 `update_interval`、`user_agent`、`cache`。 |
@@ -61,11 +66,12 @@ listener 默认关闭，要在配置里显式启用 [`experimental.native_api`](
 | GET | `/api/v1/geodata` | 读取流量与 DNS 路由实际加载的资产的保留元数据。 |
 | POST | `/api/v1/geodata/update` | 下载配置资产，完整校验后通过操作激活精确的候选字节。 |
 | GET | `/api/v1/logs` | 经过安全投影的结构化原生日志 SSE，独立于 Clash 格式化日志。 |
+| GET | `/api/v1/x-honk/logs?level=&limit=` | 缓冲区中最新的日志记录，按从旧到新排列，格式为 `{count,logs}`。`limit` 为 1–1000（默认 100）。每次读取会让日志记录继续开启 60 秒。 |
 | GET | `/api/v1/config` | 认证后返回已接受的源快照、配置修订和安全诊断；只遮蔽 listener secret 值。 |
 | GET | `/api/v1/config/sources/{source_id}` | 认证后返回单个已接受源的元数据和正文；只遮蔽 listener secret 值。 |
 | POST | `/api/v1/config/validate` | `syntax` 或离线 `full` 校验；不写盘，也不 reload。 |
 | PUT | `/api/v1/config/sources/{source_id}` | 在 RFC 9110 `If-Match` 保护下替换单个源的原文。写盘后排队真实 reload，并返回对应操作。 |
-| POST | `/api/v1/config/sources` | 新建一个由 include 模式加载的 `.dae` 文件。写盘后排队真实 reload，并返回对应操作。 |
+| POST | `/api/v1/config/sources` | 新建一个由 include 模式加载的 `.json` 文件。写盘后排队真实 reload，并返回对应操作。 |
 | POST | `/api/v1/operations/reload` | 从磁盘 reload，返回守护进程持有的操作。正文留空或为 `{}`。 |
 | POST | `/api/v1/operations/suspend`、`/api/v1/operations/resume` | 已注册但不可用，返回 `404 capability_not_supported`。 |
 | GET | `/api/v1/operations/{id}` | 查询操作的排队、运行和终态结果。 |
@@ -136,7 +142,7 @@ TCP 在 copy 读取成功或 splice 写入目标 socket 成功时立即计数，
 | --- | --- | --- |
 | `persistence` | 启动时无法打开或重置状态数据库。 | 重启 |
 | `state_cache` | 无法打开状态数据库的缓存表。 | 重启 |
-| `quic_probe` | Score 组需要 QUIC 探测，但启动时的目标或客户端不可用，详见下文。 | 已应用的配置不再含 Score 组，或重启后目标解析成功时清除。 |
+| `quic_probe` | Score 组需要 QUIC 探测，但探测目标或客户端不可用，详见下文。 | 已应用的配置不再含 Score 组，或后续探测成功解析主机时清除。其他原因需要重启。 |
 | `pname_routing` | 规则使用 `pname()`，但缺少 cgroup v2 hook 或只能获取线程名。 | 每次应用配置 |
 | `iface_watch` | 真实后端无法订阅 rtnetlink 事件或注册轮询。 | 重启 |
 | `interface_binding` | 某个已配置的 `lan_interface` 或 `wan_interface` 条目尚未完全绑定。 | 所有条目绑定后自动清除。 |
@@ -145,7 +151,7 @@ TCP 在 copy 读取成功或 splice 写入目标 socket 成功时立即计数，
 `quic_probe` 的目标或客户端故障包括：
 
 - 第一个 `tcp_check_url` 不是 HTTPS URL。
-- 目标主机无法解析。
+- 目标主机无法解析。后续探测会重试。
 - 无法创建 QUIC 客户端。
 
 探测目标在启动时确定。原因 `restart_required` 表示进程启动时还没有 Score 组，是 reload 之后才加进来的。
@@ -201,7 +207,7 @@ HEAD 沿用 GET 的状态码和响应头，但不返回正文。API 响应带 `C
 
 `kind` 的取值为 `invalid_json`、`missing`、`wrong_type`、`unknown_field`、`duplicate`、`invalid_value` 或 `too_large`。422 的 `unsupported_value` 会给出被拒绝的 `field` 或 `fields`，并按情况附带受管条目的 `resource` 路径、`allowed` 可选值或路径、没通过的 `check`，或能放行该请求的 `settings`。
 
-原生服务器最多同时接受 64 条 HTTP/1.1 连接，同一个规范化 socket 对端 IP 最多 16 条。达到全局上限时暂停 accept。超过单个对端上限的连接在 accept 后立刻关闭，不返回 HTTP 响应，并记一条 DEBUG 日志。
+原生服务器最多同时接受 64 条 HTTP/1.1 连接，同一个规范化 socket 对端 IP 最多 16 条。达到全局上限时暂停 accept。超过单个对端上限的连接在 accept 后立刻关闭，不返回 HTTP 响应，并记一条 DEBUG 日志。同一对端在一分钟内提交 20 个不同的错误 `secret` 后，这一分钟剩余时间内都会收到带 `Retry-After` 的 `429 rate_limited`，提交正确的值也一样。重复提交同一个过期值只算一次，同一个 IPv6 /64 算一个对端，密码会话不受影响。
 
 Forwarded header 不改变对端地址，所以同一个反向代理后面的客户端共用该代理的额度。header 读取的 deadline 是五秒。关闭时所有连接共享五秒的 graceful drain，然后 abort，并逐一等待结束。
 
@@ -217,17 +223,7 @@ HTTP 传输边界：Hyper 可能在应用处理之前就用 400/414/431 或断�
 
 原始输入仍然受 Hyper 的传输处理约束。这是一个已接受的边界差异：honk 不另写 HTTP 解析器，也不承诺原始 wire 大小上的限制。正文限制仍然覆盖实际交付的全部正文字节。
 
-配置 `ui` 后，`/` 和 `/ui` 都重定向到 `/ui/`。外部 UI 目录托管会保留无扩展名的 SPA 回退。静态资产、fonts/icons、manifest 或 service worker 缺失时返回 404，不返回 HTML。
-
-构建时加上 `--features native-ui`，完整发布产物已经包含这个 feature。再设置 `ui: embedded`，就能直接提供固定的 doona 正式发行版，不解压到磁盘，也不联网。`ui: embedded-lite` 选用更轻的 doona lite 预览版，同样需要 `native-ui`。两个版本都连接与页面同源的原生 API。
-
-内嵌 UI 的 hash router 用 `/ui/#/...`。其他合法的内嵌导航路径都重定向回 `/ui/`，这样相对资产和 service worker 的路径才正确。内嵌 UI 以预压缩形式存储，浏览器接受时用 brotli 或 gzip 传输。
-
-外部 UI 目录托管也按同样方式提供管理员放好的同名 `.br`/`.gz` 文件。`assets/` 下文件名带内容 hash 的按 immutable 缓存一年，其他静态响应用 `no-cache`。静态响应带 `nosniff`，但不带 framing header，方便 LuCI 之类的面板嵌入 UI。
-
-要防 clickjacking，请在反向代理上加 `X-Frame-Options` 或 `Content-Security-Policy: frame-ancestors`。公开资产仍要经过 Host/Origin 校验。发现接口和密码 setup/login 走上面说的公共例外；其他 API 请求要求静态 Bearer 或 session Bearer，显式启用匿名 loopback 访问时例外。
-
-不向 UI 注入凭据。
+发现接口和密码 setup/login 走上面说的公共例外；其他 API 请求要求静态 Bearer 或 session Bearer，显式启用匿名 loopback 访问时例外。
 
 ### 认证发现与密码 session
 
@@ -263,7 +259,7 @@ Token 模式不提供三个密码 endpoint，返回 `404 capability_not_supporte
 
 | endpoint | 请求与成功响应 | 模式特定失败 |
 | --- | --- | --- |
-| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | 对端地址不符合要求时返回 `403 permission_denied`；首个管理员发布后返回 `409 setup_already_completed`。 |
+| `POST /api/v1/auth/setup` | `{"username":"admin","password":"..."}` → `201 {"token":"hnk1_…","expires_at":"..."}` | 对端地址不符合要求，或其他设备没有提供 setup token 时返回 `403 permission_denied`；首个管理员发布后返回 `409 setup_already_completed`。 |
 | `POST /api/v1/auth/login` | 相同正文 → `200 {"token":"hnk1_…","expires_at":"..."}` | 首次设置前返回 `409 setup_required`；用户名或密码错误均返回 `401 invalid_credentials`。 |
 | `POST /api/v1/auth/logout` | `Authorization: Bearer <session>` → `204` | 无效或过期 session 按普通 Bearer 认证失败。 |
 
@@ -285,6 +281,16 @@ Media type 不区分大小写。`Content-Type` 重复或不是文本时返回 `4
 首次设置只看已接受 socket 的对端地址，不读 `Forwarded`、`X-Forwarded-For` 或其他 header。允许的地址范围是 `127.0.0.0/8`、`::1`、RFC 1918、`fc00::/7`、`169.254.0.0/16` 和 `fe80::/10`。IPv4-mapped IPv6 按 IPv4 归类。
 
 其他对端在读取账户状态或处理凭据之前，就会收到 `403 permission_denied`。
+
+从 loopback 地址设置时不需要其他条件。从另一台设备设置时，还要在 `X-Honk-Setup-Token` header 中提供一次性 token。还没有管理员时，监听非 loopback 地址的 honk 每次启动都会生成新 token，并以 `setup_token` 字段写入一条 WARN 日志。管理员创建后，这个 token 就失效。缺少 token 或 token 错误时返回 `403 permission_denied`，并计为一次失败尝试。内嵌 UI 目前不发送这个 header，请在运行 honk 的机器上打开它，或通过 SSH 隧道访问那台机器的 loopback 地址，也可以用 curl 创建管理员：
+
+```sh
+curl http://192.168.1.1:9080/api/v1/auth/setup \
+  -H 'Content-Type: application/json' -H 'X-Honk-Setup-Token: <setup_token>' \
+  -d '{"username":"admin","password":"<password>"}'
+```
+
+同一台机器上的反向代理会让所有客户端看起来都来自 loopback。不要代理 setup。
 
 首次设置和登录每分钟按规范化对端 IP 最多接受 5 次尝试，全局最多 10 次。同一个对端连续 5 次凭据校验失败时，只锁它 60 秒，从最后一次失败算起。其他对端的失败或成功登录都不会延长或清除这把锁。
 
@@ -308,7 +314,7 @@ session token 是 `hnk1_…` 形式的不透明值，用 `Authorization: Bearer 
 
 首次设置一旦占用凭据状态，发现接口就返回 `setup_required:false`，即使持久化结果还没确认也一样。无法确认写入时返回 503 和 `durability_confirmed:false`，不带 `Retry-After`，也不会声称 `written:true`；要重启才能重新确认数据库里的账户状态。
 
-honk 不提供 HTTP 密码重置。需要恢复访问时，先停掉 honk，执行 `honk-core admin reset`，重启后重新设置管理员。把 `<data_dir>/state` 整个移走也能恢复，但会丢掉其他所有持久化状态。
+honk 不提供 HTTP 密码重置。需要恢复访问时，先停掉 honk，执行 `honk-box admin reset`，重启后重新设置管理员。把 `<data_dir>/state` 整个移走也能恢复，但会丢掉其他所有持久化状态。
 
 重置命令在检查数据库是否存在之前，先取得状态目录的排他锁，所以不会和正在创建数据库的首次启动发生 race。
 
@@ -397,7 +403,7 @@ Score 的 `previous_leaf_node_id` 和 `previous_member_id` 分开记录：仅有
 
 `Node.stream_transport` 是可选、可为 null 的字符串，反映已接受的 Trojan/VMess/VLESS 配置：`tcp`、`ws`、`grpc` 或 `xhttp`，包括 `splithttp` 别名。无法识别或不适用时，honk 返回 null。这个字段表示配置的传输方式，不表示协商结果或健康状态。
 
-`protocol` 和 TCP/UDP 健康传输字段的含义不变。`stream_transport` 不暴露凭据、host、路径、extra 选项或链接。测试 fixture 来自 doona 契约包，并包含 `read_only_reason`、geodata cron 计划等本地扩展；本地文件的 SHA-256 是 `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`。
+`protocol` 和 TCP/UDP 健康传输字段的含义不变。`stream_transport` 不暴露凭据、host、路径、extra 选项或链接。测试 fixture 来自 api-standardize 契约包，并包含 `read_only_reason`、geodata cron 计划等本地扩展；本地文件的 SHA-256 是 `444a9e4f6c8d35617cc36590e9d3fb985a164c8fb898cc70696ad1de66b1d0ab`。
 
 这个固定版本不代表已发布的前端版本。
 
@@ -419,7 +425,7 @@ Score 的 `previous_leaf_node_id` 和 `previous_member_id` 分开记录：仅有
 | 运行时选择 | `null` 或 `{member_id,resolved_leaf_node_id,source}`；`source` 为 `runtime`、`override`、`health` 或 `policy` |
 | `capabilities` | `can_select`、`can_override`、`supports_nested_groups`、`mutable_config`、`probe_transports` |
 
-`config.check_interval` 是只读的：周期检查用全局间隔，值为 0 时读出来是 `null`。
+`config.check_interval` 是只读的。`null` 表示使用全局间隔，值为 0 时读出来是 `null`。`score` 组会显示自己的值，但使用全局间隔。
 
 组的 [`exit`](./groups.md#出口) 只能在配置文件中设置：组文档不显示它，也没有补丁路径可以修改它。
 
@@ -532,7 +538,7 @@ Accept: text/event-stream
 Last-Event-ID: <previous-opaque-cursor>
 ```
 
-最多保留 512 个事件、60 秒；同时支持 16 个客户端，每个客户端的实时队列最多 64 条。队列满时直接断开流，不会悄悄跳过事件。16 个名额用满后，新连接返回 `503 temporarily_unavailable`，带 `Retry-After`。
+最多保留 512 个事件、60 秒；同时支持 16 个客户端，每个客户端的实时队列最多 64 条。队列满时直接断开流，不会悄悄跳过事件。16 个名额用满后，新连接返回 `503 temporarily_unavailable`，带 `Retry-After`。匿名调用者在事件、日志和连接三类流上合计最多 8 条；再多会返回 `429 rate_limited`。
 
 每 15 秒发一次 heartbeat。每个连接都先发 ready。有效续传的顺序是 ready、重放、实时：ready 保留请求里的游标，之后由重放推进，原子挂接，不留空档。
 
@@ -544,7 +550,7 @@ Last-Event-ID: <previous-opaque-cursor>
 
 这里的顺序指投递和重放的位置，不是游标字节的排序。
 
-发布的事件有 `stream.ready`、`runtime.updated`、`flow.updated`、`flow.gap`、`generation.changed`，以及反映实际操作状态变化的 `operation.updated`。操作 store 不依赖有没有可写的 `.dae` 来源。generation 事件只来自已接受的发布，不来自收到 reload 请求这个动作。
+发布的事件有 `stream.ready`、`runtime.updated`、`flow.updated`、`flow.gap`、`generation.changed`，以及反映实际操作状态变化的 `operation.updated`。操作 store 不依赖有没有可写的 JSON 来源。generation 事件只来自已接受的发布，不来自收到 reload 请求这个动作。
 
 事件里只有有界的安全 ID 和状态，不含报文正文或原始配置。flow 和 event 记录只存在内存里，不是持久化日志。
 
@@ -594,13 +600,13 @@ RSS 来自 `/proc/self/status`。cgroup v2 按实际的 membership 和 mountinfo
 
 ### 配置来源、校验与操作
 
-只有从真实 `.dae` 启动、加载时捕获到的源集合，才会启用配置管理。在程序里构造的 Config，或用 serde 格式加载的配置，都不是无损来源，它们的配置 capability 不可用。GET 返回最后已接受的快照，不会临时重新扫磁盘。
+只有从真实 JSON 启动、加载时捕获到的源集合，才会启用配置管理。在程序里构造的 Config，或用 serde 格式加载的配置，都不是无损来源，它们的配置 capability 不可用。GET 返回最后已接受的快照，不会临时重新扫磁盘。
 
-源 ID 不含路径。源的 `path` 和规则的 `file` 保留规范化后的、相对入口目录的名称，例如 `config.d/routing.dae`；源的 `absolute_path` 另外给出规范化绝对路径。原文 SHA-256、字节数、加载时间和每个源的 `writable` 分别提供。源集合和校验最多 32 个来源、8 MiB 原始字节；依赖每加载一次，也各计一份来源数量和字节预算。
+源 ID 不含路径。源的 `path` 和规则的 `file` 保留规范化后的、相对入口目录的名称，例如 `config.d/routing.json`；源的 `absolute_path` 另外给出规范化绝对路径。原文 SHA-256、字节数、加载时间和每个源的 `writable` 分别提供。源集合和校验最多 32 个来源、8 MiB 原始字节；依赖每加载一次，也各计一份来源数量和字节预算。
 
 `GET /config` 返回 `{generation_id,revision,sources,diagnostics,secrets_redacted,x-honk:{store}}`。每个来源含 `id`、`path`、`kind`（`main` 或 `include`）、`content_sha256`、`content`、`bytes`、`line_count`、`writable` 与 `loaded_at`。只读来源另含 `read_only_reason`；文件模式另含 `absolute_path`。`GET /config/sources/{source_id}` 返回单个来源对象，不含 `writable`、`read_only_reason` 与 `loaded_at`。
 
-geodata 文件是引擎整体加载的运行时资产，只参与 hash 冲突检测，不计入前面说的来源预算。HTTP JSON 正文的 64 KiB 上限仍然独立生效，超限返回 413。所以 capabilities 里的 `config.max_bytes` 是 61440：从 65536 字节的正文上限里扣掉 4096 字节的创建信封，就是单次请求能携带的最大替换或新建内容。
+geodata 文件是引擎整体加载的运行时资产，只参与 hash 冲突检测，不计入前面说的来源预算。TLS 证书和私钥文件同样不计入，每个最大 8 MiB。HTTP JSON 正文的 64 KiB 上限仍然独立生效，超限返回 413。所以 capabilities 里的 `config.max_bytes` 是 61440：从 65536 字节的正文上限里扣掉 4096 字节的创建信封，就是单次请求能携带的最大替换或新建内容。
 
 `config_validate.max_bytes` 是 8 MiB 预算，因为完整校验还要算上从磁盘读到的依赖。`resources.config` 里没有 `content` 字段。替换或新建的正文超过 `config.max_bytes` 时，返回 `413 request_too_large`。
 
@@ -612,7 +618,7 @@ honk 用解析器给出的范围来识别凭据值，非凭据文本和行结构
 
 不足八字节的值既不遮蔽，也不拒绝写入，可以写进普通源，读出来是原样。`secrets_redacted` 是必有字段，布尔值，表示这次有没有遮蔽 listener secret 值。遮蔽之后的正文不能拿去编辑再回写。
 
-启用 `config_write`、并配置了非空 secret 或 `password_auth` 时，已接受的、不含凭据的主文件和所有不含凭据的 include 都可以写。只有已接受的源 ID 才能授权替换；新建只接受由 include 模式加载的新 `.dae` 路径，调用方给的路径不能用来授权写任意文件。generated 和 subscription 来源不可写。
+启用 `config_write`、并配置了非空 secret 或 `password_auth` 时，已接受的、不含凭据的主文件和所有不含凭据的 include 都可以写。只有已接受的源 ID 才能授权替换；新建只接受由 include 模式加载的新 `.json` 路径，调用方给的路径不能用来授权写任意文件。generated 和 subscription 来源不可写。
 
 普通 include 仍然沿用原来的语义：入口相对 glob、排序、无匹配以及重复或越界检查。API 不允许修改原生设置，也不允许改变或移动 API 凭据。要编辑含凭据的主文件，先在本地把凭据迁到专门的只读 include，然后重启；这个迁移没法通过 API 完成。
 
@@ -658,9 +664,9 @@ warning 里有源 ID 和按列表方式遮蔽的路径。换成任何源里都�
 
 原生诊断的格式是 `{level,source_id,line,column,span,code,message}`。`level` 为 `error`、`warning` 或 `info`。诊断无法精确定位到来源时，`line` 和按字节计的 `column` 为 `null`，`span` 也是 `null`。
 
-`full` 模式下，第一份文档对应入口主文件，额外的路径必须落在入口根目录之内。完整离线 admission 会用到 overlay、已放行的本地 include、只读订阅缓存，以及实际的本地 geodata/hosts/ECH 依赖。从未拉取过的订阅按 warning 级别 admission，不会产生缓存节点。
+`full` 模式下，第一份文档对应入口主文件，额外的路径必须落在入口根目录之内。完整离线 admission 会用到 overlay、已放行的本地 include、只读订阅缓存，以及实际的本地 geodata/hosts/ECH 依赖，还有入站、MASQUE 端点和 `certificate_providers[]` 的证书、私钥与客户端 CA 文件。设置了 `domain` 的 ACME provider 会自己写入文件，所以这些文件可以不存在。依赖文件必须位于入口目录（文件模式）或 `data_dir` 之下，或者已被运行中的配置引用；其他路径会以 `offline-dependency-denied` 拒绝。对于 TLS 文件，honk 只检查能否读取，不检查证书与私钥是否匹配。从未拉取过的订阅按 warning 级别 admission，不会产生缓存节点。
 
-已经有相同拉取配置的活动节点仍然可以 rebase。其他缺失或无效的依赖都算错误。`full` 模式下，如果首份文档的 `path` 不是入口主文件、不是 `.dae`，或者跑到入口根目录之外，返回 `400 invalid_request`。
+已经有相同拉取配置的活动节点仍然可以 rebase。其他缺失或无效的依赖都算错误。`full` 模式下，如果首份文档的 `path` 不是入口主文件、不是 `.json`，或者跑到入口根目录之外，返回 `400 invalid_request`。
 
 校验不联网，不创建目录，也不改权限，不启动 worker，不发布 generation。一次完成但无效的 dry-run 返回 `200` 和 `valid:false`。它代替不了之后真实 reload 时的运行时校验，也不保证 reload 一定成功。
 
@@ -702,7 +708,7 @@ reload 会拒绝那些修改了需重启设置的候选配置，但已经写入�
 
 `POST /api/v1/config/sources` 用来新建一个源文件。只有 `config.writable` 为 true 时，capability 里的 `config.create` 才为 true。配置不可用或不可写时，响应与 PUT 相同。
 
-配置可写但 `config.create` 为 false 时返回 `404 capability_not_supported`。请求正文是 `{"path":"config.d/proxies.dae","content":"..."}`。`path` 相对入口目录，只含普通路径段，以 `.dae` 结尾，不超过 1024 字节，不含控制字符。
+配置可写但 `config.create` 为 false 时返回 `404 capability_not_supported`。请求正文是 `{"path":"config.d/proxies.json","content":"..."}`。`path` 相对入口目录，只含普通路径段，以 `.json` 结尾，不超过 1024 字节，不含控制字符。
 
 父目录必须位于入口根目录之内；通过符号链接指向根目录外同样会被拒绝。不满足时返回 `400 invalid_request`。路径已经在磁盘上存在，或属于已接受的源时，返回 `409 state_conflict`，不覆盖。
 
@@ -754,11 +760,11 @@ admission 的结果是 `{operation_id,kind,status,href}`。轮询 `href` 返回�
 
 ### 配置数据库（`--store db`）
 
-`honk-core --store db` 把受管理的 `.dae` 源以修订形式存进状态数据库 `<data_dir>/state/honk.db`。`data_dir` 取自 `--data-dir`（默认 `/var/lib/honk`），必须与 `global.data_dir` 一致，不会退回工作目录。`state` 目录权限 0700，文件 0600；两者都属于守护进程用户，且不能是符号链接。
+`honk-box --store db` 把受管理的 JSON 源以修订形式存进状态数据库 `<data_dir>/state/honk.db`。`data_dir` 取自 `--data-dir`（默认 `/var/lib/honk`），必须与 `global.data_dir` 一致，不会退回工作目录。`state` 目录权限 0700，文件 0600；两者都属于守护进程用户，且不能是符号链接。
 
-启动时，或执行 `honk-core admin reset` 时，如果这两者属于守护进程用户、只是多了组或其他用户的读和执行权限，honk 会去掉这些权限并记一条 warning。其他情况一律拒绝，组或其他用户可以写时也一样。`config export` 和其他离线读取遇到 0700 与 0600 以外的权限时一律拒绝，也不改权限。
+启动时，或执行 `honk-box admin reset` 时，如果这两者属于守护进程用户、只是多了组或其他用户的读和执行权限，honk 会去掉这些权限并记一条 warning。其他情况一律拒绝，组或其他用户可以写时也一样。`config export` 和其他离线读取遇到 0700 与 0600 以外的权限时一律拒绝，也不改权限。
 
-数据库使用 WAL 模式，同目录下的 `honk.db-wal` 和 `honk.db-shm` 权限与主文件相同。文件系统不支持 WAL 时，例如不支持共享内存，honk 退回回滚日志 `honk.db-journal` 并记一条 warning。配置里只有 `.dae` 源会进数据库。
+数据库使用 WAL 模式，同目录下的 `honk.db-wal` 和 `honk.db-shm` 权限与主文件相同。文件系统不支持 WAL 时，例如不支持共享内存，honk 退回回滚日志 `honk.db-journal` 并记一条 warning。配置里只有 JSON 源会进数据库。
 
 订阅正文在两种模式下都保存在数据库里。hosts、ECH 和 geodata 仍然在磁盘上，按 `data_dir` 解析。导入源树所在的目录不授权任何依赖。
 
@@ -785,32 +791,63 @@ listener secret 和修订分开保存，从不返回。写入不能改 listener 
 
 JSON 转义会让修订比源文件本身更大。单个修订的 JSON 超过 16 MiB 时拒绝写入。
 
-新的已接受源已经发布、但耐久记录还没完成时，`store.recorded` 为 false，导出文件名是 `honk.dae`；`revision` 和 `parent` 仍然描述耐久的 head。如果读到的旧已接受源本身没变，仍可报告为已记录。协调器要等阻塞的 SQLite promotion 结束，才完成操作、处理下一项修改或确认关闭。
+新的已接受源已经发布、但耐久记录还没完成时，`store.recorded` 为 false，导出文件名是 `honk.json`；`revision` 和 `parent` 仍然描述耐久的 head。如果读到的旧已接受源本身没变，仍可报告为已记录。协调器要等阻塞的 SQLite promotion 结束，才完成操作、处理下一项修改或确认关闭。
 
 以下路由与字段是 honk 扩展，按契约的 Engine extensions 规则放在 `x-honk` 下。`GET /config` 增加 `x-honk.store {kind, revision, parent, recorded}`，`kind` 为 `file` 或 `db`。capabilities 增加 `config.x-honk.store`，并在 `resources.x-honk` 中增加 `config_export {available}`、`config_import {available, replace_required}` 与 `config_revisions {available, can_activate, max_revisions}`。
 
-已放行的发现接口在 `links.x-honk` 中给出这三个链接。下列路径均位于 `/api/v1/x-honk` 下。
+已放行的发现接口在 `links.x-honk` 中给出以上扩展链接（含 `datapath_diagnostics`）。下列路径均位于 `/api/v1/x-honk` 下。
 
-- `GET /config/export` 把已接受的源合并成一份文档返回，带 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.dae"`、基于正文的强 `ETag` 和 `Cache-Control: no-store`。文件模式下文件名是 `honk.dae`。正文不含 listener secret。有凭据被省略时，第一行是 `# listener secrets omitted`，补回凭据之后才能运行。两种模式都能用。
+- `GET /config/export` 把已接受的源合并成一份文档返回，带 `text/plain; charset=utf-8`、`Content-Disposition: attachment; filename="honk-r<n>.json"`、基于正文的强 `ETag` 和 `Cache-Control: no-store`。文件模式下文件名是 `honk.json`。正文不含 listener secret，补回凭据之后才能运行。两种模式都能用。
 - `POST /config/import` 用于数据库模式，要求可写。它接受严格 JSON `{"replace":bool}`，必须带 `Idempotency-Key`。它会重新读取 `-c` 源树，通过 reload 操作记录成 origin 为 `import` 的新修订。因为启动过程总会记录修订 1，这里必须提交 `replace:true`，其他请求返回 `409 state_conflict`。凭据副本在删除后还有残留时返回 `422 unsupported_value`。源树必须保持入口路径、listener secret、`native_api` 设置和 `data_dir` 不变，否则返回 403。
 - `GET /config/revisions` 用于数据库模式，返回 `{active, max_revisions, revisions:[{revision, parent, created_at, principal, origin, content_sha256, bytes, sources:[{path, sha256}]}]}`，从新到旧排列，不含正文。`active` 和各行来自同一个数据库快照。父修订被留存清理删掉后，`parent` 为 null。
 - `POST /config/revisions/{n}/activate` 用于数据库模式，要求可写。它接受空正文或 `{}`，`Idempotency-Key` 可选。它会校验并激活修订 `n`，再记录成 origin 为 `activate` 的新修订。`store.recorded` 为 true 时，激活当前修订不会产生变更。未知的 `n` 返回 `404 resource_not_found`。
 
 文件模式下，import 和修订路由返回 `404 capability_not_supported`。
 
+- `GET /datapath/diagnostics?detail=summary|deep` 需要调用方认证，并在 `capabilities.resources.x-honk.datapath_diagnostics` 宣告 `available: true`。响应包含各引擎共有的 `backend`（此处为 `ebpf`）、`ebpf {kind, state}`、`tun`（此处为 null）、`active_tcp`、`active_udp` 和 `rss_bytes`，以及 `observed_at`、`instance_id`、`detail`、`kind`、`state`、`routing_generation_id`、`admission_enabled`、`admission_pressure`、`retire_active`、`flags {vpn_gate, vpn_ready, vpn_interface, raw_flags}`（`vpn_gate` 与 `vpn_ready` 是内核 `DATAPATH_FLAGS_MAP` 位，用户态 VPN 旁路状态见 `GET /datapath`）、过滤后的 `degradations`、`counters {available, observed_at, values, error}`（含 `BPF_STATS_MAP` 9 项十进制字符串计数器）、`maps[]`（核心 Per-CPU 占用与按 janitor 水位给出的 `pressure`，取 `normal`、`warning` 或 `degraded`，辅助映射表没有 `warning` 档；`deep` 时附带其余 `info_only` 映射表元数据）、`programs`（`summary` 为 `null`，`deep` 时列出程序 ID、名称、类型与关联映射表 ID）和 `errors`。未知或非法的 `detail` 值返回 `400 invalid_request`。
+
+### Tailscale 状态
+
+`GET /api/v1/x-honk/tailscale` 需要调用方认证，并拒绝未知查询参数。它返回 `{"instances": [...]}`（当 `honk-box` 未启用 `tailscale` feature 或未配置 `tailscale { ... }` 实例时返回 `{"instances": []}`）。`instances` 中每个对象包含：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `name` | string | 已配置的 `tailscale` 实例名。 |
+| `control_url` | string | 已配置的协调服务器基础 URL。 |
+| `ephemeral` | bool | 密钥是否仅驻留内存并注册为临时节点。 |
+| `accept_routes` | bool | 是否接收对端通告的非默认子网路由。 |
+| `detour` | string 或 null | 用于 TCP underlay 流量的已配置出站 detour 标签。 |
+| `exit_node` | string 或 null | 已配置的 Exit Node 选择器（IP 字面量、FQDN 或短主机名）。 |
+| `exit_node_active` | bool | 当匹配 `exit_node` 的已连接对端提供默认路由时为 `true`。 |
+| `advertise_exit_node` | bool | 是否向对端通告默认出口路由（`0.0.0.0/0`、`::/0`）并转发入站流量。 |
+| `advertise_routes` | string 数组 | 通过 `Hostinfo.RoutableIPs` 通告给对端的子网 CIDR 列表。 |
+| `advertise_tags` | string 数组 | 通过 `Hostinfo.RequestTags` 请求的 ACL 标签（`tag:...`）列表。 |
+| `ready` | bool | 当 `SelfNode` 与初始 `MapSnapshot` 对端已安装就绪时为 `true`。 |
+| `auth_url` | string 或 null | 认证尚未完成时的待交互登录 URL。匿名调用者在此得到 `<redacted>`，且 `observed_endpoints` 与 `peers` 为空。 |
+| `self_ips` | string 数组 | 分配给本节点的尾网 IPv4/IPv6 地址。 |
+| `observed_endpoints` | string 数组 | STUN 观测并上报至控制面的公网 `IP:port` 端点列表。 |
+| `peers` | object 数组 | 已知对端列表（含 `id`、`name`、`online`、`addresses`、`allowed_ips`、`route`、`direct_rtt_ms`）。 |
+
+- `PUT /api/v1/x-honk/tailscale/{name}/exit-node` 接受严格 JSON `{"exit_node": string | null}`（`Content-Type: application/json`），要求引擎正在运行，成功后返回更新后的实例快照（`200 OK`）。未知实例返回 `404 resource_not_found`；在 `advertise_exit_node` 启用期间选择 `exit_node` 返回 `409 state_conflict`；针对已加载的对端映射匹配到未知或有歧义的选择器时返回 `422 unsupported_value`，且不改动当前已激活的 `exit_node`。
+- `POST /api/v1/x-honk/tailscale/{name}/reauth` 要求引擎正在运行，向运行中的 TS2021 会话发出信号以轮换 `NodeKey`（提交 `OldNodeKey`）并重新注册；成功后返回 `{"name": "<name>", "reauth_requested": true}`（`200 OK`），未知实例返回 `404 resource_not_found`。
+
+当 `honk-box` 未开启 `tailscale` feature 构建时，上述两个修改接口均返回 `404 capability_not_supported`。
+
+参阅 [Tailscale 配置参考](./tailscale.md) 与 [Tailscale 架构设计](../../en/design/tailscale.md)。
+
 要恢复文件模式：
 
-1. 执行 `honk-core config export --out /etc/honk/config.dae`。
+1. 执行 `honk-box config export --out /etc/honk/config.json`。
 2. 去掉 `--store db` 后重启。
 
 之后再用数据库模式启动时，从 `head` 继续。对文件的改动只能通过 `replace:true` 的导入进数据库。
 
 恢复损坏的数据库：
 
-1. 执行 `honk-core config export --out exported.dae`。导出只检查应用 ID 与模式版本，因此仍可能读取损坏的文件。
+1. 执行 `honk-box config export --out exported.json`。导出只检查应用 ID 与模式版本，因此仍可能读取损坏的文件。
 2. 停止 honk。
 3. 执行 `mv <data_dir>/state <data_dir>/state.bad`，移走整个目录，确保 `honk.db-wal` 与主文件一起移动。
-4. 以 `--store db -c exported.dae` 启动。
+4. 以 `--store db -c exported.json` 启动。
 
 ### 有界探测
 
@@ -842,9 +879,9 @@ HTTP 用配置里的检查 URL，不跟随重定向。DNS 执行真实的 UDP �
 
 能够写入配置或控制订阅内容的人，决定这些目标是什么。provider 内容属于可信的配置。
 
-对 `direct`、`block` 节点做 `tcp_connect`、以[链式节点](./nodes.md#链式节点)为目标做 `tcp_connect`，或对不支持 UDP 的节点做 UDP 探测，会在这项测量开始之前返回 `422 unsupported_value`。对组做 `tcp_connect` 探测时，其他成员照常测量；链式节点成员结果行的 `state` 为 `unavailable`，`error` 为 `no_node_address`，因为链式节点没有自己的服务端地址。
+对 `direct`、`block` 节点做 `tcp_connect`、以[链式节点](./nodes.md#链式节点)或设置了 `detour` 的节点为目标做 `tcp_connect`，或对不支持 UDP 的节点做 UDP 探测，会在这项测量开始之前返回 `422 unsupported_value`。对组做 `tcp_connect` 探测时，其他成员照常测量；链式节点成员结果行的 `state` 为 `unavailable`，`error` 为 `no_node_address`，因为链式节点没有自己的服务端地址。设置了 `detour` 的成员也是如此，因为它的服务器只经由 `detour` 拨号。
 
-原生接口的链式 HTTP 探测（`cold` 和 `warm`）及带长度帧的 TCP DNS 探测，每次测量都新建受清理守卫管理的私有链运行时和各实体跳的私有运行时。它们共用该代和进程的拨号额度，以及 VLESS 载体额度。探测不借用业务会话，也不会向业务池写入会话。准备时用任务捕获的 DNS 代分别固定探测目标 IP 和实体入口服务器 IP。后续跳的服务器域名仍交给前一跳解析。
+原生接口的链式 HTTP 探测（`cold` 和 `warm`）及带长度帧的 TCP DNS 探测，每次测量都新建受清理守卫管理的私有链运行时和各实体跳的私有运行时。设置了 `detour` 的节点按“`detour` 各跳加上自身”组成的链探测。它们共用该代和进程的拨号额度，以及 VLESS 载体额度。探测不借用业务会话，也不会向业务池写入会话。准备时用任务捕获的 DNS 代分别固定探测目标 IP 和实体入口服务器 IP。后续跳的服务器域名仍交给前一跳解析。
 
 上传或分离下载服务器的 hosts 别名按[别名目标的节点域名规则](./dns.md#节点服务器域名)解析。即使检查 URL 使用相同域名，也仍按探测目的地的 DNS 策略解析，两者不共用别名结果。如果目的地没有所请求 IP 地址族的地址，探测不会查询上传或下载服务器的域名。
 
@@ -957,7 +994,7 @@ DNS 查询、缓存和日志的完整 JSON 响应上限都是 262144 字节。�
 
 ### 路由模拟与规则位置
 
-已放行的匿名 loopback 请求和 Bearer 认证请求，在读取规则和路由模拟上的权限相同。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目标端口，以及至少一个 `domain` 或 `dst_ip`。
+已放行的匿名 loopback 请求与 Bearer 认证请求读取相同的规则；路由模拟是 POST 请求，需要凭据。`POST /routing/trace` 接受 `{"input":{"network":"tcp","domain":"example.com","dst_port":443},"resolve":"none"}`。`input` 要求 TCP 或 UDP、非零目标端口，以及至少一个 `domain` 或 `dst_ip`。
 
 其他输入字段都可选：`dst_ip`、`src_ip`、`src_port`（1–65535）、`pname`、`dscp`（0–63）和 `mark`（32 位，接受但不参与求值）。未知字段返回 400。`resolve` 默认是 `none`，返回固定 `instance_id` 和 `generation_id` 的 `simulation` 结果。`live` 要求带 `domain` 且不能带 `dst_ip`，违反这个结构返回 400。
 
@@ -977,7 +1014,7 @@ DNS 查询、缓存和日志的完整 JSON 响应上限都是 262144 字节。�
 
 历史流不会从当前字典重建；内核 final 的来源仍然可能是 unknown。编辑时请用来源 ID 和对应的内容权限，不要从显示标签推导文件系统路径。
 
-对已接受 `.dae` 配置里的规则，包括含凭据来源的规则，`/rules` 和 `/routing/trace` 的规则 `expression` 保留编写时的条件值，包括 geosite/geoip 名称、否定和带引号参数，同时去掉注释和出站子句。追踪的逐条件表达式按实际编译后的顺序，以 dae 写法显示配置值，不加引号：一个 `domain(...)` 里的普通域名候选和 geosite 会合成一个联集条件，否定作用于整个联集。目标 IP 和 geoip 候选同样共用一个条件。
+对已接受 JSON 配置里的规则，包括含凭据来源的规则，`/rules` 和 `/routing/trace` 的规则 `expression` 保留编写时的条件值，包括 geosite/geoip 名称、否定和带引号参数，同时去掉注释和出站子句。追踪的逐条件表达式按实际编译后的顺序，以不加引号的文本显示配置值：一个 `domain(...)` 里的普通域名候选和 geosite 会合成一个联集条件，否定作用于整个联集。目标 IP 和 geoip 候选同样共用一个条件。
 
 listener secret 值仍然被遮蔽。普通条件文本不需要写权限就能读到。没有已接受来源元数据的规则，显示编译后的条件值，来源保持 null。
 
@@ -1061,7 +1098,7 @@ GET 和成功的 PATCH 返回内部一致的记录器设置快照，含 `source:
 
 capability 声明的是取值范围，不是当前值：`logs.min_buffered_records`、`dns_log.min_records` 和 `flows.min_flows` 都是 64；`flows` capability 声明返回 `max_flows` 和 `retention_seconds` 的上限，即 1024 和 300。修改 `log.level` 会同时替换控制台和日志文件的过滤器，包括由 `RUST_LOG` 或 `--debug` 设下的过滤器。Clash `/logs` 仍按各请求的级别过滤。
 
-这些运行时覆盖值不会写进 `.dae` 或缓存数据库。每次显式配置激活被接受时，包括 no-op 或提交后 degraded 的激活，都会恢复配置里的级别、启动时的控制台与日志文件过滤器、初始留存上限，并把记录模式重置成 `"auto"`。激活被拒绝、provider 刷新或网络刷新时，运行时设置保留。
+这些运行时覆盖值不会写进 JSON 配置或缓存数据库。每次显式配置激活被接受时，包括 no-op 或提交后 degraded 的激活，都会恢复配置里的级别、启动时的控制台与日志文件过滤器、初始留存上限，并把记录模式重置成 `"auto"`。激活被拒绝、provider 刷新或网络刷新时，运行时设置保留。
 
 `geodata` 单独存储，不受激活影响，见 [Geodata 来源与自动更新](#geodata-来源与自动更新)。
 
@@ -1113,7 +1150,7 @@ DELETE 不接受请求体和查询参数：带了任意一个就返回 `400 inva
 
 编辑已有条目仍然用源 PUT；节点和 provider 都没有 PATCH 接口。
 
-这些同步动作和源 PUT、组 PATCH、SIGHUP 共用协调器，会检查已接受修订、磁盘字节和依赖，但拦不住任意的外部编辑器。失败时的 `details` 含 `stage`、`written`、`durability_confirmed` 和 `committed`；这类同步写入始终带 `stage`，`durability_confirmed` 只在 `written` 为 true 时出现。无法确认时是 null，不伪造成 false。
+这些同步动作和源 PUT、组 PATCH、SIGHUP 共用协调器，会检查已接受修订、磁盘字节和依赖，但拦不住任意的外部编辑器。失败时的 `details` 含 `stage`、`written`、`durability_confirmed` 和 `committed`；这类同步写入始终带 `stage`，`durability_confirmed` 只在 `written` 为 true 时出现。无法确认时是 null，不伪造成 false。30 秒后仍未完成的更改返回 stage `timeout`，`written` 和 `committed` 都是 null，且不带 Retry-After；重试前先读 `GET /config`。
 
 生命周期和运行失败返回带 `Retry-After` 的 503；POST 重名冲突返回 409；写入期间磁盘上的源被改动时返回 `409 state_conflict`，这类请求没有前置条件。DELETE 的其他校验失败仍然映射成 503。已经耐久写入、但激活被拒绝时，报告 `written:true` 和 `committed:false`。
 
@@ -1129,7 +1166,7 @@ DELETE 不接受请求体和查询参数：带了任意一个就返回 `400 inva
 
 更新需要 `config_write`、源写入权限，且每个已加载资产都要有下载 URL：来自配置文件的 `assets.geodata.geosite`/`assets.geodata.geoip`，或在来源可配置时来自已存储或内置的 URL，见下节。URL 不作为请求参数。只接受最终直达的 HTTP(S) URL，拒绝 userinfo、片段、redirect 和 content encoding。
 
-HTTPS 会验证证书。直连请求只用配置里那个数字地址的 `global.bootstrap_resolver` 解析域名，不回退到系统 DNS。`routing` 按路由规则匹配时，先用这个解析器查域名；没配置或查询失败时，再查 `/etc/hosts` 和系统域名服务器。
+HTTPS 会验证证书。直连请求只用配置里的 `route.default_domain_resolver` 解析域名，不回退到系统 DNS。`routing` 按路由规则匹配时，先用这个解析器查域名；没配置或查询失败时，再查 `/etc/hosts` 和系统域名服务器。
 
 请求走下一节说的下载路由，默认是 `routing`。一次更新最多两个资产，各 256 MiB。每个 URL 对应的文件必须在请求发出后 30 秒内返回响应 header；正文每次停顿不得超过 30 秒，整个下载最长 10 分钟。
 
@@ -1286,54 +1323,6 @@ geodata owner 存在时，`GET /geodata` 还会报告下面这些字段：
 
 成功后恢复正常计划。
 
-### 内嵌 doona 来源
-
-默认关闭的 `native-ui` 隐含启用 `native-api`。构建时内嵌以下两个版本：
-
-| 版本 | 资产绝对目录 |
-| --- | --- |
-| 标准版 doona | `HONK_DOONA_DIR` |
-| doona lite | `${HONK_DOONA_DIR}-lite`，忽略 `HONK_DOONA_DIR` 的末尾斜杠 |
-
-两个目录都必须含 `index.html`。只需设置 `HONK_DOONA_DIR` 这一个环境变量。
-
-| `.github/ci/pins.env` 中的固定项 | 值 |
-| --- | --- |
-| doona 版本 | `0.1.0-rc.7` |
-| 提交 | `4e8d50407298bb71338181607ea3f6ede5689124` |
-| 压缩包校验和 | `DOONA_SHA256`、`DOONA_LITE_SHA256` |
-
-在仓库根目录执行 `export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`。脚本依次执行：
-
-1. 从固定发布版本下载两种程序包。
-2. 分别核对压缩包的校验和。
-3. 检查各包中的 `THIRD-PARTY-NOTICES.txt` 及其 `NOTICE` 引用的全部 `LICENSES/` 文件。
-4. 删除字体，将标准版解压到指定目录，将 lite 解压到其 `-lite` 同级目录。
-5. 只输出标准版目录。
-
-未设置该变量时，`just lint` 与 `just test-ci` 自动执行脚本。
-
-完整发布产物包含内嵌 UI，精简的 `-clash-api` 和 `-native-api` 产物不包含。二进制里内嵌两个版本各自的声明；每个完整发布压缩包也会在 `doona/` 和 `doona-lite/` 目录里附带这些文件。lite 版使用系统字体。
-
-两个版本共用的 GPL-3.0-only 源码，是 doona 标签 [`v0.1.0-rc.7`](https://github.com/Zakkaus/doona/tree/v0.1.0-rc.7)。发布流程会把 `doona-source-0.1.0-rc.7.tar.gz` 附加到正式标签发布和滚动 Debug 发布上。这个包由 `ci/fetch-doona.sh --source` 生成：先确认标签仍指向固定的提交，再执行 `git archive --format=tar --prefix=doona/ v0.1.0-rc.7 | gzip -n`，用 GNU gzip。
-
-再分发 `native-ui` 二进制时，要保留声明，并按 GPL-3.0 第 6 条允许的方式提供对应的源码。
-
-复现时，把源码包解压到独立目录，用符合 `^22.13.0 || ^24.0.0 || >=26.0.0` 的 Node 和 `pnpm@11.15.1`。在解压后的源码目录里依次执行：
-
-1. `pnpm install --frozen-lockfile`。
-2. `pnpm build`。
-3. `pnpm -C apps/lite build`。
-4. `SOURCE_DATE_EPOCH=1793194168 pnpm package`。
-
-这个时间戳是固定上游提交的时间。源码包里没有 Git 历史。需要安装 brotli，`PATH` 里必须是 GNU tar 和 GNU gzip；已验证的是 tar 1.35 和 gzip 1.15。
-
-换成别的 gzip 实现，即使压缩的是同样的 tar 字节，也可能得到不同的包摘要。Cargo 构建只内嵌 `HONK_DOONA_DIR` 和它 `-lite` 同级目录里的文件，既不构建也不下载前端。这份源码的检查器是 `tools/conformance.mjs`。
-
-实时 walk 是只读的，会跳过控制、诊断和缺少已观测 ID 的资源。基础契约和管理契约要分别核对，浏览器操作另外验收。模式检查通过，不等于完整的 UI、内核或部署矩阵都通过了。
-
-字体、UI 安装与打包见 [doona 手册](https://daeuniverse.org/doona/)。
-
 ### 连接关闭、模式与数据面生命周期
 
 单项 DELETE 的 `204` 表示已经确认对应的 owner 完成关闭，而不只是删掉了连接追踪记录：
@@ -1365,7 +1354,7 @@ Global 绑定的是稳定身份：目标消失后，新流量按 fail-closed 处
 
 正常的 no-op 接受也会触发重置，provider 与网络更新则不触发。
 
-`GET /datapath` 和运行时里的数据面摘要都使用后端的程序、挂接、路由和 admission 观测，不按配置的接口去猜。Mock 报告 `disabled` 和 `none`。真实观测是 `partial`，没有验证过的事实保留未知值或 `null`，路由 generation 的身份独立于运行时 generation。已知映射容量不代表知道占用量。hook 只是挂上了，不代表 admission 已经开启，也不声明 `full_transparency`。
+`GET /datapath` 和运行时里的数据面摘要都使用后端的程序、挂接、路由和 admission 观测，不按配置的接口去猜。Mock 报告 `disabled` 和 `none`。真实观测是 `partial`，没有验证过的事实保留未知值或 `null`，路由 generation 的身份独立于运行时 generation。配置了 VPN 服务端绕行时，`vpn_server_bypass` 报告 `{"enabled": bool, "ready": bool, "interface": string|null}`（就绪时为候选接口名，未就绪时为 null；未配置时省略）。已知映射容量不代表知道占用量。hook 只是挂上了，不代表 admission 已经开启，也不声明 `full_transparency`。
 
 `GET /datapath` 返回 `{observed_at,kind,state,visibility,ebpf,errors}`。`kind` 不是 `ebpf` 时 `ebpf` 为 `null`。`detail=full` 增加 `ebpf.attachments` 与 `ebpf.maps`，默认的 `summary` 省略二者。
 
@@ -1379,8 +1368,8 @@ Global 绑定的是稳定身份：目标消失后，新流量按 fail-closed 处
 | `ebpf.hooks` | `attached`、`detached`、`partially_attached`、`unknown` |
 | `ebpf.routing` | `state`（`published`、`not_published`、`error`、`unknown`）、形如 `<instance>:datapath:<n>` 的可空 `generation_id`、为 `null` 的 `epoch` |
 | `ebpf.health` | `healthy`、`degraded`、`unknown` |
-| `ebpf.attachments[]` | `name`、`kind: "interface"`、`interface`、`direction`（`ingress` 或 `egress`）、`state`（`attached`、`detached`、`error`、`unknown`） |
-| `ebpf.maps` | `state`（`partial`、`error`、`unknown`）与 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
+| `ebpf.attachments[]` | `name`、`kind`（`interface`、`cgroup` 或 `other`）；`interface` 含 `interface` 与 `direction`（`ingress`/`egress`），`cgroup` 含挂载的 `cgroup` 路径，`other` 含 `hook`；`state`（`attached`、`detached`、`error`、`unknown`）。cgroup、`dae0peer_ingress` 与 `tproxy_sk_lookup` 钩子报告 `unknown`：链接仍被持有，但内核没有可确认它的查询。 |
+| `ebpf.maps` | `state`（`ready`、`partial`、`error`、`unknown`）与 `conn_state`：`null` 或 `{occupancy,capacity,occupancy_known}` |
 
 `errors[]` 为 `{code,message}`，`code` 取 `program_observation_failed`、`hook_observation_incomplete`、`routing_observation_failed`、`admission_observation_failed`、`map_observation_failed` 或 `observation_limit_reached`。
 
@@ -1390,9 +1379,36 @@ Global 绑定的是稳定身份：目标消失后，新流量按 fail-closed 处
 
 原生 HTTP 自己另有五秒的 graceful drain；上面这些阻塞等待结束之前，总退出时间还可能被拉长。见[终止所有权](../design/control-plane.md#终止所有权)。
 
+## 用户态引擎
+
+Windows 以及所有未在 Unix 上启用 `ebpf` feature 的构建使用用户态引擎。它提供两套 API 的一部分。
+
+- **Clash API：** 提供 [endpoint 表](#endpoint-表)中的全部路由，`/stats`、`/dns/query`、`/cache/*` 和 `PUT /providers/rules/{name}` 除外。`PUT /configs` 带 `path` 时加载该文件。文件未通过校验，或引用了未定义的 outbound 时返回 400，并保留运行中的配置。可能由订阅提供的名称只写入日志；`/api/v1/reload` 也是如此。在 Windows 上，`/memory` 和 `memory` 字段为 0。`external_ui` 只提供已有目录，此引擎不会下载面板。
+- **原生 API：** 下表中的路由，以及 MCP 路径。如需完整 Web 面板请改用 Clash API 面板。
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /health`、`/version`、`/capabilities`、`/runtime` | 已停止的入站会列在 `/runtime` 的 `degradations` 中。 |
+| `GET /runtime/memory`、`/runtime/outbounds` | `process.rss_bytes` 是常驻内存（Windows 上为工作集）；系统不提供时为 null。出站统计只包含当前打开的连接。 |
+| `GET /nodes`、`/nodes/{id}`、`/providers`；`POST /providers/{name}/refresh` | `/nodes` 接受 `group_id`、`limit` 和 `cursor`。订阅的 ID 是它的 tag。刷新完成后才返回。 |
+| `GET /groups`、`/groups/{name}`；`PUT /groups/{name}/select`、`/groups/{name}/selection` | 组的 ID 是它的 tag。`selection` 接受 `{"member_id","network"}`，`member_id` 可以是成员名称或节点 ID。 |
+| `POST /probes` | 只支持 `http`。测试一个节点或组内全部成员，并直接返回结果。 |
+| `GET /connections`；`DELETE /connections/{id}`、`/connections?all=true` | `limit` 保留最新的连接。 |
+| `GET /rules`、`/rule-sets`、`/dns/rules`；`POST /routing/trace`、`/rule-sets/{tag}/refresh` | 追踪会应用当前 Clash 模式：`outbound` 是流量的实际去向，`rule_outbound` 是规则所写的出站。 |
+| `POST /dns/query`、`/dns/cache/flush`；`GET /dns/cache` | |
+| `GET /config`、`/config/sources/main`；`PUT /config/sources/main`；`POST /config/validate`、`/operations/reload`、`/reload` | 见下文。 |
+| `PUT /x-honk/runtime/mode`；`GET /x-honk/tailscale` | |
+| `GET /x-honk/datapath/diagnostics` | `backend` 为 `tun` 或 `userspace_proxy`；`ebpf` 为 null，没有 TUN 时 `tun` 也为 null。`inbounds[]` 给出每个入站的状态：`listening`、`stopped` 或 `not_started`。TUN 停止或所有监听都停止时，`state` 为 `failed`；只有部分监听停止时为 `degraded`。 |
+
+该引擎只运行一个配置文件，其来源 ID 为 `main`。`PUT` 需要 `If-Match`，值为修改所依据的 `content_sha256`。它先检查并应用新内容，再替换文件；任何一步失败，文件和运行中的配置都保持不变。`restart_required` 列出只有重启才能生效的改动部分，例如 `inbounds`。如果进程启动时使用了多个 `-c` 文件或 `-C`，则不能通过 API 写入该文件。
+
+错误格式为 `{"error": "..."}`，不是网关引擎的错误对象。没有凭据的调用者只能使用 `GET` 路由，且结果中不含凭据。
+
+`clash_api` 按需启用（`--features clash_api`）；`native_api` 始终编译。
+
 ## 启用与认证
 
-只有 `experimental.clash_api.external_controller` 非空，且二进制包含默认启用的 `clash-api` feature 时，API 服务才会启动。控制器地址必须是 `127.0.0.1:9090` 或 `[::1]:9090` 这样的数字 socket 地址，不能写 DNS 主机名。写成 `:port` 会绑定到 `0.0.0.0:port`。
+只有 `experimental.clash_api.external_controller` 非空，且二进制包含 `clash_api` feature 时，API 服务才会启动。控制器地址必须是 `127.0.0.1:9090` 或 `[::1]:9090` 这样的数字 socket 地址，不能写 DNS 主机名。写成 `:port` 会绑定到 `0.0.0.0:port`。
 
 无效地址只会写入日志，不会停止引擎。
 
@@ -1406,31 +1422,31 @@ WebSocket 升级也可以改用 `?token=<percent-encoded-secret>`。honk 会先�
 
 header 必须精确是 `Bearer ` 加凭据，大小写一致，中间只有一个空格。WebSocket 升级带了非空 `token` 时只检查 `token`，不检查 header，所以 `token` 写错时，即使 header 是对的也会失败。失败返回 `401 {"message":"Unauthorized"}`。
 
-`secret` 为空时关闭认证。`/ui` 静态目录不经过 API 认证层。
+`secret` 为空时关闭认证，仅允许用于 loopback 地址。`/ui` 静态目录不经过 API 认证层。
 
 API 自身不提供 TLS。请把它绑定到 localhost，或在前面放一个 TLS 反向代理；如果有不可信的客户端能访问 listener，必须设置足够强的 `secret`。
 
-Clash listener 允许任意 CORS 来源，没有原生 API 那样的 Host 和 Origin 检查。
+设置 `secret` 后，Clash listener 允许任意 Origin，除非 [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) 列出了具体的 Origin；它不检查 Host。没有 `secret` 时，它只响应[本机请求和列出的 Origin](./experimental.md#认证与传输)。
 
-随附的 `config.dae` 绑定的是 `127.0.0.1:9090`。如果控制器地址不是 loopback、`secret` 又为空，启动会发一条 warning，但仍然允许监听；这时不管有没有配防火墙，通配地址和已分配的接口地址都适用。
+随附的 `config.json` 绑定的是 `127.0.0.1:9090`。如果控制器地址不是 loopback、`secret` 又为空，配置校验会失败，honk 拒绝启动或 reload。不管有没有配防火墙，通配地址和已分配的接口地址都适用。
 
 ## endpoint 表
 
-下表与 `crates/honk-core/src/clash_api.rs` 中的 router 一致。
+下表与 `crates/honk-clash-api/src/gateway/mod.rs` 中的 router 一致。
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/` | 返回 Clash hello 文档；启用外部 UI 托管时，将非 JSON 客户端重定向到 `/ui/`。 |
 | GET | `/version` | 返回 `honk <build-version>`（包含发布标签，与 CLI 共用构建版本）及 Clash premium/meta capability 标志。 |
 | GET | `/configs` | 返回当前模式、已实现的 Clash 兼容配置快照，以及 `honk-diagnostics` 下当前配置的安全诊断。 |
-| PUT | `/configs` | 兼容性 no-op；接受请求并返回 `204 No Content`。 |
-| PATCH | `/configs` | 将 `mode` 设为 `Rule`、`Global` 或 `Direct`；匹配不区分大小写。 |
+| PUT | `/configs` | 像 `SIGHUP` 一样重新加载运行中的配置文件，生效后返回 `204 No Content`。`path` 可以为空或指向该文件；其他路径或 `payload` 返回 400，配置被拒绝时也返回 400。由多个来源（`-C`、多个 `-c` 或 `-c stdin`）启动的实例使用启动时生成的合并副本，始终返回 400。 |
+| PATCH | `/configs` | 将 `mode` 设为 `mode-list` 中的任一项：`Rule`、`Global`、`Direct` 或自定义的 [`mode_list`](./experimental.md#clash_apimode_list) 名称；匹配不区分大小写。 |
 | GET | `/proxies` | 返回所有节点和组，以及合成的 `GLOBAL` Selector。 |
 | GET | `/proxies/{name}` | 返回一个节点、组或 `GLOBAL` Selector。 |
 | PUT | `/proxies/{name}` | 用 `{"name":"member"}` 选择 Selector 组的直接成员；也可修改合成的 `GLOBAL` Selector。包括 Score 在内的自动组会拒绝写入。 |
 | GET | `/proxies/{name}/delay` | 使用调用方的 `?url=`，对节点或组执行按需代理延迟测试。已预热的传输会复用；每个尚未预热的可复用 session 或 QUIC 客户端都会先在临时运行时中预热，再开始计时。 |
 | GET | `/group/{name}/delay` | 使用调用方的 `?url=` 测试全部组成员，最多并发 `URLTEST_MAX_CONCURRENT`（10）次代理拨号，并以相同计时语义返回成功成员的延迟。 |
-| GET | `/rules` | 每条路由返回一行。简单 matcher 使用原生 Clash rule type；组合、取反和 `must` 规则使用 `complex`，并保留完整 dae 语句。 |
+| GET | `/rules` | 每条路由返回一行。简单 matcher 使用原生 Clash rule type；组合、取反和 `must` 规则使用 `complex`，并保留完整语句。 |
 | GET | `/connections` | 返回连接快照；WebSocket 升级后改为推送快照。 |
 | DELETE | `/connections` | 关闭所有已追踪连接。 |
 | DELETE | `/connections/{id}` | 关闭一个已追踪连接。 |
@@ -1439,7 +1455,7 @@ Clash listener 允许任意 CORS 来源，没有原生 API 那样的 Host 和 Or
 | GET | `/stats` | 返回下文所述的用户态出站、ready 池、热资源、Score 选路原因和 UDP 快照。 |
 | GET | `/logs` | 通过 WebSocket 或分块 JSON 行推送 tracing 事件；所有订阅者共用一个 256 槽位的广播队列，`?level=` 默认为 `info`。 |
 | GET | `/dns/query` | 经 honk DNS 解析 `?name=` 并返回 DoH 风格 JSON；`?type=` 默认为 `A`。 |
-| POST | `/cache/fakeip/flush` | 兼容性 no-op，返回 204；没有持久化 FakeIP 映射可清除。 |
+| POST | `/cache/fakeip/flush` | 清除 DNS 缓存（与 `/cache/dns/flush` 共用处理函数），返回 204；不会单独清除 FakeIP 存储。 |
 | POST | `/cache/dns/flush` | 清除存活 DNS 缓存及其持久化 DNS 状态，并将域名上游 bootstrap 缓存标为待刷新。 |
 | GET | `/providers/proxies` | 将非空组暴露为 Clash proxy provider。每个 provider 是一个代理组，不是订阅；订阅状态见 [Provider 观测与刷新](#provider-观测与刷新)。 |
 | GET | `/providers/rules` | 返回当前空桩文档 `{"providers":[]}`。 |
@@ -1455,11 +1471,11 @@ Clash listener 允许任意 CORS 来源，没有原生 API 那样的 Host 和 Or
 {"version":"honk <build-version>","premium":true,"meta":true}
 ```
 
-`GET /configs` 还返回固定的兼容字段，它们不配置任何功能：`mode-list: ["Rule","Global","Direct"]`、值为 0 的 `port`、`socks-port` 与 `mixed-port`、为 `false` 的 `allow-lan` 与 `ipv6`、`bind-address: "*"`、配置的 `log-level`，以及 `tun: {"enable":false}`。
+`GET /configs` 还返回 `mode-list`，即有效模式列表（`Rule`、`Global`、`Direct`，再接 `experimental.clash_api.mode_list`），以及固定的兼容字段，它们不配置任何功能：值为 0 的 `port`、`socks-port` 与 `mixed-port`、为 `false` 的 `allow-lan` 与 `ipv6`、`bind-address: "*"`、配置的 `log-level`，以及 `tun: {"enable":false}`。
 
 `GET /proxies` 返回 `{"proxies":{"<name>":<document>}}`；`GET /proxies/{name}` 返回单个文档。节点文档含 `name`、`type`、`udp: true`、`alive` 与 `history`。组文档含 `name`、`type`、成员名列表 `all`、TCP 选择 `now` 与 `history`；Score 另含 `scoreVerification`。`GLOBAL` 含 `type: "selector"`、`all` 与 `now`，没有 `history`。
 
-节点 `type` 为 `Shadowsocks`、`Trojan`、`Vmess`、`Vless`、`Socks5`、`Hysteria2`、`Tuic`、`Juicity`、`AnyTLS`、`Chain`、`Direct` 或 `Reject`，其中 `Reject` 对应 `block`。组 `type` 为 `selector`、`url_test`、`load_balance` 或 `fallback`；Score 报告为 `url_test`。`history` 条目为 `{time,delay}`，取最近一次真实 TCP IPv4 测量。节点 `alive` 表示已有合格健康检查或真实流量结果的地址族的 TCP 健康状态：其中任一地址族存活、或尚无任何结果时为 `true`，全部失效时为 `false`；`history` 保留最近一次成功样本，所以 `alive: false` 的节点仍可能显示延迟。
+节点 `type` 为 `Shadowsocks`、`Trojan`、`Vmess`、`Vless`、`Socks5`、`Hysteria2`、`Tuic`、`AnyTLS`、`Chain`、`Direct` 或 `Reject`，其中 `Reject` 对应 `block`。组 `type` 为 `selector`、`url_test`、`load_balance` 或 `fallback`；Score 报告为 `url_test`。`history` 条目为 `{time,delay}`，取最近一次真实 TCP IPv4 测量。节点 `alive` 表示已有合格健康检查或真实流量结果的地址族的 TCP 健康状态：其中任一地址族存活、或尚无任何结果时为 `true`，全部失效时为 `false`；`history` 保留最近一次成功样本，所以 `alive: false` 的节点仍可能显示延迟。
 
 `GET /rules` 返回 `{"rules":[{"type","payload","proxy"}]}`，由配置的路由规则生成，不含原生规则 ID，也没有 fallback 行。
 
@@ -1585,7 +1601,7 @@ URLTest、LoadBalance、Fallback 和 Score 都拒绝手动选择。
 
 设置 `experimental.clash_api.external_ui` 可以提供一个静态控制面板目录。目录缺失或为空时，honk 会在后台下载 ZIP；启动不会等它，文件可用之前静态路由返回 `404`。`assets.ui.url` 会替换内置的 zashboard URL，`HONK_UI_DOWNLOAD_URL` 则保持最高的覆盖优先级。
 
-每次下载请求连同重定向在内只接受 HTTP(S)，最多跟随五次重定向，下载的 ZIP 正文上限 128 MiB。允许从 HTTPS 降级到 HTTP，也允许 URL 直接写 IP 地址；每一跳都遵循路由或 `assets.ui.route`、`assets.route` 里生效的出口。
+每次下载请求连同重定向在内只接受 HTTP(S)，最多跟随五次重定向，下载的 ZIP 正文上限 128 MiB。拒绝从 HTTPS 重定向到 HTTP，允许 URL 直接写 IP 地址；每一跳都遵循路由或 `assets.ui.route`、`assets.route` 里生效的出口。
 
 `assets.ui.route` 优先于 `assets.route`，对初始请求和每次重定向都适用。`direct` 走直连的 HTTP 客户端，组名则强制经过选中的出站叶节点。没有配置出口时，每个 URL 都遵循 honk 当前的流量路由决策：`direct` 走直连客户端，`block` 中止下载，代理结果则经过选中的出站叶节点。
 
@@ -1618,7 +1634,7 @@ URLTest、LoadBalance、Fallback 和 Score 都拒绝手动选择。
   },
   warm: {
     nodes: { preconnect, health, udp, selector, traffic },
-    sessions: { anytls, vless, tuic, juicity, hysteria2 }
+    sessions: { anytls, vless, tuic, hysteria2 }
   },
   tcp: {
     activeFlows, limit, capacity: { rejected }
@@ -1703,7 +1719,7 @@ B = { businessStarts, sources: { cold, periodic, recovery }, trialStarts,
 
 字节计数包含已完成的池化连接。报文、UDP 字节、I/O、丢包、黑洞和拥塞计数同样包含这些连接。
 
-池中的 TUIC、Juicity 与 Hysteria2 连接每秒采样一次流量控制状态。
+池中的 TUIC 与 Hysteria2 连接每秒采样一次流量控制状态。
 
 | 窗口增长依据 | 效果 |
 | --- | --- |
@@ -1944,7 +1960,6 @@ carrier 观测由控制心跳接入，和选路调用相互独立。
 | `warm.sessions.anytls` | 保留的 AnyTLS 池 session 数。 |
 | `warm.sessions.vless` | 保留的 VLESS 池 session 数。 |
 | `warm.sessions.tuic` | 已占用的 TUIC 客户端槽位数。 |
-| `warm.sessions.juicity` | 已占用的 Juicity 客户端槽位数。 |
 | `warm.sessions.hysteria2` | 已占用的 Hysteria2 客户端槽位数。 |
 
 一个节点可以同时计入多个显式原因。瞬时值跟随当前运行时 generation；已排干资源会从下一次快照中消失。

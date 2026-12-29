@@ -27,7 +27,7 @@ flowchart LR
 
 honk 用一个临时线程建立 `daens`：该线程调用 `unshare(CLONE_NEWNET)`，打开 `/proc/thread-self/ns/net`，再把得到的 `OwnedFd` 交回进程。这个 FD 在整个进程生命周期内固定住 `daens`。`/var/run/netns/daens` 只是尽力创建的兼容 bind 挂载，引擎不依靠它持有网络命名空间。
 
-内核支持时，honk 用 rtnetlink 创建 L2 netkit pair `dae0`/`dae0peer`；不支持时回退到 veth pair。随后 honk 通过网络命名空间 FD 把 `dae0peer` 移入 `daens`，再配置链路、地址、邻居、策略规则与路由。两端地址如下：
+内核支持时，honk 用 rtnetlink 创建 L2 netkit pair `dae0`/`dae0peer`；不支持时回退到 veth pair。`dae0peer` 通过网络命名空间 FD 直接创建在 `daens` 中，随后 honk 配置链路、地址、邻居、策略规则与路由。两端地址如下：
 
 | 一侧 | IPv4 | IPv6 |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ LAN TCP 与非 DNS UDP 在 bond 上被拦截时，`REDIRECT_TRACK` 记下 master
 
 `lan_ingress` 分类转发的客户端流量，`wan_egress` 单独分类主机自己创建的流量。拓扑提供独立方向时，反向 ingress/egress hook 只刷新已有连接状态。TCP 状态只由正向 SYN 发布：反向的纯 SYN 既不创建也不刷新它。
 
-在 Linux 6.12+ 上，honk 把接口 hook 建成 FD 持有的 TCX BPF link，排在已有 TCX 程序之后。启动、重绑定和关闭只释放自己的 link。honk 不会创建或删除物理接口上的 `clsact` qdisc 和旧式 filter；遗留项如果不需要，请手动删除。启动时 honk 重建遗留的 `dae0`/`dae0peer` 对。内核选项见[开始使用](../how-to-start.md#内核配置)。
+在 Linux 6.12+ 上，honk 把接口 hook 建成 FD 持有的 TCX BPF link，排在已有 TCX 程序之后。启动、重绑定和关闭只释放自己的 link。honk 不会创建或删除物理接口上的 `clsact` qdisc 和旧式 filter；遗留项如果不需要，请手动删除。在没有 TCX 的内核上（例如 Android 6.1），honk 改为在优先级 1 挂载名为 `honk_*` 的 direct-action `cls_bpf` filter；缺少 `clsact` qdisc 时会创建，但从不删除它。这些 filter 在进程崩溃后仍然存在，因此每个接口的首次挂载会删除上一个进程在该优先级遗留的 `honk_*` filter；重绑定和关闭只在 honk 所用 handle 上的 filter 仍是 `honk_*` filter 时才删除它。启动时 honk 重建遗留的 `dae0`/`dae0peer` 对。内核选项见[开始使用](../how-to-start.md#内核配置)。
 
 不写 mark、也不受所有权 guard 保护的直通出口返回 `TC_ACT_UNSPEC`，值为 `-1`，在 TCX 里等同 `NEXT`，让后面的 TCX 程序继续运行；反向刷新和跳过 DNS 都属于这类出口。在最低支持的内核上，`TC_ACT_PIPE` 不能当作继续动作。写 mark 的路径返回 `TC_ACT_OK`，值为 `0`，在 TCX 里等同 `PASS`，链到此为止；这类路径包括显式写零的 WAN 路径，以及 LAN classified/pending 和 WAN 精确 socket-mark/classified 的所有权 guard。
 
@@ -82,7 +82,7 @@ LAN TCP 与非 DNS UDP 在 bond 上被拦截时，`REDIRECT_TRACK` 记下 master
 
 启动序列只有一个实现，真实 eBPF VM 测试用的也是它。序列在数据路径 admission 或 READY 之前结束。之后某个计划第一次需要的变体在阻塞线程上验证，不持有共享后端锁；`auto` 切换到 PPP 或 WireGuard 设备就是例子。提交时先挂上当时有效的路由 generation，再把变体发布为可绑定。一个变体加载或扩展失败，不影响其他独立变体的尝试。加载器始终持有未加载程序中嵌入的原始 map FD，日志和事件消费者拿的是副本，因此它们失败或取消不会让后续加载失效。
 
-只有某项为 `auto` 时才读 `/proc/thread-self/net/route`。读取错误不等于“没有默认路由”：启动阶段它是致命错误，之后算 reconcile 失败，保留现有绑定。
+只有某项为 `auto` 时才读 `/proc/thread-self/net/route`；main 表没有 IPv4 默认路由时，再经 rtnetlink 转储 IPv4 规则和默认路由，按 `auto` 的说明遍历。读取或转储错误不等于“没有默认路由”：启动阶段它是致命错误，之后算 reconcile 失败，保留现有绑定。
 
 [API 参考](../reference/api.md#原生-api)定义 `interface_binding` 降级与原因优先级。reconcile 失败时，绑定和降级保持最近一轮已完成 apply/commit 的结果。
 
@@ -99,7 +99,7 @@ LAN TCP 与非 DNS UDP 在 bond 上被拦截时，`REDIRECT_TRACK` 记下 master
 | `lan_ingress_l2`, `lan_ingress_l3` | LAN TC ingress | 检查 admission，绕过特殊/控制面及非 DNS 本地流量，执行单源新流限制与包含端口 53 的有序路由策略、DNS 接管判断、连接状态、direct 卸载、代理重定向、TX 计数、分片 verdict 记录，以及可选的歧义 UDP 暂存。 |
 | `wan_ingress_l2`, `wan_ingress_l3` | WAN TC ingress | 刷新反向连接状态；LAN/WAN 共用接口上不挂接。 |
 | `lan_egress_l2`, `lan_egress_l3` | LAN TC egress | 刷新反向连接状态，不从 `dae0` 的 UDP 包创建新条目；抑制本机生成的 ICMPv6 Redirect。LAN/WAN 共用接口上跳过。 |
-| `wan_egress_l2`, `wan_egress_l3` | WAN TC egress | 路由主机发起的 TCP/UDP，使用进程名与控制面旁路数据，检查出站连通性，缓存决策并重定向代理流量；抑制本机生成的 ICMPv6 Redirect（LAN/WAN 共用接口的 LAN-egress hook 被跳过）。 |
+| `wan_egress_l2`, `wan_egress_l3` | WAN TC egress | 路由主机发起的 TCP/UDP，使用进程名与控制面旁路数据，检查出站连通性，缓存决策并重定向代理流量；抑制本机生成的 ICMPv6 Redirect（LAN/WAN 共用接口的 LAN-egress hook 被跳过）。在路由之后应用 VPN 服务端门控：当 `DATAPATH_FLAG_VPN_GATE` 和 `DATAPATH_FLAG_VPN_READY` 均置位且目的地址匹配 `VPN_SERVER_IP`/`VPN_SERVER_PORT` 时，新流无标记直连，除非内核的路由决策为 `must` 或 `block`；留给用户态判断的规则不会阻止该门控。 |
 | `dae0_ingress` | 主机 `dae0` 的 TC ingress | 从 `REDIRECT_TRACK` 恢复回复帧信息与 RX 归属，或使用不计数的客户端回退；[续期符合条件的 UDP owner](#udp-生存期续期)。 |
 | `dae0peer_ingress` | `daens` `dae0peer` 的 TC ingress | 在链路 scrub 后恢复 UDP53 provenance 与 SYN incarnation；分配 UDP listener。TCP 保留原生 established/TIME_WAIT 查找。 |
 | `tproxy_sk_lookup` | `daens` 中的 `sk_lookup` | 用 `LISTEN_SOCKET_MAP` 中的透明 listener 覆盖普通 socket 查找。 |
@@ -139,14 +139,16 @@ TC 入口点是原始函数，接受 `*mut __sk_buff`，带 `#[unsafe(no_mangle)
 | `OUTBOUND_STATS` | 直接以 `u8` 出站编号为索引的 256 项（`MAX_OUTBOUNDS`）per-CPU 数组。每个 32-byte `OutboundStatsCounters` 值紧凑保存 `tx_packets`、`tx_bytes`、`rx_packets`、`rx_bytes`；当前 ABI 不使用 `outbound * 4 + counter` 索引。 |
 | `LISTEN_SOCKET_MAP` | 16 槽 `SockMap`；key `0..=9` 保存两个 TCP 和八个 UDP 透明 listener。 |
 | `DATAPATH_STATE_MAP` | 单槽 admission 数组。零值不改动地放行流量；非零值启用分类与重定向。 |
-| `DATAPATH_FLAGS_MAP` | 单槽运行时策略字，存 Rule/Direct 卸载属性、`global.nfqueue_enable` 和 NFQUEUE ready fence。新流分类时读它；已建立流的 direct 卸载只用缓存元数据。 |
+| `DATAPATH_FLAGS_MAP` | 单槽运行时策略字：Rule/Direct 卸载属性、VPN 门控位 `DATAPATH_FLAG_VPN_GATE`（bit 5，门控已配置）与 `DATAPATH_FLAG_VPN_READY`（bit 6，VPN 就绪），`global.nfqueue_enable` 与 NFQUEUE ready 栅栏，以及 bit 16..23 中的当前 Clash 模式 id。新流分类读取它；已建立流的 direct 卸载使用缓存元数据。 |
+| `VPN_SERVER_IP` | LPM trie，4096 项，IPv4 存为 `::ffff:` 映射地址，来自 `global.vpn_server_ip` 的 VPN 服务端目的地址。 |
+| `VPN_SERVER_PORT` | Hash map，u32 键 `(l4proto << 16) | port`（主机字节序端口）映射到 u8，4096 项，来自 `vpn_server_port` x `vpn_server_l4proto`。 |
 | `SOCKET_IDENTITY` | 不克隆的 `SK_STORAGE`，保存 socket 第一次被捕获时的 PID 和可执行文件 basename。存储跟着实际 socket 的生命周期走，不受固定 hash 项数和用户态过期清理约束。WAN TC 只查询；cgroup 的 create/connect/sendmsg 会同步补捕缺失的身份。 |
 | `CONN_STATE_OCCUPANCY` | 两槽 per-CPU 插入和内核删除计数，再结合用户态的实际删除数估算占用。这条路径不再由内核删除 tuple，所以内核删除计数一直是零。 |
 | `AUX_OCCUPANCY` | 两槽 per-CPU 计数器，统计 redirect 和 handoff 的插入；用户态减去实际删除数。 |
 | `ADMISSION_PRESSURE` | janitor 写入的 conn-state 压力锁存。辅助 map 有压力不会置位它。 |
 | `NEW_FLOW_RATE` | 16,384 项 per-CPU LRU hash，key 是 LAN 源地址。每个 CPU 为单源新流限制保存一个一秒的 `(second, count)` 窗口。 |
 | `FRAG_VERDICT` | 4,096 项 LRU，key 是源、目的和 IP identification，IPv4 还要加协议；见[分片处置记录](#重定向数据报的分片)。 |
-| `BPF_STATS_MAP` | 由 [`honk-tool bpf stats`](../reference/cli.md#bpf) 公开的计数器。标签与布局不匹配的说明见该参考页。 |
+| `BPF_STATS_MAP` | 由 [`honk-box api ebpf stats`](../reference/cli.md#api-ebpf原-bpf) 公开的计数器。标签与布局不匹配的说明见该参考页。 |
 | `EVENT_RINGBUF` | 262,144 字节的 ring，每条记录 80 字节，其中有实际使用的 tuple/incarnation 过期提示。producer 直接在 ring 存储里预留并初始化事件，不再经过有界 TC 栈复制。 |
 | `FLOW_EXPIRY_HINT` | 私有的 4,096 项 per-CPU LRU hash，key 是 tuple，保存最近一次提示的 incarnation 和时间戳。它只尽力抑制重复的 `FlowExpired` 提示，从不持有流，也没有回收 authority。 |
 | `UDP_DECISION_SEQUENCE` | NFQUEUE 决策身份的单槽 pinned allocator 状态。协议细节见 [NFQUEUE](./nfqueue.md)。 |
@@ -213,7 +215,7 @@ conn-state 可能已经是 Closing：TC 在任何 FIN 或 RST 上标记 Closing�
 
 `crates/honk-ebpf-common/src/event.rs` — 固定布局的 ring event，包括 conntrack overflow 与 UDP decision-token exhaustion。
 `crates/honk-ebpf-common/src/dae_ip.rs` — `In6Addr` union 与 v4-mapped helper。
-`crates/honk-core/src/routing/ir.rs` — 规范 `CompiledPredicate` 与用户态 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 将其转换为生成函数 ABI。
+`crates/honk-router/src/ir.rs` — 规范 `CompiledPredicate` 与用户态 `PortRange`；`crates/honk-core/src/control/routing_matcher.rs` 将其转换为生成函数 ABI。
 
 ## Mark 及其所有权
 
@@ -248,9 +250,9 @@ UDP53 不创建普通 UDP conn-state 或 decision token。LAN 查询分片需要
 
 ### 单源新流限制
 
-每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 1024 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及任一端口为 53 的每个被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-tool bpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建，以及大量伪造或轮换的源地址。
+每个 LAN 源地址都有始终开启、不可配置的预算：每 CPU 每秒 8192 次新流尝试，按固定的一秒窗口计。计数范围包括纯 TCP SYN，含重传；未缓存流的第一个普通 UDP 包；以及未在 `REDIRECT_TRACK` 中缓存的任一端口为 53 的被路由 UDP 包。direct 流和代理流共用这份预算；同一个 NAT 路由器或接入点后面的所有客户端也共用；每个 IPv6 地址各算一个源。超额的尝试在分配状态前丢弃，并计入 `honk-box api ebpf stats` 的 `new_flow_rate_limited`；计数增长时 janitor 记 WARN。本地服务回复学习也用这份预算，但请求不会被丢弃，见[反向学习](#反向-udp-学习与-conn-压力)。LRU 淘汰会忘掉近期计数。限制不覆盖主机发起的 WAN 流量、已缓存流的辅助项重建、已缓存无状态 UDP/53 元组的原地刷新，以及大量伪造或轮换的源地址。
 
-窗口按 CPU 计，所以有效上限是 CPU 数乘以 1024/s。这份预算只减缓、并不限制单个源占用共享辅助 map：一个 CPU 的预算就够一台主机用 UDP 流占满 `REDIRECT_TRACK`，该 map 有 65,536 项、空闲 120 秒过期；流量分散到 3 个及以上 CPU 时，可以用任一协议的新流占满 `ROUTING_HANDOFF`，它有 65,536 项、30 秒过期。janitor 的压力节奏和回收是兜底；map 写满由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 计数。
+窗口按 CPU 计，所以有效上限是 CPU 数乘以 8192/s。这份预算只减缓、并不限制单个源占用共享辅助 map：一个 CPU 的预算即可在突发下填满 65,536 项的 `REDIRECT_TRACK`（空闲 120 秒过期）或 `ROUTING_HANDOFF`（30 秒过期）。janitor 的压力节奏和回收是兜底；map 写满由 `redirect_track_insert_failure` 和 `routing_handoff_insert_failure` 计数。
 
 ### 重定向数据报的分片
 
@@ -293,14 +295,14 @@ TCP 健康检查只作用于新 SYN 的发布；已建立的连接和缓存命�
 | 有效模式 | 路由时策略 |
 | --- | --- |
 | `Rule`（也包括没有 Clash 模式覆盖） | 只有 SNI 不可能改变结果时才卸载非 `must` 的 `direct` 结果。满足任意一条即可：不存在域名类重新求值；DNS 学习已经提供该流的域名 bitmap；或者从首条 live 规则到当前 direct 规则，包含当前这条，前缀里没有域名谓词。后置的域名规则不再阻止卸载；前置或当前规则里尚未确定的域名谓词仍按保守处理。 |
-| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每个非 `must`、非 `block` 流当成 `direct` 卸载，不经过代理健康门控。只有规则本身路由到 `direct` 时才保留规则 mark。这里不参考 SNI，和用户态的模式覆盖不同，所以只靠 sniff 域名命中的 `block` 或 `must` 规则不会生效。 |
+| `Direct` | LAN ingress、WAN TCP 和 WAN UDP 都把每个非 `must`、非 `block` 流当成 `direct` 卸载，不经过代理健康门控。留给用户态判断的流（`ControlPlaneRouting`）仍会交给用户态，因为命中的规则可能是 `block` 或 `must`。只有规则本身路由到 `direct` 时才保留规则 mark。这里不参考 SNI，和用户态的模式覆盖不同，所以只靠 sniff 域名命中的 `block` 或 `must` 规则不会生效。 |
 | `Global` | 全局选择正好是 `direct` 时，用同一套全 direct 策略。其他全局选择让非 final 流留在用户态，以便应用选出的出站。 |
 
 `direct(must)` 始终保持 direct，不需要 bit 57 标志。普通非 DNS 的 `block` 与 `block(must)` 保持 final；普通非 `must` DNS `block` 仍交给 DNS 控制器。完整规则求值与模式语义见[路由设计](./routing.md)。
 
 ### 主机发起的 WAN UDP
 
-`wan_egress` 只分类本机生成的流量。转发数据包带着真实的 ingress ifindex，因此原样放行。带 honk 自有 mark 的 socket，以及匹配控制面 socket 身份的流量，也会 bypass。存活且已发布连接状态的非 DNS UDP 流走只查询的缓存路由路径。miss 时只跑一次路由并发布完整状态，后续数据包再用缓存。DNS 是短生命周期，不创建这项 UDP 缓存。准备 redirect 失败时，例如 handoff/redirect map 已满或归属不匹配，WAN TCP 和 UDP 数据包会被丢弃，不会原生放行；map 已满由现有插入失败计数记录。
+`wan_egress` 只分类本机生成的流量。转发数据包带着真实的 ingress ifindex，因此原样放行。带 honk 自有 mark 的 socket，以及匹配控制面 socket 身份的流量，也会 bypass。存活且已发布连接状态的非 DNS UDP 流走只查询的缓存路由路径。miss 时只跑一次路由并发布完整状态，后续数据包再用缓存。DNS 是短生命周期，不创建这项 UDP 缓存。准备 redirect 失败时，例如 handoff/redirect map 已满或归属不匹配，WAN TCP 和 UDP 数据包会被丢弃，不会原生放行；map 已满由现有插入失败计数记录。VPN 门控的直连 UDP 决策将 `RoutingMeta` bit 59（`ROUTING_META_FLAG_VPN_BYPASS`）与卸载 bit 57 一同存储；在就绪状态转换时，用户态会退役目的地匹配该门控、且与新状态不符的已发布 WAN UDP 流（变为就绪时退役 bit 58 `ROUTING_META_FLAG_WAN_USERSPACE` 的非 `must` 流，就绪失效时退役 bit 59 的流），因此 LAN 流绝不会被该门控退役。
 
 ## admission 顺序
 

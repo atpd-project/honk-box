@@ -1,58 +1,53 @@
 # 訂閱參考
 
-`subscription {}` 設定遠端節點清單。
+`providers[]` 條目（`"type": "remote"`）在 JSON 設定中設定遠端節點清單（訂閱）。
 
-```dae
-subscription {
-    primary: 'https://example.com/sub'
-    'https://example.com/no_tag_link'
-    detailed: 'https://example.org/sub' {
-        ua: 'honk/1.0'
-        interval: 6h
-        cache: false
-        route: direct
-    }
+```json
+{
+  "providers": [
+    { "tag": "primary", "type": "remote", "url": "https://example.com/sub" },
+    { "tag": "example.com", "type": "remote", "url": "https://example.com/no_tag_link" },
+    { "tag": "detailed", "type": "remote", "url": "https://example.org/sub", "user_agent": "honk/1.0", "update_interval": 21600, "cache": false, "download_detour": "direct" }
+  ]
 }
 ```
 
 ## 欄位
 
-要為單一訂閱設定選項時，在帶引號的 URL 後面追加一個區塊，每行一個 key。四個選項都可省略。省略的選項先取 `assets.subscription` 裡對應的預設值（`route` 取 `assets.route`），再取內建預設值。見 [Assets 設定參考](./assets.md)。
+每個訂閱是一個 `providers[]` 物件，帶 `tag`、`type: "remote"` 與 `url`；下列選項是同一物件上的其他 key。四個選項都可省略。省略的選項先取 `assets.subscription` 裡對應的預設值（`route` 取 `assets.route`），再取內建預設值。見 [Assets 設定參考](./assets.md)。
 
 | Key | 預設值 | 意義 |
 | --- | --- | --- |
-| `ua` | `honk/<version>` | 覆寫請求的 `User-Agent`；見 [`ua`](#ua)。 |
-| `interval` | `86400s` | 設定定期重新整理間隔；見 [`interval`](#interval)。 |
+| `user_agent` | `honk/<version>` | 覆寫請求的 `User-Agent`；見 [`ua`](#ua)。 |
+| `update_interval` | `86400` | 設定定期重新整理間隔；見 [`interval`](#interval)。 |
 | `cache` | `true` | 把該訂閱的正文儲存在訂閱儲存中；見 [`cache`](#cache)。 |
-| `route` | `routing` | 選擇抓取出口；見 [`route`](#route)。 |
+| `download_detour` | `routing` | 選擇抓取出口；見 [`route`](#route)。 |
+| `http_client` | 省略 | `download_detour` 的 sing-box 寫法：`http_clients[]` 條目的 tag，或只含 `detour` 的物件。兩者都設定時以 `download_detour` 為準。 |
+| `initial_path` | 省略 | 儲存訂閱正文的本機檔案；見 [`initial_path`](#initial_path)。 |
+| `path` | 省略 | `local` provider 的檔案；用於 `remote` 時等同於 `initial_path`。見[本機 provider](#本機-provider)。 |
+| `override_dialer` | 省略 | 該訂閱所有節點的撥號選項；見 [`override_dialer`](#override_dialer)。 |
 
 ### `ua`
 
 把該值當作請求的 `User-Agent` 傳送。預設是 `honk/<version>`。
 
-`ua: ''` 把繼承來的 `assets.subscription.ua` 重設為 `honk/<version>`，不會刪掉 `User-Agent` header。值不是合法的 HTTP header 值時，抓取失敗。
+`"user_agent": ""` 把繼承來的 `assets.subscription.ua` 重設為 `honk/<version>`，不會刪掉 `User-Agent` header。值不是合法的 HTTP header 值時，抓取失敗。
 
 ### `interval`
 
-設定重新整理間隔。預設是 `86400s`；`0` 關閉定期重新整理和失敗重試。
-
-取整數秒，可以省略單位，也可以帶小寫的 `s`、`m` 或 `h` 字尾。`ms` 表示毫秒，向上取整到秒。`d`、`1h30m` 這類組合值，以及 `0.5s` 這類小數都無效。
-
-值無效時產生 warning，並把 `interval` 設為 `0`；honk 不會改用繼承來的值。
+以 `update_interval` 設定重新整理間隔，單位為整數秒（例如六小時寫 `21600`）。預設是 `86400`；`0` 關閉定期重新整理和失敗重試。
 
 ### `cache`
 
 啟用 `global.store_subscribe` 時，把該訂閱抓取到的正文儲存在訂閱儲存中，供離線啟動恢復使用。預設是 `true`。
 
-`cache` 接受 `true`、`yes`、`1`、`on`、`false`、`no`、`0` 和 `off`，不區分大小寫。
-
-`false` 既不儲存也不恢復正文，維護任務會刪掉此前儲存的正文。值無效時產生 warning，並把 `cache` 設為 `true`。
+`cache` 是 JSON 布林值。`false` 既不儲存也不恢復正文，維護任務會刪掉此前儲存的正文。
 
 修改 `global.store_subscribe` 需要重啟；SIGHUP 會拒絕這項修改。
 
 ### `route`
 
-選擇抓取該訂閱 URL 的出口。預設是 `routing`。
+以 `download_detour` 選擇抓取該訂閱 URL 的出口。預設是 `routing`。
 
 | 出口 | 行為 |
 | --- | --- |
@@ -60,66 +55,48 @@ subscription {
 | 群組名 | 強制經過該群組。 |
 | `direct` | 使用引導解析器和 bypass mark 直連主機，不經過路由。沿用原來的直連傳輸。 |
 
-`route` 為空時，所有建置都跟隨路由。honk 在驗證時拒絕未知群組。如果這條出口要在首次啟動時就能用，見[首次啟動時訂閱 URL 被阻斷](#首次啟動時訂閱-url-被阻斷)。
+在 eBPF 閘道上，`download_detour` 為空時跟隨路由。在 Windows 和其他沒有 eBPF 閘道的環境中，空值和 `routing` 都直連，填寫群組名會使抓取失敗。honk 在驗證時拒絕未知群組。如果這條出口要在首次啟動時就能用，見[首次啟動時訂閱 URL 被阻斷](#首次啟動時訂閱-url-被阻斷)。
+
+### `initial_path`
+
+啟動時如果沒有已儲存的正文，節點取自該檔案。下載照常進行，完成後替換這些節點。沒有 eBPF 閘道時，首次下載失敗才使用該檔案。檔案缺失或無效時給出警告。
+
+### 本機 provider
+
+`{ "type": "local", "tag": "mine", "path": "nodes.json" }` 從含訂閱正文的檔案（例如 sing-box 設定）讀取節點。`path` 必填，不允許 `url`。honk 每隔 `update_interval` 重新讀取該檔案，不監視其變化。`cache` 對其無效。
+
+對於 `remote` provider，honk 只讀取 `path` 指定的檔案，不會把下載的正文寫入其中：正文儲存在[訂閱儲存](#cache)。兩者都設定時使用 `initial_path`。
+
+### `override_dialer`
+
+與 sing-box 相同，替換每個節點的撥號選項：`detour`、`bind_interface`、`inet4_bind_address`、`inet6_bind_address`、`routing_mark`、`connect_timeout`、`tcp_fast_open`、`tcp_multi_path`、`udp_fragment` 和 `domain_resolver`。未設定的選項保留節點自己的值。其他 key 會使 `honk-box check` 失敗。
+
+`detour` 必須是本設定中的代理出站，不能是群組。不能使用 detour 的節點（例如 QUIC 協定）會被略過並給出警告。
+
+`domain_resolver` 指定用哪個 DNS 伺服器解析節點的伺服器網域：`"dns-direct"` 或 `{ "server": "dns-direct", "strategy": "ipv4_only" }`。規則與出站自身的 [`domain_resolver`](./dns.md#domain_resolver) 相同。
+
+在 eBPF 閘道器上，重新載入時改動 `override_dialer` 會捨棄該 provider 的節點並重新抓取，因此不會有節點繼續用舊選項撥號。如果這次抓取要經過其中的節點，請重新啟動 honk：啟動時會使用儲存的正文。
 
 ## 條目語法
 
-URL 寫在條目行上。兩種舊寫法仍可解析，且不產生 warning：
+每個訂閱是一個 `providers[]` 物件：`tag` 是名稱，`type` 為 `"remote"`，`url` 是 HTTP(S) 抓取 URL。`file://`、`http-file://` 與 `https-file://` URL 仍不受支援。舊 `.dae` 條目語法（裸寫或帶引號的 URL、`(UA)` 字尾、內嵌標籤）已移除；[方言參考](./dialect.md) 現在是 stub，指向 JSON 設定文件。
 
-| 寫法 | 範例 |
-| --- | --- |
-| 帶引號的 URL 後追加 `(UA)` | `compatible: 'https://example.net/sub'(honk/1.0 like)` |
-| URL 寫在區塊內 | `detailed: { url: '…' ua: '…' }` |
-
-只有把 URL 寫在區塊裡的寫法接受 `download_detour`，作為 `route` 的別名。兩個都設定會產生 `conflicting-subscription-route` 錯誤。URL 寫在條目行上時，`download_detour` 是未知 key，會觸發 warning 並被忽略。下文的字尾規則和緊貼註釋規則只適用於 `(UA)` 寫法。
-
-標籤可以省略。標籤和 URL 都能用成對的單引號或雙引號。
-
-| 條目形式 | 標籤解析規則 |
-| --- | --- |
-| 裸條目 | 第一個 `:` 之前的文字是標籤，除非這個冒號屬於 `://`。URL 裡後面的冒號不再拆出標籤。 |
-| 帶引號的標籤後接 `:` | 明確標籤。 |
-| 沒有明確標籤的帶引號 URL | 去掉外層引號後，按首個冒號規則處理。`'paid:https://example.com/sub'` 的標籤是 `paid`；`'https://example.com/sub'` 沒有標籤。 |
-
-整體加引號的 `'paid:https://example.com/sub'` 會產生 `legacy-embedded-tag` warning，應改寫成 `paid: 'https://example.com/sub'`。
-
-`(UA)` 字尾要求 URL 帶引號，避免和裸 URL 裡的括號混淆。兩種形式都保留 `sub_type: simple`，自動識別下文支援的正文格式。
-
-解析器先處理連結字尾，再正規化引號裡的標籤。
-`'paid:https://example.com/sub'(agent)` 和 `'paid:https://example.com/sub'#note`
-都保留標籤 `paid`。診斷裡的條目序號按來源順序計算，區塊形式和行內宣告一樣，被略過的
-條目也佔一個序號。
-
-條目以引號開頭時，只有緊接結束引號後的冒號才算明確標籤，中間可以有空白。未加引號
-的 User-Agent，或緊貼連結的註釋字尾裡的冒號，都仍算字尾資料：
-`'https://example.com/sub'(agent:1)` 依然是不帶標籤的條目。
-
-不帶標籤的條目用 URL 的主機名當名稱，`'https://example.com/sub'` 的名稱就是 `example.com`。解析不出主機名時，名稱留空，設定驗證會拒絕該條目。驗證不要求名稱唯一：明確標籤 `example.com` 和同一主機上不帶標籤的 URL 都匹配 `subtag(example.com)`，這個篩選條件會選中兩個訂閱的節點。按主機名產生名稱只在 dae 裡適用；JSON、YAML 和 TOML 仍要求提供 `name`。
-
-不帶標籤且不含 `://` 的文字，honk 會直接忽略。帶明確標籤的條目仍要過設定驗證：名稱必須非空，URL 必須用 HTTP(S)。`file://`、`http-file://` 和 `https-file://` 仍不受支援。
-
-在條目行裡，成對引號之外的 `#` 只要位於語句開頭，或者緊跟 ASCII 空格、Tab 字元，就開始註釋。裸 URL 裡緊貼前文的 `#` 仍是資料，前一個字元是括號也一樣，例如 `https://example.com/sub?filter=(hk)#token`。User-Agent 裡如果有前面帶空格的 `#`，要給 UA 加引號，寫成 `'https://example.com/sub'('agent # build')`，否則註釋會把這段字尾截斷。
-
-URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作註釋接受，並在該位元組處產生 `legacy-glued-hash` warning，提示在註釋前加空白。`'http://q'#c` 和 `'http://q'(ua)#c` 都保留 URL `http://q`，只有後者設定 UA `ua`。成對引號裡的括號不計入巢狀深度。字尾內部緊貼前文的 `#` 仍是 UA 資料，例如 `(Mozilla/5.0 (X11; (Linux)#build))` 裡的 `#`。其他尾隨文字會讓 honk 略過該條目，並產生 `trailing-entry-text` 或 `legacy-ua-boundary` 診斷，例如 `(ua)(x)` 或 `(agent) junk`。
-
-這種緊貼尾部的相容截斷發生在區塊結構識別之後，不算詞法註釋。`sub: 'http://q'(ua)# }` 裡獨立的 `}` 仍會關閉訂閱區塊，後面的條目就會落到區塊外。應寫成 `(ua) # }`，讓大括號變成註釋資料。
-
-引號錯誤和區塊結構規則見[方言參考](./dialect.md)。
+名稱唯一性不強制：兩個 provider 共用同一 `tag` 時，群組的 `providers` 寫該 tag 會同時選中兩個訂閱的節點。
 
 ## 內部模型
 
-| 欄位 | 型別 | 預設值 | 可在 dae 中設定 | 意義 |
+| 欄位 | 型別 | 預設值 | JSON 欄位 | 意義 |
 | --- | --- | --- | --- | --- |
 | `id` | UUID | 隨機 UUID | 否 | 執行時訂閱身分。SIGHUP 時，如果抓取身分與已有訂閱匹配，就保留這個值；抓取身分由 URL、設定的 `ua` 和 header 組成。結構化設定 `id` 時，值不能為 nil，並且要在所有條目中唯一。 |
-| `name` | string | `""` | 是，作為標籤；省略時取 URL 主機名 | 顯示標籤，也是代理群組 `subtag(...)` 過濾條件和 DNS `subtag(...)` 規則用的值。 |
-| `url` | string | `""` | 是 | HTTP(S) 抓取 URL。 |
+| `name` | string | `""` | `tag` | 顯示標籤，也是代理群組 `providers` 和 DNS `subtag(...)` 規則用的值。 |
+| `url` | string | `""` | `url` | HTTP(S) 抓取 URL。 |
 | `sub_type` | enum | `simple` | 否 | 正文解析器：`simple`、`clash`、`sip008` 或 `custom`。 |
-| `update_interval` | u64 | `86400` | 是，對應 `interval` | 定期重新整理間隔，單位為秒；`0` 停用定期重新整理。 |
-| `user_agent` | string 或 null | null | 是，對應 `ua` | 可選的 `User-Agent` 覆寫值；為 null 或空時傳送 `honk/<version>`。 |
+| `update_interval` | u64 | `86400` | `update_interval` | 定期重新整理間隔，單位為秒；`0` 停用定期重新整理。 |
+| `user_agent` | string 或 null | null | `user_agent` | 可選的 `User-Agent` 覆寫值；為 null 或空時傳送 `honk/<version>`。 |
 | `headers` | `{key,value}[]` | `[]` | 否 | 按順序傳送的額外請求 header；同名 header 逐條傳送。header 名稱或值無效時，抓取失敗。 |
-| `download_detour` | string | `""` | 是，對應 `route` | 抓取的出口；見 [`route`](#route)。 |
+| `download_detour` | string | `""` | `download_detour` | 抓取的出口；見 [`route`](#route)。 |
 | `enabled` | bool | `true` | 否 | 停用的訂閱不恢復、不抓取、不重新整理。 |
-| `cache` | bool | `true` | 是，對應 `cache` | 正文快取，供離線啟動恢復；見 [`cache`](#cache)。 |
+| `cache` | bool | `true` | `cache` | 正文快取，供離線啟動恢復；見 [`cache`](#cache)。 |
 | `last_updated` | datetime 或 null | null | 否 | 模型中繼資料；目前 core 執行時不會更新該欄位。 |
 | `node_count` | u32 | `0` | 否 | 模型中繼資料；目前 core 執行時不會更新該欄位。 |
 | `created_at` | datetime | 構造時間 | 否 | 模型構造時間。 |
@@ -133,7 +110,7 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 | `sip008` | SIP008 `servers` 物件或裸伺服器陣列；不是分享連結清單。 |
 | `custom` | 與 `simple` 使用相同的格式識別。 |
 
-`honk-tool sub` 對下載的正文和本地檔案使用同一個解析器。
+`providers` 載入路徑用同一個解析器解析下載的正文。
 
 ## 抓取、持久化與恢復
 
@@ -141,7 +118,7 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 
 | 屬性 | 目前行為 |
 | --- | --- |
-| 位置 | 狀態資料庫 `<data_dir>/state/honk.db` 裡的 `subscription_body` 表。檔案權限 0600，目錄 0700，見 [API 參考](./api.md#設定資料庫--store-db)。`data_dir` 預設是 `/var/lib/honk`。 |
+| 位置 | 狀態資料庫 `<data_dir>/state/honk.db` 裡的 `subscription_body` 表。檔案權限 0600，目錄 0700，見 [API 參考](./api.md#設定資料庫--store-db)。`data_dir` 預設是 `/var/lib/honk`，Windows 上是 `%LOCALAPPDATA%\honk`。 |
 | Key | 對帶長度邊界的 URL、設定裡的 user agent 覆寫值，以及有序的 header key/value 對計算 SHA-256，再用 URL-safe Base64 編碼並加上 `.sub`。user agent 覆寫值未設定或為空時，按空值參與計算。版本化的預設請求 UA 不參與計算，所以預設訂閱升級後仍能沿用已存正文。請求身分不會以明文暴露。 |
 | 寫入邊界 | HTTP 請求成功且正文通過匯入驗證後，honk 在一個交易裡儲存完整的原始回應，被拒絕的條目也算在內。 |
 | 容量限制 | 單一正文最多 8 MiB，全部正文合計最多 32 MiB。寫入會讓總量超過 32 MiB 時，honk 先刪除已停用訂閱的正文；仍然超出就拒絕寫入，保留原正文，並在本次抓取中報告 `subscription-store-write-failed`。訂閱連續兩次維護都沒啟用時，honk 刪掉它的正文；維護每 60 秒一次。啟動時 `store_subscribe: false`，但因 `cache_file`、`password_auth` 或 `--store db` 仍開啟了狀態資料庫時，honk 會清空該表。 |
@@ -159,9 +136,9 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 
 匯入前舊行程已經退出，所以它最後寫入的正文和其他正文一樣會被複製。此後舊版本再啟動時，只能找到保留下來的正文，其餘訂閱會重新抓取。
 
-訂閱正文及其產生的節點都屬於執行時狀態，不會寫回 dae 設定。
+訂閱正文及其產生的節點都屬於執行時狀態，不會寫回 JSON 設定。
 
-除非條目的 [`route`](#route) 或 `assets.route` 另有指定，訂閱抓取預設走路由，和 honk 發起的其他下載一樣。
+除非條目的 [`download_detour`](#route) 或 `assets.route` 另有指定，訂閱抓取預設走路由，和 honk 發起的其他下載一樣。沒有 eBPF 閘道器時直接連線，見 [`download_detour`](#route)。
 
 經路由的請求與 Geo 資料、外部 UI 下載共用路由決策和隧道，並保留同樣的 `User-Agent`、header 和下載限制：
 
@@ -171,12 +148,12 @@ URL 帶引號時，緊貼結束引號或完整 `(UA)` 字尾的 `#` 會被當作
 | 重新導向狀態碼 | 僅跟隨 301、302、303、307、308，最多 5 次。 |
 | 重新導向目標 | 不允許從 HTTPS 轉到 HTTP，也不允許從公網位址轉到私有字面位址。前一張表的重新導向限制同樣適用。 |
 | URL userinfo | URL 中的 userinfo 以基本認證傳送。 |
-| 協定、主機或埠變化 | 協定、主機或埠一變，honk 就去掉 `Authorization`、`Cookie`、`Cookie2`、`WWW-Authenticate`、`Proxy-Authorization` 和設定的 `Host`。 |
-| Referer | Referer 設為上一跳 URL，並去掉 userinfo 和 fragment。 |
+| 協定、主機或埠變化 | 協定、主機或埠一變，honk 就去掉所有設定的 header 和認證資訊，只保留 `User-Agent`。 |
+| Referer | 不傳送，因為上一跳 URL 可能含有權杖。 |
 
-未啟用 `native-api` 的建置使用相同的訂閱抓取路由規則。
+未啟用 `native_api` 的建置使用相同的訂閱抓取路由規則。
 
-訂閱可能經由它自己提供的節點抓取，例如規則把訂閱 URL 發往一個只含該訂閱節點的群組。全新安裝時這些節點還不存在。honk 不會退回直連：所選路由沒有可用節點時，抓取失敗，錯誤訊息給出訂閱名和出站，說明這條路由暫時承載不了這次下載，並建議為該訂閱設定 `route: direct`。原生 API 的 provider 狀態裡 `last_error.code` 是 `route_unavailable`。這期間，從已存正文恢復的節點照常生效。
+訂閱可能經由它自己提供的節點抓取，例如規則把訂閱 URL 發往一個只含該訂閱節點的群組。全新安裝時這些節點還不存在。honk 不會退回直連：所選路由沒有可用節點時，抓取失敗，錯誤訊息給出訂閱名和出站，說明這條路由暫時承載不了這次下載，並建議為該訂閱設定 "download_detour": "direct"。原生 API 的 provider 狀態裡 `last_error.code` 是 `route_unavailable`。這期間，從已存正文恢復的節點照常生效。
 
 啟動時先恢復節點，再重新整理訂閱：
 
@@ -195,7 +172,7 @@ SIGHUP 時，抓取身分相同的訂閱保留執行時 ID；抓取身分由 URL
 抓取失敗時，honk 會保留可用的執行時狀態：
 
 - HTTP 錯誤、UTF-8 編碼錯誤、解析錯誤，或者沒有可用節點，都不會發布替換節點，也不會寫入儲存，所以活動節點和上一次有效正文都還在。通過驗證的正文按原始位元組儲存，不修復編碼。
-- 抓取失敗後，honk 先等待 30 秒和 `interval` 中較小的那個，之後每次翻倍，上限是 10 分鐘和 `interval` 中較小的那個；`interval: 0` 關閉自動重試。釋出成功或被拒絕都會結束已有的退避，恢復正常重新整理間隔。
+- 抓取失敗後，honk 先等待 30 秒和 `interval` 中較小的那個，之後每次翻倍，上限是 10 分鐘和 `interval` 中較小的那個；`interval: 0` 關閉自動重試。釋出成功或被拒絕都會結束已有的退避，恢復正常重新整理間隔。沒有 eBPF 閘道器時，honk 改為每分鐘重試一次。
 - 解析成功後，持久化寫入失敗算非致命錯誤。新解析出的節點仍會返回，供釋出使用；原子寫入不會留下不完整的正文。下次啟動時，可以從磁碟恢復任何一份完整有效的正文。
 - 不支援或格式錯誤的節點逐個略過。共用節點建構器給出的 warning 帶從 1 開始的條目索引和固定的拒絕原因。流傳輸正規化錯誤還會帶上標準欄位，例如 `proxies[1].xhttp` 或 `outbounds[1].ws_headers`，不暴露提交的 header 名稱、值或憑據。只有剩餘可用節點為零時，整個正文才算失敗；空結果絕不會清空上一 generation 的節點。
 
@@ -204,25 +181,19 @@ SIGHUP 時，抓取身分相同的訂閱保留執行時 ID；抓取身分由 URL
 ## 首次啟動時訂閱 URL 被阻斷
 
 訂閱 URL 被阻斷，或它的網域被 DNS 汙染時，可以先新增一個可達的靜態代理節點，再把
-訂閱的 `route` 指向只含這個節點的群組。該群組在首次啟動時就能用，不依賴任何訂閱提供
+訂閱的 `download_detour` 指向只含這個節點的群組。該群組在首次啟動時就能用，不依賴任何訂閱提供
 的節點。範例裡的 SOCKS5 位址要換成能存取 provider 的代理位址，訂閱 URL 換成實際
 位址。
 
-```dae
-node {
-    bootstrap: 'socks5://192.168.1.2:1080'
-}
-
-group {
-    Bootstrap {
-        filter: name(bootstrap)
-    }
-}
-
-subscription {
-    provider: 'https://example.com/sub' {
-        route: Bootstrap
-    }
+```json
+{
+  "outbounds": [
+    { "type": "socks", "tag": "bootstrap", "server": "192.168.1.2", "server_port": 1080 },
+    { "type": "selector", "tag": "Bootstrap", "outbounds": ["bootstrap"] }
+  ],
+  "providers": [
+    { "tag": "provider", "type": "remote", "url": "https://example.com/sub", "download_detour": "Bootstrap" }
+  ]
 }
 ```
 
@@ -256,13 +227,13 @@ socks5://user:password@127.0.0.1:1080#local
 vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 ```
 
-空行、註釋和 Shadowrocket 的 `REMARKS=`、`STATUS=` 中繼資料行，honk 會忽略，也不產生節點 warning。其餘每行交給 `Node::from_share_link` 解析；不支援或格式錯誤的行會略過並記 warning。honk 不執行代理外掛，所以帶非空外掛值的分享連結也略過。正文裡沒有一個受支援的節點 URI 時，包括只有中繼資料的正文，honk 拒絕整個正文。標準的分享連結欄位和協定見[節點參考](./nodes.md)。
+空行、註釋和 Shadowrocket 的 `REMARKS=`、`STATUS=` 中繼資料行，honk 會忽略，也不產生節點 warning。其餘每行交給 `Node::from_share_link` 解析；不支援或格式錯誤的行會略過並記 warning，格式錯誤或不支援的 ECH 條目（例如無效的 Base64/RFC 9849 酬載、衝突的 ECH 查詢參數或不支援的 `ech=` 解析器 URL）會逐條略過（`malformed-subscription-entry`），不會拒絕同一訂閱中的正常節點。帶不支援代理外掛（除 `simple-obfs` `http`/`tls` 之外的外掛）的分享連結也會略過。正文裡沒有一個受支援的節點 URI 時，包括只有中繼資料的正文，honk 拒絕整個正文。標準的分享連結欄位和協定見[節點參考](./nodes.md)。
 
 ### Clash YAML 與 JSON
 
 完整設定或 provider 正文必須包含頂層 `proxies` 序列。缺少受支援的 `type`、伺服器位址、有效非零埠或必需憑據的條目，honk 會略過。埠可以是整數，也可以是數字字串。JSON 用原生解碼，支援顯示名稱裡的 UTF-16 代理對跳脫。
 
-可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic`、`juicity` 和 `anytls`。無關的用戶端中繼資料，honk 會忽略；不支援的傳輸方式、代理外掛，以及相互矛盾的安全設定，也不會被悄悄替換。
+可接受的 `type` 有 `socks5`、`ss`/`shadowsocks`、`trojan`、`vmess`、`vless`、`hysteria2`/`hysteria`、`tuic` 和 `anytls`。無關的用戶端中繼資料，honk 會忽略；不支援的傳輸方式、代理外掛，以及相互矛盾的安全設定，也不會被悄悄替換。
 
 #### 通用代理欄位
 
@@ -273,13 +244,14 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | `username` | `username` | 可選 string。 |
 | `password` | `password` | 可選 string；VLESS 按下文列出的優先順序取值。 |
 | `cipher` | `encryption` | 可選加密演算法；VLESS 的欄位優先順序見下文。 |
-| `plugin`, `plugin-opts`, `plugin_opts` | — | 不支援。任一欄位非空時，honk 在釋出節點前略過該條目，對映型別的 options 也拒絕。 |
+| `plugin`, `plugin-opts`, `plugin_opts` | `plugin`, `plugin_opts` | 僅 Shadowsocks 支援匯入 `simple-obfs`（`obfs` / `obfs-local` / `simple-obfs`，字串或對映型別，含 `http`/`tls` 模式及可選 `host`）；其他外掛或格式錯誤的選項會在釋出節點前略過。 |
 | `network` | `transport` 或封包網路 capability | Trojan/VMess/VLESS 用流傳輸，可取 `tcp`、`ws`、`grpc`、`xhttp`；AnyTLS 用封包網路 capability。 |
-| `tls` | `tls` | 可選 bool。Trojan、AnyTLS、Hysteria2、TUIC 和 Juicity 預設啟用 TLS，明確關閉會被拒絕。 |
+| `tls` | `tls` | 可選 bool。Trojan、AnyTLS、Hysteria2 和 TUIC 預設啟用 TLS，明確關閉會被拒絕。 |
 | `servername`、`server-name`、`sni` | `sni` | 空值或純空白名稱視為未指定；非空別名必須逐位元組一致。 |
 | `skip-cert-verify`、`skip_cert_verify`、`insecure` | `skip_cert_verify` | 須使用原生布林值；已提供的別名必須一致。 |
 | `fingerprint`、`pin-sha256`、`pin_sha256` | `tls_pin_sha256` | 葉憑證 SHA-256 固定值，十六進位，忽略冒號和空白；它取代 PKI 與主機名稱驗證。所有 TLS 協定都會匯入 Clash 的 `fingerprint`，不帶 TLS 的協定則略過該條目。已提供的別名必須一致。 |
 | `alpn` | `tls_alpn` | raw TCP TLS 的有序字串清單或逗號分隔字串；XHTTP 只接受 H2，省略時正規化為 `["h2"]`。QUIC 保留下文的協定專屬規則。 |
+| `ech-opts` | `ech_enabled`、`ech_config` | 包含布林值 `enable`、可選靜態 Base64 `config`（省略或為空時開啟 DNS 探索）與 `query-server-name` 的對映。停用或 null 的區塊即使出現在非 TLS 協定上也會被忽略。活躍的 `enable: true` 會拒絕非 TLS 協定、未知的活躍子鍵以及僅用於探索的 `query-server-name`（`unsupported-subscription-entry`；靜態 `config` 優先於 `query-server-name`），並拒絕 `tls: false` 或無效的型別／`config`（`malformed-subscription-entry`）。 |
 | `disable-sni`, `disable_sni` | — | `true` 時略過該條目；`false` 可以接受。 |
 
 #### 協定專屬選項
@@ -289,16 +261,20 @@ vless://00000000-0000-4000-8000-000000000000@example.com:443?security=tls#edge
 | 協定 | 匯入的選項 |
 | --- | --- |
 | Hysteria2 | `password`/`auth`，以及 `obfs: salamander` 與 `obfs-password`。支援上傳/下載頻寬、`ports`/`mport`/`port-hopping`/`port_hopping` 跳躍埠範圍、`hop-interval`/`mhop`、接收視窗、MTU 與 MTU 探索設定。 |
-| TUIC | UUID/密碼、擁塞控制、ALPN、接收視窗、MTU。 |
+| TUIC | UUID 與密碼、壅塞控制、ALPN、接收視窗、MTU 與路徑 MTU 探索。 |
 | AnyTLS | `idle-session-check-interval`、`idle-session-timeout`、`min-idle-session`。 |
+| VMess | `udp-over-tcp` 與 `udp_over_tcp` 都接受布林值或物件。`true` 或 `{enabled: true, version: 2}` 會啟用 UoT v2，版本可省略或設為 `0`、`2`。啟用其他封包編碼、逐包位址封裝或多工會使條目遭拒。 |
+| Snell | `psk`、整數 `version`（3–6，預設 4）、v6 `mode`、`reuse`（對映為 `snell_reuse`）、`obfs-opts` 的 `mode` http/tls 與 `host`（對映為 `snell_obfs`/`snell_obfs_host`；v6 上拒絕）；`udp` 對映為封包轉送能力（true -> tcp,udp，false -> tcp）。 |
 
-明確關閉的 feature block 按停用處理，honk 不會把它當成已啟用的不支援的 feature。原生支援 UDP 的協定接受 `udp: true`；VMess 沒有 UDP 路徑，honk 忽略這個宣告，節點仍按 TCP 匯入。節點模型保留不了明確 UDP 限制時，honk 拒絕匯入。
+Hysteria2 和 TUIC 接受 `disable-mtu-discovery`、`disable_mtu_discovery`、`disable-path-mtu-discovery`、`disable_path_mtu_discovery` 和 `disablePathMTUDiscovery`。設為 `true` 即可停用路徑 MTU 探索。Clash 會忽略 `null`，其餘已設定的別名須使用相同的布林值。其他協定若帶有生效的值，該項目會以 `unsupported-subscription-entry` 遭拒。`false`、`null`、`0` 和 `""` 等未生效的值會被忽略。
 
-TUIC 允許省略密碼或使用空密碼。Hysteria2 和 Juicity 接受與執行時固定選擇一致的 `h3` ALPN。
+明確關閉的 feature block 按停用處理，honk 不會把它當成已啟用的不支援的 feature。VMess 單獨設定 `udp: true` 時仍只啟用 TCP。即使已啟用 UoT v2，`udp: false` 仍會停用 UDP。節點模型保留不了明確 UDP 限制時，honk 拒絕匯入。
+
+啟用 VMess UoT 時，非零 `alterId`（別名為 `alter_id`、`alter-id`）或 UoT 物件中生效的未知選項，會使該項目以 `unsupported-subscription-entry` 略過。非整數 `version`（包括字串 `"2"`）會得到 `malformed-subscription-entry`。停用 UoT 時，帶有舊版 `alterId` 的 Clash 項目仍可匯入為純 TCP 節點。v2rayN JSON 匯入器仍會忽略 `aid`。
+
+TUIC 允許省略密碼或使用空密碼。Hysteria2 接受與執行時固定選擇一致的 `h3` ALPN。
 
 Hysteria2 埠跳躍別名按 `ports`、`mport`、`port-hopping`、`port_hopping` 的順序解析。null、空字串或純空白文字，以及空陣列不提供宣告。已提供的字串、有限數字或陣列會把範圍分隔符 `:` 正規化為 `-`，再按標準的非零埠集合比較，因此 `["4000:5000", 6000]` 與 `6000,4000-5000` 或相鄰區間這類等價寫法會視為一致，並保留第一個非空別名的正規化寫法。範圍衝突，或者任意別名無效、正規化後為空或包含重複埠時，即使同時存在有效別名，條目也會被拒絕。
-
-Juicity 的流接收視窗和連線接收視窗初始都是 8 MiB，自適應流控可以分別把它們調高到最多 32 MiB。匯入時的初始視窗欄位接受缺失、`0` 或 `8388608`，其他覆寫值拒絕。
 
 AnyTLS 按 `anytls-network`、適用的 `network`、`udp` 的順序，一次性解析封包 capability 宣告。空字串或 null 不提供網路宣告。網路字串用逗號分隔 `tcp` 和 `udp`。別名按是否允許 UDP 比較，所以 `udp` 與 `tcp,udp` 一致，`tcp` 與 `udp: true` 衝突。即使已有有效別名，`quic` 這類未知值仍會讓條目被拒絕。等價的宣告保留第一個明確網路欄位的寫法；只給布林值時，才產生 `tcp` 或 `tcp,udp`。
 
@@ -382,23 +358,26 @@ VLESS 欄位會在派生節點身分前應用：
 
 ### SIP008 與 sing-box JSON 或 YAML
 
-SIP008 和 sing-box 正文可以是 JSON，也可以是等價的 YAML。SIP008 的 `{"servers":[...]}` 封裝和裸伺服器陣列會匯入 Shadowsocks 的 `server`、`server_port`、`method`、`password` 和 `remarks`。封裝裡的 `version` 必須是整數 `1` 或 `2`。空的外掛欄位不會導致拒絕；有效的外掛設定仍不受支援。
+SIP008 和 sing-box 正文可以是 JSON，也可以是等價的 YAML。SIP008 的 `{"servers":[...]}` 封裝和裸伺服器陣列會匯入 Shadowsocks 的 `server`、`server_port`、`method`、`password` 和 `remarks`。封裝裡的 `version` 必須是整數 `1` 或 `2`。空的外掛欄位無害，且支援匯入 `simple-obfs`（`obfs`/`obfs-local`/`simple-obfs`）；其餘有效外掛設定仍不受支援。
 
 sing-box 設定從 `outbounds` 匯入受支援的條目：
 
-- 代理節點：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、Juicity、AnyTLS。
+- 代理節點：Shadowsocks、SOCKS5、VMess、VLESS、Trojan、Hysteria2、TUIC、AnyTLS、Snell。
 - 結構性條目，不屬於代理節點：`selector`、`urltest`、`direct`、`block`、`dns`。
 
 TLS/SNI、REALITY、WebSocket/gRPC 升級 header、VLESS 封包選項，以及受支援的協定調優，都會經過共用的節點建構器正規化。`Host` 以外的升級 header 同樣包括在內。
 
-沒設定 `tls` 或 `tls.enabled` 時，sing-box 的 TLS 處於關閉狀態，所以沒有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC、Juicity 和 AnyTLS 條目，honk 會略過。
+沒設定 `tls` 或 `tls.enabled` 時，sing-box 的 TLS 處於關閉狀態，所以沒有 `tls.enabled: true` 的 Trojan、Hysteria2、TUIC 和 AnyTLS 條目，honk 會略過。
 
 | 來源特有情況 | 匯入行為 |
 | --- | --- |
 | WebSocket `transport.headers` | `Host` 保留為獨立的 string 欄位，重複的 Host 別名會被拒絕。其他 string 值原樣保留，空字串也算；null 忽略，其他型別會讓條目被拒絕。名稱和值遵循[節點 header 約定](./nodes.md#欄位)。 |
+| VMess `udp_over_tcp` | 這是 honk 匯入 sing-box 格式項目時接受的擴充。`true` 或含 `enabled: true` 的物件會啟用 UoT v2，版本可省略或設為整數 `2`。`network: tcp` 停用 UDP。sing-box 1.12 的 VMess 入站支援 UoT v2，官方 1.12 VMess 出站設定沒有這個欄位。 |
 | VLESS 未啟用 H2MUX/UoT 封裝，且沒有明確 `packet_encoding` 選擇其他路徑 | 使用 Single XUDP 並允許 UDP。這是 sing-box 匯入的預設值，不是 Auto 的全域意義。 |
 | gRPC 服務名為空或省略 | 保留 sing-box 的空服務名，不使用 honk 的 `GunService` 預設值。 |
 | Hysteria2 提供 `server_ports`，未提供 `server_port` | 以第一個跳躍埠作為名義 endpoint。 |
+| Hysteria2 或 TUIC 的 `disable_path_mtu_discovery` / `disable_mtu_discovery` | 選用；提供時任選一個鍵並填入布林值。`true` 會停用路徑 MTU 探索。同時提供兩個鍵（即使值相同），或填入 `null` 等非布林值時，honk 會略過該項目。 |
+| `tls.ech` | 包含布林值 `enabled`、可選 `config`（單一 `-----BEGIN ECH CONFIGS-----` PEM 字串或行陣列；省略或為空時開啟 DNS 探索）、`config_path` 與 `query_server_name` 的物件。非活躍區塊（`enabled` 缺失、`null` 或 `false`）會被忽略。`tls.enabled: false` 與活躍 `ech.enabled: true` 的組合、活躍的 `config_path`、僅用於探索的 `query_server_name`（靜態 `config` 優先）、非 `ECH CONFIGS`／多區塊／帶標頭行／尾部多餘內容的 PEM、無效的 Base64/RFC 9849 酬載以及未知的活躍 ECH 子欄位都會以 `malformed-subscription-entry` 略過該條目。 |
 | 節點級 uTLS 指紋提示 | 不覆寫 honk 的行程級 TLS 選擇。 |
 
 不支援的鏈式代理、wire feature 或認證要求，honk 會報錯，不會直接忽略。
@@ -419,6 +398,8 @@ TLS/SNI、REALITY、WebSocket/gRPC 升級 header、VLESS 封包選項，以及�
 
 允許為空的可選記錄憑據會逐位元組保留空字串和帶引號的空白，包括 SOCKS 使用者名稱和密碼、Hysteria2 認證值、TUIC 密碼。明確空值仍優先於位置參數；要求非空憑據的協定仍然拒絕空值。
 
+`hysteria2` 和 `tuic` 文字記錄接受 [Clash 的五個 MTU 探索別名](#協定專屬選項)，參數名稱與值均不區分大小寫。`1`、`true`、`yes`、`on` 會停用探索，`0`、`false`、`no`、`off` 則維持啟用。任一值為空或無效，或重複設定的值轉換後不一致時，honk 會略過該筆記錄。
+
 honk 在賦值前比較記錄裡的 `transport`/`network` 流傳輸宣告；重複 key 也比。空字串和 `tcp` 都表示裸 TCP。宣告衝突或含不支援的傳輸方式時，honk 拒絕該條目。
 
 AnyTLS 記錄裡的 `network` 表示封包 capability，不是流傳輸方式。honk 在選擇前驗證所有重複的 `network`、`udp` 和 `udp-relay` 值。等價宣告保留第一個明確網路值的寫法；只要有一個值無效或衝突，honk 就拒絕該記錄。
@@ -431,18 +412,11 @@ Surge 的 `server-cert-fingerprint-sha256` 對映到 honk 的葉憑證 pin，兩
 
 honk 在賦值前比較記錄裡的 `skip-cert-verify`、`allow-insecure`、`insecure`，以及取反後的 `tls-verification`。`tls-verification=false,insecure=true` 算一致；`tls-verification=true,insecure=true` 時，honk 拒絕該條目。記錄文字只接受不區分大小寫的 `true/yes/1/on` 和 `false/no/0/off`；空字串和 `t/y/f/n` 仍是無效值。憑證固定規則的限制不變。
 
-Quantumult X 裡有效的 `tls-cert-sha256` / `tls-pubkey-sha256` 固定憑證設定，honk 會拒絕：honk 的葉憑證 pin 替代 PKI，不能替換一個尚未確認等價的外部驗證約定。明確設定 `tls-verification=false` 時，QX 會忽略這兩類 pin，匯入後保留這種停用驗證的行為。有效的 QX REALITY 會按[官方設定](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf)忽略自訂的 `tls-alpn` 和 session-ticket 設定；普通 TLS 沒有這個例外。舊 VMess `aead=false`、啟用的 Shadowsocks UoT/SSR、不支援的 TLS ALPN，以及停用 TLS session 重用，honk 都會拒絕，不會直接忽略。
+Quantumult X 裡有效的 `tls-cert-sha256` / `tls-pubkey-sha256` 固定憑證設定，honk 會拒絕：honk 的葉憑證 pin 替代 PKI，不能替換一個尚未確認等價的外部驗證約定。明確設定 `tls-verification=false` 時，QX 會忽略這兩類 pin，匯入後保留這種停用驗證的行為。有效的 QX REALITY 會按[官方設定](https://github.com/crossutility/Quantumult-X/blob/master/sample.conf)忽略自訂的 `tls-alpn` 和 session-ticket 設定；普通 TLS 沒有這個例外。舊 VMess `aead=false`、啟用的 Shadowsocks UoT/SSR、不支援的 TLS ALPN，以及停用 TLS session 重用，honk 都會拒絕，不會直接忽略。用戶端記錄不支援 ECH；活躍的 ECH 選項仍會拒絕該記錄。
 
 ## 離線解析與探測
 
-`honk-tool sub` 接受需要抓取的訂閱 URL，也接受任一種受支援正文格式的本機檔案。本機檔案不會觸發訂閱下載，可以離線解析；之後命令仍會執行設定的連通性和延遲探測：
-
-```console
-honk-tool sub ./share-links.txt --limit 10
-honk-tool sub https://example.com/sub --ua honk-tool
-```
-
-傳入 `-` 時，從標準輸入讀一個 HTTP(S) 訂閱 URL，不讀訂閱正文。探測參數和輸出見 [CLI 參考](./cli.md)。
+舊 `honk-tool sub` 命令（抓取訂閱 URL 或離線解析本機檔案，再執行連通性和延遲探測）已隨 `honk-tool` crate 一併退役。`honk-box` 沒有現行等價子命令：訂閱正文由引擎抓取或恢復時經 `providers` 載入路徑解析，如上文所述。
 
 ## 相關文件
 
