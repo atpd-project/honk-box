@@ -216,9 +216,11 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale
+cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
+
+`honk-box` 使用按需启用的默认值（`default = []`）：裸跑 `cargo build` 只编译自适应轻量协议的客户端与服务端，不含 `jemalloc` 和其他可选能力，因此需要显式传入 `--features ...`。上述命令与发布的 Linux eBPF 配方一致；其他平台的集合见[构建 feature 与 mock 模式](./design/overview.md#构建-feature-与-mock-模式)。
 
 `RUSTFLAGS` 会覆盖 eBPF crate 的 BTF 参数，而 Aya 加载不了缺少 `.BTF` 的目标文件，所以清理环境变量和检查 `.BTF` 这两步不能省。
 
@@ -702,7 +704,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 - DNS 上游支持 UDP、TCP、DoT、DoH、DoH3 和 DoQ，也可经 node/group 出站。
 - `direct` 和 `block` 是内置节点，不要在配置中重复声明。
 - `nfqueue_enable` 默认开启，固定使用队列 320，并独占 `inet honk_nfqueue` / `udp_decision`。同一网络命名空间中的防火墙管理器不能改动这些对象。
-- mock 构建，以及没有启用 Cargo `ebpf` feature 的构建，都不提供透明代理。普通 `cargo build --release` 不含真实数据路径，必须加 `--features ebpf`。
+- mock 构建，以及没有启用 Cargo `ebpf` feature 的构建，都不提供透明代理。因 `honk-box` 使用 `default = []`，裸跑 `cargo build --release` 只包含轻量协议，不含任何可选 feature 或 `jemalloc`；需要显式传入 `--features ...`（例如真实数据路径需加 `--features ebpf`）。
 - 当前没有 VMess 原生 UDP（`CMD_UDP` 或 XUDP）和无 root eBPF 数据路径。本指南介绍 Linux 网关部署；Windows TUN 与 Android 构建以单独的发布归档提供，目前没有 macOS 数据面或发布构建。
 
 ## 常见问题

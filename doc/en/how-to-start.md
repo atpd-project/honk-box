@@ -216,9 +216,11 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale
+cargo build --release -p honk-box --features ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
+
+`honk-box` uses opt-in defaults (`default = []`): a bare `cargo build` compiles only the adaptive light-protocol client+server without `jemalloc` or optional capabilities, so pass `--features ...` explicitly. The command above matches the shipped Linux eBPF recipe; see [Build features and mock mode](./design/overview.md#build-features-and-mock-mode) for the other per-platform sets.
 
 `RUSTFLAGS` overrides the eBPF crate's BTF flags. Aya cannot load an object without `.BTF`, so do not omit the environment cleanup or the check.
 
@@ -702,7 +704,7 @@ cargo run --release -p honk-box --features core,ebpf -- \
 - DNS upstreams: UDP, TCP, DoT, DoH, DoH3, and DoQ, optionally through a node or group.
 - `direct` and `block` are built-in nodes and must not be redeclared.
 - `nfqueue_enable` defaults to enabled, always uses queue 320, and exclusively owns `inet honk_nfqueue` / `udp_decision`. Firewall managers in the same network namespace must not modify those objects.
-- Mock builds and builds without the Cargo `ebpf` feature do not provide eBPF transparent proxying. Plain `cargo build --release` omits the real datapath; use `-p honk-box --features core,ebpf`.
+- Mock builds and builds without the Cargo `ebpf` feature do not provide eBPF transparent proxying. Because `honk-box` uses `default = []`, a bare `cargo build --release` builds only light protocols with no optional features or `jemalloc`; pass `--features ...` explicitly (for example `-p honk-box --features ebpf` for the real datapath).
 - Native VMess UDP (`CMD_UDP` or XUDP) and a rootless eBPF datapath are not currently supported. This guide covers the Linux gateway deployment; Windows TUN and Android builds are published as separate release archives, and there is no macOS datapath or release build.
 
 ## Troubleshooting

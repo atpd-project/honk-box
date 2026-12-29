@@ -13,7 +13,7 @@ default: build
 build:
     cargo build --release
 
-# Build honk-core with eBPF (clash_api is in the default features)
+# Build honk-core with eBPF (default = []; add clash_api/etc. explicitly)
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
@@ -26,19 +26,18 @@ build-core-perf:
     cargo build --profile release-perf -p honk-core --features "ebpf"
 
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
-# The features argument adds to the crate defaults (clash_api,jemalloc),
-# so `just build-musl ebpf` is the clash-api-only shape; use build-musl-native
-# for the exact native-api-only feature set. Requires docker or podman.
-build-musl features="ebpf,native_api":
+# Crate defaults are empty (default = []); passes --no-default-features for an
+# exact feature set. Requires docker or podman.
+build-musl features="ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ",{{features}}," == *,ebpf,* ]]; then
         {{just_executable()}} build-ebpf
     fi
-    ci/build-musl.sh honk-core --features "{{features}}"
+    ci/build-musl.sh honk-core --no-default-features --features "{{features}}"
 
 # Native-api-only musl build (no clash-api), matching the release asset.
-# Unlike build-musl, this passes --no-default-features for an exact set.
+# Passes --no-default-features for an exact set (crate default = []).
 build-musl-native: build-ebpf
     ci/build-musl.sh honk-box --no-default-features --features "ebpf,native_api,jemalloc"
 

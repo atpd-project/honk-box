@@ -15,6 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   LINUX_FEATURES: ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+  LINUX_SERVER_FEATURES: jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme
 
 jobs:
   build-ebpf:
@@ -261,7 +262,7 @@ jobs:
       - name: Build static musl honk-box server (no eBPF, release-perf)
         run: |
           set -euo pipefail
-          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box
+          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --bin honk-box --no-default-features --features "${LINUX_SERVER_FEATURES}"
 
       - name: Package Linux Server musl archive & Debian package
         run: |
@@ -275,6 +276,7 @@ jobs:
             echo "target=${{ matrix.target }}"
             echo "profile=release-perf"
             echo "mode=userspace-server-no-ebpf"
+            echo "features=${LINUX_SERVER_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
           (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"

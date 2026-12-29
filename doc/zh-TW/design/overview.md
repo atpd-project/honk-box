@@ -135,24 +135,33 @@ flowchart TB
 
 `honk-box` 是自適應單一二進位檔：用戶端與伺服器端角色一律編譯，由設定（`inbounds[]` / `outbounds[]`）決定啟用哪些功能。
 
-下表列出 `honk-box` 的 14 個面向使用者的 Cargo feature。10 項預設集合為 `jemalloc`、`quic`、`naive_outbound`、`wireguard`、`cloudflared`、`grpc`、`reality`、`clash_api`、`tailscale`、`acme`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。
+下表列出 `honk-box` 的 14 個面向使用者的 Cargo feature。`honk-box` 採用按需啟用（opt-in）的預設值（`default = []`，與 sing-box 對齊）：直接執行 `cargo build` 只會編譯自適應輕量協定的用戶端與伺服器端，不含任何可選重型能力，也不含 `jemalloc`。`ebpf` 僅支援 Linux/Android；在 macOS 或 Windows 上明確啟用會觸發編譯期錯誤。
 
 | Feature | 預設 | 作用 |
 | --- | --- | --- |
-| `acme` | 是 | 啟用 ACME 憑證簽發與續期服務。 |
-| `clash_api` | 是 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
-| `cloudflared` | 是 | 啟用 Cloudflare Tunnel（`cloudflared`）整合。 |
+| `acme` | 否 | 啟用 ACME 憑證簽發與續期服務。 |
+| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。 |
+| `cloudflared` | 否 | 啟用 Cloudflare Tunnel（`cloudflared`）整合。 |
 | `ebpf` | 否 | 僅限 Linux/Android（在 macOS/Windows 上會觸發編譯期錯誤）。引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
-| `grpc` | 是 | 啟用 gRPC 串流傳輸支援。 |
-| `jemalloc` | 是 | 引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
+| `grpc` | 否 | 啟用 gRPC 串流傳輸支援。 |
+| `jemalloc` | 否 | 引入 `tikv-jemallocator`，把 jemalloc 安裝為 `honk-box` 二進位檔的 allocator；該 crate 從 C 原始碼建置 jemalloc。在 Linux 上，程式會在啟動 Tokio 之前對當前行程停用透明大頁。執行期選項使用 `_RJEM_MALLOC_CONF`，不用 `MALLOC_CONF`：crate 以 `_rjem_` 字首建置 jemalloc，環境變數名也被加上該字首。 |
 | `mcp` | 否 | 啟用 MCP stdio 服務與端點支援。 |
-| `naive_outbound` | 是 | 僅門控 NaiveProxy 出站用戶端；naive 入站一律編譯。 |
+| `naive_outbound` | 否 | 僅門控 NaiveProxy 出站用戶端；naive 入站一律編譯。 |
 | `native_api` | 否 | 獨立的 HTTP/1.1 原生觀測、可選歷史、管理已接受來源的 reload API，以及本機目錄 UI。連線有界並由它管理生命週期，嚴格驗證 bearer/Host/Origin，不依賴 Clash。 |
-| `quic` | 是 | 啟用基於 QUIC 的傳輸與協定（Hysteria2、TUIC、DoQ/DoH3）。 |
-| `reality` | 是 | 啟用 REALITY TLS 交握支援。 |
-| `tailscale` | 是 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |
+| `quic` | 否 | 啟用基於 QUIC 的傳輸與協定（Hysteria2、TUIC、DoQ/DoH3）。 |
+| `reality` | 否 | 啟用 REALITY TLS 交握支援。 |
+| `tailscale` | 否 | 啟用 `honk-outbound/tailscale` 並連結 `honk-tailscale`，提供純 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 與入站轉送；見 [Tailscale 設計（英文）](../../en/design/tailscale.md)。 |
 | `v2ray_api` | 否 | 啟用 V2Ray stats gRPC API；已與 `clash_api` 解耦。 |
-| `wireguard` | 是 | 啟用 WireGuard 出站與端點支援。 |
+| `wireguard` | 否 | 啟用 WireGuard 出站與端點支援。 |
+
+各平台發行配方明確指定的 feature 集合（不做靜默精簡；因 honk 沒有輕量 gRPC 回退實作，`grpc` 繼續保留在發行配方中）：
+
+| 發行目標 | `--features` |
+| --- | --- |
+| Linux eBPF (`build-linux`) | `ebpf,native_api,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
+| Linux Server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` |
+| Android (`build-android`) | `ebpf,native_api,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
+| Windows (`build-windows` client) | `clash_api,native_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` |
 
 已刪除與變更的 Cargo feature：
 
