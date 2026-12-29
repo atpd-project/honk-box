@@ -189,9 +189,15 @@ impl ModeState {
         self.selection = Selection::Name(name);
     }
 
-    #[cfg(feature = "native_api")]
     pub fn is_native(&self) -> bool {
-        matches!(self.selection, Selection::Target(_))
+        #[cfg(feature = "native_api")]
+        {
+            matches!(self.selection, Selection::Target(_))
+        }
+        #[cfg(not(feature = "native_api"))]
+        {
+            false
+        }
     }
 
     /// Clash GLOBAL display name; native routing uses the target, never this name.

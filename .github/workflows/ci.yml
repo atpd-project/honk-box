@@ -481,7 +481,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      WORKSPACE_FEATURES: honk-native-api/ebpf,honk-core/ebpf,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api
+      WORKSPACE_FEATURES: honk-box/ebpf,honk-box/native_api,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-native-api/ebpf,honk-core/ebpf,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_INCREMENTAL: 0
     steps:
