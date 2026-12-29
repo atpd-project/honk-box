@@ -21,6 +21,7 @@ members = [
     "crates/protocol/honk-proto-shadowsocks",
     "crates/protocol/honk-proto-shadowtls",
     "crates/protocol/honk-proto-snell",
+    "crates/protocol/honk-proto-naive",
 ]
 exclude = [
     "crates/honk-ebpf",
