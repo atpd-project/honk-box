@@ -75,6 +75,7 @@ pub(super) struct SharedQuicEndpoint {
 }
 
 impl SharedQuicEndpoint {
+    #[cfg(any(feature = "quic", all(unix, test), all(test, feature = "native_api")))]
     pub(super) fn new() -> Self {
         Self {
             tasks: std::sync::Arc::new(honk_outbound::runtime::TaskOwner::production()),

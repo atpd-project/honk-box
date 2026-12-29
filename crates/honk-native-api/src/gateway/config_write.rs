@@ -2,8 +2,6 @@
 
 #[cfg(not(unix))]
 mod portable;
-#[cfg(all(not(unix), test))]
-pub(crate) use portable::remove_stale_temporaries;
 #[cfg(not(unix))]
 pub(crate) use portable::{SourceFile, create_new};
 
