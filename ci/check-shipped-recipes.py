@@ -8,12 +8,8 @@ may differ only by platform-forbidden capabilities:
 - jemalloc: not shipped on windows/android
 
 v2ray_api is deliberately not shipped (#364 clash retirement); mcp ships
-everywhere. The Linux server package is the sole remaining role-named
-package: it cannot be deleted until the compile-time entry fork is
-replaced by runtime dispatch (#358), because the ebpf build lacks the
-portable CLI surface (--store db, --tun/--auto-route). Any new
-role-named package, recipe drift, or profile drift fails here instead
-of silently shipping a lesser binary.
+everywhere. Any role-named package, recipe drift, or profile drift fails
+here instead of silently shipping a lesser binary.
 """
 
 import pathlib
@@ -22,6 +18,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD = ROOT / ".github" / "workflows" / "build.yml"
+RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 
 SUPERSET = [
     "ebpf", "jemalloc", "clash_api", "tailscale", "quic", "naive_outbound",
@@ -29,38 +26,76 @@ SUPERSET = [
 ]
 EXPECTED = {
     "LINUX_FEATURES": SUPERSET,
-    "LINUX_SERVER_FEATURES": [f for f in SUPERSET if f != "ebpf"],
     "HONK_ANDROID_FEATURES": [f for f in SUPERSET if f != "jemalloc"],
     "FEATURES": [f for f in SUPERSET if f not in ("ebpf", "jemalloc")],
 }
 
+ASSET_RE = re.compile(
+    r"honk(?:-(?:[a-zA-Z0-9_]+|\$\{\{[^}]+\}\}|\$\{[^}]+\}))+"
+    r"\.(?:tar\.gz|zip|deb|exe|rpm|apk)"
+)
+PKG_VAR_RE = re.compile(
+    r'(?:pkg|pkgName)\s*=\s*"?(honk(?:-(?:[a-zA-Z0-9_]+|\$\{\{[^}]+\}\}|\$\{[^}]+\}))+)"?'
+)
+ARTIFACT_NAME_RE = re.compile(
+    r"^\s*name:\s*(honk(?:-(?:[a-zA-Z0-9_]+|\$\{\{[^}]+\}\}|\$\{[^}]+\}))+)\s*$",
+    re.M,
+)
 
-def main() -> int:
-    # Ignore comment lines: they document retired packages / unshipped features.
-    text = "\n".join(
-        line for line in BUILD.read_text().splitlines()
+
+def strip_comments(raw: str) -> str:
+    return "\n".join(
+        line for line in raw.splitlines()
         if not line.lstrip().startswith("#")
     )
+
+
+def extract_asset_names(text: str) -> list[str]:
+    names = set(ASSET_RE.findall(text))
+    names.update(PKG_VAR_RE.findall(text))
+    names.update(ARTIFACT_NAME_RE.findall(text))
+    return sorted(names)
+
+
+def check_recipes(build_raw: str, release_raw: str) -> list[str]:
+    # Ignore comment lines: they document retired packages / unshipped features.
+    build_text = strip_comments(build_raw)
+    release_text = strip_comments(release_raw)
     errors = []
     for name, expected in EXPECTED.items():
-        m = re.search(rf"^\s*{name}:\s*([a-z0-9_,]+)\s*$", text, re.M)
+        m = re.search(rf"^\s*{name}:\s*([a-z0-9_,]+)\s*$", build_text, re.M)
         if not m:
             errors.append(f"{name}: recipe not found in build.yml")
             continue
         got = m.group(1).split(",")
         if got != expected:
             errors.append(f"{name}: {','.join(got)} != expected {','.join(expected)}")
-    if "v2ray_api" in text:
+    if "v2ray_api" in build_text:
         errors.append("v2ray_api must not ship (#364); remove it from recipes")
-    # Both Linux musl builds use release-perf, like Windows.
-    if text.count("HONK_CARGO_PROFILE=release-perf") != 2:
-        errors.append("both Linux musl builds must set HONK_CARGO_PROFILE=release-perf")
-    if 'target/${{ matrix.target }}/release/honk-box' in text:
+    # The unified Linux musl build uses release-perf, like Windows.
+    if build_text.count("HONK_CARGO_PROFILE=release-perf") != 1:
+        errors.append("expected exactly 1 HONK_CARGO_PROFILE=release-perf in build.yml")
+    if 'target/${{ matrix.target }}/release/honk-box' in build_text:
         errors.append("Linux package must install the release-perf binary")
-    # No role-named packages beyond the documented Linux server exception.
-    for banned in ("honk-box-server-windows", "honk-server.exe", "honk-box-client"):
-        if banned in text:
-            errors.append(f"role-named package {banned!r} must not return")
+    for label, text in (("build.yml", build_text), ("release.yml", release_text)):
+        for forbidden in ("build-linux-server", "LINUX_SERVER_FEATURES"):
+            if forbidden in text:
+                errors.append(f"{label}: forbidden legacy reference {forbidden!r} must not return")
+        for banned in ("honk-box-server-windows", "honk-server.exe", "honk-box-client"):
+            if banned in text:
+                errors.append(f"{label}: role-named package {banned!r} must not return")
+        assets = extract_asset_names(text)
+        if not assets:
+            errors.append(f"{label}: no release asset names extracted")
+        for asset in assets:
+            lower = asset.lower()
+            if "server" in lower or "client" in lower:
+                errors.append(f"{label}: role-named release asset {asset!r} must not contain 'server' or 'client'")
+    return errors
+
+
+def main() -> int:
+    errors = check_recipes(BUILD.read_text(encoding="utf-8"), RELEASE.read_text(encoding="utf-8"))
     if errors:
         print("shipped-recipe guard FAILED:")
         for e in errors:

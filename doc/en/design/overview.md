@@ -142,11 +142,10 @@ Explicit per-platform shipped recipe feature sets (no silent slimming; `native_a
 
 | Shipped target | `--features` | Count |
 | --- | --- | --- |
-| Linux gateway (`build-linux`) | `ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 11 |
+| Linux (`build-linux`) | `ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 12 |
 | Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
-| Linux server (`build-linux-server`) | `jemalloc,quic,naive_outbound,wireguard,cloudflared,grpc,reality,clash_api,tailscale,acme` | 10 |
-| Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 10 |
-| Windows (`build-windows`) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme` | 9 |
+| Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 11 |
+| Windows (`build-windows`) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 10 |
 
 Intentional deviations from sing-box:
 - `ebpf` is included in Linux/Android release recipes (sing-box does not ship `with_ebpf` in releases).

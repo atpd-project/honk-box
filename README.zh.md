@@ -34,9 +34,8 @@
 
 | 归档 | 内容 |
 | --- | --- |
-| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | Linux eBPF 网关构建（静态 musl `honk-box` 与示例 JSON 配置） |
-| `honk-box-server-linux-x86_64-musl.tar.gz` / `honk-box-server-linux-aarch64-musl.tar.gz` | 独立用户态服务器构建（静态 musl，无 eBPF） |
-| `honk-box-server-linux-x86_64.deb` / `honk-box-server-linux-aarch64.deb` | 服务器构建的 Debian 包（`/usr/bin/honk-box`、`honk-box-server.service`、`/etc/honk-box/server.json`） |
+| `honk-box-linux-x86_64-musl.tar.gz` / `honk-box-linux-aarch64-musl.tar.gz` | 统一 Linux 构建（静态 musl `honk-box`，eBPF 网关 + 用户态服务端/客户端，含示例 JSON 配置） |
+| `honk-box-linux-x86_64.deb` / `honk-box-linux-aarch64.deb` | 统一 Linux 构建的 Debian 包（`/usr/bin/honk-box`、`honk-box.service`、`/etc/honk-box/config.json`） |
 | `honk-box-windows-x86_64.zip` | 统一 Windows 构建（`honk-box.exe`，TUN 客户端 + 服务端，内嵌 Wintun/WinDivert，无 eBPF） |
 | `honk-box-android-arm64.tar.gz` | Android arm64 构建 |
 

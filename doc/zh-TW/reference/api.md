@@ -8,8 +8,7 @@
 
 | 發行產物 | 原生 API | Clash API |
 | --- | --- | --- |
-| `honk-box-linux-*`（閘道器）、`honk-box-android-arm64` | 有 | 有 |
-| `honk-box-server-linux-*` | 有 | 有 |
+| `honk-box-linux-*`、`honk-box-android-arm64` | 有 | 有 |
 | `honk-box-windows-x86_64` | [部分](#使用者態引擎) | [部分](#使用者態引擎) |
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
