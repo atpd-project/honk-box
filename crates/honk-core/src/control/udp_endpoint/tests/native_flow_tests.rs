@@ -613,7 +613,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         let captured = backend.capture_kernel_route(&tuples, reference).unwrap();
         assert_eq!(captured.gap, None);
         assert_eq!(captured.rules[0].result, "matched");
-        let config_guard = plane.config_handle().write().await;
+        let config_guard = plane.core.state.config.write().await;
         ingress
             .dispatch_datagram_at(
                 b"queued-original",
