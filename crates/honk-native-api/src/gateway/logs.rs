@@ -1,26 +1,34 @@
 //! Structured native logs. Unreviewed messages and fields never reach a formatter.
 
-use std::{
-    fmt,
-    sync::{
-        Arc, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-    },
-    time::SystemTime,
+#[cfg(any(all(unix, feature = "ebpf"), test))]
+use std::fmt;
+#[cfg(any(all(unix, feature = "ebpf"), test))]
+use std::sync::Weak;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, AtomicU8, Ordering},
 };
+#[cfg(any(all(unix, feature = "ebpf"), test))]
+use std::time::SystemTime;
 
 use axum::{
     extract::Request,
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
 };
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 use bytes::Bytes;
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 use parking_lot::RwLock;
-use serde_json::{Map, Value, json};
+#[cfg(any(all(unix, feature = "ebpf"), test))]
+use serde_json::Map;
+use serde_json::{Value, json};
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 use tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
 };
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 use tracing_subscriber::{
     Layer,
     filter::LevelFilter,
@@ -31,14 +39,19 @@ use tracing_subscriber::{
 use super::{
     ApiError, ErrorCode, NativeState, error,
     events::{self, EventHub},
-    parse_query, timestamp,
-    types::{RequestId, WriteRefusal},
+    parse_query,
+    types::RequestId,
 };
+#[cfg(any(all(unix, feature = "ebpf"), test))]
+use super::{timestamp, types::WriteRefusal};
 
 pub(super) const MAX_RECORDS: usize = 512;
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 const WITHHELD: &str = "[message withheld: not audited for native disclosure]";
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 #[derive(serde::Serialize)]
 struct LogRecord {
     ts: String,
@@ -130,6 +143,7 @@ impl LogStore {
         })
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     fn accepts(&self, metadata: &Metadata<'_>) -> bool {
         self.recording.load(Ordering::Acquire)
             && !self.stopped.load(Ordering::Acquire)
@@ -138,6 +152,7 @@ impl LogStore {
             && severity(metadata.level()) <= self.level.load(Ordering::Acquire)
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     fn max_level(&self) -> LevelFilter {
         if !self.recording.load(Ordering::Acquire) || self.stopped.load(Ordering::Acquire) {
             return LevelFilter::OFF;
@@ -151,6 +166,7 @@ impl LogStore {
         }
     }
 
+    #[cfg(any(all(unix, feature = "ebpf"), test))]
     fn capture(&self, event: &Event<'_>) {
         let epoch = self.hub.capture_epoch();
         let metadata = event.metadata();
@@ -227,6 +243,7 @@ impl LogStore {
     }
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 fn severity(level: &tracing::Level) -> u8 {
     match *level {
         tracing::Level::ERROR => 1,
@@ -250,9 +267,11 @@ fn level_number(level: &str) -> Option<u8> {
 
 pub(crate) use honk_core::native_bridge::EngineLevel;
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 #[derive(Clone)]
 pub(crate) struct LogBinding(Arc<RwLock<Weak<LogStore>>>);
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 impl LogBinding {
     pub(crate) fn bind(&self, store: Weak<LogStore>) {
         *self.0.write() = store;
@@ -274,9 +293,12 @@ impl LogBinding {
     }
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 struct CaptureLayer(LogBinding);
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 struct CaptureFilter(LogBinding);
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 impl<S: Subscriber> Filter<S> for CaptureFilter {
     fn enabled(&self, metadata: &Metadata<'_>, _: &Context<'_, S>) -> bool {
         self.0.accepts(metadata)
@@ -302,6 +324,7 @@ impl<S: Subscriber> Filter<S> for CaptureFilter {
     }
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 impl<S: Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         if let Some(store) = self.0.0.read().upgrade() {
@@ -311,6 +334,7 @@ impl<S: Subscriber> Layer<S> for CaptureLayer {
 }
 
 /// Attach independently of console/Clash filters; bind only after listener initialization.
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 pub(crate) fn tracing_layer<S>() -> (impl Layer<S>, LogBinding)
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -320,6 +344,7 @@ where
     (layer, binding)
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 #[derive(Default)]
 struct Projection {
     message: Option<&'static str>,
@@ -340,10 +365,12 @@ struct Projection {
     withheld: bool,
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 fn safe_label(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 impl Visit for Projection {
     fn record_debug(&mut self, field: &Field, _: &dyn fmt::Debug) {
         if field.name() != "message" {
@@ -391,6 +418,7 @@ impl Visit for Projection {
 }
 
 // Literal messages are safe only at their audited target, with these typed fields.
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 fn audited_message(message: &str) -> Option<&'static str> {
     match message {
         "native HTTP supervisor failed" => Some("native HTTP supervisor failed"),
@@ -448,6 +476,7 @@ fn audited_message(message: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(any(all(unix, feature = "ebpf"), test))]
 impl Projection {
     fn finish(self, target: &str) -> (&'static str, Option<Map<String, Value>>) {
         let Some(message) = self.message else {

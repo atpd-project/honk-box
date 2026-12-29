@@ -328,6 +328,7 @@ impl Auth {
     }
 
     /// The token a remote first setup must present, while no administrator exists.
+    #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn pending_setup_token(&self) -> Option<&str> {
         self.store
             .setup_required()

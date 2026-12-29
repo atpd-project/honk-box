@@ -36,6 +36,9 @@ pub(super) fn userspace_summary() -> DatapathSummary {
     }
 }
 
+// Kept compiled across non-eBPF builds so `DatapathSummary.ebpf: Option<EbpfSummary>`
+// retains a uniform serialized schema.
+#[cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 #[derive(Clone, Serialize)]
 pub(super) struct EbpfSummary {
     backend: &'static str,
@@ -47,6 +50,8 @@ pub(super) struct EbpfSummary {
     checked_at: String,
 }
 
+// Kept compiled across non-eBPF builds as part of `EbpfSummary`.
+#[cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]
 #[derive(Clone, Serialize)]
 struct RoutingSummary {
     state: &'static str,
@@ -54,6 +59,7 @@ struct RoutingSummary {
     epoch: Option<String>,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct Datapath {
     observed_at: String,
@@ -66,6 +72,7 @@ struct Datapath {
     errors: Vec<SafeError>,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 pub(super) struct VpnServerBypassDetail {
     enabled: bool,
@@ -75,6 +82,7 @@ pub(super) struct VpnServerBypassDetail {
 
 /// The kernel detail is optional in the contract: `detail=summary` (the
 /// default) answers without attachments and maps.
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct EbpfDetail {
     #[serde(flatten)]
@@ -85,6 +93,7 @@ struct EbpfDetail {
     maps: Option<Maps>,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct Attachment {
     name: String,
@@ -100,12 +109,14 @@ struct Attachment {
     state: &'static str,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct Maps {
     state: &'static str,
     conn_state: Option<MapOccupancy>,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct MapOccupancy {
     occupancy: Option<u64>,
@@ -113,6 +124,7 @@ struct MapOccupancy {
     occupancy_known: bool,
 }
 
+#[cfg(all(unix, feature = "ebpf"))]
 #[derive(Serialize)]
 struct SafeError {
     code: &'static str,

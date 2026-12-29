@@ -107,6 +107,8 @@ pub(super) struct Security {
     mcp: Option<McpAccess>,
 }
 
+// Kept compiled when `mcp` is disabled so `Security.mcp` and boundary checks stay uniform.
+#[cfg_attr(not(feature = "mcp"), allow(dead_code))]
 struct McpAccess {
     path: String,
     /// Admits the MCP path only, never the rest of the API.
