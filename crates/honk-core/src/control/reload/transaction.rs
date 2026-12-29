@@ -64,7 +64,7 @@ impl ControlPlane {
         diagnostics: honk_provider::config_diagnostics::DiagnosticBuckets,
         drain: &DrainTracker,
     ) -> ReloadOutcome {
-        let _reload = self.reload_lock.lock().await;
+        let _reload = self.core.reload_lock.lock().await;
         // The previous subnet only lets ECS log a change rather than every re-resolution.
         new_config.dns.resolved_client_subnet = self.config.read().await.dns.resolved_client_subnet;
         honk_dns::ecs::resolve_client_subnet(&mut new_config.dns).await;
@@ -93,7 +93,7 @@ impl ControlPlane {
         sources: Option<&crate::configuration::SourceUpdate>,
         expected_group_revision: Option<&str>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        let _reload = self.reload_lock.lock().await;
+        let _reload = self.core.reload_lock.lock().await;
         if let Some(expected) = expected_group_revision
             && self
                 .configuration
@@ -186,7 +186,7 @@ impl ControlPlane {
             warn!(%error, "reload rejected: unsupported datapath configuration");
             return Ok(ReloadOutcome::Rejected);
         }
-        let native = self.native.clone();
+        let native = self.core.observation();
         let _reloading = native
             .as_deref()
             .map(crate::observe::Observation::begin_reload);
@@ -350,7 +350,7 @@ impl ControlPlane {
                     let mut active_diagnostics = self.diagnostics.write();
                     active_diagnostics.buckets.apply(diagnostic_update);
                     sync_active_routing_target_warnings(&config, &mut active_diagnostics.buckets);
-                    if let Some(native) = &self.native {
+                    if let Some(native) = &native {
                         native
                             .catalog
                             .install_prepared(prepared_catalog.expect("native candidate catalog"));
@@ -602,7 +602,7 @@ impl ControlPlane {
                 .saturating_add(1),
         );
         #[cfg(feature = "ebpf")]
-        let prepared_dictionary = self.native.as_ref().and_then(|native| {
+        let prepared_dictionary = native.as_ref().and_then(|native| {
             let trace_config = config_with_s1_trace_groups(&new_config, &new_plan);
             honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
@@ -858,18 +858,17 @@ impl ControlPlane {
                     &self.connection_tracker,
                     &self.diagnostics,
                     generation.get(),
-                    self.native.as_ref(),
+                    native.as_ref(),
                 );
                 install_selector_warm_callback(
                     &new_group_manager,
                     &self.selector_warm_notify,
                     &self.alive_set,
                 );
-                if let Some(ref db) = self.cache_db {
-                    let db_cb = Arc::clone(db);
+                if let Some(db) = self.core.cache_db() {
                     new_group_manager.set_persist_callback(Some(Arc::new(
                         move |group, network, member| {
-                            db_cb.save_network_selector(group, network, member);
+                            db.save_network_selector(group, network, member);
                         },
                     )));
                 }
@@ -912,7 +911,7 @@ impl ControlPlane {
                     &config_guard.runtime().tls_fragment_length,
                     &config_guard.runtime().tls_fragment_interval,
                 );
-                match &self.quic_score_target {
+                match self.core.quic_score_target() {
                     Some(target) => {
                         target.set_needed(crate::control::probers::needs_quic_probe(&config_guard))
                     }
@@ -937,7 +936,7 @@ impl ControlPlane {
                         &config_guard,
                         &mut active_diagnostics.buckets,
                     );
-                    if let Some(native) = &self.native {
+                    if let Some(native) = &native {
                         self.alive_set.invalidate_group_health_observations();
                         if replaces_sources && let Some(owner) = &self.native_owner {
                             owner.activate(&config_guard);

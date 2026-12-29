@@ -368,7 +368,7 @@ impl ControlPlane {
                 dns_socket_budget: dns_socket_budget.clone(),
                 resource_budget,
                 diagnostics: Arc::clone(&diagnostics),
-                state_db: state_db.clone(),
+                state_db,
                 subscription_store,
             },
         )?;
@@ -377,7 +377,6 @@ impl ControlPlane {
             dns_audit: dns_audit_worker,
             config: config_arc,
             diagnostics,
-            reload_lock: tokio::sync::Mutex::new(()),
             log_files: LogFiles {
                 cli_override: None,
                 effective: effective_log_file,
@@ -406,12 +405,7 @@ impl ControlPlane {
             tcp_flow_pins: Arc::new(TcpFlowPins::default()),
             janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
             retirement: Arc::new(retirement_worker::RetirementPort::default()),
-            cache_db: None,
-            mode_db: None,
-            state_db,
-            state_tick: cache::StateTick::default(),
             degradations,
-            quic_score_target: None,
             outbound_id_map,
             resource_budget,
             dns_socket_budget,
@@ -431,18 +425,15 @@ impl ControlPlane {
             selector_warm_notify: Arc::new(tokio::sync::Notify::new()),
             selector_warm_ids: Default::default(),
             selector_bare_warm: Default::default(),
-            mode_state: None,
+            mode_state_initialized: false,
             datapath_flags: None,
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: None,
             #[cfg(feature = "ebpf")]
             nfqueue_prebind: None,
             datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            phase: None,
             configuration: None,
-            native: None,
             native_owner: None,
-            subscriptions: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(feature = "clash_api")]
             ui_download: Arc::new(tokio::sync::Mutex::new(None)),
@@ -568,7 +559,6 @@ impl ControlPlane {
             .set_observation(Arc::clone(&native));
         *self.core.state.native.write() = Some(Arc::clone(&native));
         self.configuration = Some(Arc::clone(&native.sources));
-        self.native = Some(native);
         self.native_owner = Some(owner);
     }
 }

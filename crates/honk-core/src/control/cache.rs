@@ -241,7 +241,7 @@ impl ControlPlane {
         let Some(state) = state else {
             return;
         };
-        self.state_db = Some(Arc::clone(&state));
+        self.core.set_state_db(Some(Arc::clone(&state)));
         let dns_cache = if self
             .config
             .read()
@@ -289,32 +289,32 @@ impl ControlPlane {
         if let Some(ref db) = cache_db {
             restore_dns_cache_and_prune(&cfg, db, dns_cache, dns_policy).await;
         }
-        self.state_tick = start_state_tick(
+        *self.core.state_tick.lock() = Some(start_state_tick(
             state,
             cache_db.clone(),
             Arc::clone(&self.alive_set),
             Arc::clone(&self.config),
-        );
-        if self.datapath_flags.is_none() && self.mode_state.is_none() {
+        ));
+        if self.datapath_flags.is_none() && !self.mode_state_initialized {
             self.core
                 .state
                 .mode_controller
                 .restore_from_cache(&cfg, mode_db.clone());
         }
-        self.mode_db = mode_db;
-        self.cache_db = cache_db;
+        self.core.set_mode_db(mode_db);
+        self.core.set_cache_db(cache_db);
     }
     /// The state database, when `init_cache_db` had one.
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
-        self.state_db.clone()
+        self.core.state_db()
     }
     /// Shared handle to the persistent cache database (clash API, etc.).
     pub fn cache_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
-        self.cache_db.clone()
+        self.core.cache_db()
     }
     /// The cache database when it also keeps the Clash mode and GLOBAL selection.
     pub fn mode_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
-        self.mode_db.clone()
+        self.core.mode_db()
     }
 }
 
@@ -538,15 +538,21 @@ mod tests {
         // Let the first tick reach its maintenance write, which waits on `connection`.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
+        let mut tick = plane
+            .core
+            .state_tick
+            .lock()
+            .take()
+            .expect("state tick started");
         assert!(
-            tokio::time::timeout(Duration::from_secs(11), plane.state_tick.stop_and_join(),)
+            tokio::time::timeout(Duration::from_secs(11), tick.stop_and_join())
                 .await
                 .is_err(),
             "shutdown finished while a maintenance write was in flight"
         );
-        assert!(plane.state_tick.task.is_some());
+        assert!(tick.task.is_some());
         drop(connection);
-        plane.state_tick.stop_and_join().await.unwrap();
+        tick.stop_and_join().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]

@@ -154,8 +154,6 @@ pub struct ControlPlane {
     dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
     config: Arc<RwLock<Arc<Config>>>,
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
-    /// Reuse decisions must observe the generation they eventually replace.
-    reload_lock: tokio::sync::Mutex<()>,
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
     ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
@@ -183,18 +181,8 @@ pub struct ControlPlane {
     tcp_flow_pins: Arc<TcpFlowPins>,
     janitor_telemetry: Arc<janitor::JanitorTelemetry>,
     retirement: Arc<retirement_worker::RetirementPort>,
-    /// Persistent cache (selector choices, delay samples); opened by `run()`
-    /// via `init_cache_db` unless `experimental.cache_file.enabled` is false.
-    cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    /// `cache_db` when `experimental.cache_file` also keeps the Clash mode.
-    mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    /// The state database handed to `init_cache_db`.
-    state_db: Option<Arc<honk_provider::state::StateDb>>,
-    state_tick: cache::StateTick,
     /// Features running reduced; shared with startup and the native API.
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
-    /// Built by `configure_health_loop`; a reload updates whether it is needed.
-    quic_score_target: Option<Arc<probers::QuicScoreProbeTarget>>,
     /// First group slot for raw health callbacks, extended with routed dependencies.
     outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
     resource_budget: ResourceBudget,
@@ -220,8 +208,8 @@ pub struct ControlPlane {
     /// Bare-TCP pins are userspace-pool resources rather than NodeRuntime
     /// state, so their addresses are tracked separately for exact cleanup.
     selector_bare_warm: Arc<parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, String>>>,
-    /// Startup mode snapshot shared by routing decisions and serialized flags updates.
-    mode_state: Option<crate::mode::SharedModeState>,
+    /// Whether `set_mode_state` has installed the startup mode snapshot.
+    mode_state_initialized: bool,
     /// Sole writer for mode state and DATAPATH_FLAGS_MAP publication.
     datapath_flags: Option<crate::mode::DatapathFlagsHandle>,
     #[cfg(feature = "ebpf")]
@@ -231,11 +219,8 @@ pub struct ControlPlane {
         std::thread::JoinHandle<Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>>,
     >,
     datapath_healthy: Arc<std::sync::atomic::AtomicBool>,
-    phase: Option<tokio::sync::watch::Sender<EnginePhase>>,
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
-    native: Option<Arc<crate::observe::Observation>>,
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
-    subscriptions: Option<honk_provider::subscription::SubscriptionSupervisorHandle>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     #[cfg(feature = "clash_api")]
     ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
@@ -260,10 +245,8 @@ pub struct ControlPlane {
 pub(in crate::control) use retirement_worker::spawn_retirement_worker;
 
 impl ControlPlane {
-    pub fn observe_phase(&mut self) -> tokio::sync::watch::Receiver<EnginePhase> {
-        self.phase
-            .get_or_insert_with(|| tokio::sync::watch::channel(EnginePhase::Starting).0)
-            .subscribe()
+    pub fn observe_phase(&self) -> tokio::sync::watch::Receiver<EnginePhase> {
+        self.core.observe_phase()
     }
 
     pub(crate) fn phase_notifier(
@@ -272,19 +255,18 @@ impl ControlPlane {
         Option<tokio::sync::watch::Sender<EnginePhase>>,
         Option<Arc<crate::observe::Observation>>,
     ) {
-        (self.phase.clone(), self.native.clone())
+        (Some(self.core.phase.clone()), self.core.observation())
     }
 
     pub fn publish_phase(&self, phase: EnginePhase) {
-        if let Some(native) = &self.native
+        let native = self.core.observation();
+        if let Some(native) = &native
             && phase == EnginePhase::Running
         {
             native.started(self.diagnostics.read().generation);
         }
-        if let Some(sender) = &self.phase {
-            sender.send_replace(phase);
-        }
-        if let Some(native) = &self.native {
+        self.core.phase.send_replace(phase);
+        if let Some(native) = &native {
             native
                 .events
                 .publish("runtime.updated", serde_json::json!({}), None);
@@ -321,7 +303,7 @@ impl ControlPlane {
         if !Arc::ptr_eq(&mode_state, shared) {
             *shared.write() = mode_state.read().clone();
         }
-        self.mode_state = Some(Arc::clone(shared));
+        self.mode_state_initialized = true;
     }
 
     #[cfg(feature = "ebpf")]
@@ -341,12 +323,10 @@ impl ControlPlane {
         if self.datapath_flags.is_some() {
             anyhow::bail!("datapath flags writer already started");
         }
-        let shared = self.core.state.mode_controller.shared_state();
-        let mode_state = self
-            .mode_state
-            .clone()
-            .filter(|state| Arc::ptr_eq(state, shared))
-            .ok_or_else(|| anyhow::anyhow!("mode state is not initialized"))?;
+        if !self.mode_state_initialized {
+            anyhow::bail!("mode state is not initialized");
+        }
+        let mode_state = Arc::clone(self.core.state.mode_controller.shared_state());
         // Pass cache_db: None so ModeController remains the sole CacheDb writer.
         let handle =
             crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
@@ -522,7 +502,7 @@ impl ControlPlane {
         &mut self,
         subscriptions: honk_provider::subscription::SubscriptionSupervisorHandle,
     ) {
-        self.subscriptions = Some(subscriptions);
+        self.core.set_supervisor_handle(Some(subscriptions));
     }
 
     #[cfg(feature = "tailscale")]

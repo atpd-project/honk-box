@@ -439,16 +439,15 @@ impl ControlPlane {
             &self.connection_tracker,
             &self.diagnostics,
             self.diagnostics.read().generation,
-            self.native.as_ref(),
+            self.core.observation().as_ref(),
         );
         let owns_udp_routes = new_gm.has_udp_route_health();
         if owns_udp_routes {
             install_selector_warm_callback(&new_gm, &self.selector_warm_notify, &self.alive_set);
         }
-        if let Some(ref db) = self.cache_db {
-            let db_cb = Arc::clone(db);
+        if let Some(db) = self.core.cache_db() {
             new_gm.set_persist_callback(Some(Arc::new(move |group, network, member| {
-                db_cb.save_network_selector(group, network, member);
+                db.save_network_selector(group, network, member);
             })));
         }
         let targets = health_registrations(&config, &build_outbound_id_map(&config));

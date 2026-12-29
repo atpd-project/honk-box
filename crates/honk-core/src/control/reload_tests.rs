@@ -1326,7 +1326,7 @@ fn source_update(content: &str) -> crate::configuration::SourceUpdate {
 async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
     let core = crate::observe::Observation::for_test(&Config::default());
-    cp.native = Some(Arc::clone(&core));
+    *cp.core.state.native.write() = Some(Arc::clone(&core));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (observer, witness) = (Arc::clone(&core), Arc::clone(&seen));
@@ -1374,7 +1374,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let core = crate::observe::Observation::for_test(&config);
-    cp.native = Some(Arc::clone(&core));
+    *cp.core.state.native.write() = Some(Arc::clone(&core));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
@@ -1437,7 +1437,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
     let config = cp.config.read().await.as_ref().clone();
     let core = crate::observe::Observation::for_test(&config);
-    cp.native = Some(Arc::clone(&core));
+    *cp.core.state.native.write() = Some(Arc::clone(&core));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.configuration = Some(Arc::clone(&core.sources));
     let snapshot_sources = || {
@@ -1525,7 +1525,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     );
     let mut network_config = cp.config.read().await.as_ref().clone();
     network_config.dns.resolved_client_subnet = Some("192.0.2.0/24".parse().unwrap());
-    let _reload = cp.reload_lock.lock().await;
+    let _reload = cp.core.reload_lock.lock().await;
     let outcome = cp
         .apply_resolved_runtime_config_locked(
             network_config,
@@ -1641,8 +1641,8 @@ fn assert_stale_score_cannot_publish(
 async fn reload_persists_selector_choice_before_manager_publication() {
     let temp = tempfile::tempdir().unwrap();
     let db = Arc::new(honk_provider::state::cache::CacheDb::in_dir(temp.path()));
-    let mut cp = test_cp().await;
-    cp.cache_db = Some(Arc::clone(&db));
+    let cp = test_cp().await;
+    cp.core.set_cache_db(Some(Arc::clone(&db)));
     let mut config = changed_routing_config();
     let nodes = [("a", 9), ("b", 10)]
         .map(|(name, port)| canonical_socks5(name, "127.0.0.1", port, None))
@@ -1724,7 +1724,7 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
     let observed_at_hook = Arc::clone(&observed);
     let lock_at_hook = Arc::clone(&cp);
     let _hook_guard = cp.set_pre_dns_publication_hook(move |new_manager| {
-        assert!(lock_at_hook.reload_lock.try_lock().is_err());
+        assert!(lock_at_hook.core.reload_lock.try_lock().is_err());
         let first = new_manager.selection_plan_for_target("score", &score_reload_context());
         let first_id = first.entries[0].node.id;
         let reporter = first.entries[0]
@@ -1830,7 +1830,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         let mut cp = cp;
         let config = cp.config.read().await.as_ref().clone();
         let core = crate::observe::Observation::for_test(&config);
-        cp.native = Some(Arc::clone(&core));
+        *cp.core.state.native.write() = Some(Arc::clone(&core));
         cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
         cp.configuration = Some(Arc::clone(&core.sources));
         (cp, core)
@@ -1912,7 +1912,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
 #[tokio::test]
 async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     let cp = test_cp_with_nfq(true).await;
-    *cp.mode_state.as_ref().unwrap().write() =
+    *cp.mode_state_handle().write() =
         crate::mode::ModeState::native(honk_router::builtin_clash_modes().into());
     let mut config = score_reload_config(1);
     config.runtime_mut().udp_warm_node_count = 1;
@@ -4827,12 +4827,13 @@ async fn pname_routing_is_reported_only_while_an_applied_rule_uses_pname() {
 
 #[tokio::test]
 async fn quic_probe_is_reported_only_while_an_applied_score_group_needs_it() {
-    let mut cp = test_cp().await;
-    cp.quic_score_target = Some(Arc::new(probers::QuicScoreProbeTarget::new(
-        "http://quic.example/".into(),
-        None,
-        Arc::clone(&cp.degradations),
-    )));
+    let cp = test_cp().await;
+    cp.core
+        .set_quic_score_target(Some(Arc::new(probers::QuicScoreProbeTarget::new(
+            "http://quic.example/".into(),
+            None,
+            Arc::clone(&cp.degradations),
+        ))));
     let quic = || {
         cp.degradations
             .get(honk_ebpf_runtime::degradations::Component::QuicProbe)
@@ -4860,7 +4861,7 @@ async fn quic_probe_is_reported_only_while_an_applied_score_group_needs_it() {
 async fn score_group_added_by_reload_reports_quic_probe_until_restart() {
     // Startup without a Score group builds no QUIC target.
     let cp = test_cp().await;
-    assert!(cp.quic_score_target.is_none());
+    assert!(cp.core.quic_score_target().is_none());
     let quic = || {
         cp.degradations
             .get(honk_ebpf_runtime::degradations::Component::QuicProbe)

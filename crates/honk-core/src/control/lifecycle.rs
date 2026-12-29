@@ -135,7 +135,7 @@ impl ControlPlane {
         drop(config);
         #[cfg(feature = "ebpf")]
         {
-            let _reload = self.reload_lock.lock().await;
+            let _reload = self.core.reload_lock.lock().await;
             self.warn_lan_self_protection().await;
         }
         let bound_dns_listener = dns_bind_endpoint
@@ -268,13 +268,14 @@ impl ControlPlane {
         if cfg.runtime().tcp_check_url.is_empty() {
             info!("HTTP health check disabled (no tcp_check_url configured), using TCP connect");
         }
-        self.quic_score_target = super::probers::quic_probe_url(&cfg).map(|url| {
+        let quic_score_target = super::probers::quic_probe_url(&cfg).map(|url| {
             Arc::new(QuicScoreProbeTarget::new(
                 url,
                 Some(Arc::clone(&resolver)),
                 Arc::clone(&self.degradations),
             ))
         });
+        self.core.set_quic_score_target(quic_score_target.clone());
         crate::engine::build::install_health_probers(
             &cfg,
             self.config.clone(),
@@ -285,7 +286,7 @@ impl ControlPlane {
             &self.alive_set,
             resolver,
             recovery_resolver,
-            self.quic_score_target.clone(),
+            quic_score_target,
         );
         info!(
             "Starting health check loop (interval={}s, timeout={}s)",
@@ -344,12 +345,12 @@ impl ControlPlane {
                     self.concurrency_limit.clone(),
                     self.stats.clone(),
                     self.drain_tracker.clone(),
-                    self.native.clone(),
+                    self.core.observation(),
                     self.diagnostics.clone(),
                 )?);
             }
             #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
-            let record_flows = self.native.is_some()
+            let record_flows = self.core.observation().is_some()
                 && self
                     .config
                     .read()
