@@ -668,6 +668,8 @@ async fn shutdown_reclaims_an_authenticated_incomplete_body_and_state() {
     tokio::task::yield_now().await;
 }
 
+#[path = "native_api_test/b1_parity.rs"]
+mod b1_parity;
 #[path = "native_api_test/contract.rs"]
 mod contract;
 #[path = "native_api_test/observations.rs"]
