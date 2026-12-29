@@ -14,18 +14,23 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import BinaryIO
 
 LOOPBACK = "127.0.0.1"
 ANSWER = bytes((192, 0, 2, 123))
 DNS_TIMEOUT = 3.0
+HTTP_TIMEOUT = 3.0
 START_TIMEOUT = 20.0
 RELOAD_TIMEOUT = 20.0
 SHUTDOWN_TIMEOUT = 30.0
 BUILD_TIMEOUT = 900.0
 MAX_FAILURE_OUTPUT = 16 * 1024
 MAX_CAPTURED_LINES = 80
+CLASH_API_SECRET = "dns-smoke-clash-secret"
+NATIVE_API_SECRET = "dns-smoke-native-secret"
 
 
 class SmokeFailure(RuntimeError):
@@ -135,6 +140,36 @@ class PortReservation:
         if self.udp is not None:
             self.udp.close()
             self.udp = None
+
+
+class TcpPortReservation:
+    """Reserve one dynamically selected nonprivileged TCP port until process launch."""
+
+    def __init__(self, host: str, exclude: set[int] | None = None) -> None:
+        self.tcp: socket.socket | None = None
+        self.port = 0
+        blocked = exclude or set()
+        for _ in range(64):
+            tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                tcp.bind((host, 0))
+                port = tcp.getsockname()[1]
+                if port < 1024 or port in blocked:
+                    tcp.close()
+                    continue
+                tcp.listen(1)
+            except OSError:
+                tcp.close()
+                continue
+            self.tcp = tcp
+            self.port = port
+            return
+        raise SmokeFailure(f"could not reserve a nonprivileged TCP port on {host}")
+
+    def close(self) -> None:
+        if self.tcp is not None:
+            self.tcp.close()
+            self.tcp = None
 
 
 def _decode_name(message: bytes, offset: int) -> tuple[str, int]:
@@ -377,7 +412,95 @@ def _udp_exchange(port: int, query: bytes) -> bytes:
     return response
 
 
-def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: int) -> None:
+def _http_get_json(url: str, secret: str) -> dict[str, object]:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {secret}"},
+    )
+    with opener.open(request, timeout=HTTP_TIMEOUT) as response:
+        if response.status != 200:
+            raise SmokeFailure(f"GET {url} returned HTTP {response.status}")
+        payload = json.loads(response.read().decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise SmokeFailure(f"GET {url} did not return a JSON object")
+    return payload
+
+
+def _verify_control_apis(
+    clash_port: int,
+    native_port: int,
+    process: subprocess.Popen[bytes],
+    stage: str,
+) -> None:
+    deadline = time.monotonic() + START_TIMEOUT
+    last_error = ""
+    while True:
+        if process.poll() is not None:
+            raise SmokeFailure(f"honk-core exited before {stage} control API verification")
+        try:
+            native_version = _http_get_json(
+                f"http://{LOOPBACK}:{native_port}/api/v1/version",
+                NATIVE_API_SECRET,
+            )
+            engine = native_version.get("engine")
+            if not isinstance(engine, dict) or engine.get("name") != "honk":
+                raise SmokeFailure(
+                    f"{stage}: native /api/v1/version engine.name != 'honk': {native_version!r}"
+                )
+            runtime = _http_get_json(
+                f"http://{LOOPBACK}:{native_port}/api/v1/runtime",
+                NATIVE_API_SECRET,
+            )
+            lifecycle = runtime.get("lifecycle")
+            generation = runtime.get("generation")
+            if not isinstance(lifecycle, dict) or lifecycle.get("state") != "running":
+                raise SmokeFailure(
+                    f"{stage}: native /api/v1/runtime lifecycle.state != 'running': {runtime!r}"
+                )
+            if (
+                not isinstance(generation, dict)
+                or not isinstance(generation.get("active_id"), str)
+                or not generation["active_id"]
+            ):
+                raise SmokeFailure(
+                    f"{stage}: native /api/v1/runtime missing generation.active_id: {runtime!r}"
+                )
+            clash_version = _http_get_json(
+                f"http://{LOOPBACK}:{clash_port}/version",
+                CLASH_API_SECRET,
+            )
+            if "version" not in clash_version:
+                raise SmokeFailure(
+                    f"{stage}: clash /version missing 'version': {clash_version!r}"
+                )
+            clash_proxies = _http_get_json(
+                f"http://{LOOPBACK}:{clash_port}/proxies",
+                CLASH_API_SECRET,
+            )
+            proxies = clash_proxies.get("proxies")
+            if not isinstance(proxies, dict) or "direct" not in proxies:
+                raise SmokeFailure(
+                    f"{stage}: clash /proxies missing 'direct': {clash_proxies!r}"
+                )
+            return
+        except (OSError, ValueError, urllib.error.URLError, SmokeFailure) as error:
+            last_error = str(error)
+            if time.monotonic() >= deadline:
+                raise SmokeFailure(
+                    f"{stage} dual control API check failed: {last_error}"
+                ) from error
+            time.sleep(0.1)
+
+
+def _write_config(
+    path: Path,
+    dns_port: int,
+    tproxy_port: int,
+    upstream_port: int,
+    clash_port: int,
+    native_port: int,
+) -> None:
     payload = {
         "log": {"level": "info"},
         "inbounds": [
@@ -416,7 +539,16 @@ def _write_config(path: Path, dns_port: int, tproxy_port: int, upstream_port: in
                 "check_interval_secs": 86400,
                 "preconnect_node_count": 0,
                 "udp_warm_node_count": 0,
-            }
+            },
+            "clash_api": {
+                "external_controller": f"{LOOPBACK}:{clash_port}",
+                "secret": CLASH_API_SECRET,
+            },
+            "native_api": {
+                "enabled": True,
+                "listen": f"{LOOPBACK}:{native_port}",
+                "secret": NATIVE_API_SECRET,
+            },
         },
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -502,6 +634,8 @@ def _run_smoke(project_root: Path) -> None:
     upstream: DeterministicUdpDns | None = None
     dns_reservation: PortReservation | None = None
     tproxy_reservation: PortReservation | None = None
+    clash_reservation: TcpPortReservation | None = None
+    native_reservation: TcpPortReservation | None = None
     temporary: tempfile.TemporaryDirectory[str] | None = None
     primary_error: BaseException | None = None
 
@@ -513,15 +647,25 @@ def _run_smoke(project_root: Path) -> None:
         upstream = DeterministicUdpDns()
         dns_reservation = PortReservation(LOOPBACK)
         tproxy_reservation = PortReservation("0.0.0.0")
+        excluded_ports = {dns_reservation.port, tproxy_reservation.port, upstream.port}
+        clash_reservation = TcpPortReservation(LOOPBACK, excluded_ports)
+        excluded_ports.add(clash_reservation.port)
+        native_reservation = TcpPortReservation(LOOPBACK, excluded_ports)
         _write_config(
             config_path,
             dns_reservation.port,
             tproxy_reservation.port,
             upstream.port,
+            clash_reservation.port,
+            native_reservation.port,
         )
         dns_port = dns_reservation.port
+        clash_port = clash_reservation.port
+        native_port = native_reservation.port
         dns_reservation.close()
         tproxy_reservation.close()
+        clash_reservation.close()
+        native_reservation.close()
 
         environment = os.environ.copy()
         environment["RUST_LOG"] = "info"
@@ -543,6 +687,7 @@ def _run_smoke(project_root: Path) -> None:
             raise SmokeFailure("could not capture honk-core output")
         capture = ProcessOutput(process.stdout)
         capture.wait_for(capture.ready, process, START_TIMEOUT, "the standalone DNS listener")
+        _verify_control_apis(clash_port, native_port, process, "startup")
 
         expected_queries: list[str] = []
         udp_query = _make_query(0x1001, "udp.smoke.test")
@@ -561,6 +706,7 @@ def _run_smoke(project_root: Path) -> None:
 
         process.send_signal(signal.SIGHUP)
         capture.wait_for(capture.reloaded, process, RELOAD_TIMEOUT, "unchanged SIGHUP reload")
+        _verify_control_apis(clash_port, native_port, process, "post-SIGHUP")
 
         reload_query = _make_query(0x3001, "reload.smoke.test")
         _validate_answer(reload_query, _udp_exchange(dns_port, reload_query))
@@ -600,6 +746,10 @@ def _run_smoke(project_root: Path) -> None:
             dns_reservation.close()
         if tproxy_reservation is not None:
             tproxy_reservation.close()
+        if clash_reservation is not None:
+            clash_reservation.close()
+        if native_reservation is not None:
+            native_reservation.close()
         if temporary is not None:
             try:
                 temporary.cleanup()
