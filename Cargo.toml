@@ -16,6 +16,7 @@ members = [
     "crates/protocol/honk-proto-anytls",
     "crates/protocol/honk-proto-direct",
     "crates/protocol/honk-proto-http",
+    "crates/protocol/honk-proto-socks",
 ]
 exclude = [
     "crates/honk-ebpf",
