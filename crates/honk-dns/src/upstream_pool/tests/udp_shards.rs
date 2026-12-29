@@ -444,7 +444,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
     });
     server.recv_from(&mut wire).await.unwrap();
     let old = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
-        .clone()
+        .as_ref()
+        .map(Arc::clone)
         .unwrap();
     let old_weak = Arc::downgrade(&old);
     old.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
@@ -462,7 +463,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
 
     // If the already-stopped shard is replaced through query(), it also recovers cleanly.
     let cached = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
-        .clone()
+        .as_ref()
+        .map(Arc::clone)
         .unwrap();
     let cached_weak = Arc::downgrade(&cached);
     cached.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
@@ -495,7 +497,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
     });
     server.recv_from(&mut wire).await.unwrap();
     let stale = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
-        .clone()
+        .as_ref()
+        .map(Arc::clone)
         .unwrap();
     stale.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
     drop(stale);
@@ -505,7 +508,8 @@ async fn stopped_cached_udp_shard_is_evicted_and_rebuilt_once_under_single_permi
         .expect("rebuilt shard should send the single retry")
         .unwrap();
     let rebuilt = entry.udp.lock().pools[0].as_ref().unwrap().shards[0]
-        .clone()
+        .as_ref()
+        .map(Arc::clone)
         .unwrap();
     rebuilt.stop_for_test(std::io::Error::from(std::io::ErrorKind::NetworkUnreachable));
     drop(rebuilt);

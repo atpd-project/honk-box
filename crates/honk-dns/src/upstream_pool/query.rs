@@ -243,19 +243,22 @@ impl UpstreamPool {
         let family = usize::from(address.is_ipv6());
         let retired = {
             let mut state = entry.udp.lock();
-            let Some(pools) = state.pools[family]
-                .as_mut()
-                .filter(|pools| pools.address == address)
-            else {
-                return;
-            };
             let mut retired = Vec::new();
-            for shard in &mut pools.shards {
-                if shard.as_ref().is_some_and(|pool| pool.is_stopped()) {
-                    retired.extend(shard.take());
+            let all_empty = {
+                let Some(pools) = state.pools[family]
+                    .as_mut()
+                    .filter(|pools| pools.address == address)
+                else {
+                    return;
+                };
+                for shard in &mut pools.shards {
+                    if shard.as_ref().is_some_and(|pool| pool.is_stopped()) {
+                        retired.extend(shard.take());
+                    }
                 }
-            }
-            if state.current == Some(address) && pools.shards.iter().all(Option::is_none) {
+                pools.shards.iter().all(Option::is_none)
+            };
+            if all_empty && state.current == Some(address) {
                 state.current = None;
             }
             retired
