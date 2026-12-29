@@ -18,8 +18,6 @@ path = "src/main.rs"
 default = []
 # Route Rust allocations through jemalloc on Unix/musl builds
 jemalloc = ["dep:tikv-jemallocator"]
-# Temporary compatibility key for 4d; deleted in 4e.
-core = ["ebpf"]
 ebpf = [
     "honk-core/ebpf",
     "dep:honk-ebpf-common",

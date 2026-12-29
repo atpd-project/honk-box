@@ -280,7 +280,7 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
 
     use anyhow::Context as _;
     use honk_core::box_runtime::{
-        BoxRuntime, EndpointComponent, EngineBackgroundComponent, InboundComponent,
+        EbpfInboundStub, EngineBackgroundComponent, RuntimeAssembly, assemble_box_runtime,
     };
     use honk_core::userspace::{ProcessLookupFn, UserspaceRouter};
     use honk_inbound::InboundRouter;
@@ -468,50 +468,17 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
     let router: Arc<dyn InboundRouter> = Arc::clone(&userspace) as _;
     let core = Arc::clone(userspace.engine());
 
-    let mut box_rt = BoxRuntime::from_config(&cfg)?;
-    // [0] Before subscriptions and listeners whose TLS depends on system time.
-    if let Some(ntp) = &cfg.ntp {
-        let userspace = Arc::clone(&userspace);
-        box_rt.register_component(Arc::new(honk_core::ntp::NtpComponent::new(
-            ntp.clone(),
-            move || userspace.shared_outbounds(),
-        )));
-    }
-    // [1] Reject explicit eBPF inbound on non-eBPF/userspace builds; omit otherwise (S5).
-    if cfg.has_ebpf_inbound() {
-        box_rt.register_component(Arc::new(honk_core::box_runtime::EbpfInboundStub));
-    }
-    // [2] Inbounds (registered unconditionally so reloads can add listeners).
-    let userspace_inbounds: Vec<_> = cfg
-        .inbounds
-        .iter()
-        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
-        .cloned()
-        .collect();
-    box_rt.register_component(Arc::new(
-        InboundComponent::new(userspace_inbounds, Arc::clone(&router))
-            .with_certificate_providers(cfg.certificate_providers.clone()),
-    ));
-    // [3] Tailscale stays at PostStart (N8).
-    #[cfg(feature = "tailscale")]
-    if cfg.has_tailscales() {
-        box_rt.register_component(Arc::new(honk_core::box_runtime::TailscaleComponent::new(
-            Arc::clone(&core),
-        )));
-    }
-    // [4] Endpoints sharing EngineCore's live manager slot.
-    box_rt.register_component(Arc::new(
-        EndpointComponent::with_shared_manager(
-            Arc::clone(core.endpoints_handle()),
-            Arc::clone(&router),
-        )
-        .with_update_hook({
-            let core = Arc::clone(&core);
-            Arc::new(move |mgr| core.publish_endpoints_view(mgr))
-        }),
-    ));
-    // [5] Cache init, health checks, and subscription supervisor.
-    box_rt.register_component(Arc::new(EngineBackgroundComponent::new(Arc::clone(&core))));
+    let mut box_rt = assemble_box_runtime(
+        &cfg,
+        RuntimeAssembly {
+            core: Arc::clone(&core),
+            inbound_router: Arc::clone(&router),
+            inbound_slot: cfg
+                .has_ebpf_inbound()
+                .then(|| Arc::new(EbpfInboundStub) as Arc<dyn honk_adapter::Lifecycle>),
+            background: EngineBackgroundComponent::new(Arc::clone(&core)),
+        },
+    )?;
     #[cfg(feature = "clash_api")]
     let _clash_reload_task = {
         let (reload_requester, mut reload_rx) =
@@ -529,27 +496,19 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             Some(tokio::spawn(async move {
                 while let Some(answer) = reload_rx.recv().await {
                     let outcome = async {
-                        let raw = std::fs::read_to_string(&reload_path)
-                            .map_err(|_| honk_core::configuration::ActivationFailure::Rejected)?;
-                        honk_adapter::refuse_placeholder(&raw)
-                            .map_err(|_| honk_core::configuration::ActivationFailure::Rejected)?;
-                        let reload_path_str = launch::config_path_str(&reload_path)
-                            .map_err(|_| honk_core::configuration::ActivationFailure::Rejected)?;
-                        let mut new_cfg = honk_config::Config::from_file(reload_path_str)
-                            .map_err(|_| honk_core::configuration::ActivationFailure::Rejected)?;
-                        if let Err(err) = honk_config::inbound::synthesize_cli_tun(
-                            &mut new_cfg,
+                        let new_cfg = match honk_core::configuration::load_and_prepare_file_reload(
+                            &reload_path,
                             reload_cli_tun.as_ref(),
-                        ) {
-                            tracing::warn!(
-                                error = %err,
-                                "Clash reload rejected: CLI TUN synthesis conflict"
-                            );
-                            return Err(honk_core::configuration::ActivationFailure::Rejected);
-                        }
-                        honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg)
-                            .await
-                            .map_err(|_| honk_core::configuration::ActivationFailure::Rejected)?;
+                            true,
+                        )
+                        .await
+                        {
+                            Ok(cfg) => cfg,
+                            Err(err) => {
+                                tracing::warn!(error = %err, "Clash reload rejected");
+                                return Err(honk_core::configuration::ActivationFailure::Rejected);
+                            }
+                        };
                         match reload_core.reload_config(new_cfg, Vec::new()).await {
                             Ok(honk_adapter::ReloadOutcome::CommittedDegraded { generation }) => {
                                 Err(honk_core::configuration::ActivationFailure::Degraded(
@@ -568,33 +527,10 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
             None
         }
     };
-    #[cfg(not(feature = "clash_api"))]
-    anyhow::ensure!(
-        cfg.experimental.clash_api == honk_config::experimental::ClashApiConfig::default(),
-        "clash_api is not included in this build, rebuild with --features clash_api"
-    );
     #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
     if let Some(v2ray_api) = honk_clash_api::v2ray_api_component(&cfg, Arc::clone(&core))? {
         box_rt.register_component(v2ray_api);
     }
-    #[cfg(not(feature = "v2ray_api"))]
-    anyhow::ensure!(
-        cfg.api_services().next().is_none(),
-        "v2ray_api is not included in this build, rebuild with --features v2ray_api"
-    );
-    #[cfg(not(feature = "mcp"))]
-    anyhow::ensure!(
-        !cfg.mcp().is_some_and(|mcp| mcp.enabled),
-        "mcp is not included in this build, rebuild with --features mcp"
-    );
-    #[cfg(not(feature = "acme"))]
-    anyhow::ensure!(
-        !cfg.certificate_providers.iter().any(|provider| matches!(
-            provider,
-            honk_config::experimental::CertificateProviderConfig::Acme { .. }
-        )),
-        "acme is not included in this build, rebuild with --features acme"
-    );
     if let Some(obs) = native_observation
         && let Some(native_api) = honk_native_api::gateway::UnifiedNativeApiComponent::from_engine(
             &cfg,
@@ -641,35 +577,23 @@ async fn run_userspace_daemon(cli: DaemonCli, own_config: bool) -> anyhow::Resul
                 _ = tokio::signal::ctrl_c() => break,
                 _ = sigterm.recv() => break,
                 _ = sighup.recv() => {
-                    let Ok(path_str) = launch::config_path_str(&config_path) else {
-                        tracing::warn!(
-                            path = %config_path.display(),
-                            "SIGHUP reload: config path is not valid UTF-8"
-                        );
-                        continue;
-                    };
-                    match honk_config::Config::from_file(path_str) {
-                        Ok(mut new_cfg) => {
-                            if let Err(err) = honk_config::inbound::synthesize_cli_tun(
-                                &mut new_cfg,
-                                cli_tun.as_ref(),
-                            ) {
-                                tracing::warn!(error = %err, "SIGHUP reload rejected: CLI TUN synthesis conflict");
-                                continue;
+                    match honk_core::configuration::load_and_prepare_file_reload(
+                        &config_path,
+                        cli_tun.as_ref(),
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(new_cfg) => match userspace.reload(&new_cfg).await {
+                            Ok(()) => {
+                                purge_allocator_pages();
+                                info!(config = %config_path.display(), "SIGHUP configuration reloaded");
                             }
-                            if let Err(err) = honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await {
-                                tracing::warn!(error = %err, "SIGHUP reload: failed to prepare remote rule_sets");
-                                continue;
+                            Err(err) => {
+                                tracing::warn!(error = %err, "SIGHUP reload rejected; keeping active config")
                             }
-                            match userspace.reload(&new_cfg).await {
-                                Ok(()) => {
-                                    purge_allocator_pages();
-                                    info!(config = %config_path.display(), "SIGHUP configuration reloaded");
-                                }
-                                Err(err) => tracing::warn!(error = %err, "SIGHUP reload rejected; keeping active config"),
-                            }
-                        }
-                        Err(err) => tracing::warn!(error = %err, "SIGHUP reload: failed to parse config"),
+                        },
+                        Err(err) => tracing::warn!(error = %err, "SIGHUP reload rejected"),
                     }
                 }
             }

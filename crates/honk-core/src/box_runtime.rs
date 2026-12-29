@@ -587,6 +587,76 @@ impl Lifecycle for EngineBackgroundComponent {
     }
 }
 
+/// Runtime-specific slots supplied to [`assemble_box_runtime`].
+pub struct RuntimeAssembly {
+    pub core: Arc<crate::engine::EngineCore>,
+    pub inbound_router: Arc<dyn honk_inbound::InboundRouter>,
+    pub inbound_slot: Option<Arc<dyn Lifecycle>>,
+    pub background: EngineBackgroundComponent,
+}
+
+/// Assemble a [`BoxRuntime`] with components registered in exact `[0..=5]` order (N8, N9).
+pub fn assemble_box_runtime(
+    config: &Config,
+    assembly: RuntimeAssembly,
+) -> anyhow::Result<BoxRuntime> {
+    Ok(assemble_box_runtime_into(
+        BoxRuntime::from_config(config)?,
+        config,
+        assembly,
+    ))
+}
+
+pub(crate) fn assemble_box_runtime_into(
+    mut rt: BoxRuntime,
+    config: &Config,
+    assembly: RuntimeAssembly,
+) -> BoxRuntime {
+    // [0] Before subscriptions and listeners whose TLS depends on system time.
+    if let Some(ntp) = config.ntp.clone() {
+        let outbounds = assembly.core.shared_outbounds();
+        rt.register_component(Arc::new(crate::ntp::NtpComponent::new(ntp, move || {
+            outbounds.clone()
+        })));
+    }
+    // [1] Platform datapath inbound (eBPF component on gateway, stub when explicit on non-eBPF builds).
+    if let Some(inbound_slot) = assembly.inbound_slot {
+        rt.register_component(inbound_slot);
+    }
+    // [2] Inbounds (registered unconditionally so reloads can add listeners).
+    let userspace_inbounds: Vec<_> = config
+        .inbounds
+        .iter()
+        .filter(|i| i.kind() != honk_config::inbound::InboundType::Ebpf)
+        .cloned()
+        .collect();
+    rt.register_component(Arc::new(
+        InboundComponent::new(userspace_inbounds, Arc::clone(&assembly.inbound_router))
+            .with_certificate_providers(config.certificate_providers.clone()),
+    ));
+    // [3] Tailscale stays at PostStart (N8).
+    #[cfg(feature = "tailscale")]
+    if config.has_tailscales() {
+        rt.register_component(Arc::new(TailscaleComponent::new(Arc::clone(
+            &assembly.core,
+        ))));
+    }
+    // [4] Endpoints sharing EngineCore's live manager slot.
+    rt.register_component(Arc::new(
+        EndpointComponent::with_shared_manager(
+            Arc::clone(assembly.core.endpoints_handle()),
+            Arc::clone(&assembly.inbound_router),
+        )
+        .with_update_hook({
+            let core = Arc::clone(&assembly.core);
+            Arc::new(move |mgr| core.publish_endpoints_view(mgr))
+        }),
+    ));
+    // [5] Cache init, health checks, and subscription supervisor.
+    rt.register_component(Arc::new(assembly.background));
+    rt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1433,6 +1503,75 @@ mod tests {
             err.to_string()
                 .contains("eBPF inbound is not included in this build"),
             "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn assemble_box_runtime_registers_components_in_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let base_cfg = Config::from_json_str(
+            &serde_json::json!({
+                "experimental": {"runtime": {"data_dir": directory.path()}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut cfg = base_cfg.clone();
+        cfg.ntp = Some(honk_config::ntp::NtpConfig::default());
+        #[cfg(feature = "tailscale")]
+        cfg.push_tailscale(honk_config::tailscale::TailscaleConfig::default());
+
+        let userspace = Arc::new(
+            crate::userspace::UserspaceRouter::from_config(&base_cfg, None, None).unwrap(),
+        );
+        let core = Arc::clone(userspace.engine());
+        let inbound_router: Arc<dyn honk_inbound::InboundRouter> = Arc::clone(&userspace) as _;
+
+        let with_slot = assemble_box_runtime(
+            &cfg,
+            RuntimeAssembly {
+                core: Arc::clone(&core),
+                inbound_router: Arc::clone(&inbound_router),
+                inbound_slot: Some(Arc::new(EbpfInboundStub)),
+                background: EngineBackgroundComponent::new(Arc::clone(&core)),
+            },
+        )
+        .expect("assemble with inbound slot");
+        let names: Vec<&str> = with_slot.components.iter().map(|c| c.name()).collect();
+        let expected: &[&str] = if cfg!(feature = "tailscale") {
+            &[
+                "ntp",
+                "ebpf_inbound",
+                "inbounds",
+                "tailscale",
+                "endpoints",
+                "engine_background",
+            ]
+        } else {
+            &[
+                "ntp",
+                "ebpf_inbound",
+                "inbounds",
+                "endpoints",
+                "engine_background",
+            ]
+        };
+        assert_eq!(names, expected);
+
+        let minimal = assemble_box_runtime(
+            &base_cfg,
+            RuntimeAssembly {
+                core: Arc::clone(&core),
+                inbound_router,
+                inbound_slot: None,
+                background: EngineBackgroundComponent::new(core),
+            },
+        )
+        .expect("assemble without optional components");
+        let minimal_names: Vec<&str> = minimal.components.iter().map(|c| c.name()).collect();
+        assert_eq!(
+            minimal_names,
+            ["inbounds", "endpoints", "engine_background"]
         );
     }
 }
