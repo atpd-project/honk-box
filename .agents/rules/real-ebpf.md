@@ -13,11 +13,11 @@ Read with: `AGENTS.md` (Technology stack, Current validation guidance); `datapat
 
 The proxy engine (library `honk_core` + `honk-core` binary). Cargo features:
 
-- `default = ["clash-api", "jemalloc", "rprx"]`
-- `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+; otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
-- `clash-api` — Clash-compatible REST/WS API (pulls in optional axum/tower-http).
-- `native-api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native-api` (or `native-ui`); the full and `-native-api` release artifacts include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
-- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash-api,ebpf,rprx,native-ui"` for the release capabilities with stock malloc. `native-ui` embeds both pinned doona editions and requires the absolute standard directory `HONK_DOONA_DIR` plus its `-lite` sibling (`export HONK_DOONA_DIR=$(ci/fetch-doona.sh)`); use `native-api` instead only when embedded hosting (`ui: embedded` or `ui: embedded-lite`, the lighter doona lite preview edition; both need `native-ui`) is not needed.
+- `default = ["clash_api", "jemalloc", "rprx"]`
+- `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+ (Android NDK builds: 6.1+ via `clsact` TC fallback when `TCX` is unavailable); otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
+- `clash_api` — Clash-compatible REST/WS API (pulls in optional axum/tower-http).
+- `native_api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native_api`; the Linux gateway and Android releases include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
+- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash_api,ebpf,rprx,native_api"` for the release capabilities with stock malloc.
 - `rprx` — forwards to `honk-outbound/rprx`: registers VLESS (VLESS Encryption and xtls-rprx-vision) and VMess handlers; without it VLESS/VMess nodes parse fine but fail at dial with "No handler for protocol".
 
 Score is always compiled, without a Cargo feature; omitted policy selects Selector.
@@ -29,6 +29,9 @@ and direct-finality permission captured from the caller's Rule-mode flags.
 Only domain-independent live prefixes may use that permission; Global retains
 its previous handoff/sniff authority. Keep the 128-byte input/328-byte witness
 sizes and reject old `mac_present` objects through nested-input BTF validation.
+Bits 16..23 carry the Clash mode id from the same flags snapshot
+(`ROUTING_INPUT_MODE_*` equals `DATAPATH_FLAG_MODE_*`); `routing_test` reads it
+from `DATAPATH_FLAGS_MAP`, so VM cases set the map per mode.
 
 Native routing keeps domain resolution in the prologue for `domain_final`.
 Complete positive/negative port conditions precede the other conditions within
@@ -64,6 +67,17 @@ Required cgroup attachment failure aborts startup. Discover cgroup mounts throug
 `/proc/thread-self/mounts`; root-cgroup tests require a disposable VM, because
 private mount/network namespaces do not isolate cgroup BPF attachment.
 
+Android leaves the five netd identity hooks intact and synchronously registers
+only honk-owned sockets in SOCKET_IDENTITY before I/O; failed registration blocks
+that operation. A duplicated map FD lives until hook detachment. The Android-only
+WAN own-PID bypass precedes tuple publication and drops pending-mark traffic.
+Android real startup/reload rejects LAN, pname and nonzero direct marks. Host
+forwarding/buffer ceilings and interface sysctls are preserved; dae0/daens remain
+owned. Android NDK builds admit 6.1+ through the shared backend/phase-0 guard and fall back from `TCX` to owned `clsact` `cls_bpf` filters when `TCX` is unsupported;
+ordinary Linux retains 6.12. Capability, object and ownership checks remain
+mandatory. Admission and anonymous loads do not substitute for device forwarding
+evidence; see `ANDROID-66-EVIDENCE.md` at the repository root.
+
 `just test-routing` and `just test-netns` both use the existing disposable VM
 gate (`.github/ci/run-vm-gate.sh floor`); `test-netns` retains `test-routing` as
 its dependency and boots only one guest. The complete routing suite also has
@@ -95,8 +109,8 @@ Keep every object map unpinned, including allocator maps; core owns explicit pin
 # Requires Linux kernel 6.12+, clang/llvm/libbpf headers, nightly + bpf-linker.
 # build.rs auto-builds the eBPF object on first build (~30s).
 cargo build --release -p honk-core --features ebpf
-sudo ./target/release/honk-core --config /etc/honk/config.dae          # embedded object
-sudo ./target/release/honk-core --config c.dae --bpf-object /path.o    # external object
+sudo ./target/release/honk-core --config /etc/honk/config.json         # embedded object
+sudo ./target/release/honk-core --config c.json --bpf-object /path.o   # external object
 ```
 
 NFQUEUE activation, mock/preflight fallback, and restart requirements: `configuration.md`.
@@ -104,7 +118,7 @@ NFQUEUE activation, mock/preflight fallback, and restart requirements: `configur
 Dev without kernel eBPF (unprivileged):
 
 ```bash
-cargo run --release -p honk-core -- --config config.min.dae --mock-ebpf
+cargo run --release -p honk-core -- --config config.min.json --mock-ebpf
 ```
 
 ### eBPF program standalone
