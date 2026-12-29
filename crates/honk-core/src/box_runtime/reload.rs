@@ -648,6 +648,10 @@ impl SwapOps for EndpointOps {
     fn prevalidate(cfg: &EndpointCfg) -> anyhow::Result<()> {
         honk_endpoint::prevalidate(cfg)
     }
+    #[cfg_attr(
+        not(any(feature = "wireguard", feature = "tailscale")),
+        allow(unreachable_code)
+    )]
     async fn start(
         &self,
         config: EndpointCfg,
