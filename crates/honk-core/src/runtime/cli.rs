@@ -291,11 +291,7 @@ pub async fn handle_clash_command_with_native(
             let config = read_config()?;
             config.validate()?;
             honk_transport::util::init_bypass_mark(config.ebpf_inbound().effective_so_mark())?;
-            honk_transport::bootstrap::set_global(
-                honk_transport::bootstrap::BootstrapResolver::parse(
-                    config.routing.default_domain_resolver_server(),
-                ),
-            );
+            crate::install_bootstrap_resolver(&config)?;
             let target_node = config
                 .nodes()
                 .find(|n| n.name == *node)

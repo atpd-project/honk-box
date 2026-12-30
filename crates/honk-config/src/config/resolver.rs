@@ -1,11 +1,127 @@
 //! Whether the DNS server that a `domain_resolver` names can be asked at all.
 
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use super::Config;
 use crate::dns::{DnsUpstream, lookup_chain};
 use crate::node::{Group, Node};
+use crate::types::DnsProtocol;
+
+/// Error resolving `route.default_domain_resolver` to a direct numeric UDP/TCP endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DefaultDomainResolverError {
+    #[error("route.default_domain_resolver must not be empty")]
+    Empty,
+    #[error(
+        "route.default_domain_resolver literal must be a valid [udp://|tcp://]IP:port endpoint"
+    )]
+    MalformedLiteral,
+    #[error("route.default_domain_resolver references an undeclared dns server tag")]
+    UnknownTag,
+    #[error(
+        "route.default_domain_resolver references a dns server with an unsupported bootstrap protocol (expected plain udp or tcp)"
+    )]
+    UnsupportedServerProtocol,
+    #[error(
+        "route.default_domain_resolver references a dns server without a numeric IP endpoint; hostname endpoints cannot bootstrap themselves"
+    )]
+    NonNumericServerEndpoint,
+}
+
+impl DefaultDomainResolverError {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::UnknownTag => "unknown-default-domain-resolver",
+            Self::Empty
+            | Self::MalformedLiteral
+            | Self::UnsupportedServerProtocol
+            | Self::NonNumericServerEndpoint => "invalid-default-domain-resolver",
+        }
+    }
+
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Empty => "route.default_domain_resolver must not be empty",
+            Self::MalformedLiteral => {
+                "route.default_domain_resolver literal must be a valid [udp://|tcp://]IP:port endpoint"
+            }
+            Self::UnknownTag => {
+                "route.default_domain_resolver references an undeclared dns server tag"
+            }
+            Self::UnsupportedServerProtocol => {
+                "route.default_domain_resolver references a dns server with an unsupported bootstrap protocol (expected plain udp or tcp)"
+            }
+            Self::NonNumericServerEndpoint => {
+                "route.default_domain_resolver references a dns server without a numeric IP endpoint; hostname endpoints cannot bootstrap themselves"
+            }
+        }
+    }
+}
+
+impl Config {
+    /// Resolves `route.default_domain_resolver` to a direct numeric `[udp://|tcp://]IP:port`
+    /// endpoint.
+    ///
+    /// Accepts either a literal numeric endpoint (`IP:port`, `[IPv6]:port`, `udp://IP:port`,
+    /// `tcp://IP:port`) or a tag referencing a declared plain `udp`/`tcp` server in
+    /// `dns.servers[]` with a numeric IP endpoint. Fails closed on empty values, unknown tags,
+    /// malformed literals, unsupported protocols, and hostname endpoints.
+    pub fn resolve_default_domain_resolver(
+        &self,
+    ) -> Result<Option<String>, DefaultDomainResolverError> {
+        let Some(resolver) = self.routing.default_domain_resolver.as_ref() else {
+            return Ok(None);
+        };
+        let raw = resolver.server().trim();
+        if raw.is_empty() {
+            return Err(DefaultDomainResolverError::Empty);
+        }
+        if let Some((scheme, rest)) = raw.split_once("://") {
+            let prefix = if scheme.eq_ignore_ascii_case("udp") {
+                "udp"
+            } else if scheme.eq_ignore_ascii_case("tcp") {
+                "tcp"
+            } else {
+                return Err(DefaultDomainResolverError::MalformedLiteral);
+            };
+            let addr = rest
+                .parse::<SocketAddr>()
+                .map_err(|_| DefaultDomainResolverError::MalformedLiteral)?;
+            return Ok(Some(format!("{prefix}://{addr}")));
+        }
+        if let Ok(addr) = raw.parse::<SocketAddr>() {
+            return Ok(Some(addr.to_string()));
+        }
+        if let Some(upstream) = self
+            .dns
+            .upstreams()
+            .into_iter()
+            .rfind(|upstream| upstream.name == raw)
+        {
+            let prefix = match upstream.protocol {
+                DnsProtocol::Udp => "udp",
+                DnsProtocol::Tcp => "tcp",
+                _ => return Err(DefaultDomainResolverError::UnsupportedServerProtocol),
+            };
+            let addr = upstream
+                .address
+                .trim()
+                .parse::<SocketAddr>()
+                .map_err(|_| DefaultDomainResolverError::NonNumericServerEndpoint)?;
+            return Ok(Some(format!("{prefix}://{addr}")));
+        }
+        if raw.parse::<IpAddr>().is_ok()
+            || raw.contains(':')
+            || raw.contains('[')
+            || raw.contains(']')
+            || raw.contains('/')
+        {
+            return Err(DefaultDomainResolverError::MalformedLiteral);
+        }
+        Err(DefaultDomainResolverError::UnknownTag)
+    }
+}
 
 /// Finds the servers that can be asked before any proxy is up, then those behind proxies that
 /// need no more than these, and so on. What is left waits for its own answer.

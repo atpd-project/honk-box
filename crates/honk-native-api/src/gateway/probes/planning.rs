@@ -102,11 +102,16 @@ pub(super) async fn capture(state: &NativeState, request: ProbeRequest) -> Resul
     let manager = state.group_manager.read().clone();
     let registry = state.runtime_registry.read().clone();
     let identity = state.observation.core.catalog.snapshot();
+    let bootstrap = match config.resolve_default_domain_resolver() {
+        Ok(Some(endpoint)) => Some(
+            honk_transport::bootstrap::BootstrapResolver::parse(&endpoint).ok_or_else(invalid)?,
+        ),
+        Ok(None) => None,
+        Err(_) => return Err(invalid()),
+    };
     let dns = state
         .dns
-        .pin_name_resolution(honk_transport::bootstrap::BootstrapResolver::parse(
-            config.routing.default_domain_resolver_server(),
-        ))
+        .pin_name_resolution(bootstrap)
         .map_err(|_| state.require_running().err().unwrap_or_else(unavailable))?;
     let result = plan(state, request, config, manager, registry, identity, dns);
     drop(config_guard);

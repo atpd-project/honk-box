@@ -29,25 +29,35 @@ use wire::{
 };
 
 /// A direct DNS server used to resolve proxy-server hostnames.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootstrapResolver {
     server: SocketAddr,
     use_tcp: bool,
 }
 
 impl BootstrapResolver {
-    /// Parse `8.8.8.8:53`, `udp://8.8.8.8:53` or `tcp://8.8.8.8:53`.
+    /// Parse `8.8.8.8:53`, `[2001:4860:4860::8888]:53`, `udp://...` or `tcp://...`.
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
         if s.is_empty() {
             return None;
         }
         let (use_tcp, rest) = match s.split_once("://") {
-            Some((scheme, rest)) => (scheme.eq_ignore_ascii_case("tcp"), rest),
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("tcp") => (true, rest),
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("udp") => (false, rest),
+            Some(_) => return None,
             None => (false, s),
         };
         let server: SocketAddr = rest.parse().ok()?;
         Some(Self { server, use_tcp })
+    }
+
+    pub const fn server(&self) -> SocketAddr {
+        self.server
+    }
+
+    pub const fn uses_tcp(&self) -> bool {
+        self.use_tcp
     }
 }
 

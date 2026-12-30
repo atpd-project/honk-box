@@ -78,6 +78,34 @@ pub fn install_roots(config: &honk_config::Config) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Resolve `route.default_domain_resolver` to a [`honk_transport::bootstrap::BootstrapResolver`],
+/// failing closed on invalid or non-numeric configurations rather than falling back to system DNS.
+pub fn resolve_bootstrap_resolver(
+    config: &honk_config::Config,
+) -> anyhow::Result<Option<honk_transport::bootstrap::BootstrapResolver>> {
+    let Some(endpoint) = config.resolve_default_domain_resolver()? else {
+        return Ok(None);
+    };
+    let resolver =
+        honk_transport::bootstrap::BootstrapResolver::parse(&endpoint).ok_or_else(|| {
+            anyhow::anyhow!(
+                "resolved route.default_domain_resolver '{}' is not a valid bootstrap endpoint",
+                endpoint
+            )
+        })?;
+    Ok(Some(resolver))
+}
+
+/// Install (or clear) the process-wide bootstrap resolver from `config`.
+/// Call before any remote rule-set fetch, subscription fetch, or outbound dial.
+pub fn install_bootstrap_resolver(
+    config: &honk_config::Config,
+) -> anyhow::Result<Option<honk_transport::bootstrap::BootstrapResolver>> {
+    let resolver = resolve_bootstrap_resolver(config)?;
+    honk_transport::bootstrap::set_global(resolver);
+    Ok(resolver)
+}
+
 #[cfg(not(all(unix, feature = "ebpf")))]
 pub const VERSION: &str = env!("HONK_VERSION");
 #[cfg(not(all(unix, feature = "ebpf")))]

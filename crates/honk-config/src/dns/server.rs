@@ -282,6 +282,7 @@ fn deserialize_dns_server_headers<'de, D: serde::Deserializer<'de>>(
 }
 
 fn format_dns_host_port(host: &str, port: u16) -> String {
+    let host = host.trim();
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {

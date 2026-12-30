@@ -587,12 +587,29 @@ impl ControlPlane {
         let idle_groups = idle_group_registrations(&new_config);
         let check_urls = group_check_url_registrations(&new_config);
         extend_route_health_dependencies(&new_config, &new_group_manager, &mut new_outbound_id_map);
-        let bootstrap = new_config
-            .routing
-            .default_domain_resolver_server()
-            .to_owned();
-        let direct_target = super::direct_check_addr(&bootstrap);
-        let bootstrap_resolver = honk_transport::bootstrap::BootstrapResolver::parse(&bootstrap);
+        let bootstrap = match new_config.resolve_default_domain_resolver() {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                warn!(%error, "Rejected reload with invalid route.default_domain_resolver");
+                self.stop_reload_rejection_if_healthy(drain);
+                return Ok(ReloadOutcome::Rejected);
+            }
+        };
+        let direct_target = super::direct_check_addr(bootstrap.as_deref().unwrap_or(""));
+        let bootstrap_resolver = match bootstrap.as_deref() {
+            Some(endpoint) => match honk_transport::bootstrap::BootstrapResolver::parse(endpoint) {
+                Some(resolver) => Some(resolver),
+                None => {
+                    warn!(
+                        endpoint,
+                        "Rejected reload with unparseable resolved route.default_domain_resolver"
+                    );
+                    self.stop_reload_rejection_if_healthy(drain);
+                    return Ok(ReloadOutcome::Rejected);
+                }
+            },
+            None => None,
+        };
         let policy_changed = !rule_sets_unchanged || {
             let previous = self.core.state.runtime_registry.read().clone();
             routing_policy_changed(&current_config, &new_config, |id| {

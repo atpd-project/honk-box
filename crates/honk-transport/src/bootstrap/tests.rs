@@ -4,14 +4,26 @@ use std::net::Ipv4Addr;
 #[test]
 fn test_parse_resolver() {
     let r = BootstrapResolver::parse("udp://8.8.8.8:53").unwrap();
-    assert_eq!(r.server, "8.8.8.8:53".parse().unwrap());
-    assert!(!r.use_tcp);
+    assert_eq!(r.server(), "8.8.8.8:53".parse().unwrap());
+    assert!(!r.uses_tcp());
     let r = BootstrapResolver::parse("tcp://1.1.1.1:53").unwrap();
-    assert!(r.use_tcp);
+    assert!(r.uses_tcp());
     let r = BootstrapResolver::parse("9.9.9.9:53").unwrap();
-    assert!(!r.use_tcp);
+    assert!(!r.uses_tcp());
+    let r = BootstrapResolver::parse("[2001:4860:4860::8888]:53").unwrap();
+    assert_eq!(r.server(), "[2001:4860:4860::8888]:53".parse().unwrap());
+    assert!(!r.uses_tcp());
+    let r = BootstrapResolver::parse("udp://[2001:4860:4860::8888]:53").unwrap();
+    assert_eq!(r.server(), "[2001:4860:4860::8888]:53".parse().unwrap());
+    assert!(!r.uses_tcp());
+    let r = BootstrapResolver::parse("tcp://[2001:4860:4860::8888]:5353").unwrap();
+    assert_eq!(r.server(), "[2001:4860:4860::8888]:5353".parse().unwrap());
+    assert!(r.uses_tcp());
     assert!(BootstrapResolver::parse("").is_none());
     assert!(BootstrapResolver::parse("not-an-addr").is_none());
+    assert!(BootstrapResolver::parse("https://1.1.1.1:443").is_none());
+    assert!(BootstrapResolver::parse("tls://1.1.1.1:853").is_none());
+    assert!(BootstrapResolver::parse("2001:4860:4860::8888:53").is_none());
 }
 
 #[test]

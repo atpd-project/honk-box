@@ -1164,15 +1164,6 @@ impl RoutingOutbound {
     }
 }
 
-impl RoutingConfig {
-    pub fn default_domain_resolver_server(&self) -> &str {
-        self.default_domain_resolver
-            .as_ref()
-            .map(DomainResolverConfig::server)
-            .unwrap_or("")
-    }
-}
-
 /// Routing configuration (`"route"`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutingConfig {

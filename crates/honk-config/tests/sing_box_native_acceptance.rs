@@ -548,3 +548,156 @@ fn builtin_outbounds_answer_to_their_own_tags() {
     assert_eq!(group.final_outbound.as_deref(), Some("direct"));
     config.validate().unwrap();
 }
+
+#[test]
+fn default_domain_resolver_resolves_tags_literals_ipv6_and_fails_closed() {
+    use honk_config::config::DefaultDomainResolverError;
+
+    // 1. Tag forms: UDP IPv4 (default & explicit port), TCP IPv4, UDP/TCP IPv6 (bare & bracketed), structured object.
+    let tag_cases = [
+        (
+            r#"{
+              "dns": { "servers": [{ "type": "udp", "tag": "bootstrap", "server": "223.5.5.5" }] },
+              "route": { "default_domain_resolver": "bootstrap" }
+            }"#,
+            "udp://223.5.5.5:53",
+        ),
+        (
+            r#"{
+              "dns": { "servers": [{ "type": "udp", "tag": "bootstrap", "server": "223.5.5.5", "server_port": 5353 }] },
+              "route": { "default_domain_resolver": { "server": "bootstrap", "strategy": "prefer_ipv4" } }
+            }"#,
+            "udp://223.5.5.5:5353",
+        ),
+        (
+            r#"{
+              "dns": { "servers": [{ "type": "tcp", "tag": "boot-tcp", "server": "1.1.1.1", "server_port": 5353 }] },
+              "route": { "default_domain_resolver": "boot-tcp" }
+            }"#,
+            "tcp://1.1.1.1:5353",
+        ),
+        (
+            r#"{
+              "dns": { "servers": [{ "type": "udp", "tag": "boot-v6", "server": "2001:4860:4860::8888" }] },
+              "route": { "default_domain_resolver": "boot-v6" }
+            }"#,
+            "udp://[2001:4860:4860::8888]:53",
+        ),
+        (
+            r#"{
+              "dns": { "servers": [{ "type": "tcp", "tag": "boot-v6b", "server": "[2001:4860:4860::8888]", "server_port": 5353 }] },
+              "route": { "default_domain_resolver": "boot-v6b" }
+            }"#,
+            "tcp://[2001:4860:4860::8888]:5353",
+        ),
+    ];
+    for (json, expected) in tag_cases {
+        let cfg = Config::from_json_str(json).expect("valid tag config must parse");
+        cfg.validate().expect("valid tag config must validate");
+        assert_eq!(
+            cfg.resolve_default_domain_resolver().unwrap().as_deref(),
+            Some(expected),
+            "json={json}"
+        );
+    }
+
+    // 2. Literal numeric endpoints (IPv4 and bracketed IPv6, bare/udp/tcp) keep backward compatibility.
+    for (literal, expected) in [
+        ("223.5.5.5:53", "223.5.5.5:53"),
+        ("udp://223.5.5.5:53", "udp://223.5.5.5:53"),
+        ("tcp://1.1.1.1:53", "tcp://1.1.1.1:53"),
+        ("[2001:4860:4860::8888]:53", "[2001:4860:4860::8888]:53"),
+        (
+            "udp://[2001:4860:4860::8888]:53",
+            "udp://[2001:4860:4860::8888]:53",
+        ),
+        (
+            "tcp://[2001:4860:4860::8888]:5353",
+            "tcp://[2001:4860:4860::8888]:5353",
+        ),
+    ] {
+        let json = format!(r#"{{"route":{{"default_domain_resolver":"{literal}"}}}}"#);
+        let cfg = Config::from_json_str(&json).expect("literal config must parse");
+        cfg.validate().expect("literal config must validate");
+        assert_eq!(
+            cfg.resolve_default_domain_resolver().unwrap().as_deref(),
+            Some(expected),
+            "literal={literal}"
+        );
+    }
+
+    // 3. Omitted resolver returns Ok(None).
+    let unset = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    assert_eq!(unset.resolve_default_domain_resolver(), Ok(None));
+
+    // 4. Fail-closed errors: unknown tag, hostname endpoint, unsupported protocol, malformed literals, empty.
+    let invalid_cases = [
+        (
+            r#"{"dns":{"servers":[{"type":"udp","tag":"ok","server":"1.1.1.1"}]},"route":{"default_domain_resolver":"missing-dns"}}"#,
+            DefaultDomainResolverError::UnknownTag,
+            "unknown-default-domain-resolver",
+        ),
+        (
+            r#"{"dns":{"servers":[{"type":"udp","tag":"host-dns","server":"dns.alidns.com"}]},"route":{"default_domain_resolver":"host-dns"}}"#,
+            DefaultDomainResolverError::NonNumericServerEndpoint,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"dns":{"servers":[{"type":"https","tag":"doh","server":"1.1.1.1"}]},"route":{"default_domain_resolver":"doh"}}"#,
+            DefaultDomainResolverError::UnsupportedServerProtocol,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"dns":{"servers":[{"type":"tls","tag":"dot","server":"1.1.1.1"}]},"route":{"default_domain_resolver":"dot"}}"#,
+            DefaultDomainResolverError::UnsupportedServerProtocol,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"dns":{"servers":[{"type":"local","tag":"sys"}]},"route":{"default_domain_resolver":"sys"}}"#,
+            DefaultDomainResolverError::UnsupportedServerProtocol,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":"223.5.5.5"}}"#,
+            DefaultDomainResolverError::MalformedLiteral,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":"2001:4860:4860::8888:53"}}"#,
+            DefaultDomainResolverError::MalformedLiteral,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":"https://1.1.1.1:443"}}"#,
+            DefaultDomainResolverError::MalformedLiteral,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":"udp://dns.alidns.com:53"}}"#,
+            DefaultDomainResolverError::MalformedLiteral,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":"223.5.5.5:99999"}}"#,
+            DefaultDomainResolverError::MalformedLiteral,
+            "invalid-default-domain-resolver",
+        ),
+        (
+            r#"{"route":{"default_domain_resolver":""}}"#,
+            DefaultDomainResolverError::Empty,
+            "invalid-default-domain-resolver",
+        ),
+    ];
+    for (json, expected_err, expected_code) in invalid_cases {
+        let cfg = Config::from_json_str(json).expect("invalid resolver config must still parse");
+        assert_eq!(
+            cfg.resolve_default_domain_resolver(),
+            Err(expected_err),
+            "json={json}"
+        );
+        let detailed = cfg
+            .validate_detailed(&honk_config::diagnostic::DiagnosticSources::new(None).root())
+            .expect_err("invalid default_domain_resolver must fail validation");
+        assert_eq!(detailed.diagnostic.code, expected_code, "json={json}");
+    }
+}
