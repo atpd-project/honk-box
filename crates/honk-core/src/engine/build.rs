@@ -669,6 +669,7 @@ impl EngineCore {
         let started_config = Arc::new(cfg.clone());
         let has_ebpf_inbound = cfg.has_ebpf_inbound();
         let active_cfg = with_tailnet_nodes(cfg);
+        crate::install_bootstrap_resolver(&active_cfg)?;
         let authorizations = SubscriptionAuthorizations::new(&active_cfg.subscriptions)?;
         let source = DiagnosticSources::new(None).root();
         if has_ebpf_inbound {
