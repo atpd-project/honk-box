@@ -8,7 +8,9 @@ Supports both legacy flat layout (runs/<run-id>/) and structured layout
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -32,6 +34,37 @@ REPORT_FILES = {
 }
 SHA_RE = re.compile(r"\(([0-9a-f]{7,40})\)")
 DATE_RE = re.compile(r"(20\d{2})(\d{2})(\d{2})")
+
+
+def is_shallow_repo(repo: Path) -> bool:
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", str(repo), "rev-parse", "--is-shallow-repository"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+        return out == "true"
+    except Exception:
+        return True
+
+
+def load_existing_index(repo: Path) -> dict[str, dict[str, str]]:
+    """Preserve recorded date/commit from existing index.json during shallow CI runs."""
+    index_file = repo / "index.json"
+    if not index_file.is_file():
+        return {}
+    try:
+        data = json.loads(index_file.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    prev: dict[str, dict[str, str]] = {}
+    for entry in data.get("runs", []):
+        if isinstance(entry, dict) and entry.get("path"):
+            prev[str(entry["path"])] = {
+                "date": str(entry.get("date", "")),
+                "commit": str(entry.get("commit", "")),
+            }
+    return prev
 
 
 def git_run_history(repo: Path) -> dict[str, dict[str, str]]:
@@ -112,10 +145,20 @@ def extract_commit(subject: str, meta_honk: str | None) -> str:
     return ""
 
 
-def parse_entry(repo: Path, suite: str, run_id: str, path: Path, hist: dict[str, dict[str, str]]) -> dict[str, Any]:
+def parse_entry(
+    repo: Path,
+    suite: str,
+    run_id: str,
+    path: Path,
+    hist: dict[str, dict[str, str]],
+    prev: dict[str, dict[str, str]] | None = None,
+    overrides: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
     rel = path.relative_to(repo).as_posix()
     h = hist.get(rel, {})
-    date = h.get("date", "")
+    p = (prev or {}).get(rel, {})
+    ov = (overrides or {}).get(rel, {})
+    date = ov.get("date") or h.get("date") or p.get("date", "")
     if not date:
         dm = DATE_RE.search(run_id)
         if dm:
@@ -194,7 +237,7 @@ def parse_entry(repo: Path, suite: str, run_id: str, path: Path, hist: dict[str,
     else:
         note = f"missing {report_name}"
 
-    commit = extract_commit(subject, honk_ver)
+    commit = ov.get("commit") or extract_commit(subject, honk_ver) or p.get("commit", "")
     return {
         "suite": suite,
         "run_id": run_id,
@@ -286,10 +329,14 @@ def render_readme(by_suite: dict[str, list[dict[str, Any]]], total: int, reviews
     return "\n".join(lines)
 
 
-def build_index(repo: Path) -> dict[str, Any]:
-    hist = git_run_history(repo)
+def build_index(
+    repo: Path,
+    overrides: dict[str, dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    prev = load_existing_index(repo)
+    hist = {} if is_shallow_repo(repo) else git_run_history(repo)
     discovered = discover_runs(repo / "runs")
-    entries = [parse_entry(repo, s, rid, p, hist) for s, rid, p in discovered]
+    entries = [parse_entry(repo, s, rid, p, hist, prev, overrides) for s, rid, p in discovered]
     # Sort newest first: date desc, numeric run_id desc where applicable, run_id desc
     def sort_key(e: dict[str, Any]) -> tuple[str, int, str]:
         rid = e["run_id"]
@@ -310,10 +357,32 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", default=".", help="Path to bench branch worktree")
     parser.add_argument("--check", action="store_true", help="Fail if index.json is missing or stale")
+    parser.add_argument(
+        "--new-run",
+        default=os.environ.get("BENCH_NEW_RUN", ""),
+        help="Relative path of a newly archived uncommitted run (e.g. runs/windows-12345)",
+    )
+    parser.add_argument(
+        "--date",
+        default=os.environ.get("BENCH_NEW_DATE", ""),
+        help="Archive date (YYYY-MM-DD) for --new-run (defaults to today UTC)",
+    )
+    parser.add_argument(
+        "--commit",
+        default=os.environ.get("BENCH_NEW_COMMIT", ""),
+        help="Source commit SHA for --new-run",
+    )
     args = parser.parse_args()
     repo = Path(args.repo).resolve()
 
-    index_data = build_index(repo)
+    overrides: dict[str, dict[str, str]] = {}
+    if args.new_run:
+        rel = args.new_run.strip().strip("/")
+        ov_date = args.date.strip() or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        ov_commit = args.commit.strip()[:12]
+        overrides[rel] = {"date": ov_date, "commit": ov_commit}
+
+    index_data = build_index(repo, overrides=overrides)
     index_json = json.dumps(index_data, indent=2, ensure_ascii=False) + "\n"
     index_file = repo / "index.json"
 
