@@ -3,7 +3,38 @@
 use super::{FlowRouter, source::*};
 use honk_inbound::{InboundMeta, TargetAddr};
 use honk_router::{CompiledPredicate, ConnectionInfo, ResolvedName, Router, Sniffed, dial_addrs};
-use std::{io, net::IpAddr, net::SocketAddr, sync::Arc};
+use std::{borrow::Cow, io, net::IpAddr, net::SocketAddr, ops::Deref, sync::Arc};
+
+/// Stack-inline address list avoiding per-connection `Vec` allocations on the
+/// single-IP direct fast path while remaining slice-compatible.
+#[derive(Debug)]
+pub(crate) enum DialAddrs {
+    Empty,
+    One(SocketAddr),
+    Many(Vec<SocketAddr>),
+}
+
+impl DialAddrs {
+    fn from_ips(ips: &[IpAddr], port: u16) -> Self {
+        match ips {
+            [] => Self::Empty,
+            [ip] => Self::One(SocketAddr::new(*ip, port)),
+            many => Self::Many(map_ips(many, port)),
+        }
+    }
+}
+
+impl Deref for DialAddrs {
+    type Target = [SocketAddr];
+
+    fn deref(&self) -> &[SocketAddr] {
+        match self {
+            Self::Empty => &[],
+            Self::One(addr) => std::slice::from_ref(addr),
+            Self::Many(addrs) => addrs.as_slice(),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct RouteReq<'a>(
@@ -18,18 +49,21 @@ pub(crate) struct FlowDecision {
     pub(crate) snapshot: Arc<FlowSnapshot>,
     pub(crate) reloads: u64,
     pub(crate) outbound: ResolvedOutbound,
-    pub(crate) rule_desc: String,
+    pub(crate) rule_desc: Option<Cow<'static, str>>,
     pub(crate) selection_chain: Vec<String>,
     pub(crate) resolved: Vec<ResolvedName>,
     pub(crate) pre_resolved: Option<Vec<IpAddr>>,
     pub(crate) dial_target: TargetAddr,
 }
 
+pub(crate) fn rule_desc_cow(m: Option<&honk_router::RouteMatch<'_>>) -> Cow<'static, str> {
+    m.map_or(Cow::Borrowed("Fallback"), |r| {
+        Cow::Owned(format!("{}:{}", r.rule_type, r.rule_payload))
+    })
+}
+
 pub(crate) fn rule_desc(m: Option<&honk_router::RouteMatch<'_>>) -> String {
-    m.map_or_else(
-        || "Fallback".into(),
-        |r| format!("{}:{}", r.rule_type, r.rule_payload),
-    )
+    rule_desc_cow(m).into_owned()
 }
 
 pub(crate) fn build_info(
@@ -114,26 +148,21 @@ impl FlowSnapshot {
         res: Vec<ResolvedName>,
         pre: Option<Vec<IpAddr>>,
         fail: bool,
+        need_rule_desc: bool,
     ) -> io::Result<FlowDecision> {
         let (dom, base) = match req.1 {
             TargetAddr::Domain(h, _) => (Some(h.as_str()), None),
             TargetAddr::Ip(a) => (None, Some(a.ip())),
         };
-        let (host, port, dips) = (req.1.host_string(), req.1.port(), dial_addrs(&res));
+        let (port, dips) = (req.1.port(), dial_addrs(&res));
         let ip = base
             .or_else(|| dips.and_then(<[_]>::first).copied())
             .or_else(|| pre.as_deref().and_then(<[_]>::first).copied());
         let (act, hit) =
             self.router
                 .route_action(&build_info(req, dom, ip, self.mode.mode_id, &res));
-        let (outbound, selection_chain) = self.resolve_outbound(
-            self.mode_override(act, hit.is_some()),
-            dom,
-            &host,
-            ip,
-            port,
-            req.2,
-        );
+        let (outbound, selection_chain) =
+            self.resolve_outbound(self.mode_override(act, hit.is_some()), dom, ip, port, req.2);
         let direct = matches!(&outbound, ResolvedOutbound::Direct)
             || matches!(&outbound, ResolvedOutbound::Node(t) if t.route.is_none() && t.node.protocol().dials_target());
         if fail
@@ -142,6 +171,7 @@ impl FlowSnapshot {
             && direct
             && needs_ip(&self.router, hit.as_ref().map(|m| m.rule_id))
         {
+            let host = req.1.host_string();
             return Err(io::Error::other(format!(
                 "domain '{host}' did not resolve; refusing direct past IP rules"
             )));
@@ -150,7 +180,7 @@ impl FlowSnapshot {
             || req.1.clone(),
             |&i| TargetAddr::Ip(SocketAddr::new(i, port)),
         );
-        let rule = rule_desc(hit.as_ref());
+        let rule = need_rule_desc.then(|| rule_desc_cow(hit.as_ref()));
         Ok(FlowDecision {
             snapshot: self,
             reloads,
@@ -239,7 +269,14 @@ impl FlowRouter {
             Vec::new()
         };
         let fail_unresolved = fail && res.is_empty();
-        s.finalize(r, req, res, pre, fail_unresolved)
+        s.finalize(
+            r,
+            req,
+            res,
+            pre,
+            fail_unresolved,
+            self.enabled_tracker().is_some(),
+        )
     }
 
     pub(super) async fn upgrade_stale(
@@ -249,7 +286,7 @@ impl FlowRouter {
         req: RouteReq<'_>,
         ips: &[IpAddr],
         udp: bool,
-    ) -> io::Result<Option<(Box<FlowDecision>, Vec<SocketAddr>)>> {
+    ) -> io::Result<Option<(Box<FlowDecision>, DialAddrs)>> {
         if self.source.is_current(old) {
             return Ok(None);
         }
@@ -270,20 +307,20 @@ impl FlowRouter {
             (latest, r, resolved.to_vec())
         };
         let pre = (!ips.is_empty()).then(|| ips.to_vec());
-        let next = ns.finalize(nr, rq, res, pre, false)?;
+        let next = ns.finalize(nr, rq, res, pre, false, self.enabled_tracker().is_some())?;
         let (need, dips) = (
             out_needs_ip(&next.outbound, &next.snapshot, udp)?,
             dial_addrs(&next.resolved),
         );
         // After a stale upgrade to a domain-capable outbound (or `route_only`), keep `domain_opt`.
         let addrs = if !need && dips.is_none() {
-            Vec::new()
+            DialAddrs::Empty
         } else if let Some(d) = dips {
-            map_ips(d, req.1.port())
+            DialAddrs::from_ips(d, req.1.port())
         } else if !ips.is_empty() {
-            map_ips(ips, req.1.port())
+            DialAddrs::from_ips(ips, req.1.port())
         } else if let TargetAddr::Ip(a) = next.dial_target {
-            vec![a]
+            DialAddrs::One(a)
         } else {
             let h = next.dial_target.host_string();
             let resolved_ips = next
@@ -291,7 +328,7 @@ impl FlowRouter {
                 .dns
                 .resolve_for_source(&h, req.0.src_addr)
                 .await?;
-            map_ips(&resolved_ips, req.1.port())
+            DialAddrs::from_ips(&resolved_ips, req.1.port())
         };
         Ok(Some((Box::new(next), addrs)))
     }
@@ -301,9 +338,12 @@ impl FlowRouter {
         dec: FlowDecision,
         req: RouteReq<'_>,
         udp: bool,
-    ) -> io::Result<(FlowDecision, Vec<SocketAddr>)> {
+    ) -> io::Result<(FlowDecision, DialAddrs)> {
         let p = req.1.port();
         if !out_needs_ip(&dec.outbound, &dec.snapshot, udp)? {
+            if self.source.is_current(&dec.snapshot) {
+                return Ok((dec, DialAddrs::Empty));
+            }
             let known: Vec<IpAddr> = match (&dec.dial_target, &dec.pre_resolved) {
                 (TargetAddr::Ip(a), _) => vec![a.ip()],
                 (_, Some(ips)) => ips.clone(),
@@ -315,7 +355,22 @@ impl FlowRouter {
             {
                 return Ok((*next, addrs));
             }
-            return Ok((dec, Vec::new()));
+            return Ok((dec, DialAddrs::Empty));
+        }
+        if let TargetAddr::Ip(a) = dec.dial_target
+            && dial_addrs(&dec.resolved).is_none()
+        {
+            if self.source.is_current(&dec.snapshot) {
+                return Ok((dec, DialAddrs::One(a)));
+            }
+            let ip = [a.ip()];
+            if let Some((next, addrs)) = self
+                .upgrade_stale(&dec.snapshot, &dec.resolved, req, &ip, udp)
+                .await?
+            {
+                return Ok((*next, addrs));
+            }
+            return Ok((dec, DialAddrs::One(a)));
         }
         let ips = if let TargetAddr::Ip(a) = dec.dial_target {
             dial_addrs(&dec.resolved).map_or_else(|| vec![a.ip()], |i| i.to_vec())
@@ -334,7 +389,7 @@ impl FlowRouter {
         {
             return Ok((*next, addrs));
         }
-        let addrs = map_ips(dial_addrs(&dec.resolved).unwrap_or(&ips), p);
+        let addrs = DialAddrs::from_ips(dial_addrs(&dec.resolved).unwrap_or(&ips), p);
         Ok((dec, addrs))
     }
 }

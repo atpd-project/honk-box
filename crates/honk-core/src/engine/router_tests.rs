@@ -201,12 +201,8 @@ impl TestRouter {
         };
         let (action, matched) = snap.router.route_action(&info);
         let sel = snap.mode_override(action, matched.is_some());
-        let host = domain
-            .map(str::to_owned)
-            .or_else(|| dst_ip.map(|ip| ip.to_string()))
-            .unwrap_or_default();
         match snap
-            .resolve_outbound(sel, domain, &host, dst_ip, dst_port, protocol)
+            .resolve_outbound(sel, domain, dst_ip, dst_port, protocol)
             .0
         {
             ResolvedOutbound::Direct => RouteDecision::Direct,

@@ -20,6 +20,7 @@ struct Name {
 
 struct Table {
     enabled: AtomicBool,
+    has_entries: AtomicBool,
     names: Mutex<LruCache<IpAddr, Name>>,
 }
 
@@ -30,6 +31,7 @@ impl ReverseMapping {
     pub fn new(enabled: bool) -> Self {
         Self(Arc::new(Table {
             enabled: AtomicBool::new(enabled),
+            has_entries: AtomicBool::new(false),
             names: Mutex::new(LruCache::new(MAX_ADDRESSES)),
         }))
     }
@@ -42,7 +44,9 @@ impl ReverseMapping {
     }
 
     pub fn clear(&self) {
-        self.0.names.lock().clear();
+        let mut names = self.0.names.lock();
+        names.clear();
+        self.0.has_entries.store(false, Ordering::Release);
     }
 
     /// Remember the addresses of an answer that a client gets.
@@ -72,15 +76,21 @@ impl ReverseMapping {
             let domain = Arc::clone(&domain);
             names.put(address, Name { domain, expires });
         }
+        if !names.is_empty() {
+            self.0.has_entries.store(true, Ordering::Release);
+        }
     }
 
     /// The name last asked for that `address` answered, while its TTL lasts.
     pub fn domain(&self, address: IpAddr) -> Option<String> {
+        if !self.0.enabled.load(Ordering::Relaxed) || !self.0.has_entries.load(Ordering::Acquire) {
+            return None;
+        }
         self.domain_at(address, Instant::now())
     }
 
     fn domain_at(&self, address: IpAddr, now: Instant) -> Option<String> {
-        if !self.0.enabled.load(Ordering::Relaxed) {
+        if !self.0.enabled.load(Ordering::Relaxed) || !self.0.has_entries.load(Ordering::Acquire) {
             return None;
         }
         let mut names = self.0.names.lock();

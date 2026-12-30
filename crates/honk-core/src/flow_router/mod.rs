@@ -155,16 +155,28 @@ impl FlowRouter {
         let to = snap.connect_timeout;
         let mut record = observe::FlowRecord::begin(&snap, false, m.src_addr, t);
         let r = RouteReq(m, t, "tcp", pn.as_deref(), sn);
-        let res = Self::within_limit(to, async {
-            self.dial_tcp(
-                self.decide_flow_with(snap, rel, r).await?,
-                r,
-                pn.clone(),
-                &record,
-            )
+        let res = if matches!(t, TargetAddr::Ip(_)) {
+            match self.decide_flow_with(snap, rel, r).await {
+                Ok(dec) if matches!(dec.outbound, ResolvedOutbound::Direct) => {
+                    // `dial_tcp` -> `connect_direct_any` already enforces `connect_timeout`
+                    // (<= `within_limit`), avoiding a redundant outer timer-wheel entry per CPS.
+                    self.dial_tcp(dec, r, pn.clone(), &record).await
+                }
+                Ok(dec) => Self::within_limit(to, self.dial_tcp(dec, r, pn.clone(), &record)).await,
+                Err(err) => Err(err),
+            }
+        } else {
+            Self::within_limit(to, async {
+                self.dial_tcp(
+                    self.decide_flow_with(snap, rel, r).await?,
+                    r,
+                    pn.clone(),
+                    &record,
+                )
+                .await
+            })
             .await
-        })
-        .await;
+        };
         match res {
             Ok(stream) => Ok(record.wrap_stream(stream)),
             Err(err) => {
@@ -310,9 +322,8 @@ impl InboundRouter for FlowRouter {
         if !s.allows_bridge(&sel) {
             return None;
         }
-        let host = dst.ip().to_string();
         let (ResolvedOutbound::Node(n), ch) =
-            s.resolve_outbound(sel, None, &host, Some(dst.ip()), dst.port(), net)
+            s.resolve_outbound(sel, None, Some(dst.ip()), dst.port(), net)
         else {
             return None;
         };
