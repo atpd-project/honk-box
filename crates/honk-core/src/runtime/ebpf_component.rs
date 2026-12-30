@@ -664,10 +664,18 @@ mod tests {
         handle.close().await.unwrap();
     }
 
+    fn runnable_test_plane() -> ControlPlane {
+        let mut plane = test_plane();
+        plane.set_mode_state(Arc::new(parking_lot::RwLock::new(
+            crate::mode::ModeState::native(honk_router::builtin_clash_modes().into()),
+        )));
+        plane.start_datapath_flags_coordinator().unwrap();
+        plane
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_handle_concurrent_double_finalize_and_drain_race_are_idempotent() {
-        let mut plane = test_plane();
-        plane.start_datapath_flags_coordinator().unwrap();
+        let plane = runnable_test_plane();
         let router: Arc<dyn InboundRouter> = plane.core().flow_router();
         let (fatal_tx, _fatal_rx) = oneshot::channel();
         let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
@@ -769,8 +777,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn drain_timeout_skips_re_drain_and_unblocks_box_runtime_close() {
-        let mut plane = test_plane();
-        plane.start_datapath_flags_coordinator().unwrap();
+        let plane = runnable_test_plane();
         let router: Arc<dyn InboundRouter> = plane.core().flow_router();
         let (fatal_tx, _fatal_rx) = oneshot::channel();
         let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
