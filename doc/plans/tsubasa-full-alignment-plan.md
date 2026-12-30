@@ -141,26 +141,35 @@ flowchart TD
 - **Inbound 配置**（`type: "tsubasa"`）：支持单端口与端口段（`listen_ports`）、多用户密码表、`streams`、`gateway`/`multi`、`relay`（middle 转发）、`fallback_site`（Section 8.5 陌生流量 HTTP/3 / TLS 回落）。
 - **Endpoint 配置**（`type: "tsubasa"`）：支持 L3 TUN 虚拟 IP 与 Section 10 Mesh（owner 公钥、邀请码、节点密钥持久化、子网广播）。
 
+### 5.5 Inbound 与 Outbound 同进程共存与联动
+- **双路径转发并存**：
+  - **L4 代理链转发**：`TsubasaInbound` 解出 `-streams` 中的 TCP/UDP 流后，经 `honk-router` 分流至任意 Outbound（包含另一个 `TsubasaOutbound` 或 VLESS / Hysteria2 / Direct 等协议）。
+  - **原生 `via` 零解密中继（bit 5/6/26）**：`TsubasaInbound` 命中中继路由（Relay Middle）时，不解内层流，直接将内层加密载荷透传至下游 `TsubasaOutbound`，保留端到端加密与 `hops wanted`/`hops` 多跳质量上报。
+- **同进程资源共享与网络隔离**：
+  - Inbound 与 Outbound 共享 `honk-proto-tsubasa`、`honk-tsubasa` 引擎、进程级 Argon2id PSK 缓存（避免多实例重复占用 64 MiB）以及 GF(256) SIMD 核。
+  - Inbound 监听端口段、Section 8.5 回落出站 socket、Outbound 多路径 socket 统一经 `bypass_mark()` 标记；Fake-TCP 的 nftables RST 屏蔽规则按精确五元组与监听端口隔离，防止同机同时开启 Inbound + Outbound + eBPF 透明代理时互抢流量。
+- **三向互操作闭环**：Inbound 与 Outbound 自 M1 起同步落地，CI 覆盖 **Rust Client ↔ Go Server**、**Go Client ↔ Rust Server**、**Rust Client ↔ Rust Server** 三向互通与 `tc netem` 丢包回归。
+
 ---
 
 ## 6. 全量对齐分阶段实施路线图
 
-建议按 **5 个可独立验收的里程碑** 推进，每个阶段都配备针对真实 `atpd-project/tsubasa` (`tsubasa-tun`) 二进制的自动化互操作 CI（含 `tc netem` 5%–30% 丢包与乱序回归）：
+按 **Inbound 与 Outbound 同步推进** 的原则拆分为 **5 个可独立验收的里程碑**，每个阶段均在 GitHub Actions 中针对真实 `atpd-project/tsubasa` (`tsubasa-tun`) 二进制执行双向互操作 CI（含 `tc netem` 5%–30% 丢包与乱序回归）：
 
 | 里程碑 | 交付内容 | 验收标准 | 预估规模 |
 |---|---|---|---|
-| **M1: 协议底座 + 基础 Outbound** | `honk-proto-tsubasa`（crypto/wire/obfs/分代 FEC/短头/流层帧编解码）+ `honk-tsubasa`（单路径 UDP、`link`、`-streams` 核心状态机与基础 CC、`udp:` datagram）+ `honk-config`（Node + `tsubasa://`）+ `honk-outbound` | 与官方 `tsubasa-tun -streams -fec` 互通 TCP/UDP/DNS；URLTest 正常；10% 丢包下无断流。 | ~5,500 LoC |
-| **M2: 弱网满血（多路径 + 完整 CC + 滑动 FEC + SIMD）** | `internal/cc` 全量对齐（OWD/Pacer/`AGAIN`/`WAYS`）、最多 16 路多路径双向选路（`carry`/`ports`/`also`）、bit 17 `SOURCE`/`REPAIR` 滑动窗口 FEC、bit 19/21/23/25/28、`PROBEREQ`/`PROBE` 黑洞尺寸探测、GF(256) AVX2/GFNI/NEON SIMD | 10%–30% 丢包基准吞吐达到官方 Go 实现 90%+，CPU 占用不高于 Go 版本。 | ~4,500 LoC |
-| **M3: 完整伪装层（`look=quic` + `look=tls`）+ 中继链（`via`）** | Chrome 159 QUIC Initial 构造与解析、1-RTT hybrid 握手、bit 16 独立 X25519 share、Short Header 掩码、bit 12 0-RTT flow comeback、bit 22 `spare` 端口切换、`in place of` 无缝会话切换、bit 5/6/26 中继链 | 与官方 `tsubasa-tun` 在 `look=quic` 与 `via` 链模式下全互通；抓包校验无明显特征偏差。 | ~3,500 LoC |
-| **M4: Fake-TCP + 服务端 Inbound（含回落）** | Linux raw socket + nftables RST 屏蔽、Windows WinDivert 动态加载、`faketcp-auto` 自动切换、`honk-inbound` 服务端（多密码、端口段、Relay Middle、Section 8.5 HTTP/3 & TLS 陌生流量回落与 3x 放大限制） | 官方 `yamabiko` / `tsubasa-tun` 客户端可直连 `honk-box` 服务端（UDP / QUIC look / Fake-TCP），陌生探测正确回落到目标站点。 | ~4,000 LoC |
+| **M1: 协议底座 + 基础 Outbound & Inbound（双向闭环）** | `honk-proto-tsubasa`（crypto/wire/obfs/分代 FEC/短头/流层帧编解码）+ `honk-tsubasa`（单路径 UDP、`link`、`-streams` 核心状态机与基础 CC、`udp:` datagram、共享 PSK 缓存）+ `honk-config`（Outbound + Inbound + `tsubasa://`）+ `honk-outbound` + `honk-inbound`（单端口/多密码 UDP 监听与 `-streams` TCP/UDP 出口转发） | Rust Client ↔ Go `tsubasa-tun`、Go `yamabiko`/`tsubasa-tun` ↔ Rust Inbound、Rust ↔ Rust 三向互通 TCP/UDP/DNS；URLTest 正常；10% 丢包下无断流。 | ~6,500 LoC |
+| **M2: 弱网满血（两端同步：多路径 + 完整 CC + 滑动 FEC + SIMD）** | `internal/cc` 全量对齐（OWD/Pacer/`AGAIN`/`WAYS`）、最多 16 路多路径双向选路（`carry`/`ports`/`also`）、Inbound 多端口段监听（`listen_ports`）、bit 17 `SOURCE`/`REPAIR` 滑动窗口 FEC、bit 19/21/23/25/28、`PROBEREQ`/`PROBE` 黑洞尺寸探测、GF(256) AVX2/GFNI/NEON SIMD | 10%–30% 丢包下 Rust↔Go 与 Rust↔Rust 双向吞吐达到官方 Go 实现 90%+，CPU 占用不高于 Go 版本。 | ~4,800 LoC |
+| **M3: 完整伪装层 + 回落 + 中继链（两端同步）** | `look=quic`（Chrome 159 QUIC Initial、1-RTT hybrid、bit 16 独立 X25519 share、Short Header 掩码、bit 12 0-RTT comeback、bit 22 `spare` 端口切换）、`in place of` 无缝会话切换、Inbound Section 8.5 陌生流量 HTTP/3 & TLS 回落（含 3x 放大限制）、bit 5/6/26 `via` 客户端与 Relay Middle 服务端中继 | `look=quic`、`via` 中继链（含同进程 Inbound→Outbound 中转）三向全互通；陌生探测正确回落到目标站点。 | ~4,500 LoC |
+| **M4: Fake-TCP 承载（两端同步）** | Linux raw socket + nftables 精确 RST 屏蔽（与 eBPF `bypass_mark()` 共存）、Windows WinDivert 动态加载、`look=tls`（bit 20 任意分片）、`faketcp` 与 `faketcp-auto` 自动切换、Inbound Fake-TCP 监听与回落 | 官方 `yamabiko` / `tsubasa-tun` 与 `honk-box` 在 `faketcp` / `faketcp-auto` / `look=tls` 下双向互通，同机 Inbound+Outbound+eBPF 无冲突。 | ~3,000 LoC |
 | **M5: Section 10 Mesh + L3 Endpoint** | `mesh` 证书 DAG、Gossip `MAP`/`held` 同步、邀请码入网、`seen from` NAT 打洞、`VIA` 第三方转发、`talk` 双向流与服务发现、bit 27 跨节点客户端代理、`honk-endpoint` + `honk.db` 持久化 | `honk-box` 节点可加入官方 `tsubasa`/`yamabiko` Mesh 网络，完成邀请、直连打洞、VIA 中继与出口流量转发。 | ~3,500 LoC |
 
-**全量对齐总预估**：约 **20,000–22,000 行 Rust**（含完整协议、引擎、Inbound/Outbound/Endpoint 与互操作测试）。
+**全量对齐总预估**：约 **22,000–23,000 行 Rust**（含完整协议、引擎、Inbound/Outbound/Endpoint 与三向互操作测试）。
 
 ---
 
 ## 7. 待决策项
 
 1. **许可证路径确认**：`atpd-project` 是否已获得上游授权，或计划在 `atpd-project/tsubasa` 中先补齐 `stream` 层协议规范后再开展 Rust 实现？
-2. **Feature 开关策略**：建议在 workspace 中新增独立可选 feature `tsubasa`（类比 `tailscale`/`wireguard`），避免增加不需要此协议的构建体积（特别是 `honk-tsubasa` + SIMD + `ed25519-dalek`）。
-3. **启动优先级**：是否按 **M1 → M2 → M3 → M4 → M5** 的顺序分 PR 落地，并在 M1 阶段即接入 GitHub Actions 对真实 `tsubasa-tun` 二进制的互操作测试？
+2. **Feature 开关策略**：建议在 workspace 中新增独立可选 feature `tsubasa`（类比 `tailscale`/`wireguard`），同时控制 `honk-outbound` / `honk-inbound` / `honk-endpoint` 中的 tsubasa 能力，避免增加不需要此协议的构建体积（特别是 `honk-tsubasa` + SIMD + `ed25519-dalek`）。
+3. **启动确认**：按上述 **Inbound/Outbound 同步推进的 M1 → M2 → M3 → M4 → M5** 路线图分 PR 落地，确认许可证路径后即可启动 M1 详细设计与编码。
