@@ -38,7 +38,7 @@ pub(super) struct CoreInboundForwarder {
     advertise_routes: Vec<IpNet>,
     native_api_forward: Option<SocketAddr>,
     outbounds: Option<SharedOutbounds>,
-    udp_nat: Arc<Mutex<HashMap<NatKey, NatEntry>>>,
+    pub(super) udp_nat: Arc<Mutex<HashMap<NatKey, NatEntry>>>,
     next_generation: std::sync::atomic::AtomicU64,
 }
 
@@ -93,7 +93,7 @@ impl CoreInboundForwarder {
         self
     }
 
-    fn is_permitted(&self, dst_ip: IpAddr) -> bool {
+    pub(super) fn is_permitted(&self, dst_ip: IpAddr) -> bool {
         !is_forbidden_forward_target(dst_ip)
             && (self.advertise_exit_node
                 || self
