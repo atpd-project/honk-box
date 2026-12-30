@@ -51,7 +51,7 @@ def main() -> None:
 
 ## Release Artifacts
 
-- **Linux (Static musl, `release-perf` LTO, unified eBPF + userspace)**:
+- **Linux (Static musl, `release` LTO, unified eBPF + userspace)**:
   - **Tarballs**: `honk-box-linux-x86_64-musl.tar.gz`, `honk-box-linux-aarch64-musl.tar.gz`
   - **Debian / Ubuntu packages**: `honk-box-linux-x86_64.deb` (`amd64`), `honk-box-linux-aarch64.deb` (`arm64`)
     - Installs `/usr/bin/honk-box`, `/usr/lib/systemd/system/honk-box.service` (with `Alias=honk-box-server.service`), and `/etc/honk-box/config.json` (auto-migrates `/etc/honk-box/server.json` on upgrade from `honk-box-server`).

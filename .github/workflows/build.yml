@@ -185,40 +185,36 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target/${{ matrix.target }}/release-perf/deps
-            target/${{ matrix.target }}/release-perf/build
             target/${{ matrix.target }}/release/deps
             target/${{ matrix.target }}/release/build
-            target/release-perf/deps
-            target/release-perf/build
             target/release/deps
             target/release/build
           key: musl-ebpf-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'ci/musl-builder.Dockerfile') }}
           restore-keys: |
             musl-ebpf-${{ matrix.arch }}-
 
-      - name: Build static musl honk-box (release-perf)
+      - name: Build static musl honk-box (release)
         run: |
           set -euo pipefail
-          HONK_CARGO_PROFILE=release-perf ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
+          HONK_CARGO_PROFILE=release ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
 
       - name: Package Linux musl archive
         run: |
           set -euo pipefail
           pkg="honk-box-linux-${{ matrix.arch }}-musl"
           mkdir -p "dist/${pkg}"
-          install -m 0755 "target/${{ matrix.target }}/release-perf/honk-box" "dist/${pkg}/honk-box"
+          install -m 0755 "target/${{ matrix.target }}/release/honk-box" "dist/${pkg}/honk-box"
           cp LICENSE README.md README.zh.md config.json config.min.json "dist/${pkg}/"
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${{ matrix.target }}"
-            echo "profile=release-perf"
+            echo "profile=release"
             echo "features=${LINUX_FEATURES}"
           } > "dist/${pkg}/BUILD_INFO"
           (cd "dist/${pkg}" && sha256sum honk-box > SHA256SUMS)
           tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
           bash .github/ci/build-deb.sh \
-            "target/${{ matrix.target }}/release-perf/honk-box" \
+            "target/${{ matrix.target }}/release/honk-box" \
             "${{ matrix.arch }}" \
             "dist/honk-box-linux-${{ matrix.arch }}.deb"
           ls -lh "dist/${pkg}.tar.gz" "dist/honk-box-linux-${{ matrix.arch }}.deb"
@@ -271,11 +267,11 @@ jobs:
       - name: Build single-binary honk-box.exe (client + server, no eBPF)
         shell: pwsh
         run: |
-          cargo build --locked --profile release-perf -p honk-box --bin honk-box --no-default-features --features $env:FEATURES
+          cargo build --locked --profile release -p honk-box --bin honk-box --no-default-features --features $env:FEATURES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\target\release-perf\honk-box.exe --version
+          .\target\release\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python ci/check-windows-boringssl.py .\target\release-perf\honk-box.exe
+          python ci/check-windows-boringssl.py .\target\release\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # No wintun.dll lies beside the executable here, so both `--tun` and a `tun` inbound
@@ -283,8 +279,8 @@ jobs:
       - name: Start TUN from the single binary
         shell: pwsh
         run: |
-          if (Test-Path .\target\release-perf\wintun.dll) { throw "wintun.dll is beside the executable" }
-          python ci/windows-tun-e2e.py .\target\release-perf\honk-box.exe
+          if (Test-Path .\target\release\wintun.dll) { throw "wintun.dll is beside the executable" }
+          python ci/windows-tun-e2e.py .\target\release\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Query both control APIs of the single binary
@@ -292,7 +288,7 @@ jobs:
         run: |
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\apis"
           '{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"},"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
-          $honk = Start-Process .\target\release-perf\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
+          $honk = Start-Process .\target\release\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
           try {
             foreach ($url in "http://127.0.0.1:19090/proxies", "http://127.0.0.1:19080/api/v1/version", "http://127.0.0.1:19080/api/v1/runtime") {
               for ($try = 1; ; $try++) {
@@ -315,13 +311,13 @@ jobs:
           $pkgName = "honk-box-windows-x86_64"
           $pkg = "dist\$pkgName"
           New-Item -ItemType Directory -Force -Path $pkg | Out-Null
-          Copy-Item .\target\release-perf\honk-box.exe "$pkg\honk-box.exe" -Force
+          Copy-Item .\target\release\honk-box.exe "$pkg\honk-box.exe" -Force
           Copy-Item LICENSE, README.md, README.zh.md, config.min.json $pkg
           Copy-Item $env:WINDIVERT_LICENSE "$pkg\LICENSE.WinDivert"
           $info = @(
             "source_commit=$env:GITHUB_SHA"
             "target=x86_64-pc-windows-msvc"
-            "profile=release-perf"
+            "profile=release"
             "wintun_version=0.14.1"
             "windivert_version=2.2.2"
             "features=$env:FEATURES"

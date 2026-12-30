@@ -72,11 +72,13 @@ def check_recipes(build_raw: str, release_raw: str) -> list[str]:
             errors.append(f"{name}: {','.join(got)} != expected {','.join(expected)}")
     if "v2ray_api" in build_text:
         errors.append("v2ray_api must not ship (#364); remove it from recipes")
-    # The unified Linux musl build uses release-perf, like Windows.
-    if build_text.count("HONK_CARGO_PROFILE=release-perf") != 1:
-        errors.append("expected exactly 1 HONK_CARGO_PROFILE=release-perf in build.yml")
-    if 'target/${{ matrix.target }}/release/honk-box' in build_text:
-        errors.append("Linux package must install the release-perf binary")
+    # Shipped Linux and Windows packages use the compact `release` profile (#394).
+    if build_text.count("HONK_CARGO_PROFILE=release") != 1:
+        errors.append("expected exactly 1 HONK_CARGO_PROFILE=release in build.yml")
+    if "release-perf" in build_text:
+        errors.append("build.yml must ship the `release` profile, not `release-perf` (#394)")
+    if 'target/${{ matrix.target }}/release/honk-box' not in build_text:
+        errors.append("Linux package must install the release binary")
     for label, text in (("build.yml", build_text), ("release.yml", release_text)):
         for forbidden in ("build-linux-server", "LINUX_SERVER_FEATURES"):
             if forbidden in text:
