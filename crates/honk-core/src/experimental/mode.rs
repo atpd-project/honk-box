@@ -280,6 +280,34 @@ impl ModeState {
         }
     }
 
+    /// Borrowed counterpart of [`Self::override_outbound`] avoiding per-flow
+    /// `String` allocation on the routing hot path.
+    pub fn override_outbound_borrowed<'a>(
+        &'a self,
+        outbound_name: &'a str,
+        must: bool,
+        selection_resolvable: bool,
+    ) -> std::borrow::Cow<'a, str> {
+        use std::borrow::Cow;
+        if must || outbound_name == "block" {
+            return Cow::Borrowed(outbound_name);
+        }
+        if self.is_direct() {
+            return Cow::Borrowed("direct");
+        }
+        if self.is_global() {
+            match &self.selection {
+                Selection::Name(name) if !name.is_empty() && selection_resolvable => {
+                    return Cow::Borrowed(name.as_str());
+                }
+                Selection::Name(_) => {}
+                // Native callers must carry the identity, not downgrade to a display name.
+                Selection::Target(_) => return Cow::Borrowed("block"),
+            }
+        }
+        Cow::Borrowed(outbound_name)
+    }
+
     /// Legacy name-based override, preserving final `must` and `block` decisions.
     /// An unresolved legacy Global selection retains the ordinary route.
     /// Native Global is deliberately blocked here: its caller must use the typed
@@ -290,23 +318,8 @@ impl ModeState {
         must: bool,
         selection_resolvable: bool,
     ) -> String {
-        if must || outbound_name == "block" {
-            return outbound_name.to_string();
-        }
-        if self.is_direct() {
-            return "direct".to_string();
-        }
-        if self.is_global() {
-            match &self.selection {
-                Selection::Name(name) if !name.is_empty() && selection_resolvable => {
-                    return name.clone();
-                }
-                Selection::Name(_) => {}
-                // Native callers must carry the identity, not downgrade to a display name.
-                Selection::Target(_) => return "block".to_owned(),
-            }
-        }
-        outbound_name.to_string()
+        self.override_outbound_borrowed(outbound_name, must, selection_resolvable)
+            .into_owned()
     }
 }
 

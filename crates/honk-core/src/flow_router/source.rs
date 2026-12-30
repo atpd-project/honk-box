@@ -5,7 +5,7 @@ use honk_config::{config::*, dns::DnsServer, node::*, types::NodeProtocol};
 use honk_endpoint::Endpoint;
 use honk_group::{alive::*, group::*};
 use honk_router::RouteAction;
-use std::{net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
+use std::{borrow::Cow, net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct GenerationStamp {
@@ -57,8 +57,8 @@ pub(crate) enum ResolvedOutbound {
     Endpoint(Arc<dyn Endpoint>),
 }
 
-pub(crate) enum OverrideSelection {
-    Name(String),
+pub(crate) enum OverrideSelection<'a> {
+    Name(Cow<'a, str>),
     Node(uuid::Uuid),
 }
 
@@ -141,7 +141,11 @@ impl FlowSnapshot {
             .any(|t| honk_transport::system_dns::parse_nameservers(&t).contains(&ip))
     }
 
-    pub(crate) fn mode_override(&self, act: &RouteAction, hit: bool) -> OverrideSelection {
+    pub(crate) fn mode_override<'a>(
+        &'a self,
+        act: &'a RouteAction,
+        hit: bool,
+    ) -> OverrideSelection<'a> {
         use OverrideSelection as S;
         let base = self
             .outbound_override
@@ -149,23 +153,29 @@ impl FlowSnapshot {
             .filter(|_| !hit)
             .unwrap_or(&act.outbound);
         if act.must || base == "block" {
-            return S::Name(base.into());
+            return S::Name(Cow::Borrowed(base));
         }
         if self.mode.is_native() {
             use crate::mode::ModeOverride as M;
             let Some(cat) = &self.native_catalog else {
-                return S::Name("block".into());
+                return S::Name(Cow::Borrowed("block"));
             };
             return match self
                 .mode
                 .native_override(base, act.must, &self.config, &cat.groups)
             {
-                M::Unchanged => S::Name(base.into()),
-                M::Direct => S::Name("direct".into()),
-                M::Block => S::Name("block".into()),
-                M::Group(n) => S::Name(n),
+                M::Unchanged => S::Name(Cow::Borrowed(base)),
+                M::Direct => S::Name(Cow::Borrowed("direct")),
+                M::Block => S::Name(Cow::Borrowed("block")),
+                M::Group(n) => S::Name(Cow::Owned(n)),
                 M::Node(id) => S::Node(id),
             };
+        }
+        if self.mode.is_direct() {
+            return S::Name(Cow::Borrowed("direct"));
+        }
+        if !self.mode.is_global() {
+            return S::Name(Cow::Borrowed(base));
         }
         let s = self.mode.global_selection();
         let builtin = s.eq_ignore_ascii_case("direct") || s.eq_ignore_ascii_case("block");
@@ -175,10 +185,10 @@ impl FlowSnapshot {
                 || ep
                 || self.config.nodes().any(|n| n.name == s)
                 || self.groups.get_group_policy(s).is_some());
-        S::Name(self.mode.override_outbound(base, act.must, ok))
+        S::Name(self.mode.override_outbound_borrowed(base, act.must, ok))
     }
 
-    pub(crate) fn allows_bridge(&self, sel: &OverrideSelection) -> bool {
+    pub(crate) fn allows_bridge(&self, sel: &OverrideSelection<'_>) -> bool {
         match sel {
             OverrideSelection::Name(n) => self.bridges.may_take(n),
             OverrideSelection::Node(id) => self
@@ -191,9 +201,8 @@ impl FlowSnapshot {
 
     pub(crate) fn resolve_outbound(
         &self,
-        sel: OverrideSelection,
+        sel: OverrideSelection<'_>,
         dom: Option<&str>,
-        host: &str,
         ip: Option<IpAddr>,
         port: u16,
         proto: &str,
@@ -231,7 +240,7 @@ impl FlowSnapshot {
         };
         let fam = ip.map(ip_version);
         let sa = SocketAddr::new(ip.unwrap_or([0, 0, 0, 0].into()), port);
-        let tgt = if dom.is_some() {
+        let tgt = if let Some(host) = dom {
             ScoreTarget::domain(host, port)
         } else {
             sa.into()

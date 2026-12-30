@@ -5,7 +5,7 @@ use crate::{bridged, connection_tracker::FlowPath};
 use honk_group::{alive::IpVersion, group::OwnedTarget};
 use honk_inbound::{InboundMeta, TargetAddr};
 use honk_outbound::proxy::*;
-use std::{io, net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
+use std::{borrow::Cow, io, net::IpAddr, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::net::{TcpStream, UdpSocket};
 
 fn node_fault(s: &FlowSnapshot, e: &anyhow::Error) -> bool {
@@ -27,6 +27,13 @@ fn dial_io_err(e: anyhow::Error) -> io::Error {
 
 #[cfg(not(target_os = "windows"))]
 async fn connect_direct_any(addrs: &[SocketAddr], to: Duration) -> io::Result<TcpStream> {
+    if let [a] = addrs {
+        return tokio::time::timeout(to, honk_transport::util::connect_direct(*a))
+            .await
+            .map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timed out")
+            })?;
+    }
     let dl = tokio::time::Instant::now() + to;
     let mut last = empty_dns();
     for (i, &a) in addrs.iter().enumerate() {
@@ -94,7 +101,7 @@ where
 
 enum DialOutcome<T> {
     Connected(T, Box<OwnedTarget>, Vec<String>),
-    Stale(Box<FlowDecision>, Vec<SocketAddr>),
+    Stale(Box<FlowDecision>, DialAddrs),
 }
 
 struct TcpAddrs<'a> {
@@ -261,13 +268,13 @@ impl FlowRouter {
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
         let (mut dec, mut res) = self.prepare_dial(dec, req, false).await?;
         let mut stale_upgrades = 0u8;
-        let (dec, st, proxy, dial): (FlowDecision, Box<dyn AsyncReadWrite>, String, _) = loop {
+        let (dec, st, proxy, dial): (FlowDecision, Box<dyn AsyncReadWrite>, Cow<'static, str>, _) = loop {
             match std::mem::replace(&mut dec.outbound, ResolvedOutbound::Block) {
                 ResolvedOutbound::Block => return Err(blocked()),
                 ResolvedOutbound::Direct => {
                     let st = connect_direct_any(&res, dec.snapshot.connect_timeout).await?;
                     let _ = st.set_nodelay(true);
-                    break (dec, Box::new(st), "direct".into(), None);
+                    break (dec, Box::new(st), Cow::Borrowed("direct"), None);
                 }
                 ResolvedOutbound::Endpoint(ep) => {
                     let st = ep
@@ -278,7 +285,7 @@ impl FlowRouter {
                         .await
                         .map_err(io::Error::other)?
                         .stream;
-                    break (dec, st, ep.tag().into(), None);
+                    break (dec, st, Cow::Owned(ep.tag().into()), None);
                 }
                 ResolvedOutbound::Node(n) => {
                     let ch = std::mem::take(&mut dec.selection_chain);
@@ -286,7 +293,7 @@ impl FlowRouter {
                         DialOutcome::Connected(st, n, ch) => {
                             dec.selection_chain = ch;
                             let k = n.key();
-                            break (dec, st, n.node.name, Some(k));
+                            break (dec, st, Cow::Owned(n.node.name), Some(k));
                         }
                         DialOutcome::Stale(next, next_res) => {
                             if stale_upgrades >= 2 {
@@ -312,8 +319,9 @@ impl FlowRouter {
             req.0.src_addr,
             dst,
             dom,
-            proxy,
-            dec.rule_desc,
+            proxy.into_owned(),
+            dec.rule_desc
+                .map_or_else(|| "Fallback".into(), Cow::into_owned),
             pn,
             self.group_ids(&dec.snapshot, &dec.selection_chain),
             FlowPath {
@@ -429,17 +437,17 @@ impl FlowRouter {
     ) -> io::Result<Arc<dyn PacketTransport>> {
         let (mut dec, mut res) = self.prepare_dial(dec, req, true).await?;
         let mut stale_upgrades = 0u8;
-        let (dec, tp, proxy, dial): (FlowDecision, Arc<dyn PacketTransport>, String, _) = loop {
+        let (dec, tp, proxy, dial): (FlowDecision, Arc<dyn PacketTransport>, Cow<'static, str>, _) = loop {
             match std::mem::replace(&mut dec.outbound, ResolvedOutbound::Block) {
                 ResolvedOutbound::Block => return Err(blocked()),
                 ResolvedOutbound::Direct => {
                     let tp = connect_direct_udp(&res).await?;
-                    break (dec, tp, "direct".into(), None);
+                    break (dec, tp, Cow::Borrowed("direct"), None);
                 }
                 ResolvedOutbound::Endpoint(ep) => {
                     let a = *res.first().ok_or_else(empty_dns)?;
                     let tp = ep.dial_udp(a).await.map_err(io::Error::other)?;
-                    break (dec, tp, ep.tag().into(), None);
+                    break (dec, tp, Cow::Owned(ep.tag().into()), None);
                 }
                 ResolvedOutbound::Node(n) => {
                     let ch = std::mem::take(&mut dec.selection_chain);
@@ -447,7 +455,7 @@ impl FlowRouter {
                         DialOutcome::Connected(tp, n, ch) => {
                             dec.selection_chain = ch;
                             let k = n.key();
-                            break (dec, tp, n.node.name, Some(k));
+                            break (dec, tp, Cow::Owned(n.node.name), Some(k));
                         }
                         DialOutcome::Stale(next, next_res) => {
                             if stale_upgrades >= 2 {
@@ -468,8 +476,9 @@ impl FlowRouter {
             tp,
             req.0.src_addr,
             req.1,
-            proxy,
-            dec.rule_desc,
+            proxy.into_owned(),
+            dec.rule_desc
+                .map_or_else(|| "Fallback".into(), Cow::into_owned),
             pn,
             self.group_ids(&dec.snapshot, &dec.selection_chain),
             FlowPath {
