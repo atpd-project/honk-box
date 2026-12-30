@@ -121,7 +121,7 @@ fn generate_ecdsa_p256_keypair() -> anyhow::Result<(String, String)> {
 
 async fn register(opts: RegisterArgs) -> anyhow::Result<()> {
     let (private_key, public_key) = generate_ecdsa_p256_keypair()?;
-    let client = honk_provider::marked_http::Client::new()
+    let client = honk_transport::http_client::Client::new()
         .context("failed to initialize HTTPS client for WARP registration")?;
 
     let payload = RegisterRequest {

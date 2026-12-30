@@ -7,7 +7,7 @@ use anyhow::Context as _;
 use honk_config::experimental::ApiDashboardConfig;
 use honk_config::subscription::HttpClientRef;
 use honk_provider::download_route::{Detour, Failed, Request};
-use honk_provider::marked_http::{Deadline, Reply, followed_redirect, redirect_refusal};
+use honk_transport::http_client::{Deadline, Reply, followed_redirect, redirect_refusal};
 use tokio::time::Instant;
 
 use super::service::OutboundsNow;

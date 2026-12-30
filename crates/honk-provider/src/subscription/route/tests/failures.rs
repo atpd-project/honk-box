@@ -172,9 +172,9 @@ fn direct_errors_map_to_the_stage_their_cause_names() {
     assert_eq!(stage(Error::from(ErrorKind::InvalidInput)), None);
     assert_eq!(direct_stage(&anyhow::anyhow!("bad URL")), None);
     assert_eq!(
-        direct_stage(&anyhow::Error::new(crate::marked_http::Error::from(
-            "http_failed"
-        ))),
+        direct_stage(&anyhow::Error::new(
+            honk_transport::http_client::Error::from("http_failed")
+        )),
         Some(("http_failed", None))
     );
 }

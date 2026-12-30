@@ -123,7 +123,7 @@ async fn held_resolver() -> (
                 owned.released.lock().recv().unwrap();
                 owned.finished.store(true, Ordering::Release);
             });
-            crate::marked_http::Client::new()
+            honk_transport::http_client::Client::new()
         })
         .unwrap(),
     );

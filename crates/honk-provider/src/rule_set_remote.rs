@@ -31,8 +31,8 @@ use tracing::{debug, info, warn};
 
 #[cfg(unix)]
 use crate::download_route::{self, Detour, SharedOutbounds};
-use crate::marked_http;
 use crate::rule_set::sha256_hex;
+use honk_transport::http_client;
 
 const MAX_REMOTE_RULE_SET_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
@@ -60,7 +60,7 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
     }
 
     let data_dir = resolve_data_dir(config);
-    let mut client: Option<marked_http::Client> = None;
+    let mut client: Option<http_client::Client> = None;
 
     for rs in &mut config.routing.rule_set {
         if !rs.kind.eq_ignore_ascii_case("remote") {
@@ -121,7 +121,7 @@ pub async fn prepare_remote_rule_sets(config: &mut Config) -> Result<()> {
             let http_client = match client.as_ref() {
                 Some(c) => c,
                 None => {
-                    let built = marked_http::Client::new()
+                    let built = http_client::Client::new()
                         .context("failed to initialize HTTP client for remote rule-set")?;
                     client.insert(built)
                 }
@@ -155,14 +155,14 @@ pub async fn refresh_remote_rule_set(config: &Config, tag: &str) -> Result<bool>
     }
     let data_dir = resolve_data_dir(config);
     let cache_path = resolve_cache_path(rs, tag, &data_dir);
-    let client = marked_http::Client::new()?;
+    let client = http_client::Client::new()?;
     fetch_remote_rule_set(&client, rs, tag, &cache_path).await
 }
 
 /// Fetch one remote rule-set over HTTP(S) with ETag conditional GET, redirect
 /// handling, payload decode validation, and atomic cache swap.
 pub async fn fetch_remote_rule_set(
-    client: &marked_http::Client,
+    client: &http_client::Client,
     rs: &RuleSetConfig,
     tag: &str,
     cache_path: &Path,
@@ -196,10 +196,10 @@ pub async fn fetch_remote_rule_set(
             .with_context(|| format!("GET remote rule-set '{tag}' from {host}"))?;
         // A slow link may finish a large list; a stalled one may not hold startup.
         let now = tokio::time::Instant::now();
-        let reply = marked_http::read(
+        let reply = http_client::read(
             response,
             |status, _| status == StatusCode::OK,
-            marked_http::Deadline {
+            http_client::Deadline {
                 headers: now,
                 idle: Some((FETCH_TIMEOUT, now + BODY_TIMEOUT)),
             },
@@ -209,7 +209,7 @@ pub async fn fetch_remote_rule_set(
         .with_context(|| format!("read remote rule-set '{tag}' from {host}"))?;
         let status = reply.status;
 
-        if marked_http::followed_redirect(status) {
+        if http_client::followed_redirect(status) {
             if hop == MAX_REDIRECTS {
                 bail!("too many redirects fetching remote rule-set '{tag}'");
             }
@@ -291,7 +291,7 @@ pub async fn fetch_remote_rule_set_routed(
         {
             headers.insert(IF_NONE_MATCH, val);
         }
-        let deadline = marked_http::Deadline::from(tokio::time::Instant::now() + FETCH_TIMEOUT);
+        let deadline = http_client::Deadline::from(tokio::time::Instant::now() + FETCH_TIMEOUT);
         let request = download_route::Request {
             url: &current_url,
             headers: &headers,
@@ -338,7 +338,7 @@ pub async fn fetch_remote_rule_set_routed(
                 },
             })?;
 
-        if marked_http::followed_redirect(reply.status) {
+        if http_client::followed_redirect(reply.status) {
             if hop == MAX_REDIRECTS {
                 bail!("too many redirects fetching remote rule-set '{tag}'");
             }
@@ -670,7 +670,7 @@ fn redirect_target(
     let next = current
         .join(location)
         .with_context(|| format!("remote rule-set '{tag}': invalid redirect Location"))?;
-    if let Some(reason) = marked_http::redirect_refusal(original, &next) {
+    if let Some(reason) = http_client::redirect_refusal(original, &next) {
         bail!("remote rule-set '{tag}' {reason}");
     }
     Ok(next)
@@ -919,7 +919,7 @@ mod tests {
             ..Default::default()
         };
         let cache = dir.path().join("geo.json");
-        fetch_remote_rule_set(&marked_http::Client::plain(), &rule_set, "geo", &cache)
+        fetch_remote_rule_set(&http_client::Client::plain(), &rule_set, "geo", &cache)
             .await
             .unwrap();
         let heads = server.await.unwrap();
@@ -950,7 +950,7 @@ mod tests {
         let error = tokio::time::timeout(
             FETCH_TIMEOUT * 4,
             fetch_remote_rule_set(
-                &marked_http::Client::plain(),
+                &http_client::Client::plain(),
                 &rule_set,
                 "geo",
                 &dir.path().join("geo.srs"),
@@ -960,5 +960,115 @@ mod tests {
         .expect("the download gives up by itself")
         .unwrap_err();
         assert!(!format!("{error:#}").contains("token"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn large_chunked_remote_rule_set_fetches_and_validates() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let domains: Vec<String> = (0..10_000)
+            .map(|i| format!("host-{i:05}.large-stream.example"))
+            .collect();
+        let payload = serde_json::json!({
+            "version": 3,
+            "rules": [{ "domain": domains }]
+        })
+        .to_string();
+        assert!(payload.len() > 256 * 1024);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = payload.clone();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(sock.read_u8().await.unwrap());
+            }
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            for chunk in body.as_bytes().chunks(16 * 1024) {
+                sock.write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                    .await
+                    .unwrap();
+                sock.write_all(chunk).await.unwrap();
+                sock.write_all(b"\r\n").await.unwrap();
+            }
+            sock.write_all(b"0\r\n\r\n").await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = dir.path().join("large.json");
+        let rule_set = RuleSetConfig {
+            tag: "large".into(),
+            kind: "remote".into(),
+            format: "source".into(),
+            url: format!("http://{addr}/large.json"),
+            ..Default::default()
+        };
+        assert!(
+            fetch_remote_rule_set(&http_client::Client::plain(), &rule_set, "large", &cache)
+                .await
+                .unwrap()
+        );
+        assert_eq!(std::fs::read_to_string(&cache).unwrap(), payload);
+        server.await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_rule_set_https_fails_closed_on_untrusted_certificate() {
+        use boring::pkey::PKey;
+        use boring::ssl::{SslAcceptor, SslMethod};
+        use boring::x509::X509;
+        use tokio::io::AsyncReadExt as _;
+
+        let params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls()).unwrap();
+        acceptor
+            .set_certificate(&X509::from_pem(cert.pem().as_bytes()).unwrap())
+            .unwrap();
+        acceptor
+            .set_private_key(&PKey::private_key_from_pem(key.serialize_pem().as_bytes()).unwrap())
+            .unwrap();
+        let acceptor = std::sync::Arc::new(acceptor.build());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            if let Ok(mut tls) = tokio_boring::accept(&acceptor, tcp).await {
+                let mut byte = [0u8; 1];
+                assert!(matches!(tls.read(&mut byte).await, Ok(0) | Err(_)));
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = dir.path().join("tls.json");
+        let rule_set = RuleSetConfig {
+            tag: "tls".into(),
+            kind: "remote".into(),
+            format: "source".into(),
+            url: format!("https://{addr}/tls.json?token=supersecret"),
+            ..Default::default()
+        };
+        let err = fetch_remote_rule_set(
+            &http_client::Client::new().unwrap(),
+            &rule_set,
+            "tls",
+            &cache,
+        )
+        .await
+        .unwrap_err();
+        let text = format!("{err:#}");
+        assert!(text.contains("TLS handshake failed"), "{text}");
+        assert!(!text.contains("supersecret"), "{text}");
+        assert!(!cache.exists());
+        server.await.unwrap();
     }
 }

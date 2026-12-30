@@ -2,14 +2,13 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 //! Subscription/provider fetching, SQLite runtime state database (`state`),
-//! marked/routed HTTP download client (`marked_http`, `download_route`), and
-//! configuration diagnostics (`config_diagnostics`).
+//! routed HTTP downloads (`download_route` over `honk_transport::http_client`),
+//! and configuration diagnostics (`config_diagnostics`).
 
 #[cfg(feature = "clash_api")]
 pub mod clash_log;
 pub mod config_diagnostics;
 pub mod download_route;
-pub mod marked_http;
 pub mod ntp;
 pub mod relay;
 pub mod rule_set;

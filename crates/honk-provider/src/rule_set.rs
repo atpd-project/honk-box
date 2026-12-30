@@ -25,8 +25,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::marked_http;
 use crate::state::cache::{CacheDb, RuleSetCacheRow};
+use honk_transport::http_client;
 
 /// Default remote refresh interval (24 hours), matching `sing-box`.
 pub const DEFAULT_UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
@@ -106,14 +106,14 @@ enum RemoteFetchOutcome {
 }
 
 async fn fetch_remote_bytes(
-    client: &marked_http::Client,
+    client: &http_client::Client,
     raw_url: &str,
     etag: Option<&str>,
     timeout: Duration,
 ) -> Result<RemoteFetchOutcome> {
     let mut current = url::Url::parse(raw_url).context("invalid remote rule-set URL")?;
     let mut base_headers = http::HeaderMap::new();
-    marked_http::normalize_url(&mut current, &mut base_headers)?;
+    http_client::normalize_url(&mut current, &mut base_headers)?;
     let original = current.clone();
     if let Some(tag_val) = etag
         && !tag_val.trim().is_empty()
@@ -133,10 +133,10 @@ async fn fetch_remote_bytes(
             .get(&current, &base_headers, remaining)
             .await
             .with_context(|| format!("GET remote rule-set from {host}"))?;
-        let reply = marked_http::read(
+        let reply = http_client::read(
             response,
             |status, _| status == http::StatusCode::OK,
-            marked_http::Deadline::from(deadline_at),
+            http_client::Deadline::from(deadline_at),
             MAX_RULE_SET_BYTES,
         )
         .await
@@ -156,7 +156,7 @@ async fn fetch_remote_bytes(
                 etag: new_etag,
             });
         }
-        if marked_http::followed_redirect(reply.status)
+        if http_client::followed_redirect(reply.status)
             && let Some(loc) = reply.location.as_ref().and_then(|v| v.to_str().ok())
         {
             if hop == MAX_REDIRECTS {
@@ -165,7 +165,7 @@ async fn fetch_remote_bytes(
             let next = current
                 .join(loc)
                 .context("remote rule-set: invalid redirect location")?;
-            if let Some(reason) = marked_http::redirect_refusal(&original, &next) {
+            if let Some(reason) = http_client::redirect_refusal(&original, &next) {
                 bail!("remote rule-set {reason}");
             }
             if next.origin() != current.origin() {
@@ -221,7 +221,7 @@ struct ManagerRuntime {
 pub struct RuleSetManager {
     configs: Vec<RuleSetConfig>,
     cache: Option<Arc<CacheDb>>,
-    http_client: Arc<marked_http::Client>,
+    http_client: Arc<http_client::Client>,
     http_timeout: Duration,
     local_poll_interval: Duration,
     state: RwLock<ManagerState>,
@@ -231,7 +231,7 @@ pub struct RuleSetManager {
 impl RuleSetManager {
     /// Create a new manager for `configs` backed by an optional SQLite [`CacheDb`].
     pub fn new(configs: Vec<RuleSetConfig>, cache: Option<Arc<CacheDb>>) -> Result<Self> {
-        let http_client = Arc::new(marked_http::Client::new()?);
+        let http_client = Arc::new(http_client::Client::new()?);
         Ok(Self {
             configs,
             cache,
@@ -243,8 +243,8 @@ impl RuleSetManager {
         })
     }
 
-    /// Override the HTTP client (e.g. [`marked_http::Client::plain`] for loopback tests).
-    pub fn with_http_client(mut self, client: Arc<marked_http::Client>) -> Self {
+    /// Override the HTTP client (e.g. [`http_client::Client::plain`] for loopback tests).
+    pub fn with_http_client(mut self, client: Arc<http_client::Client>) -> Self {
         self.http_client = client;
         self
     }
@@ -423,7 +423,7 @@ impl RuleSetManager {
     /// 3-tier cold-start fallback for a `remote` rule-set:
     /// 1. SQLite `rule_set_cache` (matching `url_hash`)
     /// 2. Local `initial_path` / `path` seed file
-    /// 3. Live `marked_http` GET fetch (persisted to SQLite on success)
+    /// 3. Live `http_client` GET fetch (persisted to SQLite on success)
     async fn load_remote_cold_start(
         &self,
         tag: &str,
@@ -645,7 +645,7 @@ async fn run_local_watcher(
 
 async fn run_remote_refresher(
     entry: Arc<RemoteEntry>,
-    http: Arc<marked_http::Client>,
+    http: Arc<http_client::Client>,
     timeout: Duration,
     cache: Option<Arc<CacheDb>>,
     mut shutdown: watch::Receiver<bool>,
@@ -700,7 +700,7 @@ async fn run_remote_refresher(
 
 async fn refresh_remote_entry(
     entry: &RemoteEntry,
-    http: &marked_http::Client,
+    http: &http_client::Client,
     timeout: Duration,
     cache: Option<&CacheDb>,
 ) -> Result<bool> {
@@ -802,7 +802,7 @@ mod tests {
         };
         let mgr = RuleSetManager::new(vec![cfg], None)
             .unwrap()
-            .with_http_client(Arc::new(marked_http::Client::plain()))
+            .with_http_client(Arc::new(http_client::Client::plain()))
             .with_local_poll_interval(Duration::from_millis(25));
 
         for stage in StartStage::ALL {
@@ -912,7 +912,7 @@ mod tests {
         };
         let mgr = RuleSetManager::new(vec![cfg], Some(Arc::clone(&cache)))
             .unwrap()
-            .with_http_client(Arc::new(marked_http::Client::plain()))
+            .with_http_client(Arc::new(http_client::Client::plain()))
             .with_http_timeout(Duration::from_secs(5));
 
         for stage in StartStage::ALL {

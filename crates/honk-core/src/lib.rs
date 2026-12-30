@@ -5,7 +5,7 @@
 //! - Cross-platform core (Linux, Windows, macOS, Android): configuration,
 //!   routing (`honk-router`), outbound proxy/group stack,
 //!   remote `.srs` rule-set fetching & caching (`rule_set_remote`), sniffing,
-//!   and HTTP/TLS download transport (`marked_http`).
+//!   and HTTP/TLS download transport (`honk_transport::http_client`).
 //! - Unix / Linux gateway datapath (`#[cfg(unix)]` + optional `ebpf`,
 //!   `clash-api`, `tailscale`, `mcp`):
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
