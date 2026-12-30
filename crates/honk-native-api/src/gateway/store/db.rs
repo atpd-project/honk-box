@@ -55,6 +55,8 @@ pub(crate) enum StoreError {
     TooLarge,
     #[error("state database is locked by `honk-core admin reset`")]
     Locked,
+    #[error("failed to back up configuration database before schema migration")]
+    BackupFailed,
 }
 
 impl From<StateError> for StoreError {
@@ -65,6 +67,7 @@ impl From<StateError> for StoreError {
             StateError::Corrupt => Self::Corrupt,
             StateError::Unsupported => Self::Unsupported,
             StateError::Locked | StateError::InUse => Self::Locked,
+            StateError::BackupFailed => Self::BackupFailed,
         }
     }
 }

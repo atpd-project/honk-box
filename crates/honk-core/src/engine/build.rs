@@ -583,23 +583,9 @@ fn open_state_and_store(
         Arc::new(move |e: PersistenceDegradation| r(e.code, e.reason.to_owned()))
             as PersistenceDegradationReporter
     });
-    match open_state_db_with_reporter(false, cfg, dir, rep.as_deref()) {
-        Ok((db, reset)) => {
-            let c = claim_state_with_reporter(
-                db,
-                reset,
-                cfg,
-                dir,
-                Vec::<PathBuf>::new(),
-                rep.as_deref(),
-            );
-            Ok((c.state_db, c.subscriptions))
-        }
-        Err(error) => {
-            tracing::warn!(dir = %dir.display(), %error, "failed to open StateDb; running with in-memory state");
-            Ok((None, None))
-        }
-    }
+    let (db, reset) = open_state_db_with_reporter(false, cfg, dir, rep.as_deref())?;
+    let c = claim_state_with_reporter(db, reset, cfg, dir, Vec::<PathBuf>::new(), rep.as_deref());
+    Ok((c.state_db, c.subscriptions))
 }
 
 struct NoopEvents;

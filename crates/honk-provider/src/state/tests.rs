@@ -675,3 +675,48 @@ fn migrates_v5_database_to_v6_and_persists_rule_set_cache() {
         )
         .unwrap();
 }
+
+#[test]
+fn pre_migration_backup_preserves_private_permissions_and_refuses_symlink_target() {
+    let directory = tempfile::tempdir().unwrap();
+    drop(StateDb::open(directory.path()).unwrap());
+    let state_dir = directory.path().join(STATE_DIR);
+    let path = db_path(directory.path());
+    {
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("DROP TABLE IF EXISTS rule_set_cache; PRAGMA user_version = 5;")
+            .unwrap();
+    }
+
+    let state = StateDb::open(directory.path()).unwrap();
+    assert_eq!(pragma(&state.strict(), "user_version"), Ok(SCHEMA_VERSION));
+    drop(state);
+
+    let backup = state_dir.join("honk.db.v5.bak");
+    let meta = fs::symlink_metadata(&backup).unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+
+    // Symlink at the backup target must fail closed and leave the DB unmigrated.
+    let sym_dir = tempfile::tempdir().unwrap();
+    drop(StateDb::open(sym_dir.path()).unwrap());
+    let sym_state = sym_dir.path().join(STATE_DIR);
+    let sym_db = db_path(sym_dir.path());
+    {
+        let connection = Connection::open(&sym_db).unwrap();
+        connection
+            .execute_batch("DROP TABLE IF EXISTS rule_set_cache; PRAGMA user_version = 5;")
+            .unwrap();
+    }
+    let outside = sym_dir.path().join("outside.bak");
+    fs::write(&outside, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&outside, sym_state.join("honk.db.v5.bak")).unwrap();
+    assert_eq!(
+        StateDb::open(sym_dir.path()).err(),
+        Some(StateError::BackupFailed)
+    );
+    assert_eq!(fs::read(&outside).unwrap(), b"untouched");
+    let still_v5 = Connection::open(&sym_db).unwrap();
+    assert_eq!(pragma(&still_v5, "user_version"), Ok(5));
+}

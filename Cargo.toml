@@ -182,7 +182,7 @@ url = "2"
 percent-encoding = "2"
 
 # Persistence (state database)
-rusqlite = { version = "0.43", features = ["bundled", "blob"] }
+rusqlite = { version = "0.43", features = ["bundled", "blob", "backup"] }
 
 # Misc
 jiff = { version = "1.1", features = ["serde"] }
