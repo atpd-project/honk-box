@@ -12,6 +12,7 @@ pub mod flow_observation;
 pub mod h2_connect;
 pub mod h3_wire;
 pub mod headroom;
+pub mod http_client;
 pub mod mux;
 pub mod naive_padding;
 pub mod netns;
