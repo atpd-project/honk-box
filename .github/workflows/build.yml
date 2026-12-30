@@ -345,6 +345,7 @@ jobs:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
+      HONK_ANDROID_PROFILE: release-android
       HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_BUILD_JOBS: 4
@@ -415,11 +416,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/honk-box-android-arm64
-          install -m 0755 "target/${ANDROID_TARGET}/release/honk-box" dist/honk-box-android-arm64/honk-box
+          install -m 0755 "target/${ANDROID_TARGET}/${HONK_ANDROID_PROFILE}/honk-box" dist/honk-box-android-arm64/honk-box
           cp LICENSE README.md README.zh.md dist/honk-box-android-arm64/
           {
             echo "source_commit=${GITHUB_SHA}"
             echo "target=${ANDROID_TARGET}"
+            echo "profile=${HONK_ANDROID_PROFILE}"
             echo "android_ndk=${ANDROID_NDK_VERSION}"
             echo "android_api=${ANDROID_API_LEVEL}"
             echo "features=${HONK_ANDROID_FEATURES}"

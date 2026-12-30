@@ -4,14 +4,16 @@
 # Required environment:
 #   ANDROID_NDK_HOME  Android NDK r29 root
 # Optional environment:
-#   ANDROID_API_LEVEL Android API level (default: 29)
+#   ANDROID_API_LEVEL     Android API level (default: 29)
 #   HONK_ANDROID_FEATURES exact Cargo feature list
+#   HONK_ANDROID_PROFILE  Cargo profile to build (default: release-android)
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-linux-android
 api_level=${ANDROID_API_LEVEL:-29}
 features=${HONK_ANDROID_FEATURES:-ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme}
+profile=${HONK_ANDROID_PROFILE:-release-android}
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to Android NDK r29}"
 toolchain="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -78,7 +80,7 @@ if [[ "${HONK_ANDROID_CLIPPY_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-cargo build --locked --release -p honk-box --bin honk-box \
+cargo build --locked --profile "$profile" -p honk-box --bin honk-box \
   --no-default-features \
   --features "$features" \
   --target "$target"
@@ -91,7 +93,7 @@ if [[ "${HONK_ANDROID_SKIP_CLIPPY:-0}" != "1" ]] && { command -v cargo-clippy >/
     -- -D warnings
 fi
 
-binary="$repo_root/target/$target/release/honk-box"
+binary="$repo_root/target/$target/$profile/honk-box"
 [[ -x "$binary" ]] || { echo "error: missing Android binary $binary" >&2; exit 1; }
 
 header=$("$readelf" -h "$binary")
@@ -105,5 +107,5 @@ if grep -Eq 'ld-linux|GLIBC|libstdc\+\+\.so|libgcc_s\.so|libc\+\+_shared\.so' <<
   exit 1
 fi
 
-printf 'built %s with features %s\n' "$binary" "$features"
+printf 'built %s (profile %s) with features %s\n' "$binary" "$profile" "$features"
 "$readelf" -d "$binary" | grep NEEDED || true

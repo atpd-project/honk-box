@@ -266,6 +266,18 @@ quinn-udp = { opt-level = 3 }
 sha2 = { opt-level = 3 }
 tokio = { opt-level = 2 }
 
+# Android arm64 shipping profile: preserves pre-#394 compact `opt-level = "z"`
+# on control-plane crates so Linux/Windows hot-path overrides in
+# `[profile.release.package]` do not inflate the Android binary.
+[profile.release-android]
+inherits = "release"
+
+[profile.release-android.package]
+honk-core = { opt-level = "z" }
+honk-dns = { opt-level = "z" }
+honk-router = { opt-level = "z" }
+tokio = { opt-level = "z" }
+
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
 # for controlled benchmarks.
 [profile.release-size]
