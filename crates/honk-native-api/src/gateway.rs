@@ -82,7 +82,6 @@ pub struct NativeState {
     group_manager: honk_group::group::SharedGroupManager,
     dns: honk_dns::DnsService,
     traffic_router: Arc<RwLock<honk_router::Router>>,
-    engine: Option<Arc<EngineCore>>,
     datapath_cap: Option<Arc<dyn honk_adapter::DatapathCapability>>,
     #[cfg(all(unix, feature = "ebpf"))]
     backend: Option<Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>>,
@@ -261,7 +260,6 @@ impl NativeState {
             stats: engine.stats(),
             tracker: engine.connection_tracker(),
             runtime_control: Some(engine.runtime_control()),
-            engine: Some(engine),
             datapath_cap,
             #[cfg(all(unix, feature = "ebpf"))]
             backend: None,
@@ -408,7 +406,6 @@ impl NativeState {
             dns: core.dns_service(),
             traffic_router: core.router_handle(),
             runtime_control: Some(control.runtime_control()),
-            engine: None,
             datapath_cap: None,
             backend: Some(control.ebpf_handle()),
             janitor_telemetry: Some(control.janitor_telemetry_handle()),
