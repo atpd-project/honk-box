@@ -23,7 +23,7 @@ const INBOUND_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 type NatKey = (SocketAddr, SocketAddr);
 
-struct NatEntry {
+pub(super) struct NatEntry {
     sock: Arc<tokio::net::UdpSocket>,
     generation: u64,
     last_active: Arc<Mutex<tokio::time::Instant>>,
