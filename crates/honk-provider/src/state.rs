@@ -93,6 +93,8 @@ pub enum StateError {
     Locked,
     #[error("another honk-core has the state database open")]
     InUse,
+    #[error("failed to back up state database before schema migration")]
+    BackupFailed,
 }
 
 impl StateError {
@@ -105,6 +107,7 @@ impl StateError {
             Self::Unsupported => "unsupported",
             Self::Locked => "locked",
             Self::InUse => "in_use",
+            Self::BackupFailed => "backup_failed",
         }
     }
 }
@@ -252,7 +255,7 @@ impl StateDb {
         if !checked {
             check(&connection)?;
         }
-        create_schema(&mut connection)?;
+        create_schema(&directory, &path, &mut connection)?;
         configure(&connection, Class::Strict, max_page_count)?;
         Ok(Self {
             _lock: lock,
@@ -699,27 +702,267 @@ fn verify(connection: &Connection, check: &str) -> Result<(), StateError> {
     }
 }
 
-/// Creation-time pragmas and the schema on an empty file.
-fn create_schema(connection: &mut Connection) -> Result<(), StateError> {
-    match pragma(connection, "user_version")? {
+/// Maximum number of pre-migration `honk.db.v<old>.bak` backups retained in `state/`.
+const MAX_SCHEMA_BACKUPS: usize = 2;
+
+static BACKUP_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct BackupTempGuard(Option<PathBuf>);
+
+impl BackupTempGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for BackupTempGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(&path);
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let mut sidecar = path.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let _ = std::fs::remove_file(PathBuf::from(sidecar));
+            }
+        }
+    }
+}
+
+/// Parses `<version>` from a pre-migration backup filename `honk.db.v<version>.bak`.
+fn parse_schema_backup_version(name: &str) -> Option<i64> {
+    let inner = name.strip_prefix("honk.db.v")?.strip_suffix(".bak")?;
+    if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let version = inner.parse::<i64>().ok()?;
+    (version > 0).then_some(version)
+}
+
+/// Creates a crash-consistent, permission-preserving snapshot of `honk.db` at
+/// `<state_dir>/honk.db.v<old_version>.bak` via SQLite's online backup API before
+/// an in-place schema upgrade runs. Fails closed with [`StateError::BackupFailed`]
+/// if the backup cannot be created or finalized.
+fn backup_before_migration(
+    directory: &SecureDir,
+    db_path: &Path,
+    connection: &Connection,
+    old_version: i64,
+) -> Result<String, StateError> {
+    let state_dir = directory
+        .resolved_path()
+        .map_err(|_| StateError::BackupFailed)?;
+    let backup_name = format!("{DB_FILE}.v{old_version}.bak");
+    let backup_path = state_dir.join(&backup_name);
+    if let Ok(meta) = std::fs::symlink_metadata(&backup_path)
+        && (meta.file_type().is_symlink() || meta.is_dir())
+    {
+        tracing::error!(
+            backup = %backup_path.display(),
+            "refusing to overwrite non-regular pre-migration backup path"
+        );
+        return Err(StateError::BackupFailed);
+    }
+
+    let seq = BACKUP_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{DB_FILE}.v{old_version}.bak.tmp.{}.{seq}",
+        std::process::id()
+    );
+    let tmp_path = state_dir.join(&tmp_name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let tmp_file = opts.open(&tmp_path).map_err(|error| {
+        tracing::error!(
+            path = %tmp_path.display(),
+            %error,
+            "failed to create pre-migration state database backup staging file"
+        );
+        StateError::BackupFailed
+    })?;
+    drop(tmp_file);
+    let mut guard = BackupTempGuard::new(tmp_path.clone());
+
+    let backup_result = (|| -> rusqlite::Result<()> {
+        let mut dst = Connection::open_with_flags(
+            &tmp_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        dst.busy_timeout(BUSY_TIMEOUT)?;
+        let backup = rusqlite::backup::Backup::new(connection, &mut dst)?;
+        backup.run_to_completion(256, std::time::Duration::from_millis(5), None)?;
+        drop(backup);
+        let check: String = dst.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if check != "ok" {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                Some(format!("pre-migration backup quick_check failed: {check}")),
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = backup_result {
+        tracing::error!(
+            source = %db_path.display(),
+            backup = %backup_path.display(),
+            %error,
+            "failed to back up state database before schema migration"
+        );
+        return Err(StateError::BackupFailed);
+    }
+
+    #[cfg(unix)]
+    {
+        let perms = std::fs::metadata(db_path)
+            .map_err(|_| StateError::BackupFailed)?
+            .permissions();
+        std::fs::set_permissions(&tmp_path, perms).map_err(|_| StateError::BackupFailed)?;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp_path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| {
+            tracing::error!(
+                path = %tmp_path.display(),
+                %error,
+                "failed to sync pre-migration state database backup"
+            );
+            StateError::BackupFailed
+        })?;
+    std::fs::rename(&tmp_path, &backup_path).map_err(|error| {
+        tracing::error!(
+            from = %tmp_path.display(),
+            to = %backup_path.display(),
+            %error,
+            "failed to finalize pre-migration state database backup"
+        );
+        StateError::BackupFailed
+    })?;
+    guard.disarm();
+    directory.sync().map_err(|_| StateError::BackupFailed)?;
+    tracing::info!(
+        backup = %backup_path.display(),
+        from_version = old_version,
+        to_version = SCHEMA_VERSION,
+        "created pre-migration state database backup"
+    );
+    Ok(backup_name)
+}
+
+/// Retains at most [`MAX_SCHEMA_BACKUPS`] `honk.db.v*.bak` backups, always keeping `keep_name`.
+fn prune_schema_backups(directory: &SecureDir, keep_name: &str) {
+    let Ok(state_dir) = directory.resolved_path() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&state_dir) else {
+        return;
+    };
+    let mut others: Vec<(std::time::SystemTime, i64, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str == keep_name {
+            continue;
+        }
+        let Some(version) = parse_schema_backup_version(name_str) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        others.push((modified, version, name_str.to_owned()));
+    }
+    let keep_others = MAX_SCHEMA_BACKUPS.saturating_sub(1);
+    if others.len() <= keep_others {
+        return;
+    }
+    others.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.cmp(&a.2))
+    });
+    let mut removed = false;
+    for (_, _, old_name) in others.into_iter().skip(keep_others) {
+        if let Err(error) = directory.remove_file(&old_name) {
+            tracing::warn!(
+                backup = old_name,
+                %error,
+                "failed to prune old state database migration backup"
+            );
+        } else {
+            removed = true;
+        }
+    }
+    if removed {
+        let _ = directory.sync();
+    }
+}
+
+/// Creation-time pragmas, pre-migration backup, and the schema on an empty or older file.
+fn create_schema(
+    directory: &SecureDir,
+    path: &Path,
+    connection: &mut Connection,
+) -> Result<(), StateError> {
+    let initial_version = pragma(connection, "user_version")?;
+    match initial_version {
         SCHEMA_VERSION => return Ok(()),
         0 => connection
             .execute_batch(&format!(
                 "PRAGMA page_size = {PAGE_SIZE}; PRAGMA auto_vacuum = INCREMENTAL;"
             ))
             .map_err(sql)?,
-        _ => {}
+        1..SCHEMA_VERSION => {
+            if pragma(connection, "application_id")? != APPLICATION_ID {
+                return Err(StateError::Unsupported);
+            }
+        }
+        _ => return Err(StateError::Unsupported),
     }
+
+    let created_backup = if (1..SCHEMA_VERSION).contains(&initial_version) {
+        Some(backup_before_migration(
+            directory,
+            path,
+            connection,
+            initial_version,
+        )?)
+    } else {
+        None
+    };
+
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Exclusive)
         .map_err(sql)?;
-    // A concurrent start may have created the schema since the read above.
+    // A concurrent start may have created or upgraded the schema since the read above.
     let current = pragma(&transaction, "user_version")?;
     let application_id = pragma(&transaction, "application_id")?;
     let schema = match (application_id, current) {
         (APPLICATION_ID, SCHEMA_VERSION) => return Ok(()),
         (0, 0) => SCHEMA.to_owned(),
-        (APPLICATION_ID, 1..SCHEMA_VERSION) => MIGRATIONS[current as usize - 1..].concat(),
+        (APPLICATION_ID, 1..SCHEMA_VERSION) => {
+            if created_backup.is_none() {
+                return Err(StateError::BackupFailed);
+            }
+            MIGRATIONS[current as usize - 1..].concat()
+        }
         _ => return Err(StateError::Unsupported),
     };
     transaction
@@ -727,7 +970,12 @@ fn create_schema(connection: &mut Connection) -> Result<(), StateError> {
             "{schema}PRAGMA application_id = {APPLICATION_ID};PRAGMA user_version = {SCHEMA_VERSION};"
         ))
         .map_err(sql)?;
-    transaction.commit().map_err(sql)
+    transaction.commit().map_err(sql)?;
+
+    if let Some(backup_name) = created_backup.as_deref() {
+        prune_schema_backups(directory, backup_name);
+    }
+    Ok(())
 }
 
 /// Per-connection pragmas, set on every open.
@@ -883,5 +1131,163 @@ mod portable_tests {
         );
         drop(reopened);
         assert_eq!(reset_admin(directory.path()), Ok(false));
+    }
+
+    #[test]
+    fn pre_migration_backup_is_portable_crash_consistent_and_prunes_old_backups() {
+        let directory = tempfile::tempdir().unwrap();
+        drop(StateDb::open(directory.path()).unwrap());
+        let state_dir = directory.path().join(STATE_DIR);
+        // Fresh open & current-version reopen must not create spurious backups.
+        assert!(
+            std::fs::read_dir(&state_dir)
+                .unwrap()
+                .flatten()
+                .all(|e| parse_schema_backup_version(&e.file_name().to_string_lossy()).is_none()),
+            "fresh install must not create migration backups"
+        );
+        drop(StateDb::open(directory.path()).unwrap());
+        assert!(
+            std::fs::read_dir(&state_dir)
+                .unwrap()
+                .flatten()
+                .all(|e| parse_schema_backup_version(&e.file_name().to_string_lossy()).is_none()),
+            "already-current db must not create migration backups"
+        );
+
+        // Downgrade to v5 with an uncheckpointed WAL row to verify crash-consistent capture.
+        let path = state_dir.join(DB_FILE);
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA wal_autocheckpoint = 0;
+                 DROP TABLE IF EXISTS rule_set_cache;
+                 INSERT INTO tailscale_state (name, updated_at, record) VALUES ('ts-wal', 42, X'CAFEBABE');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+        assert!(
+            std::fs::metadata(state_dir.join("honk.db-wal"))
+                .map(|m| m.len() > 0)
+                .unwrap_or(false),
+            "expected uncheckpointed WAL frame before migration"
+        );
+
+        // Seed 3 older backups and an unrelated file to verify retention pruning (keep newest 2).
+        for (old, content) in [
+            ("honk.db.v1.bak", b"v1".as_slice()),
+            ("honk.db.v2.bak", b"v2".as_slice()),
+            ("honk.db.v3.bak", b"v3".as_slice()),
+            ("unrelated.txt", b"keep".as_slice()),
+        ] {
+            std::fs::write(state_dir.join(old), content).unwrap();
+        }
+
+        let migrated = StateDb::open(directory.path()).unwrap();
+        assert_eq!(
+            pragma(&migrated.strict(), "user_version"),
+            Ok(SCHEMA_VERSION)
+        );
+        drop(migrated);
+
+        // Verify honk.db.v5.bak exists, is self-contained & restorable, and captured WAL data.
+        let bak_v5 = state_dir.join("honk.db.v5.bak");
+        assert!(
+            bak_v5.is_file(),
+            "expected honk.db.v5.bak after v5->v6 migration"
+        );
+        let restore_dir = tempfile::tempdir().unwrap();
+        let restored = restore_dir.path().join("restored.db");
+        std::fs::copy(&bak_v5, &restored).unwrap();
+        let restored_conn = Connection::open(&restored).unwrap();
+        assert_eq!(
+            restored_conn
+                .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        assert_eq!(pragma(&restored_conn, "application_id"), Ok(APPLICATION_ID));
+        assert_eq!(pragma(&restored_conn, "user_version"), Ok(5));
+        let rec: Vec<u8> = restored_conn
+            .query_row(
+                "SELECT record FROM tailscale_state WHERE name = 'ts-wal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rec, vec![0xCA, 0xFE, 0xBA, 0xBE]);
+        let has_v6_table: i64 = restored_conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'rule_set_cache'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_v6_table, 0);
+        drop(restored_conn);
+
+        // Verify retention kept only newest 2 backups (v5 + v3) and left unrelated.txt intact.
+        let mut remaining_baks: Vec<String> = std::fs::read_dir(&state_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| parse_schema_backup_version(name).is_some())
+            .collect();
+        remaining_baks.sort();
+        assert_eq!(remaining_baks, vec!["honk.db.v3.bak", "honk.db.v5.bak"]);
+        assert!(state_dir.join("unrelated.txt").is_file());
+
+        // Verify backup failure aborts migration and leaves original DB untouched.
+        let fail_dir = tempfile::tempdir().unwrap();
+        drop(StateDb::open(fail_dir.path()).unwrap());
+        let fail_state = fail_dir.path().join(STATE_DIR);
+        let fail_db = fail_state.join(DB_FILE);
+        {
+            let conn = Connection::open(&fail_db).unwrap();
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS rule_set_cache;
+                 INSERT INTO tailscale_state (name, updated_at, record) VALUES ('ts-keep', 7, X'0102');
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        }
+        // Block target backup path with a directory (fails closed on every OS including root).
+        std::fs::create_dir(fail_state.join("honk.db.v5.bak")).unwrap();
+        assert_eq!(
+            StateDb::open(fail_dir.path()).err(),
+            Some(StateError::BackupFailed)
+        );
+        // Non-strict startup must also fail closed on BackupFailed.
+        let mut cfg = honk_config::Config::default();
+        cfg.runtime_mut().store_subscribe = true;
+        assert!(
+            startup::open_state_db_with_reporter(false, &cfg, fail_dir.path(), None).is_err(),
+            "non-strict startup must fail closed when pre-migration backup fails"
+        );
+        // Original DB remains untouched at v5 with its rows intact and no leftover temp files.
+        let untouched = Connection::open(&fail_db).unwrap();
+        assert_eq!(pragma(&untouched, "user_version"), Ok(5));
+        let keep: Vec<u8> = untouched
+            .query_row(
+                "SELECT record FROM tailscale_state WHERE name = 'ts-keep'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(keep, vec![0x01, 0x02]);
+        assert!(
+            std::fs::read_dir(&fail_state)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().contains(".bak.tmp.")),
+            "staging backup file must be cleaned up on failure"
+        );
     }
 }
