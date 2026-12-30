@@ -666,7 +666,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn real_handle_concurrent_double_finalize_and_drain_race_are_idempotent() {
-        let plane = test_plane();
+        let mut plane = test_plane();
+        plane.start_datapath_flags_coordinator().unwrap();
         let router: Arc<dyn InboundRouter> = plane.core().flow_router();
         let (fatal_tx, _fatal_rx) = oneshot::channel();
         let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
@@ -768,7 +769,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn drain_timeout_skips_re_drain_and_unblocks_box_runtime_close() {
-        let plane = test_plane();
+        let mut plane = test_plane();
+        plane.start_datapath_flags_coordinator().unwrap();
         let router: Arc<dyn InboundRouter> = plane.core().flow_router();
         let (fatal_tx, _fatal_rx) = oneshot::channel();
         let factory = Arc::new(GatewayEbpfFactory::new(plane, fatal_tx));
