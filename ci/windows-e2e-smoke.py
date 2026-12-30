@@ -1278,7 +1278,18 @@ def run_shared_client_suite(
         server_host = "127.0.0.1"
         base_port = 28000
         srv_env = {**os.environ, "RUST_LOG": "warn"}
-        procs.append(subprocess.Popen([server_bin or honk_bin, "--config", honk_server_cfg], env=srv_env))
+        procs.append(
+            subprocess.Popen(
+                [
+                    server_bin or honk_bin,
+                    "--data-dir",
+                    os.path.abspath(os.path.join(td, f"{backend_tag}-honk-server-data")),
+                    "--config",
+                    honk_server_cfg,
+                ],
+                env=srv_env,
+            )
+        )
         for p in [
             28001, 28002, 28003, 28004, 28005, 28006, 28007,
             28009, 28010, 28011, 28013, 28015, 28016, 28017,
@@ -1446,7 +1457,15 @@ def run_shared_client_suite(
         for name, cport, _uri in hk_items:
             ccfg = os.path.join(td, f"{backend_tag}_honk_client_{name}.json")
             write_honk_client_config(ccfg, cport, name, server_host, base_port, pub_b64=pub_b64)
-            cproc = subprocess.Popen([honk_bin, "--config", ccfg])
+            cproc = subprocess.Popen(
+                [
+                    honk_bin,
+                    "--data-dir",
+                    os.path.abspath(os.path.join(td, f"{backend_tag}-honk-client-data-{name}")),
+                    "--config",
+                    ccfg,
+                ]
+            )
             try:
                 wait_port(cport, timeout=15.0)
                 body = http_get_via_socks5(cport, http_port, "/verify64k")
@@ -2008,7 +2027,18 @@ def main() -> int:
             srv_procs: list[subprocess.Popen] = []
             try:
                 srv_env = {**os.environ, "RUST_LOG": "warn"}
-                srv_procs.append(subprocess.Popen([server_bin, "--config", server_cfg], env=srv_env))
+                srv_procs.append(
+                    subprocess.Popen(
+                        [
+                            server_bin,
+                            "--data-dir",
+                            os.path.abspath(os.path.join(td, "honk-server-data")),
+                            "--config",
+                            server_cfg,
+                        ],
+                        env=srv_env,
+                    )
+                )
                 for p in [
                     28001, 28002, 28003, 28004, 28005, 28006, 28007,
                     28009, 28010, 28011, 28013, 28015, 28016, 28017,
@@ -2031,7 +2061,15 @@ def main() -> int:
                 for name, cport, _uri in protocols:
                     ccfg = os.path.join(td, f"client_{name}.json")
                     write_honk_client_config(ccfg, cport, name, pub_b64=pub_b64)
-                    cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
+                    cproc = subprocess.Popen(
+                        [
+                            args.honk_bin,
+                            "--data-dir",
+                            os.path.abspath(os.path.join(td, f"honk-client-data-{name}")),
+                            "--config",
+                            ccfg,
+                        ]
+                    )
                     try:
                         wait_port(cport, timeout=15.0)
                         body = http_get_via_socks5(cport, http_port, "/verify64k")
@@ -2068,7 +2106,15 @@ def main() -> int:
                     continue
                 ccfg = os.path.join(td, f"ext_client_{name}.json")
                 write_honk_client_config(ccfg, cport, name, args.server_host, 28000)
-                cproc = subprocess.Popen([args.honk_bin, "--config", ccfg])
+                cproc = subprocess.Popen(
+                    [
+                        args.honk_bin,
+                        "--data-dir",
+                        os.path.abspath(os.path.join(td, f"ext-honk-client-data-{name}")),
+                        "--config",
+                        ccfg,
+                    ]
+                )
                 try:
                     wait_port(cport, timeout=15.0)
                     body = http_get_via_socks5(cport, http_port, "/verify64k")
