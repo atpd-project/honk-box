@@ -528,6 +528,57 @@ impl<R: AsyncReadExt + Unpin> SlabReader<R> {
         Ok(self.buf.split_to(len).freeze())
     }
 
+    /// Opportunistically coalesce already-buffered consecutive small PSH frames
+    /// for the same `sid` into `scratch`, while leaving large frames (>= 16 KiB)
+    /// and isolated frames completely zero-copy.
+    fn coalesce_small_psh(
+        &mut self,
+        sid: u32,
+        first: Bytes,
+        max_total: usize,
+        max_extra: usize,
+        scratch: &mut BytesMut,
+    ) -> (Bytes, usize, u64) {
+        let peek_match = |buf: &[u8], limit: usize| -> Option<usize> {
+            let [cmd, s0, s1, s2, s3, l0, l1, rest @ ..] = buf else {
+                return None;
+            };
+            if *cmd != CMD_PSH || u32::from_be_bytes([*s0, *s1, *s2, *s3]) != sid {
+                return None;
+            }
+            let len = u16::from_be_bytes([*l0, *l1]) as usize;
+            if len == 0 || len > limit || rest.len() < len {
+                return None;
+            }
+            Some(len)
+        };
+        let budget = max_total.saturating_sub(first.len()).min(max_extra);
+        let Some(next_len) = peek_match(&self.buf, budget) else {
+            return (first, 0, 0);
+        };
+        scratch.clear();
+        let cap_need = first.len() + budget;
+        if scratch.capacity() < cap_need {
+            *scratch = BytesMut::with_capacity(cap_need.max(max_total));
+        }
+        scratch.extend_from_slice(&first);
+        scratch.extend_from_slice(&self.buf[7..7 + next_len]);
+        self.buf.advance(7 + next_len);
+        let mut extra = next_len;
+        let mut frames = 1u64;
+        while extra < budget {
+            let Some(len) = peek_match(&self.buf, budget - extra) else {
+                break;
+            };
+            scratch.extend_from_slice(&self.buf[7..7 + len]);
+            self.buf.advance(7 + len);
+            extra += len;
+            frames += 1;
+        }
+        let merged = scratch.split_to(first.len() + extra).freeze();
+        (merged, extra, frames)
+    }
+
     async fn drain_frame_body(&mut self, mut len: usize) -> std::io::Result<()> {
         while len > 0 {
             if !self.buf.is_empty() {
@@ -555,6 +606,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
     // frame headers do not bounce through `tokio::io::split`'s `BiLock` and
     // frame bodies freeze zero-copy without a second `memcpy`.
     let mut read = SlabReader::new(read);
+    let mut coalesce_buf = BytesMut::new();
     let mut local_budget: Option<Arc<SessionLocalBudget>> = None;
     let mut local_avail: usize = 0;
     type TcpCacheEntry = (u32, mpsc::Sender<StreamEvent>, Arc<super::TcpInbound>);
@@ -708,7 +760,8 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         drop(budget_wait);
                         continue;
                     }
-                    let data = match complete_frame_body(
+                    let mut credit = credit;
+                    let mut data = match complete_frame_body(
                         budget_wait.is_some(),
                         read.read_frame_body(payload_len),
                     )
@@ -722,6 +775,32 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                     };
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
+                    // Keep large frames (>= 16 KiB) strictly zero-copy; only coalesce
+                    // already-buffered consecutive small frames (e.g. sing-box's smaller
+                    // PSH chunks) so channel wakeups stay low without extra copies on bulk.
+                    const SMALL_COALESCE_MIN: usize = 512;
+                    const SMALL_COALESCE_MAX_FIRST: usize = 16 * 1024;
+                    const SMALL_COALESCE_CAP: usize = 64 * 1024;
+                    if let PayloadCredit::Local(local_credit) = &mut credit
+                        && (SMALL_COALESCE_MIN..SMALL_COALESCE_MAX_FIRST).contains(&payload_len)
+                        && local_avail > 0
+                    {
+                        let (merged, extra, extra_frames) = read.coalesce_small_psh(
+                            sid,
+                            data,
+                            SMALL_COALESCE_CAP,
+                            local_avail,
+                            &mut coalesce_buf,
+                        );
+                        data = merged;
+                        if extra > 0 {
+                            local_avail -= extra;
+                            local_credit.add_bytes(extra);
+                            session
+                                .rx_frame_seq
+                                .fetch_add(extra_frames, Ordering::Relaxed);
+                        }
+                    }
                     session
                         .dispatch_payload_with_tx(
                             sid,
