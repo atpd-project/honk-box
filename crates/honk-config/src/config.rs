@@ -8,6 +8,7 @@ mod strict;
 mod validate;
 use decode::parse_json_str_detailed;
 pub(crate) use decode::{parse_json_value_detailed, safe_json_reason_pub};
+pub use resolver::DefaultDomainResolverError;
 pub use seed::ConfigSeed;
 use seed::RawConfigSeed;
 pub use strict::unknown_sing_box_keys;

@@ -53,8 +53,9 @@ impl PreparedControlPlane {
             honk_group::alive::AliveDialerSet::new()
                 .with_so_mark(config.ebpf_inbound().effective_so_mark()),
         );
+        let bootstrap_endpoint = config.resolve_default_domain_resolver()?;
         alive_set.set_direct_check_addr(direct_check_addr(
-            config.routing.default_domain_resolver_server(),
+            bootstrap_endpoint.as_deref().unwrap_or(""),
         ));
         let initial_routing_plan = Arc::new(ControlPlane::compile_routing_plan_with_previous(
             &config, &router, None,
@@ -176,9 +177,7 @@ impl ControlPlane {
                 Some(Arc::clone(&proxy_registry)),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_transport::bootstrap::BootstrapResolver::parse(
-                    config.routing.default_domain_resolver_server(),
-                ),
+                crate::resolve_bootstrap_resolver(&config)?,
                 config.dns.strategy,
             )?
             .with_socket_budget(dns_forwarder.socket_budget().clone())

@@ -692,10 +692,7 @@ pub async fn run_with_apis(
         ebpf::real::android_preflight(object, config.ebpf_inbound().effective_so_mark())
             .map_err(|e| e.context("Android eBPF phase-0 preflight"))?;
     }
-    let bootstrap_server = config.routing.default_domain_resolver_server();
-    honk_transport::bootstrap::set_global(honk_transport::bootstrap::BootstrapResolver::parse(
-        bootstrap_server,
-    ));
+    crate::install_bootstrap_resolver(&config)?;
     if let Some(bridge) = native_api_bridge.as_deref() {
         bridge.record_db()?;
     }

@@ -328,9 +328,7 @@ pub(crate) fn build_dns_stack(
             Some(Arc::clone(registry)),
             nodes,
             groups_cfg,
-            honk_transport::bootstrap::BootstrapResolver::parse(
-                cfg.routing.default_domain_resolver_server(),
-            ),
+            crate::resolve_bootstrap_resolver(cfg)?,
             dns.strategy,
         )?
         .with_socket_budget(dns_socket_budget.clone())

@@ -112,9 +112,7 @@ impl Fixture {
                 Some(proxy.clone()),
                 config.nodes_vec(),
                 config.groups_vec(),
-                honk_transport::bootstrap::BootstrapResolver::parse(
-                    config.routing.default_domain_resolver_server(),
-                ),
+                crate::resolve_bootstrap_resolver(&config)?,
                 config.dns.strategy,
             )?,
         );

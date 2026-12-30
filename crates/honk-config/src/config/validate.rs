@@ -840,28 +840,13 @@ impl Config {
                 self.validate_node_resolver(source, setting, &node.dialer, &resolvers)?;
             }
         }
-        if let Some(resolver) = self.routing.default_domain_resolver.as_ref() {
-            let server = resolver.server().trim();
-            let is_direct_addr = server
-                .strip_prefix("udp://")
-                .or_else(|| server.strip_prefix("tcp://"))
-                .unwrap_or(server)
-                .parse::<std::net::SocketAddr>()
-                .is_ok();
-            let exists = !server.is_empty()
-                && (is_direct_addr
-                    || self.dns.upstreams().iter().any(|u| {
-                        u.name == server
-                            && !matches!(u.protocol, DnsProtocol::Hosts | DnsProtocol::Rcode)
-                    }));
-            if !exists {
-                return Err(config_validation_error(
-                    source,
-                    SettingPath::new("route").field("default_domain_resolver"),
-                    "unknown-default-domain-resolver",
-                    "route.default_domain_resolver references an undeclared dns server tag",
-                ));
-            }
+        if let Err(err) = self.resolve_default_domain_resolver() {
+            return Err(config_validation_error(
+                source,
+                SettingPath::new("route").field("default_domain_resolver"),
+                err.code(),
+                err.message(),
+            ));
         }
         for (number, rule) in self.routing.numbered_sniff_rules() {
             if let Some(server) = rule.resolve.as_ref().and_then(|r| r.server.as_deref())
