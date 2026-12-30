@@ -208,6 +208,10 @@ impl LocalBudgetCredit {
     pub fn new(pool: Arc<SessionLocalBudget>, bytes: usize) -> Self {
         Self { pool, bytes }
     }
+
+    pub fn add_bytes(&mut self, extra: usize) {
+        self.bytes += extra;
+    }
 }
 
 impl Drop for LocalBudgetCredit {
