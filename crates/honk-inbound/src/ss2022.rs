@@ -347,11 +347,16 @@ pub(crate) async fn spawn(
     let tcp_key = Arc::clone(&key);
     let tcp_router = Arc::clone(&router);
     let tcp_name = cfg.tag.clone();
-    let mut tcp_shutdown = shutdown.clone();
+    let tcp_shutdown = shutdown.clone();
     handles.push(tracker.spawn(async move {
+        let cancelled = tcp_shutdown.wait();
+        tokio::pin!(cancelled);
         loop {
+            if tcp_shutdown.is_triggered() {
+                break;
+            }
             let (stream, peer) = tokio::select! {
-                _ = tcp_shutdown.cancelled() => break,
+                biased;
                 res = crate::accept_with_backoff(&tcp_listener) => match res {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -359,6 +364,7 @@ pub(crate) async fn spawn(
                         continue;
                     }
                 },
+                _ = &mut cancelled => break,
             };
             let _ = stream.set_nodelay(true);
             let key = Arc::clone(&tcp_key);
@@ -713,7 +719,7 @@ async fn run_udp_loop(
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) {
     struct UdpSession {
         transport: Arc<dyn honk_adapter::PacketTransport>,
@@ -733,9 +739,14 @@ async fn run_udp_loop(
     let mut replay_tracker = UdpReplayTracker::new(UDP_REPLAY_SESSION_TTL, UDP_MAX_REPLAY_SESSIONS);
     let mut buf = vec![0u8; 65535];
 
+    let cancelled = shutdown.wait();
+    tokio::pin!(cancelled);
     loop {
+        if shutdown.is_triggered() {
+            break;
+        }
         let (n, peer) = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            biased;
             res = sock.recv_from(&mut buf) => match res {
                 Ok(pair) => pair,
                 Err(err) => {
@@ -743,6 +754,7 @@ async fn run_udp_loop(
                     continue;
                 }
             },
+            _ = &mut cancelled => break,
         };
         let min_len = 16 + if key.is_multi_user() { 16 } else { 0 } + TAG_LEN + 11;
         if n < min_len {
@@ -858,17 +870,23 @@ async fn run_udp_loop(
             let task_reply = Arc::clone(&reply);
             let last_active = Arc::new(Mutex::new(Instant::now()));
             let reply_active = Arc::clone(&last_active);
-            let mut reply_shutdown = shutdown.clone();
+            let reply_shutdown = shutdown.clone();
             let reply_task = tracker.spawn(async move {
                 let reply = task_reply;
                 let mut rbuf = vec![0u8; 65535];
+                let reply_cancelled = reply_shutdown.wait();
+                tokio::pin!(reply_cancelled);
                 loop {
+                    if reply_shutdown.is_triggered() {
+                        break;
+                    }
                     let (rn, src_addr) = tokio::select! {
-                        _ = reply_shutdown.cancelled() => break,
+                        biased;
                         res = reply_t.recv_packet(&mut rbuf) => match res {
                             Ok(pair) => pair,
                             Err(_) => break,
                         },
+                        _ = &mut reply_cancelled => break,
                     };
                     *reply_active.lock() = Instant::now();
                     let mut sep = [0u8; 16];

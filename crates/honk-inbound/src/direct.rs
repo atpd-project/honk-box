@@ -74,12 +74,18 @@ pub(crate) async fn spawn(
         let name = cfg.tag.clone();
         let override_address = cfg.override_address.clone();
         let override_port = cfg.override_port;
-        let mut tcp_shutdown = shutdown.clone();
+        let tcp_shutdown = shutdown.clone();
         tasks.push(tracker.spawn(async move {
+            let cancelled = tcp_shutdown.wait();
+            tokio::pin!(cancelled);
             loop {
+                if tcp_shutdown.is_triggered() {
+                    break;
+                }
                 let res = tokio::select! {
-                    _ = tcp_shutdown.cancelled() => break,
+                    biased;
                     res = crate::accept_with_backoff(&listener) => res,
+                    _ = &mut cancelled => break,
                 };
                 match res {
                     Ok((stream, src_addr)) => {
@@ -146,14 +152,20 @@ pub(crate) async fn spawn(
         }
         let name = cfg.tag.clone();
         let udp_tracker = tracker.clone();
-        let mut udp_shutdown = shutdown;
+        let udp_shutdown = shutdown;
         tasks.push(tracker.spawn(async move {
             let mut sessions = UdpSessions::new(MAX_UDP_SESSIONS, UDP_IDLE_TIMEOUT);
             let mut buf = vec![0u8; 65535];
+            let cancelled = udp_shutdown.wait();
+            tokio::pin!(cancelled);
             loop {
+                if udp_shutdown.is_triggered() {
+                    break;
+                }
                 let res = tokio::select! {
-                    _ = udp_shutdown.cancelled() => break,
+                    biased;
                     res = sock.recv_from(&mut buf) => res,
+                    _ = &mut cancelled => break,
                 };
                 let (n, src_addr) = match res {
                     Ok(res) => res,
@@ -179,16 +191,22 @@ pub(crate) async fn spawn(
                         let reply_t = Arc::clone(&t);
                         let reply_sock = Arc::clone(&sock);
                         let reply_active = Arc::clone(&last_active);
-                        let mut reply_shutdown = udp_shutdown.clone();
+                        let reply_shutdown = udp_shutdown.clone();
                         let reply_task = udp_tracker.spawn(async move {
                             let mut rbuf = vec![0u8; 65535];
+                            let reply_cancelled = reply_shutdown.wait();
+                            tokio::pin!(reply_cancelled);
                             loop {
+                                if reply_shutdown.is_triggered() {
+                                    break;
+                                }
                                 let (rn, _) = tokio::select! {
-                                    _ = reply_shutdown.cancelled() => break,
+                                    biased;
                                     res = reply_t.recv_packet(&mut rbuf) => match res {
                                         Ok(pair) => pair,
                                         Err(_) => break,
                                     },
+                                    _ = &mut reply_cancelled => break,
                                 };
                                 *reply_active.lock() = Instant::now();
                                 if reply_sock.send_to(&rbuf[..rn], src_addr).await.is_err() {

@@ -501,15 +501,21 @@ async fn serve_connection(
     let dg_router = Arc::clone(&router);
     let dg_name = inbound_name.clone();
     let dg_tracker = tracker.clone();
-    let mut dg_shutdown = shutdown.clone();
+    let dg_shutdown = shutdown.clone();
     let dg_task = tracker.spawn(async move {
+        let dg_cancelled = dg_shutdown.wait();
+        tokio::pin!(dg_cancelled);
         loop {
+            if dg_shutdown.is_triggered() {
+                break;
+            }
             let dg = tokio::select! {
-                _ = dg_shutdown.cancelled() => break,
+                biased;
                 res = dg_conn.read_datagram() => match res {
                     Ok(dg) => dg,
                     Err(_) => break,
                 },
+                _ = &mut dg_cancelled => break,
             };
             if dg.len() < 2 || dg[0] != TUIC_VERSION {
                 continue;
@@ -672,17 +678,23 @@ async fn forward_udp_packet(
             let conn_rx = conn.clone();
             let reply_target = target.clone();
             let reply_active = Arc::clone(&last_active);
-            let mut reply_shutdown = shutdown.clone();
+            let reply_shutdown = shutdown.clone();
             let recv_task = tracker.spawn(async move {
                 let mut buf = vec![0u8; 65535];
                 let mut pkt_id = 0u16;
+                let reply_cancelled = reply_shutdown.wait();
+                tokio::pin!(reply_cancelled);
                 loop {
+                    if reply_shutdown.is_triggered() {
+                        break;
+                    }
                     let (n, _from) = tokio::select! {
-                        _ = reply_shutdown.cancelled() => break,
+                        biased;
                         res = t_rx.recv_packet(&mut buf) => match res {
                             Ok(pair) => pair,
                             Err(_) => break,
                         },
+                        _ = &mut reply_cancelled => break,
                     };
                     *reply_active.lock() = Instant::now();
                     pkt_id = pkt_id.wrapping_add(1);

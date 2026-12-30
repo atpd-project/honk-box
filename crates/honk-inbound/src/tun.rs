@@ -725,14 +725,14 @@ struct Running {
 
 struct AutoRedirect {
     _guard: crate::auto_redirect::AutoRedirectGuard,
-    shutdown: tokio::sync::watch::Sender<bool>,
+    shutdown: crate::InboundShutdownTx,
     redirect: JoinHandle<()>,
     dns: Option<JoinHandle<()>>,
 }
 
 impl Drop for AutoRedirect {
     fn drop(&mut self) {
-        let _ = self.shutdown.send(true);
+        self.shutdown.trigger();
         self.redirect.abort();
         if let Some(dns) = &self.dns {
             dns.abort();
@@ -1037,7 +1037,7 @@ async fn start_auto_redirect(
             })
         }
         Err(err) => {
-            let _ = redirect_shutdown_tx.send(true);
+            redirect_shutdown_tx.trigger();
             redirect_task.abort();
             if let Some((_, dns_task)) = dns_redirect {
                 dns_task.abort();

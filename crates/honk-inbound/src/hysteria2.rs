@@ -266,7 +266,7 @@ async fn handle_connection(
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) {
     let peer = conn.remote_address();
 
@@ -390,13 +390,19 @@ async fn handle_connection(
     let next_pkt_id = Arc::new(AtomicU16::new(1));
     let defrag_sentinel_peer = SocketAddr::from(([0, 0, 0, 0], 0));
 
+    let cancelled = shutdown.wait();
+    tokio::pin!(cancelled);
     loop {
+        if shutdown.is_triggered() {
+            break;
+        }
         let datagram = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            biased;
             res = conn.read_datagram() => match res {
                 Ok(dg) => dg,
                 Err(_) => break,
             },
+            _ = &mut cancelled => break,
         };
         let Some(auth_user) = authed_user.get() else {
             continue;
@@ -456,16 +462,22 @@ async fn handle_connection(
                         let conn_reply = conn.clone();
                         let pkt_counter = Arc::clone(&next_pkt_id);
                         let reply_active = Arc::clone(&last_active);
-                        let mut reply_shutdown = shutdown.clone();
+                        let reply_shutdown = shutdown.clone();
                         let reply_task = tracker.spawn(async move {
                             let mut buf = vec![0u8; MAX_UDP_SIZE];
+                            let reply_cancelled = reply_shutdown.wait();
+                            tokio::pin!(reply_cancelled);
                             loop {
+                                if reply_shutdown.is_triggered() {
+                                    break;
+                                }
                                 let (n, src) = tokio::select! {
-                                    _ = reply_shutdown.cancelled() => break,
+                                    biased;
                                     res = t_recv.recv_packet(&mut buf) => match res {
                                         Ok(pair) => pair,
                                         Err(_) => break,
                                     },
+                                    _ = &mut reply_cancelled => break,
                                 };
                                 *reply_active.lock() = Instant::now();
                                 let addr_str = src.to_string();
