@@ -59,8 +59,16 @@ impl RoutedDialer for LoopbackDialer {
     }
 }
 
+struct RecordedRequest {
+    method: http::Method,
+    uri: String,
+    headers: http::HeaderMap,
+    dial_policy: String,
+    body: Bytes,
+}
+
 struct MockTransport {
-    seen: Arc<Mutex<Vec<(http::Method, String, http::HeaderMap, String, Bytes)>>>,
+    seen: Arc<Mutex<Vec<RecordedRequest>>>,
     response_chunks: Vec<Bytes>,
 }
 
@@ -77,13 +85,13 @@ impl HttpTransport for MockTransport {
             .await
             .map_err(anyhow::Error::from_boxed)?
             .to_bytes();
-        self.seen.lock().push((
-            parts.method,
-            parts.uri.to_string(),
-            parts.headers,
-            format!("{:?}", options.dial_policy),
-            collected,
-        ));
+        self.seen.lock().push(RecordedRequest {
+            method: parts.method,
+            uri: parts.uri.to_string(),
+            headers: parts.headers,
+            dial_policy: format!("{:?}", options.dial_policy),
+            body: collected,
+        });
         let chunks: Vec<Result<Frame<Bytes>, BoxError>> = self
             .response_chunks
             .iter()
@@ -149,11 +157,11 @@ async fn mock_transport_contract_streams_request_and_response_with_policy() {
 
     let recorded = seen.lock();
     assert_eq!(recorded.len(), 1);
-    assert_eq!(recorded[0].0, http::Method::POST);
-    assert_eq!(recorded[0].1, "https://example.invalid/upload");
-    assert_eq!(recorded[0].2.get("x-custom").unwrap(), "val-1");
-    assert_eq!(recorded[0].3, "DialPolicy::MarkedDirect");
-    assert_eq!(recorded[0].4, Bytes::from_static(b"hello stream"));
+    assert_eq!(recorded[0].method, http::Method::POST);
+    assert_eq!(recorded[0].uri, "https://example.invalid/upload");
+    assert_eq!(recorded[0].headers.get("x-custom").unwrap(), "val-1");
+    assert_eq!(recorded[0].dial_policy, "DialPolicy::MarkedDirect");
+    assert_eq!(recorded[0].body, Bytes::from_static(b"hello stream"));
 }
 
 async fn credential_request(headers: &http::HeaderMap) -> String {
