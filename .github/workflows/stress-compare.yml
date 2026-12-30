@@ -74,7 +74,7 @@ on:
         options:
           - release
           - release-perf
-        default: "release-perf"
+        default: "release"
       suite_tier:
         description: Suite tier (full = formal baseline, standard/quick = iteration)
         required: false

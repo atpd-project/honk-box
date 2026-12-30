@@ -24,7 +24,7 @@ on:
         options:
           - release
           - release-perf
-        default: "release-perf"
+        default: "release"
       server_host:
         description: Optional external Linux server IP for Windows client bench
         required: false
@@ -102,9 +102,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libclang-dev openssl strace
 
-      - name: Build unified honk-box binary (${{ inputs.build_profile || 'release-perf' }}, no eBPF)
+      - name: Build unified honk-box binary (${{ inputs.build_profile || 'release' }}, no eBPF)
         # Same feature superset as build.yml LINUX_FEATURES minus ebpf (this job does not build the eBPF object).
-        run: cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features --features jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+        run: cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
       - name: Download pinned reF1nd/sing-box-releases binary (Linux)
         env:
@@ -171,7 +171,7 @@ jobs:
           if [[ -n "$BENCH_PROTOCOLS" ]]; then
             proto_flags=(--protocols "$BENCH_PROTOCOLS")
           fi
-          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release-perf' }}/honk-box \
+          python3 ci/unified-e2e-stress.py ./target/${{ inputs.build_profile || 'release' }}/honk-box \
             --sing-box ./sing-box \
             --shoes ./shoes \
             --concord ./concord \
@@ -403,23 +403,23 @@ jobs:
           if ($baselineFeatures.Count -gt 0) {
             $featureArg = $baselineFeatures -join ","
             Write-Host "Baseline build features: $featureArg"
-            cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features --features $featureArg
+            cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features $featureArg
           } else {
             Write-Host "Baseline build features: (none; legacy bare --no-default-features)"
-            cargo build --locked --profile ${{ inputs.build_profile || 'release-perf' }} -p honk-box --bin honk-box --no-default-features
+            cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
           $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
           New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          Copy-Item "target\${{ inputs.build_profile || 'release-perf' }}\honk-box.exe" "$dst\honk-box.exe"
+          Copy-Item "target\${{ inputs.build_profile || 'release' }}\honk-box.exe" "$dst\honk-box.exe"
           Copy-Item "$env:HONK_WINTUN_DLL" "$dst\wintun.dll"
           echo "BASELINE_EXE=$dst\honk-box.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build unified honk-box.exe (Windows shipped recipe)
         shell: pwsh
         run: |
-          $profile = "${{ inputs.build_profile || 'release-perf' }}"
+          $profile = "${{ inputs.build_profile || 'release' }}"
           Write-Host "Windows build features: $env:WINDOWS_FEATURES"
           cargo build --locked --profile $profile -p honk-box --bin honk-box --no-default-features --features $env:WINDOWS_FEATURES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

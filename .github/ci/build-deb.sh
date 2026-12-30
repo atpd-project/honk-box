@@ -84,7 +84,7 @@ Maintainer: atpd-project <https://github.com/atpd-project/honk-box>
 Homepage: https://github.com/atpd-project/honk-box
 Description: Unified honk-box transparent proxy and server
  Static musl honk-box binary (eBPF gateway + userspace server/client)
- built with the release-perf profile for Linux amd64 and arm64 hosts.
+ built with the release profile for Linux amd64 and arm64 hosts.
 EOF
 chmod 0644 "$stage/DEBIAN/control"
 
