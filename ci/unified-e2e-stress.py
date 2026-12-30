@@ -1468,7 +1468,20 @@ def run_shoes_server_group(shoes_bin, honk_bin, workdir, cert_path, key_path, pr
                     indent=2,
                 )
             clog = open(os.path.join(workdir, f"shoes_client_{name}.log"), "w")
-            clients.append(subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env))
+            clients.append(
+                subprocess.Popen(
+                    [
+                        honk_bin,
+                        "--data-dir",
+                        os.path.abspath(os.path.join(workdir, f"shoes_client_data_{name}")),
+                        "--config",
+                        ccfg,
+                    ],
+                    stdout=clog,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                )
+            )
             wait_port(cport, timeout=10.0)
             print(f"[bench-shoes] running {name} (honk client <-> shoes server)...", flush=True)
             try:
@@ -1557,7 +1570,18 @@ def run_trusttunnel_server_group(tt_bin, honk_bin, workdir, cert_path, key_path,
                 indent=2,
             )
         clog = open(os.path.join(workdir, "tt_official_client.log"), "w")
-        client = subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT, env=env)
+        client = subprocess.Popen(
+            [
+                honk_bin,
+                "--data-dir",
+                os.path.abspath(os.path.join(workdir, "tt_official_client_data")),
+                "--config",
+                ccfg,
+            ],
+            stdout=clog,
+            stderr=subprocess.STDOUT,
+            env=env,
+        )
         wait_port(cport, timeout=10.0)
         print("[bench-trusttunnel] running trusttunnel (honk client <-> official trusttunnel_endpoint)...", flush=True)
         body = http_get_via_socks5(cport, "/verify64k")
@@ -1937,7 +1961,13 @@ def main():
             "RUST_LOG": f"{proc_env['RUST_LOG']},{TLS_TRACE_TARGET}=debug",
         }
         server_proc = subprocess.Popen(
-            [honk_bin, "--config", server_cfg],
+            [
+                honk_bin,
+                "--data-dir",
+                os.path.abspath(os.path.join(workdir, "server_data")),
+                "--config",
+                server_cfg,
+            ],
             stdout=server_log,
             stderr=subprocess.STDOUT,
             env=server_env,
@@ -2002,7 +2032,13 @@ def main():
                     )
                 clog = open(os.path.join(workdir, f"client_{name}.log"), "w")
                 proc = subprocess.Popen(
-                    [honk_bin, "--config", ccfg],
+                    [
+                        honk_bin,
+                        "--data-dir",
+                        os.path.abspath(os.path.join(workdir, f"client_data_{name}")),
+                        "--config",
+                        ccfg,
+                    ],
                     stdout=clog,
                     stderr=subprocess.STDOUT,
                     env=proc_env,
