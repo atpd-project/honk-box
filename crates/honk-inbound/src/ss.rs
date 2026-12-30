@@ -190,15 +190,21 @@ pub async fn spawn(
     let tcp_key = Arc::clone(&master_key);
     let tcp_managed = managed_handle.clone();
     let tcp_router = Arc::clone(&router);
-    let mut tcp_shutdown = shutdown.clone();
+    let tcp_shutdown = shutdown.clone();
     tasks.push(tracker.spawn(async move {
+        let cancelled = tcp_shutdown.wait();
+        tokio::pin!(cancelled);
         loop {
+            if tcp_shutdown.is_triggered() {
+                break;
+            }
             let (stream, src_addr) = tokio::select! {
-                _ = tcp_shutdown.cancelled() => break,
+                biased;
                 res = crate::accept_with_backoff(&tcp_listener) => match res {
                     Ok(pair) => pair,
                     Err(_) => continue,
                 },
+                _ = &mut cancelled => break,
             };
             let _ = stream.set_nodelay(true);
             let name = tcp_name.clone();
@@ -765,20 +771,26 @@ async fn run_udp(
     managed: Option<Arc<ManagedShadowsocksHandle>>,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) {
     let sessions: Arc<Mutex<HashMap<(SocketAddr, TargetAddr), UdpSessionEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let mut buf = vec![0u8; 65535];
     let key_len = kind.key_len();
 
+    let cancelled = shutdown.wait();
+    tokio::pin!(cancelled);
     loop {
+        if shutdown.is_triggered() {
+            break;
+        }
         let (n, client_addr) = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            biased;
             res = socket.recv_from(&mut buf) => match res {
                 Ok(pair) => pair,
                 Err(_) => continue,
             },
+            _ = &mut cancelled => break,
         };
         if n <= key_len + TAG_LEN {
             continue;
@@ -864,17 +876,23 @@ async fn run_udp(
                 let reply_accounting = managed
                     .as_ref()
                     .and_then(|h| auth_user.as_ref().map(|u| (Arc::clone(h), u.clone())));
-                let mut reply_shutdown = shutdown.clone();
+                let reply_shutdown = shutdown.clone();
                 let reply_task = tracker.spawn(async move {
                     let mut rbuf = vec![0u8; 65535];
                     let mut out = Vec::with_capacity(2048);
+                    let reply_cancelled = reply_shutdown.wait();
+                    tokio::pin!(reply_cancelled);
                     loop {
+                        if reply_shutdown.is_triggered() {
+                            break;
+                        }
                         let (rn, peer) = tokio::select! {
-                            _ = reply_shutdown.cancelled() => break,
+                            biased;
                             res = reply_t.recv_packet(&mut rbuf) => match res {
                                 Ok(pair) => pair,
                                 Err(_) => break,
                             },
+                            _ = &mut reply_cancelled => break,
                         };
                         *reply_active.lock() = Instant::now();
                         if let Some((ref handle, ref user)) = reply_accounting {

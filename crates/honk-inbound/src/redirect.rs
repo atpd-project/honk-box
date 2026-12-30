@@ -113,15 +113,20 @@ mod platform {
         name: String,
         listen: SocketAddr,
         router: Arc<dyn InboundRouter>,
-        mut shutdown: crate::InboundShutdown,
+        shutdown: crate::InboundShutdown,
     ) -> anyhow::Result<(SocketAddr, JoinHandle<()>)> {
         let listener = crate::bind_tcp_listener(listen).await?;
         let local_addr = listener.local_addr()?;
         let limiter = crate::InboundConnLimiter::default_limits();
         let handle = tokio::spawn(async move {
+            let cancelled = shutdown.wait();
+            tokio::pin!(cancelled);
             loop {
+                if shutdown.is_triggered() {
+                    break;
+                }
                 let (stream, src_addr) = tokio::select! {
-                    _ = shutdown.cancelled() => break,
+                    biased;
                     res = crate::accept_with_backoff(&listener) => match res {
                         Ok(pair) => pair,
                         Err(err) => {
@@ -129,6 +134,7 @@ mod platform {
                             break;
                         }
                     },
+                    _ = &mut cancelled => break,
                 };
                 let Some(permit) = limiter.try_acquire(src_addr.ip()) else {
                     debug!(inbound = %name, %src_addr, "redirect connection limit reached; dropping");
@@ -137,7 +143,7 @@ mod platform {
                 let _ = stream.set_nodelay(true);
                 let router = Arc::clone(&router);
                 let name = name.clone();
-                let mut conn_shutdown = shutdown.clone();
+                let conn_shutdown = shutdown.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let mut stream = stream;
@@ -165,8 +171,13 @@ mod platform {
                         src_addr,
                     };
                     let target = TargetAddr::Ip(orig_dst);
+                    if conn_shutdown.is_triggered() {
+                        return;
+                    }
+                    let conn_cancelled = conn_shutdown.wait();
+                    tokio::pin!(conn_cancelled);
                     let (mut upstream, buffered) = tokio::select! {
-                        _ = conn_shutdown.cancelled() => return,
+                        biased;
                         res = router.open_tcp_with_sniff(&meta, &target, &mut stream) => match res {
                             Ok(u) => u,
                             Err(err) => {
@@ -174,7 +185,11 @@ mod platform {
                                 return;
                             }
                         },
+                        _ = &mut conn_cancelled => return,
                     };
+                    if conn_shutdown.is_triggered() {
+                        return;
+                    }
                     let relay = async {
                         if let Err(err) = crate::send_sniffed(&mut upstream, &buffered).await {
                             debug!(inbound = %name, %orig_dst, error = %err, "redirect TCP prefix write failed");
@@ -183,8 +198,9 @@ mod platform {
                         crate::relay_bidirectional(stream, upstream, &name).await;
                     };
                     tokio::select! {
-                        _ = conn_shutdown.cancelled() => {}
+                        biased;
                         _ = relay => {}
+                        _ = &mut conn_cancelled => {}
                     }
                 });
             }

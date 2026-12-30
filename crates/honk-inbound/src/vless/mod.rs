@@ -48,7 +48,7 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<(Vec<JoinHandle<()>>, Option<quinn::Endpoint>)> {
     let default_vision = cfg.flow.as_deref() == Some(VISION_FLOW);
     let mut parsed_users = Vec::new();
@@ -120,9 +120,14 @@ pub async fn spawn(
     };
 
     tasks.push(tracker.spawn(async move {
+        let cancelled = shutdown.wait();
+        tokio::pin!(cancelled);
         loop {
+            if shutdown.is_triggered() {
+                break;
+            }
             let (stream, peer) = tokio::select! {
-                _ = shutdown.cancelled() => break,
+                biased;
                 res = crate::accept_with_backoff(&listener) => match res {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -130,6 +135,7 @@ pub async fn spawn(
                         continue;
                     }
                 },
+                _ = &mut cancelled => break,
             };
             let _ = stream.set_nodelay(true);
             let proxy_protocol = proxy_protocol.clone();

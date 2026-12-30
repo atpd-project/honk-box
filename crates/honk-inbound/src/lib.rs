@@ -91,7 +91,10 @@ mod xhttp_session;
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use honk_adapter::normalize_ip;
@@ -103,7 +106,7 @@ use parking_lot::Mutex;
 pub use relay::relay_bidirectional;
 pub(crate) use relay::send_sniffed;
 pub(crate) use relay::{HeadBuf, copy_one_way_adaptive, relay_bidirectional_with_reply_prefix};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::task::TaskTracker;
 use tracing::{info, warn};
@@ -121,31 +124,75 @@ pub(crate) const DEFAULT_MAX_INBOUND_CONNS: usize = 4096;
 #[allow(dead_code)]
 pub(crate) const DEFAULT_MAX_CONNS_PER_IP: usize = 256;
 
+/// Trigger half of [`InboundShutdown`].
+#[derive(Debug)]
+pub(crate) struct InboundShutdownTx {
+    triggered: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl InboundShutdownTx {
+    #[allow(dead_code)]
+    pub(crate) fn trigger(&self) {
+        if !self.triggered.swap(true, Ordering::Release) {
+            self.notify.notify_waiters();
+        }
+    }
+}
+
 /// Shared shutdown signal broadcast to inbound listeners and their active
 /// connection tasks when [`InboundServer::shutdown`] or [`Drop`] runs.
+///
+/// Backed by an `AtomicBool` + `tokio::sync::Notify` instead of `watch::channel`
+/// so hot accept and per-packet UDP loops can check [`Self::is_triggered`]
+/// lock-free and pin [`Self::wait`] once outside the loop without contending on
+/// a shared `RwLock` or registering/unlinking waiters per packet.
 #[derive(Clone, Debug)]
 pub(crate) struct InboundShutdown {
-    rx: watch::Receiver<bool>,
+    triggered: Arc<AtomicBool>,
+    notify: Arc<Notify>,
 }
 
 impl InboundShutdown {
     #[allow(dead_code)]
-    pub(crate) fn new_pair() -> (watch::Sender<bool>, Self) {
-        let (tx, rx) = watch::channel(false);
-        (tx, Self { rx })
+    pub(crate) fn new_pair() -> (InboundShutdownTx, Self) {
+        let triggered = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(Notify::new());
+        (
+            InboundShutdownTx {
+                triggered: Arc::clone(&triggered),
+                notify: Arc::clone(&notify),
+            },
+            Self { triggered, notify },
+        )
     }
 
     #[allow(dead_code)]
     pub(crate) fn is_triggered(&self) -> bool {
-        *self.rx.borrow()
+        self.triggered.load(Ordering::Acquire)
+    }
+
+    /// Shared-reference cancellation future suitable for pinning once outside a
+    /// hot loop (`let cancelled = shutdown.wait(); tokio::pin!(cancelled);`).
+    #[allow(dead_code)]
+    pub(crate) async fn wait(&self) {
+        if self.triggered.load(Ordering::Acquire) {
+            return;
+        }
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // Register the waiter before re-checking `triggered` so a concurrent
+        // `trigger()` cannot slip between the check and registration.
+        notified.as_mut().enable();
+        if self.triggered.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
     }
 
     #[allow(dead_code)]
     pub(crate) async fn cancelled(&mut self) {
-        if *self.rx.borrow() {
-            return;
-        }
-        let _ = self.rx.wait_for(|&stopped| stopped).await;
+        self.wait().await;
     }
 }
 
@@ -392,7 +439,7 @@ pub struct InboundEntry {
     tasks: Vec<JoinHandle<()>>,
     tracker: TaskTracker,
     endpoints: Vec<quinn::Endpoint>,
-    shutdown_tx: watch::Sender<bool>,
+    shutdown_tx: InboundShutdownTx,
     is_tun: bool,
 }
 
@@ -620,7 +667,7 @@ impl InboundEntry {
     }
 
     pub fn abort_now(&mut self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.trigger();
         for ep in self.endpoints.drain(..) {
             ep.close(quinn::VarInt::from_u32(0), b"reload");
         }
@@ -632,7 +679,7 @@ impl InboundEntry {
     /// Stops this listener, closes any QUIC endpoints, and awaits tracked tasks
     /// within the bounded drain limit so overlapping sockets are released cleanly.
     pub async fn close(mut self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.trigger();
         for ep in &self.endpoints {
             ep.close(quinn::VarInt::from_u32(0), b"reload");
         }
@@ -1069,5 +1116,51 @@ mod lifecycle_tests {
             .expect("tracked listener task should be aborted promptly")
             .unwrap();
         child_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn inbound_shutdown_wait_is_lock_free_reusable_and_idempotent() {
+        let (tx, shutdown) = InboundShutdown::new_pair();
+        assert!(!shutdown.is_triggered());
+
+        let waiter1_sd = shutdown.clone();
+        let waiter2_sd = shutdown.clone();
+        let w1 = tokio::spawn(async move {
+            let cancelled = waiter1_sd.wait();
+            tokio::pin!(cancelled);
+            let mut ticks = 0u32;
+            loop {
+                if waiter1_sd.is_triggered() {
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    () = tokio::task::yield_now(), if ticks < 2 => {
+                        ticks += 1;
+                    }
+                    () = &mut cancelled => break,
+                }
+            }
+            assert!(waiter1_sd.is_triggered());
+        });
+        let w2 = tokio::spawn(async move {
+            waiter2_sd.wait().await;
+            assert!(waiter2_sd.is_triggered());
+        });
+
+        tokio::task::yield_now().await;
+        tx.trigger();
+        tx.trigger();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            w1.await.unwrap();
+            w2.await.unwrap();
+        })
+        .await
+        .expect("pinned waiters must wake promptly on trigger");
+
+        tokio::time::timeout(Duration::from_secs(1), shutdown.wait())
+            .await
+            .expect("already-triggered shutdown must resolve immediately");
     }
 }

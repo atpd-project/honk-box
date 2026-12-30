@@ -404,7 +404,7 @@ mod tests {
     }
 
     struct ServerGuard {
-        _tx: tokio::sync::watch::Sender<bool>,
+        _tx: crate::InboundShutdownTx,
         endpoint: quinn::Endpoint,
         task: JoinHandle<()>,
     }

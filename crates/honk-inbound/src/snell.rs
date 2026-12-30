@@ -133,7 +133,7 @@ pub async fn spawn(
     listen: SocketAddr,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
     let psk: Arc<[u8]> = Arc::from(
         cfg.password
@@ -182,9 +182,14 @@ pub async fn spawn(
             ))
         });
 
+        let cancelled = shutdown.wait();
+        tokio::pin!(cancelled);
         loop {
+            if shutdown.is_triggered() {
+                break;
+            }
             let (stream, peer) = tokio::select! {
-                _ = shutdown.cancelled() => break,
+                biased;
                 res = crate::accept_with_backoff(&listener) => match res {
                     Ok(pair) => pair,
                     Err(err) => {
@@ -192,6 +197,7 @@ pub async fn spawn(
                         continue;
                     }
                 },
+                _ = &mut cancelled => break,
             };
             let _ = stream.set_nodelay(true);
             let psk = Arc::clone(&psk);
@@ -617,7 +623,7 @@ async fn run_quic_proxy_udp(
     inbound_name: String,
     router: Arc<dyn InboundRouter>,
     tracker: TaskTracker,
-    mut shutdown: crate::InboundShutdown,
+    shutdown: crate::InboundShutdown,
 ) {
     let sessions: Arc<Mutex<HashMap<SocketAddr, QuicSession>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -632,13 +638,19 @@ async fn run_quic_proxy_udp(
     let kdf_sem = Arc::new(Semaphore::new(QUIC_INIT_KDF_MAX_CONCURRENT));
     let mut buf = vec![0u8; 65535];
 
+    let cancelled = shutdown.wait();
+    tokio::pin!(cancelled);
     loop {
+        if shutdown.is_triggered() {
+            break;
+        }
         let (n, peer) = tokio::select! {
-            _ = shutdown.cancelled() => break,
+            biased;
             res = sock.recv_from(&mut buf) => match res {
                 Ok(pair) => pair,
                 Err(_) => break,
             },
+            _ = &mut cancelled => break,
         };
         let pkt = &buf[..n];
         if n == 0 {
@@ -728,16 +740,22 @@ async fn run_quic_proxy_udp(
                 };
                 let t_recv = Arc::clone(&t);
                 let sock_reply = Arc::clone(&sock);
-                let mut reply_shutdown = init_shutdown.clone();
+                let reply_shutdown = init_shutdown.clone();
                 let reply_task = init_tracker.spawn(async move {
                     let mut rbuf = vec![0u8; 65535];
+                    let reply_cancelled = reply_shutdown.wait();
+                    tokio::pin!(reply_cancelled);
                     loop {
+                        if reply_shutdown.is_triggered() {
+                            break;
+                        }
                         let (rn, _) = tokio::select! {
-                            _ = reply_shutdown.cancelled() => break,
+                            biased;
                             res = t_recv.recv_packet(&mut rbuf) => match res {
                                 Ok(pair) => pair,
                                 Err(_) => break,
                             },
+                            _ = &mut reply_cancelled => break,
                         };
                         if sock_reply.send_to(&rbuf[..rn], peer).await.is_err() {
                             break;
