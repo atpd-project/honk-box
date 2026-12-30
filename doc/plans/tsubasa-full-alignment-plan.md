@@ -1,0 +1,166 @@
+# `honk-box` 全量对齐 `tsubasa` / `yamabiko` 协议预研与架构设计
+
+> **基准版本**：`atpd-project/tsubasa` `v1.313.90`（Wire Protocol v2，能力位 bit 0–28）与 `atpd-project/yamabiko`  
+> **目标仓库**：`honk-box`（Rust Edition 2024，GPL-3.0-only）
+
+---
+
+## 1. 全量对齐的真实规模评估
+
+`yamabiko` 本身是上层 VPN 客户端（TUN、分流、应用路由、桌面面板），其底层协议完全由 **`tsubasa`** 定义与承载。统计 `atpd-project/tsubasa` 除去系统路由/GUI/CLI 包装（`netcfg` / `cmd` / `procmatch` / `tun`）后的**纯协议与传输核心代码量**（非测试源码）：
+
+| 上游模块 | 代码规模 | 核心职责 | 全量对齐必要性 |
+|---|---:|---|---|
+| `relay/` | 709 KB (81 files) | 会话调度、多路径管理、`-streams` 代理桥接、中继链（`via`）、Mesh 集成、回落代理、批量 I/O/GRO | **必须**（按 `honk` 分层拆入 `honk-tsubasa` / `honk-outbound` / `honk-inbound` / `honk-endpoint`） |
+| `internal/fec/` | 289 KB (28 files) | GF(256) 编解码（分代 `block.go` + 滑动窗口 `along.go`）及 AVX2/AVX-512/GFNI/NEON SIMD 核 | **必须**（弱网吞吐核心） |
+| `internal/stream/` | 274 KB (13 files) | 自定义可靠多路复用流层（条带 FEC、`TALLY`/`WAYS`/`AGAIN`/`LAST`/`LREPAIR`、datagram、跨 session `token`） | **必须**（`-streams` 核心，官方 88% 弱网吞吐来源） |
+| `link/` | 231 KB (10 files) | 隧道会话状态机、8128 滑窗重放保护、多路径地址学习、声明/确认（`declarations`/`seen`）、探测与握手 | **必须** |
+| `internal/mimic/` | 178 KB (17 files) | `look=quic`（Chrome 159 QUIC Initial + 伪装 ECH + Short Header + 0-RTT comeback）与 `look=tls`（Fake-TCP TLS 1.3 伪装）及服务端 HTTP/3 回落（Section 8.5） | **必须** |
+| `internal/cc/` | 116 KB (8 files) | 基于单向时延（OWD）的队列估计、独立发包速率控制、Pacer、连续丢包率 `AGAIN`、黑洞尺寸检测 | **必须** |
+| `internal/faketcp/` | 100 KB (14 files) | Userspace IP/TCP 伪造与抓包（Linux raw socket/BPF、Windows WinDivert、macOS） | **必须（全量对齐 `transport=faketcp`/`faketcp-auto`）** |
+| `mesh/` | 85 KB (13 files) | Section 10 去中心化 Mesh（Ed25519 证书链、Gossip 同步、邀请码、NAT 打洞、`VIA` 转发、`talk` 流） | **必须（全量对齐 Section 10）** |
+| `crypto/` + `internal/frame` + `internal/obfs` + `internal/reorder` + `subscribe/` | ~140 KB | Argon2id PSK、X25519、ML-KEM-768、帧编解码、AES-CTR/短头混淆、乱序重排、`tsubasa://` 解析 | **必须** |
+| **合计（协议核心）** | **~2.12 MB** | **约 55,000–65,000 行 Go+汇编**（体量约等于 `honk-tailscale` + 半个 `quinn`） | — |
+
+> **工程定性**：全量对齐 `tsubasa` 不是新增一个轻量代理协议（如 Shadowsocks/Trojan），而是要在 Rust 中构建一套**完整的自定义多路径 + FEC + 可靠流 + QUIC/TLS 伪装 + Fake-TCP + P2P Mesh 传输引擎**。
+
+---
+
+## 2. 许可证与合规边界
+
+- `atpd-project/yamabiko` 与 `atpd-project/tsubasa` 均采用 **PolyForm Noncommercial License 1.0.0**（非商用许可）。
+- `honk-box` 为 **GPL-3.0-only**。
+- **全量对齐的合规要求**：
+  1. 若无上游书面 GPL 兼容授权，**严禁**直接翻译 Go 源码或拷贝 `internal/mimic/chrome/*.hex` 等资产。
+  2. `PROTOCOL.md` 已覆盖 Section 1–10 的大部分线缆规范，但 **Section 3.3 (bit 3) 尚未将 `internal/stream/` 写入 `PROTOCOL.md`**。全量对齐前必须先确定法律路径：获得上游双许可/授权，或由 `atpd-project` 侧先沉淀干净的独立线缆规范文档再由 Rust clean-room 实现。
+
+---
+
+## 3. 全量协议能力矩阵（Wire Protocol v2，Bits 0–28）
+
+全量对齐需覆盖 `PROTOCOL.md` 定义的全部有效能力位与线缆机制：
+
+| 分组 | 能力位 / 章节 | 协议机制 | 客户端 (Outbound) | 服务端 (Inbound) | Mesh / Endpoint |
+|---|---|---|---|---|---|
+| **握手与后量子** | Sec 2, 3, 6, 8.1; bit 0, 24 | Argon2id PSK、X25519、ML-KEM-768（两步 `KEM` / `piece` 分片 / bit 24 `long piece` 三片握手 / QUIC look 1-RTT hybrid） | 必需 | 必需 | 必需 |
+| **短头与帧压缩** | Sec 4.2, 5.11; bit 15 | 24B 短头（3B 截断序号）、短 `STREAM`/`DATA`/`FECDATA`/`FECREPAIR`、短头仅掩码 8B 混淆（Sec 7.1） | 必需 | 必需 | 必需 |
+| **可靠流层** | Sec 5 (`0x0F`/`0x13`); bit 3, 7, 8, 15, 18, 23 | 自定义流层全帧集（`0x01`–`0x1F`：`STREAM`/`MAXDATA`/`RESET`/`OPEN`/`PING`/`REPAIR`/`MEMBER`/`TALLY`/`WINDOWS`/`GONE`/`BMEMBER`/`BREPAIR`/`AGAIN`/`WAYS`/`WREPAIR`/`COPY`/`LAST`/`LREPAIR`）、跨 session `token`、24h 静默保活（bit 18）、`dns:addr:port/name:port` 服务端解析（bit 23） | 必需 | 必需 | 必需 |
+| **流上 UDP** | Sec 5.13; bit 4, 19 | `OPEN "udp:host:port"`、流内 datagram 分片（`0` 整包 / `n\|idx\|cnt` 分片）、bit 19 走 `DATA` 帧带 `1\|token\|stream\|datagram` | 必需 | 必需 | 必需 |
+| **双模式 FEC** | Sec 5.5, 5.12; bit 17 | 传统分代 FEC（`FECDATA`/`FECREPAIR` + `NACK` + `repairs` 声明）+ 新版无代滑动窗口 FEC（bit 17 `SOURCE`/`REPAIR` + 128-bit `came` 位图） | 必需 | 必需 | 必需 |
+| **多路径与拥塞控制** | Sec 4.1, 5.3, 5.4, 5.8, 5.9; bit 21, 25, 28 | 最多 16 路 UDP、双向独立 OWD/丢包/速率估计、短报告（bit 25）、黑洞尺寸探测（`PROBEREQ`/`PROBE`/`sizes` + bit 21）、`carry`/`ports`/`also` 多端口/多地址、`in place of` 无缝切换（Sec 5.8）、单流限包切换（bit 28 `flows carry`） | 必需 | 必需 | 必需 |
+| **伪装与回落** | Sec 7, 8, 9; bit 12, 16, 20, 22 | `obfs`（none/tls）、`look=quic`（Chrome 159 Initial + 独立 X25519 share bit 16 + ECH 载体 + Short Header 掩码 + 0-RTT comeback bit 12 + `spare` 端口切换 bit 22）、`look=tls`（Fake-TCP + bit 20 任意分片）、服务端 HTTP/3/TLS 陌生流量回落（Sec 8.5） | 必需 | 必需（含回落） | 可选 |
+| **Fake-TCP 承载** | Sec 9; bit 15, 20, 28 | 伪造 TCP SYN/SYN-ACK/PSH-ACK（含 HMAC SYN seq 兼容旧版），无内核 TCP 重传/流控，支持 `faketcp` 与 `faketcp-auto` | 必需（受平台权限限制） | 必需（Linux） | 可选 |
+| **中继链 (`via`)** | Sec 5.7; bit 5, 6, 26 | 透传 `STREAM` 载荷做嵌套会话、多跳指标上报（`hops wanted`/`hops`）、批量透传（bit 26） | 必需 | 必需（Relay 模式） | 必需 |
+| **L3 TUN 与 Mesh** | Sec 5.10, 10; bit 27 | 多客户端 `addresses` 声明（IPv4/IPv6）、Ed25519 Owner/Node 证书链、Gossip `MAP`/`held` 同步、邀请码、`seen from` NAT 打洞、`VIA` 第三方中继、`talk` 双向流、`ip:`/`tsubasa:`/`:` 服务发现 | — | 必需（多客户端网关） | 必需 |
+
+---
+
+## 4. `honk-box` 模块化架构映射
+
+遵循 `honk-box` 现有的分层架构（参考 `crates/honk-tailscale` + `crates/protocol/honk-proto-tailscale` 的拆分模式，避免将重型引擎塞入轻量 `honk-proto-*`）：
+
+```mermaid
+flowchart TD
+    subgraph Protocol["crates/protocol/honk-proto-tsubasa (纯协议与密码学, 零网络 I/O)"]
+        P1["crypto: Argon2id / X25519 / ML-KEM-768 / HKDF / AES-256-GCM"]
+        P2["wire: 握手 / 长短头 / 帧 0x00-0x18 / 声明 Fields / bit 0-28"]
+        P3["fec: GF(256) 查表 + SIMD / 分代 Block / 滑动窗口 Along"]
+        P4["obfs & mimic: AES-CTR / QUIC Initial & ShortHeader / TLS 1.3 Look"]
+        P5["stream_wire: 0x01-0x1F 编解码 / TALLY / WAYS / Stripe 编码"]
+        P6["mesh_wire: Ed25519 证书 / Record / List / Invitation / VIA"]
+    end
+
+    subgraph Engine["crates/honk-tsubasa (独立异步引擎 crate)"]
+        E1["cc: OWD 队列估计 / Rate / Pacer / SizeProbe / LossBurst"]
+        E2["link: 多路径会话状态机 / 8128 滑窗 / 声明同步 / 0-RTT Comeback"]
+        E3["stream: 可靠多路复用引擎 / 条带 FEC 恢复 / Datagram / Token 迁移"]
+        E4["transport: UDP 批量 I/O (marked) + Fake-TCP (raw/WinDivert)"]
+        E5["mesh: 证书 DAG / Gossip / NAT 打洞 / VIA 中继 / Talk"]
+        E6["stranger: 服务端 HTTP/3 & TLS 回落转发 (3x 放大限制)"]
+    end
+
+    subgraph Integration["honk-box 业务集成层"]
+        I1["honk-config: Node(Tsubasa) / Inbound(Tsubasa) / Endpoint(Tsubasa) / tsubasa:// 分享链接"]
+        I2["honk-outbound: TsubasaHandler (TcpOutbound + PacketOutbound + ProbeableOutbound)"]
+        I3["honk-inbound: TsubasaInbound (Exit Server + Relay Middle + 多客户端)"]
+        I4["honk-endpoint: TsubasaEndpoint (L3 TUN / Mesh Node / honk-netstack)"]
+        I5["honk-core: bypass_mark() 注入 / state db (honk.db) 持久化 Mesh 身份与路径记忆"]
+    end
+
+    Protocol --> Engine
+    Engine --> I2
+    Engine --> I3
+    Engine --> I4
+    I1 --> I2
+    I1 --> I3
+    I1 --> I4
+    I5 --> I2
+    I5 --> I4
+```
+
+### 4.1 依赖复用与新增清单
+
+- **可直接复用 [Cargo.toml](../../Cargo.toml) 现有依赖**：
+  - `argon2`（PSK 派生，需加进程级 LRU 缓存避免 64MiB 重复计算）
+  - `aes-gcm`、`aes`、`hkdf`、`sha2`、`hmac`、`x25519-dalek`
+  - `boring`（已启用 `mlkem` feature，直接提供 FIPS 203 ML-KEM-768，参照 [honk-proto-vless/Cargo.toml](../../crates/protocol/honk-proto-vless/Cargo.toml)）
+  - `socket2`、`nix`、`bytes`、`parking_lot`、`dashmap`、`tokio`
+  - `honk-netstack`（用于 Endpoint / L3 模式）
+  - `rusqlite`（`honk.db` 持久化 Mesh 节点密钥/证书/路径记忆，类比 `tailscale_state` schema）
+- **需要新增的极少量依赖**：
+  - `ed25519-dalek`（仅 Section 10 Mesh 证书签名与校验）
+  - Windows `WinDivert` 动态加载 FFI（仅 Windows Fake-TCP 客户端，运行时按需加载 `WinDivert.dll`，缺失时自动降级 UDP）
+  - GF(256) SIMD 核建议在 `honk-proto-tsubasa` 内用 `std::arch`（`x86_64` SSSE3/AVX2/GFNI、`aarch64` NEON）自行实现，保持零外部 C 依赖。
+
+---
+
+## 5. `honk-box` 关键运行时对接与平台约束
+
+### 5.1 eBPF `bypass_mark()` 与 UDP 批量 I/O
+- `honk-core` 运行在 Linux/Android eBPF 透明代理模式时，所有出站 socket 必须携带 `bypass_mark()`（经 `honk_outbound::util::udp_marked_bind` 创建），否则多路径新开的 UDP socket 会被 TC/eBPF 回环捕获。
+- Linux 上可借鉴 `honk-outbound/src/quic/salamander/linux.rs` 的 `recvmmsg` / `sendmmsg` / UDP GSO 经验，对齐 `tsubasa` 的 `relay/batch_linux.go` 与 `relay/gro_linux.go`。
+
+### 5.2 Fake-TCP 与 `honk-box` 运行环境的冲突与对策
+
+| 平台 | `tsubasa` 实现方式 | `honk-box` 兼容策略 |
+|---|---|---|
+| **Linux (Root / `CAP_NET_RAW`)** | Raw socket + BPF filter + nftables/iptables 屏蔽内核 RST | 复用 `honk-nfqueue` 类似的 raw netlink nftables 规则（建独立表丢弃对应五元组内核 RST），并给 raw socket 打 `bypass_mark()` 避免与 eBPF 冲突。 |
+| **Windows (Admin)** | `WinDivert` 驱动拦截与注入 | 动态加载 `WinDivert.dll`；若无管理员权限或无驱动，`faketcp-auto` 自动回退 UDP，`faketcp` 启动校验明确报错。 |
+| **Android (非 Root VPN)** | 不支持 | 仅开放 UDP（含 `look=quic`），配置校验层在 Android 目标上拒绝强制 `faketcp`。 |
+| **macOS / FreeBSD** | BPF / raw socket（受限） | 按平台条件编译，默认降级 UDP。 |
+
+### 5.3 UDP 代理模型与 `honk-core` Source Sharing 对齐
+- `honk-core` 的 `UdpEndpointPool` 支持 `MultiTargetTransport`（单 association 多目标）以及像 Hysteria2 / TUIC 一样的会话级多路复用 UDP。
+- `tsubasa` 的 `udp:host:port` 是**每目标一条 stream**（挂载在共享的 `token` 流连接之上），因此：
+  - **推荐模型**：在 `TsubasaHandler` 内部由 node 级会话持有共享流连接（`token`），每个 UDP 目标打开一条 `udp:host:port` stream（支持 bit 4 与 bit 19），外层暴露为 `PacketOutbound`（参照 `Hysteria2` / `TUIC` 模式）。
+  - **Score 与健康检查**：`ProbeableOutbound` 直接在已有会话上开一条 `OPEN` 流做 URLTest，避免每次探测重新跑 64MiB Argon2id 与握手；多路径与 FEC 恢复内部消化单包丢失，不误伤 `honk-group` 的 Score 评分。
+
+### 5.4 `honk-config` 与分享链接对齐
+- **Node / Outbound 配置**（`type: "tsubasa"`）：覆盖 `server`、`port`、`password`、`transport`（`udp` / `faketcp` / `faketcp-auto`）、`obfs`（`none` / `tls`）、`look`（`none` / `quic` / `tls`）、`sni`、`hello`（`browser`）、`paths`（1–16）、`also`（多地址列表）、`via`（中继链密码）、`fec`（开关与参数）、`streams`（默认开启）、`ip`（L3 TUN 地址）。
+- **分享链接**（[share_link.rs](../../crates/honk-config/src/share_link.rs) 与 `honk-provider`）：完整支持 `tsubasa://PASSWORD@host:port?transport=...&obfs=...&look=...&sni=...&hello=...&also=...&via=...&ip=...#Name` 及其 base64 订阅列表。
+- **Inbound 配置**（`type: "tsubasa"`）：支持单端口与端口段（`listen_ports`）、多用户密码表、`streams`、`gateway`/`multi`、`relay`（middle 转发）、`fallback_site`（Section 8.5 陌生流量 HTTP/3 / TLS 回落）。
+- **Endpoint 配置**（`type: "tsubasa"`）：支持 L3 TUN 虚拟 IP 与 Section 10 Mesh（owner 公钥、邀请码、节点密钥持久化、子网广播）。
+
+---
+
+## 6. 全量对齐分阶段实施路线图
+
+建议按 **5 个可独立验收的里程碑** 推进，每个阶段都配备针对真实 `atpd-project/tsubasa` (`tsubasa-tun`) 二进制的自动化互操作 CI（含 `tc netem` 5%–30% 丢包与乱序回归）：
+
+| 里程碑 | 交付内容 | 验收标准 | 预估规模 |
+|---|---|---|---|
+| **M1: 协议底座 + 基础 Outbound** | `honk-proto-tsubasa`（crypto/wire/obfs/分代 FEC/短头/流层帧编解码）+ `honk-tsubasa`（单路径 UDP、`link`、`-streams` 核心状态机与基础 CC、`udp:` datagram）+ `honk-config`（Node + `tsubasa://`）+ `honk-outbound` | 与官方 `tsubasa-tun -streams -fec` 互通 TCP/UDP/DNS；URLTest 正常；10% 丢包下无断流。 | ~5,500 LoC |
+| **M2: 弱网满血（多路径 + 完整 CC + 滑动 FEC + SIMD）** | `internal/cc` 全量对齐（OWD/Pacer/`AGAIN`/`WAYS`）、最多 16 路多路径双向选路（`carry`/`ports`/`also`）、bit 17 `SOURCE`/`REPAIR` 滑动窗口 FEC、bit 19/21/23/25/28、`PROBEREQ`/`PROBE` 黑洞尺寸探测、GF(256) AVX2/GFNI/NEON SIMD | 10%–30% 丢包基准吞吐达到官方 Go 实现 90%+，CPU 占用不高于 Go 版本。 | ~4,500 LoC |
+| **M3: 完整伪装层（`look=quic` + `look=tls`）+ 中继链（`via`）** | Chrome 159 QUIC Initial 构造与解析、1-RTT hybrid 握手、bit 16 独立 X25519 share、Short Header 掩码、bit 12 0-RTT flow comeback、bit 22 `spare` 端口切换、`in place of` 无缝会话切换、bit 5/6/26 中继链 | 与官方 `tsubasa-tun` 在 `look=quic` 与 `via` 链模式下全互通；抓包校验无明显特征偏差。 | ~3,500 LoC |
+| **M4: Fake-TCP + 服务端 Inbound（含回落）** | Linux raw socket + nftables RST 屏蔽、Windows WinDivert 动态加载、`faketcp-auto` 自动切换、`honk-inbound` 服务端（多密码、端口段、Relay Middle、Section 8.5 HTTP/3 & TLS 陌生流量回落与 3x 放大限制） | 官方 `yamabiko` / `tsubasa-tun` 客户端可直连 `honk-box` 服务端（UDP / QUIC look / Fake-TCP），陌生探测正确回落到目标站点。 | ~4,000 LoC |
+| **M5: Section 10 Mesh + L3 Endpoint** | `mesh` 证书 DAG、Gossip `MAP`/`held` 同步、邀请码入网、`seen from` NAT 打洞、`VIA` 第三方转发、`talk` 双向流与服务发现、bit 27 跨节点客户端代理、`honk-endpoint` + `honk.db` 持久化 | `honk-box` 节点可加入官方 `tsubasa`/`yamabiko` Mesh 网络，完成邀请、直连打洞、VIA 中继与出口流量转发。 | ~3,500 LoC |
+
+**全量对齐总预估**：约 **20,000–22,000 行 Rust**（含完整协议、引擎、Inbound/Outbound/Endpoint 与互操作测试）。
+
+---
+
+## 7. 待决策项
+
+1. **许可证路径确认**：`atpd-project` 是否已获得上游授权，或计划在 `atpd-project/tsubasa` 中先补齐 `stream` 层协议规范后再开展 Rust 实现？
+2. **Feature 开关策略**：建议在 workspace 中新增独立可选 feature `tsubasa`（类比 `tailscale`/`wireguard`），避免增加不需要此协议的构建体积（特别是 `honk-tsubasa` + SIMD + `ed25519-dalek`）。
+3. **启动优先级**：是否按 **M1 → M2 → M3 → M4 → M5** 的顺序分 PR 落地，并在 M1 阶段即接入 GitHub Actions 对真实 `tsubasa-tun` 二进制的互操作测试？
