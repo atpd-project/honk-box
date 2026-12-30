@@ -335,6 +335,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/check-shipped-recipes.py
+          python3 ci/test-check-rustls-guard.py
           python3 .github/ci/test-prepare-kernel-test-bins.py
           python3 ci/test-android-ebpf-object-report.py
           python3 ci/test-compare-reload-benchmark.py
@@ -425,6 +426,8 @@ jobs:
         with:
           cache-on-failure: true
           save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+      - name: Check rustls dependency guard (#394)
+        run: python3 ci/check-rustls-guard.py
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
         run: |
           set -euo pipefail
