@@ -88,13 +88,28 @@ impl FlowRouter {
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connection setup timed out"))?
     }
 
-    async fn prepare(&self, m: &InboundMeta, udp: bool) -> io::Result<(Option<String>, Duration)> {
-        let s = self.source.snapshot().await;
-        let (need, to, src) = (s.needs_process_lookup, s.connect_timeout, m.src_addr);
-        drop(s);
-        let Some(l) = self.process_lookup.clone().filter(|_| need) else {
-            return Ok((None, to));
+    fn refresh_if_stale(&self, snap: Arc<FlowSnapshot>, rel: u64) -> (Arc<FlowSnapshot>, u64) {
+        if self.source.is_current(&snap) {
+            (snap, rel)
+        } else {
+            (self.source.snapshot(), self.reloads())
+        }
+    }
+
+    async fn prepare_with(
+        &self,
+        s: &FlowSnapshot,
+        m: &InboundMeta,
+        udp: bool,
+    ) -> io::Result<(Option<String>, bool)> {
+        let Some(l) = self
+            .process_lookup
+            .clone()
+            .filter(|_| s.needs_process_lookup)
+        else {
+            return Ok((None, false));
         };
+        let (to, src) = (s.connect_timeout, m.src_addr);
         Ok((
             Self::within_limit(to, async move {
                 tokio::task::spawn_blocking(move || l(src, udp))
@@ -102,18 +117,18 @@ impl FlowRouter {
                     .map_err(io::Error::other)
             })
             .await?,
-            to,
+            true,
         ))
     }
 
-    async fn sniff_plan(
+    fn sniff_plan_with(
         &self,
+        s: &FlowSnapshot,
         m: &InboundMeta,
         p: &'static str,
         dst: SocketAddr,
         pn: Option<&str>,
     ) -> Option<SniffPlan> {
-        let s = self.source.snapshot().await;
         if !s.router.may_sniff_userspace() {
             return None;
         }
@@ -130,19 +145,24 @@ impl FlowRouter {
 
     async fn tcp_flow(
         &self,
+        snap: Arc<FlowSnapshot>,
+        rel: u64,
         m: &InboundMeta,
         t: &TargetAddr,
         pn: Option<String>,
-        to: Duration,
         sn: &Sniffed,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let initial = self.source.snapshot().await;
-        let mut record = observe::FlowRecord::begin(&initial, false, m.src_addr, t);
-        drop(initial);
+        let to = snap.connect_timeout;
+        let mut record = observe::FlowRecord::begin(&snap, false, m.src_addr, t);
         let r = RouteReq(m, t, "tcp", pn.as_deref(), sn);
         let res = Self::within_limit(to, async {
-            self.dial_tcp(self.decide_flow(r).await?, r, pn.clone(), &record)
-                .await
+            self.dial_tcp(
+                self.decide_flow_with(snap, rel, r).await?,
+                r,
+                pn.clone(),
+                &record,
+            )
+            .await
         })
         .await;
         match res {
@@ -161,28 +181,33 @@ impl FlowRouter {
         held: &mut Vec<Vec<u8>>,
         more: Option<&mut Receiver<Vec<u8>>>,
     ) -> io::Result<Arc<dyn PacketTransport>> {
-        let (pn, to) = self.prepare(m, true).await?;
-        let initial = self.source.snapshot().await;
-        let mut record = observe::FlowRecord::begin(&initial, true, m.src_addr, t);
-        drop(initial);
-        let sn = match t {
+        let (rel, snap) = (self.reloads(), self.source.snapshot());
+        let (pn, looked_up) = self.prepare_with(&snap, m, true).await?;
+        let mut record = observe::FlowRecord::begin(&snap, true, m.src_addr, t);
+        let (sn, sniffed) = match t {
             TargetAddr::Ip(dst) => {
-                self.sniffer
-                    .udp(
-                        self.sniff_plan(m, "udp", *dst, pn.as_deref()).await,
-                        m.src_addr,
-                        *dst,
-                        held,
-                        more,
-                    )
-                    .await
+                let plan = self.sniff_plan_with(&snap, m, "udp", *dst, pn.as_deref());
+                let has_plan = plan.is_some();
+                let sn = self.sniffer.udp(plan, m.src_addr, *dst, held, more).await;
+                (sn, has_plan)
             }
-            TargetAddr::Domain(..) => Sniffed::default(),
+            TargetAddr::Domain(..) => (Sniffed::default(), false),
         };
+        let (snap, rel) = if looked_up || sniffed {
+            self.refresh_if_stale(snap, rel)
+        } else {
+            (snap, rel)
+        };
+        let to = snap.connect_timeout;
         let r = RouteReq(m, t, "udp", pn.as_deref(), &sn);
         let res = Self::within_limit(to, async {
-            self.dial_udp(self.decide_flow(r).await?, r, pn.clone(), &record)
-                .await
+            self.dial_udp(
+                self.decide_flow_with(snap, rel, r).await?,
+                r,
+                pn.clone(),
+                &record,
+            )
+            .await
         })
         .await;
         match res {
@@ -202,8 +227,14 @@ impl InboundRouter for FlowRouter {
         m: &InboundMeta,
         t: &TargetAddr,
     ) -> io::Result<Box<dyn AsyncReadWrite>> {
-        let (p, to) = self.prepare(m, false).await?;
-        self.tcp_flow(m, t, p, to, &Sniffed::default()).await
+        let (rel, snap) = (self.reloads(), self.source.snapshot());
+        let (p, looked_up) = self.prepare_with(&snap, m, false).await?;
+        let (snap, rel) = if looked_up {
+            self.refresh_if_stale(snap, rel)
+        } else {
+            (snap, rel)
+        };
+        self.tcp_flow(snap, rel, m, t, p, &Sniffed::default()).await
     }
     async fn open_udp(
         &self,
@@ -218,16 +249,23 @@ impl InboundRouter for FlowRouter {
         t: &TargetAddr,
         st: &mut (dyn AsyncRead + Unpin + Send),
     ) -> io::Result<(Box<dyn AsyncReadWrite>, Vec<u8>)> {
-        let (p, to) = self.prepare(m, false).await?;
-        let (sn, buf) = match t {
+        let (rel, snap) = (self.reloads(), self.source.snapshot());
+        let (p, looked_up) = self.prepare_with(&snap, m, false).await?;
+        let (sn, buf, sniffed) = match t {
             TargetAddr::Ip(d) => {
-                self.sniffer
-                    .tcp(self.sniff_plan(m, "tcp", *d, p.as_deref()).await, m, *d, st)
-                    .await
+                let plan = self.sniff_plan_with(&snap, m, "tcp", *d, p.as_deref());
+                let has_plan = plan.is_some();
+                let (sn, buf) = self.sniffer.tcp(plan, m, *d, st).await;
+                (sn, buf, has_plan)
             }
-            _ => Default::default(),
+            _ => (Sniffed::default(), Vec::new(), false),
         };
-        Ok((self.tcp_flow(m, t, p, to, &sn).await?, buf))
+        let (snap, rel) = if looked_up || sniffed {
+            self.refresh_if_stale(snap, rel)
+        } else {
+            (snap, rel)
+        };
+        Ok((self.tcp_flow(snap, rel, m, t, p, &sn).await?, buf))
     }
     async fn open_udp_with_sniff(
         &self,
@@ -248,19 +286,22 @@ impl InboundRouter for FlowRouter {
         dst: SocketAddr,
         first: &[u8],
     ) -> Option<BridgeGrant> {
-        let (p, sn) = if net == "icmp" {
-            (None, Sniffed::default())
+        let (rel, snap) = (self.reloads(), self.source.snapshot());
+        let (p, sn, awaited) = if net == "icmp" {
+            (None, Sniffed::default(), false)
         } else {
-            let p = self.prepare(m, net == "udp").await.ok()?.0;
-            let plan = self.sniff_plan(m, net, dst, p.as_deref()).await;
+            let (p, looked_up) = self.prepare_with(&snap, m, net == "udp").await.ok()?;
+            let plan = self.sniff_plan_with(&snap, m, net, dst, p.as_deref());
+            let has_plan = plan.is_some();
             let sn = bridged::sniff_first(&self.sniffer, plan, m, net, dst, first).await?;
-            (p, sn)
+            (p, sn, looked_up || has_plan)
         };
-        let (rel, s, t) = (
-            self.reloads(),
-            self.source.snapshot().await,
-            TargetAddr::Ip(dst),
-        );
+        let (s, rel) = if awaited {
+            self.refresh_if_stale(snap, rel)
+        } else {
+            (snap, rel)
+        };
+        let t = TargetAddr::Ip(dst);
         let sn = s.dns.or_dns_name(sn, &t);
         let req = RouteReq(m, &t, net, p.as_deref(), &sn);
         let info = build_info(req, None, Some(dst.ip()), s.mode.mode_id, &[]);
@@ -311,12 +352,14 @@ impl InboundRouter for FlowRouter {
         self.supports_dns
     }
     async fn handle_dns(&self, q: &[u8], src: SocketAddr, st: bool) -> Option<Vec<u8>> {
-        self.source
-            .snapshot()
-            .await
-            .dns
-            .answer_client(q, src, st)
-            .await
+        if let Some((svc, rev)) = self.source.dns_handles() {
+            let ans = svc.answer_client(q, src, st).await.ok()?;
+            if let Some(r) = rev {
+                r.record(&ans);
+            }
+            return Some(ans);
+        }
+        self.source.snapshot().dns.answer_client(q, src, st).await
     }
 }
 

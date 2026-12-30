@@ -227,7 +227,7 @@ async fn concurrent_reload_never_yields_torn_engine_flow_snapshot() {
     let reader = tokio::spawn(async move {
         let mut seen = 0usize;
         while !reader_stop.load(Ordering::Relaxed) {
-            let snap = source.snapshot().await;
+            let snap = source.snapshot();
             let default = snap.config.routing.default_outbound.as_str();
             assert!(
                 snap.groups.get_group_policy(default).is_some(),
@@ -333,10 +333,7 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
     // Userspace EngineCore + reload: below-min (250ms -> 1s), in-range (4500ms), above-max (30s -> 10s).
     let core = build_core(&make_cfg(250));
     let source = EngineFlowSource::new(Arc::clone(&core.state));
-    assert_eq!(
-        source.snapshot().await.connect_timeout,
-        Duration::from_secs(1)
-    );
+    assert_eq!(source.snapshot().connect_timeout, Duration::from_secs(1));
     assert_eq!(core.check_schedule().1, Duration::from_secs(1));
 
     assert!(
@@ -346,7 +343,7 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
             .accepted()
     );
     assert_eq!(
-        source.snapshot().await.connect_timeout,
+        source.snapshot().connect_timeout,
         Duration::from_millis(4_500)
     );
     assert_eq!(core.check_schedule().1, Duration::from_millis(4_500));
@@ -357,10 +354,7 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
             .unwrap()
             .accepted()
     );
-    assert_eq!(
-        source.snapshot().await.connect_timeout,
-        Duration::from_secs(10)
-    );
+    assert_eq!(source.snapshot().connect_timeout, Duration::from_secs(10));
     assert_eq!(core.check_schedule().1, Duration::from_secs(10));
 
     // Gateway ControlPlane + EngineCore path: exact same 1-10s clamp on startup and reload.
@@ -523,4 +517,72 @@ async fn userspace_engine_installs_reloads_and_queries_tag_bootstrap_without_sys
 
     task_a.abort();
     task_b.abort();
+}
+
+#[tokio::test]
+async fn engine_flow_source_caches_snapshot_and_invalidates_on_mutations() {
+    let base = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    let core = build_core(&base);
+    let source = EngineFlowSource::new(Arc::clone(&core.state));
+
+    // Steady state reuses the exact same Arc<FlowSnapshot> and fast-paths is_current + dns_handles.
+    let s1 = source.snapshot();
+    let s2 = source.snapshot();
+    assert!(Arc::ptr_eq(&s1, &s2));
+    assert!(source.is_current(&s1));
+    assert!(source.dns_handles().is_some());
+
+    // set_os_resolver invalidates and refreshes immediately.
+    let os_ip: IpAddr = "198.51.100.53".parse().unwrap();
+    core.set_os_resolver(Some(os_ip));
+    assert!(!source.is_current(&s1));
+    let s3 = source.snapshot();
+    assert!(!Arc::ptr_eq(&s1, &s3));
+    assert_eq!(s3.os_resolver, Some(os_ip));
+    assert!(source.is_current(&s3));
+
+    // set_outbound_override invalidates and refreshes immediately.
+    core.set_outbound_override(Some("direct".to_owned()));
+    assert!(!source.is_current(&s3));
+    let s4 = source.snapshot();
+    assert_eq!(s4.outbound_override.as_deref(), Some("direct"));
+    assert!(source.is_current(&s4));
+
+    // Mode change bumps mode epoch and invalidates cached snapshot.
+    core.set_clash_mode("Direct".to_owned()).await.unwrap();
+    assert!(!source.is_current(&s4));
+    let s5 = source.snapshot();
+    assert_eq!(s5.mode.mode, "Direct");
+    assert!(source.is_current(&s5));
+
+    // Reload invalidates and refreshes atomically.
+    let next = Config::from_json_str(
+        r#"{"route":{"rules":[{"domain":["cached.example"],"outbound":"block"}],"final":"direct"}}"#,
+    )
+    .unwrap();
+    assert!(
+        core.reload_config(next.clone(), Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert!(!source.is_current(&s5));
+    let s6 = source.snapshot();
+    assert_eq!(s6.config.routing.rules.len(), 1);
+    assert!(source.is_current(&s6));
+
+    // Native attachment and catalog commit invalidate cached snapshot.
+    let obs = crate::observe::Observation::for_test(&next);
+    core.state.set_native(Some(Arc::clone(&obs)));
+    assert!(!source.is_current(&s6));
+    let s7 = source.snapshot();
+    assert!(s7.native.is_some());
+    assert!(source.is_current(&s7));
+
+    let prepared = obs.catalog.prepare(&base);
+    obs.committed(prepared, 2, 3);
+    assert!(!source.is_current(&s7));
+    let s8 = source.snapshot();
+    assert!(!Arc::ptr_eq(&s7, &s8));
+    assert!(source.is_current(&s8));
 }

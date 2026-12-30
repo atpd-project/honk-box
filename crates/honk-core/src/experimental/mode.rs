@@ -3,6 +3,7 @@
 //! processes continue restoring and persisting their name-based selection.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(all(unix, feature = "ebpf"))]
 use anyhow::Context;
@@ -46,9 +47,20 @@ pub fn published_mode_id() -> u8 {
     honk_adapter::published_mode_id()
 }
 
+static MODE_STATE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn mode_state_epoch() -> u64 {
+    MODE_STATE_EPOCH.load(Ordering::Acquire)
+}
+
+pub(crate) fn bump_mode_state_epoch() {
+    MODE_STATE_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
 fn publish_mode(slot: &SharedModeState, mode: ModeState) {
     honk_adapter::publish_mode_id(mode.mode_id);
     *slot.write() = mode;
+    bump_mode_state_epoch();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -478,6 +490,7 @@ impl ModeController {
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_observation(&self, observation: Arc<crate::observe::Observation>) {
         *self.observation.write() = Some(observation);
+        bump_mode_state_epoch();
     }
 
     pub(crate) fn observation_catalog(

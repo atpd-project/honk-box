@@ -339,6 +339,8 @@ impl ControlPlane {
         let shared = self.core.state.mode_controller.shared_state();
         if !Arc::ptr_eq(&mode_state, shared) {
             *shared.write() = mode_state.read().clone();
+            crate::mode::bump_mode_state_epoch();
+            self.core.state.refresh_flow_snapshot();
         }
         self.mode_state_initialized = true;
     }

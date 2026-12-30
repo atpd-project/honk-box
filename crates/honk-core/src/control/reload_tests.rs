@@ -1326,7 +1326,7 @@ fn source_update(content: &str) -> crate::configuration::SourceUpdate {
 async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
     let core = crate::observe::Observation::for_test(&Config::default());
-    *cp.core.state.native.write() = Some(Arc::clone(&core));
+    cp.core.state.set_native(Some(Arc::clone(&core)));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (observer, witness) = (Arc::clone(&core), Arc::clone(&seen));
@@ -1374,7 +1374,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     cp.start_datapath_flags_coordinator().unwrap();
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let core = crate::observe::Observation::for_test(&config);
-    *cp.core.state.native.write() = Some(Arc::clone(&core));
+    cp.core.state.set_native(Some(Arc::clone(&core)));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
@@ -1437,7 +1437,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let mut cp = test_cp().await;
     let config = cp.core.state.config.read().await.as_ref().clone();
     let core = crate::observe::Observation::for_test(&config);
-    *cp.core.state.native.write() = Some(Arc::clone(&core));
+    cp.core.state.set_native(Some(Arc::clone(&core)));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.configuration = Some(Arc::clone(&core.sources));
     let snapshot_sources = || {
@@ -1839,7 +1839,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         let mut cp = cp;
         let config = cp.core.state.config.read().await.as_ref().clone();
         let core = crate::observe::Observation::for_test(&config);
-        *cp.core.state.native.write() = Some(Arc::clone(&core));
+        cp.core.state.set_native(Some(Arc::clone(&core)));
         cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
         cp.configuration = Some(Arc::clone(&core.sources));
         (cp, core)
