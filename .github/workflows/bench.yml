@@ -562,10 +562,11 @@ jobs:
                 cp "$src_dir/$f" "$dest/$f"
               fi
             done
+            archive_date="$(TZ=Asia/Tokyo date +%Y-%m-%d)"
             if command -v python3 >/dev/null 2>&1; then
-              python3 tools/generate_index.py
+              python3 tools/generate_index.py --new-run "runs/windows-${{ github.run_id }}" --date "$archive_date" --commit "$short_sha"
             else
-              python tools/generate_index.py
+              python tools/generate_index.py --new-run "runs/windows-${{ github.run_id }}" --date "$archive_date" --commit "$short_sha"
             fi
             git add "runs/windows-${{ github.run_id }}" index.json index/ README.md
             if git diff --cached --quiet; then
