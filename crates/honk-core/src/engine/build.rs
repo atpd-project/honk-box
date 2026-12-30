@@ -816,14 +816,28 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
     let has_ebpf_inbound = p.started_config.has_ebpf_inbound();
     let dns_names = p.dns_service.reverse.clone();
     let initial_config = p.config.try_read().expect("uncontended at startup").clone();
-    let published_view = Arc::new(parking_lot::RwLock::new(PublishedEngineView::build(
+    let initial_view = PublishedEngineView::build(
         initial_config,
         p.initial_router,
         p.initial_groups,
         p.initial_runtimes,
         Arc::clone(&p.endpoints.read()),
         p.generation,
-    )));
+    );
+    let system_resolver = FlowDns::default_system_resolver();
+    let raw_default_dns = !has_ebpf_inbound && p.started_config.dns == DnsConfig::default();
+    let initial_snapshot = EngineStateHandles::build_initial_snapshot(
+        &initial_view,
+        &p.dns_service,
+        &dns_names,
+        &p.mode_controller,
+        p.outbound_override.clone(),
+        &system_resolver,
+        p.native.clone(),
+        has_ebpf_inbound,
+        raw_default_dns,
+    );
+    let published_view = Arc::new(parking_lot::RwLock::new(initial_view));
     let state = Arc::new(EngineStateHandles {
         router: p.router,
         config: p.config,
@@ -836,12 +850,12 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         mode_controller: p.mode_controller,
         os_resolver: Arc::new(parking_lot::RwLock::new(None)),
         outbound_override: parking_lot::RwLock::new(p.outbound_override),
-        system_resolver: FlowDns::default_system_resolver(),
+        system_resolver,
         native: parking_lot::RwLock::new(p.native),
         has_ebpf_inbound,
-        raw_default_dns: Arc::new(AtomicBool::new(
-            !has_ebpf_inbound && p.started_config.dns == DnsConfig::default(),
-        )),
+        raw_default_dns: Arc::new(AtomicBool::new(raw_default_dns)),
+        flow_snapshot: parking_lot::RwLock::new(initial_snapshot),
+        snapshot_seq: AtomicU64::new(1),
     });
     let flow_router = Arc::new(
         FlowRouter::new(

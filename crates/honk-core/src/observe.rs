@@ -13,8 +13,14 @@ pub mod flows {
 }
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
+
+static OBSERVATION_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn observation_epoch() -> u64 {
+    OBSERVATION_EPOCH.load(Ordering::Acquire)
+}
 
 use futures::future::BoxFuture;
 use honk_config::Config;
@@ -98,6 +104,7 @@ impl Observation {
 
     pub fn committed(&self, identity: Arc<CatalogIdentity>, previous: u64, generation: u64) {
         self.catalog.install_prepared(Arc::clone(&identity));
+        OBSERVATION_EPOCH.fetch_add(1, Ordering::AcqRel);
         self.sources
             .generation_committed(&identity.revision, generation);
         if previous != generation {

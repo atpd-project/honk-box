@@ -13,8 +13,16 @@ pub(crate) struct GenerationStamp {
     pub(crate) mode_id: u8,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SnapshotEpoch {
+    pub(crate) seq: u64,
+    pub(crate) mode: u64,
+    pub(crate) obs: u64,
+}
+
 pub(crate) struct FlowSnapshot {
     pub(crate) stamp: GenerationStamp,
+    pub(crate) epoch: SnapshotEpoch,
     pub(crate) config: Arc<honk_config::Config>,
     pub(crate) router: honk_router::Router,
     pub(crate) groups: Arc<GroupManager>,
@@ -31,10 +39,15 @@ pub(crate) struct FlowSnapshot {
     pub(crate) connect_timeout: Duration,
 }
 
-#[async_trait::async_trait]
 pub(crate) trait FlowStateSource: Send + Sync + 'static {
-    async fn snapshot(&self) -> FlowSnapshot;
+    fn snapshot(&self) -> Arc<FlowSnapshot>;
     fn bridges_hint(&self) -> Option<Arc<[honk_inbound::BridgeVia]>>;
+    fn dns_handles(&self) -> Option<(&honk_dns::DnsService, Option<&honk_dns::ReverseMapping>)> {
+        None
+    }
+    fn is_current(&self, _old: &FlowSnapshot) -> bool {
+        false
+    }
 }
 
 pub(crate) enum ResolvedOutbound {

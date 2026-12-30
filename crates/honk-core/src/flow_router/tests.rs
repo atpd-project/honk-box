@@ -16,7 +16,7 @@ use tokio::net::{TcpListener, UdpSocket};
 
 use super::FlowRouter;
 use super::dns::{FlowDns, SystemDnsFallback, SystemResolver};
-use super::source::{FlowSnapshot, FlowStateSource, GenerationStamp};
+use super::source::{FlowSnapshot, FlowStateSource, GenerationStamp, SnapshotEpoch};
 use crate::bridged::Bridges;
 use crate::flow_sniff::test_packets::{quic_hello, tls_hello};
 use crate::mode::ModeState;
@@ -124,6 +124,7 @@ impl TestGeneration {
                 policy_fingerprint: self.router.policy_fingerprint(),
                 mode_id: self.mode.mode_id,
             },
+            epoch: SnapshotEpoch::default(),
             config: Arc::clone(&self.config),
             router: self.router.clone(),
             groups: Arc::clone(&self.groups),
@@ -162,10 +163,9 @@ impl TestSource {
     }
 }
 
-#[async_trait]
 impl FlowStateSource for TestSource {
-    async fn snapshot(&self) -> FlowSnapshot {
-        self.current.read().snapshot()
+    fn snapshot(&self) -> Arc<FlowSnapshot> {
+        Arc::new(self.current.read().snapshot())
     }
 
     fn bridges_hint(&self) -> Option<Arc<[BridgeVia]>> {
@@ -1378,12 +1378,11 @@ async fn router_builders_wire_tracker_process_lookup_and_supports_dns() {
     let tracker = Arc::new(crate::connection_tracker::ConnectionTracker::new());
     tracker.enable();
     struct ProcSource(Arc<TestSource>);
-    #[async_trait]
     impl FlowStateSource for ProcSource {
-        async fn snapshot(&self) -> FlowSnapshot {
+        fn snapshot(&self) -> Arc<FlowSnapshot> {
             let mut snap = self.0.current().snapshot();
             snap.needs_process_lookup = true;
-            snap
+            Arc::new(snap)
         }
         fn bridges_hint(&self) -> Option<Arc<[BridgeVia]>> {
             self.0.bridges_hint()

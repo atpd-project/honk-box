@@ -153,6 +153,9 @@ pub(crate) struct EngineStateHandles {
     pub(crate) native: parking_lot::RwLock<Option<Arc<crate::observe::Observation>>>,
     pub(crate) has_ebpf_inbound: bool,
     pub(crate) raw_default_dns: Arc<AtomicBool>,
+    // Lock order: 11 (published_view) -> leaf locks -> 12 (flow_snapshot).
+    pub(crate) flow_snapshot: parking_lot::RwLock<Arc<crate::flow_router::source::FlowSnapshot>>,
+    pub(crate) snapshot_seq: AtomicU64,
 }
 
 /// Cross-platform owner of routing, DNS, outbound pools, mode, subscriptions, and reloads.
@@ -301,12 +304,15 @@ impl EngineCore {
     }
     pub fn set_os_resolver(&self, server: Option<IpAddr>) {
         *self.state.os_resolver.write() = server;
+        self.state.refresh_flow_snapshot();
     }
     pub fn set_outbound_override(&self, outbound: Option<String>) {
         *self.state.outbound_override.write() = outbound;
+        self.state.refresh_flow_snapshot();
     }
     pub fn publish_mode(&self) {
         honk_adapter::publish_mode_id(self.state.mode_controller.snapshot().mode_id);
+        self.state.refresh_flow_snapshot();
     }
     pub(crate) fn set_supervisor_handle(&self, handle: Option<SubscriptionSupervisorHandle>) {
         *self.supervisor_handle.write() = handle;
@@ -394,8 +400,10 @@ impl EngineCore {
             !self.state.has_ebpf_inbound && config.dns == honk_config::dns::DnsConfig::default(),
             Ordering::Relaxed,
         );
-        *published_guard =
+        let view =
             PublishedEngineView::build(config, router, groups, runtimes, endpoints, generation);
+        *published_guard = Arc::clone(&view);
+        self.state.publish_flow_snapshot(&view);
     }
     pub(crate) async fn dispatch_mutation<T, F, Fut>(
         self: &Arc<Self>,

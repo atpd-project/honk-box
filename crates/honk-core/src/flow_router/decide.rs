@@ -15,7 +15,7 @@ pub(crate) struct RouteReq<'a>(
 );
 
 pub(crate) struct FlowDecision {
-    pub(crate) snapshot: FlowSnapshot,
+    pub(crate) snapshot: Arc<FlowSnapshot>,
     pub(crate) reloads: u64,
     pub(crate) outbound: ResolvedOutbound,
     pub(crate) rule_desc: String,
@@ -108,7 +108,7 @@ pub(super) fn changed_err(h: &str) -> io::Error {
 
 impl FlowSnapshot {
     fn finalize(
-        self,
+        self: Arc<Self>,
         reloads: u64,
         req: RouteReq<'_>,
         res: Vec<ResolvedName>,
@@ -167,11 +167,12 @@ impl FlowSnapshot {
 impl FlowRouter {
     async fn run_resolve(
         &self,
-        s: FlowSnapshot,
+        s: Arc<FlowSnapshot>,
+        rel: u64,
         req: RouteReq<'_>,
-    ) -> io::Result<(FlowSnapshot, u64, Vec<ResolvedName>)> {
+    ) -> io::Result<(Arc<FlowSnapshot>, u64, Vec<ResolvedName>)> {
         let TargetAddr::Domain(host, _) = req.1 else {
-            return Ok((s, self.reloads(), Vec::new()));
+            return Ok((s, rel, Vec::new()));
         };
         let mut info = build_info(req, Some(host), None, s.mode.mode_id, &[]);
         let (mut from, mut queried) = (0, false);
@@ -185,17 +186,27 @@ impl FlowRouter {
             from = idx + 1;
         }
         if !queried {
-            return Ok((s, self.reloads(), info.resolved));
+            return Ok((s, rel, info.resolved));
         }
-        let (r, latest) = (self.reloads(), self.source.snapshot().await);
+        let (r, latest) = (self.reloads(), self.source.snapshot());
         if latest.stamp != s.stamp {
             return Err(changed_err(host));
         }
         Ok((latest, r, info.resolved))
     }
 
+    #[cfg(test)]
     pub(super) async fn decide_flow(&self, req: RouteReq<'_>) -> io::Result<FlowDecision> {
-        let (mut r, mut s) = (self.reloads(), self.source.snapshot().await);
+        self.decide_flow_with(self.source.snapshot(), self.reloads(), req)
+            .await
+    }
+
+    pub(super) async fn decide_flow_with(
+        &self,
+        mut s: Arc<FlowSnapshot>,
+        mut r: u64,
+        req: RouteReq<'_>,
+    ) -> io::Result<FlowDecision> {
         let (mut sn, mut pre, mut fail) = (s.dns.or_dns_name(req.4.clone(), req.1), None, false);
         if let TargetAddr::Domain(h, _) = req.1
             && !s.router.has_resolve_rules()
@@ -215,13 +226,13 @@ impl FlowRouter {
                     .await
                     .ok()
                     .filter(|i| !i.is_empty());
-                (fail, r, s) = (pre.is_none(), self.reloads(), self.source.snapshot().await);
+                (fail, r, s) = (pre.is_none(), self.reloads(), self.source.snapshot());
                 sn = s.dns.or_dns_name(sn, req.1);
             }
         }
         let req = RouteReq(req.0, req.1, req.2, req.3, &sn);
         let res = if matches!(req.1, TargetAddr::Domain(..)) && s.router.has_resolve_rules() {
-            let (ns, nr, found) = self.run_resolve(s, req).await?;
+            let (ns, nr, found) = self.run_resolve(s, r, req).await?;
             (s, r) = (ns, nr);
             found
         } else {
@@ -239,7 +250,10 @@ impl FlowRouter {
         ips: &[IpAddr],
         udp: bool,
     ) -> io::Result<Option<(Box<FlowDecision>, Vec<SocketAddr>)>> {
-        let (r, latest) = (self.reloads(), self.source.snapshot().await);
+        if self.source.is_current(old) {
+            return Ok(None);
+        }
+        let (r, latest) = (self.reloads(), self.source.snapshot());
         let changed = latest.stamp != old.stamp;
         if !changed && Arc::ptr_eq(&latest.runtimes, &old.runtimes) {
             return Ok(None);
@@ -251,7 +265,7 @@ impl FlowRouter {
         let rq = RouteReq(req.0, req.1, req.2, req.3, &sn);
         let need_res = latest.router.has_resolve_rules() && resolved.is_empty();
         let (ns, nr, res) = if need_res {
-            self.run_resolve(latest, rq).await?
+            self.run_resolve(latest, r, rq).await?
         } else {
             (latest, r, resolved.to_vec())
         };

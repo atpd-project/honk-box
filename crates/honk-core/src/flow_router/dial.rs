@@ -199,7 +199,7 @@ impl FlowRouter {
         res: &[SocketAddr],
         req: RouteReq<'_>,
     ) -> io::Result<DialOutcome<Box<dyn AsyncReadWrite>>> {
-        let (s, dt) = (&dec.snapshot, &dec.dial_target);
+        let (s, dt) = (dec.snapshot.as_ref(), &dec.dial_target);
         let p = resolve_tcp_addrs(s, &n, dt, res, req.0).await?;
         if let Some(ips) = &p.ips
             && let Some((next, next_res)) = self
@@ -378,7 +378,7 @@ impl FlowRouter {
         res: &[SocketAddr],
         req: RouteReq<'_>,
     ) -> io::Result<DialOutcome<Arc<dyn PacketTransport>>> {
-        let (s, dt) = (&dec.snapshot, &dec.dial_target);
+        let (s, dt) = (dec.snapshot.as_ref(), &dec.dial_target);
         let (a, dom, ips) = self.resolve_udp_target(s, &n, dt, res, req.0).await?;
         if let Some(ips) = &ips
             && let Some((next, next_res)) =

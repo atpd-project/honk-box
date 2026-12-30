@@ -545,7 +545,7 @@ impl ControlPlane {
             .state
             .mode_controller
             .set_observation(Arc::clone(&native));
-        *self.core.state.native.write() = Some(Arc::clone(&native));
+        self.core.state.set_native(Some(Arc::clone(&native)));
         self.configuration = Some(Arc::clone(&native.sources));
         self.native_owner = Some(owner);
     }
