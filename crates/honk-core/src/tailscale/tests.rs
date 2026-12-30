@@ -1,12 +1,15 @@
+use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use bytes::Bytes;
 use honk_config::Config;
 use honk_outbound::proxy::ProxyRegistry;
+use honk_provider::state::StateDb;
+use honk_tailscale::netstack::ShardedNetstack;
 use tempfile::tempdir;
 
 use super::*;
 use crate::control::reload::restart_required_fields;
-use honk_provider::state::StateDb;
 
 #[test]
 fn a_state_directory_takes_over_the_identity_and_is_opened_once() {
