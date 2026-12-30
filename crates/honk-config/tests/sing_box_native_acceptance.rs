@@ -696,7 +696,7 @@ fn default_domain_resolver_resolves_tags_literals_ipv6_and_fails_closed() {
             "json={json}"
         );
         let detailed = cfg
-            .validate_detailed(&honk_config::diagnostic::DiagnosticSources::new(None).root())
+            .validate_detailed()
             .expect_err("invalid default_domain_resolver must fail validation");
         assert_eq!(detailed.diagnostic.code, expected_code, "json={json}");
     }
