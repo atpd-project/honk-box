@@ -417,3 +417,110 @@ async fn connect_timeout_clamping_is_unified_across_userspace_gateway_and_reload
         }
     }
 }
+
+#[tokio::test]
+async fn userspace_engine_installs_reloads_and_queries_tag_bootstrap_without_system_dns() {
+    struct ResetGlobal;
+    impl Drop for ResetGlobal {
+        fn drop(&mut self) {
+            honk_transport::bootstrap::set_global(None);
+        }
+    }
+    let _reset = ResetGlobal;
+
+    async fn spawn_a_stub(answer_ip: [u8; 4]) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sock.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            while let Ok((len, peer)) = sock.recv_from(&mut buf).await {
+                if len < 16 {
+                    continue;
+                }
+                let qtype = u16::from_be_bytes([buf[len - 4], buf[len - 3]]);
+                let mut resp = buf[..len].to_vec();
+                resp[2] = 0x81;
+                resp[3] = 0x80;
+                if qtype == 1 {
+                    resp[6] = 0;
+                    resp[7] = 1;
+                    resp.extend_from_slice(&[0xC0, 0x0C]);
+                    resp.extend_from_slice(&1u16.to_be_bytes());
+                    resp.extend_from_slice(&1u16.to_be_bytes());
+                    resp.extend_from_slice(&60u32.to_be_bytes());
+                    resp.extend_from_slice(&4u16.to_be_bytes());
+                    resp.extend_from_slice(&answer_ip);
+                } else {
+                    resp[6] = 0;
+                    resp[7] = 0;
+                }
+                let _ = sock.send_to(&resp, peer).await;
+            }
+        });
+        (addr, handle)
+    }
+
+    let (stub_a, task_a) = spawn_a_stub([198, 51, 100, 11]).await;
+    let (stub_b, task_b) = spawn_a_stub([198, 51, 100, 22]).await;
+
+    let make_tag_cfg = |port: u16| {
+        Config::from_json_str(&format!(
+            r#"{{
+                "dns": {{
+                    "servers": [{{ "type": "udp", "tag": "bootstrap", "server": "127.0.0.1", "server_port": {port} }}]
+                }},
+                "route": {{ "default_domain_resolver": "bootstrap", "final": "direct" }}
+            }}"#
+        ))
+        .unwrap()
+    };
+
+    honk_transport::bootstrap::set_global(None);
+    let core = build_core(&make_tag_cfg(stub_a.port()));
+    let installed_a = honk_transport::bootstrap::global()
+        .expect("EngineCore startup must install global bootstrap resolver from tag");
+    assert_eq!(installed_a.server(), stub_a);
+    assert!(!installed_a.uses_tcp());
+    // Direct query bypasses /etc/hosts and /etc/resolv.conf, matching Android where neither exists.
+    let ips_a = installed_a.query("proxy-node.honk.invalid").await.unwrap();
+    assert_eq!(ips_a, vec![IpAddr::from([198, 51, 100, 11])]);
+
+    // Reload changing the referenced DNS server updates the global bootstrap resolver.
+    let outcome = core
+        .reload_config(make_tag_cfg(stub_b.port()), Vec::new())
+        .await
+        .unwrap();
+    assert!(outcome.accepted());
+    let installed_b = honk_transport::bootstrap::global()
+        .expect("EngineCore reload must update global bootstrap resolver");
+    assert_eq!(installed_b.server(), stub_b);
+    let ips_b = installed_b.query("proxy-node.honk.invalid").await.unwrap();
+    assert_eq!(ips_b, vec![IpAddr::from([198, 51, 100, 22])]);
+
+    // Invalid resolver on reload fails closed and leaves the active global resolver intact.
+    let bad = Config::from_json_str(
+        r#"{
+            "dns": { "servers": [{ "type": "udp", "tag": "bad", "server": "dns.alidns.com" }] },
+            "route": { "default_domain_resolver": "bad", "final": "direct" }
+        }"#,
+    )
+    .unwrap();
+    assert!(core.reload_config(bad, Vec::new()).await.is_err());
+    assert_eq!(
+        honk_transport::bootstrap::global().map(|r| r.server()),
+        Some(stub_b)
+    );
+
+    // Removing default_domain_resolver clears the global resolver cleanly.
+    let cleared = Config::from_json_str(r#"{"route":{"final":"direct"}}"#).unwrap();
+    assert!(
+        core.reload_config(cleared, Vec::new())
+            .await
+            .unwrap()
+            .accepted()
+    );
+    assert_eq!(honk_transport::bootstrap::global(), None);
+
+    task_a.abort();
+    task_b.abort();
+}

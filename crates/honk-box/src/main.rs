@@ -487,6 +487,22 @@ fn init_userspace_logging(
     }
 }
 
+fn install_userspace_bootstrap(
+    cfg: &honk_config::Config,
+) -> anyhow::Result<Option<honk_transport::bootstrap::BootstrapResolver>> {
+    use anyhow::Context as _;
+
+    let resolved = honk_core::install_bootstrap_resolver(cfg)
+        .context("failed to install route.default_domain_resolver")?;
+    if cfg.routing.default_domain_resolver.is_some() {
+        anyhow::ensure!(
+            resolved.is_some() && honk_transport::bootstrap::global() == resolved,
+            "userspace startup failed to install configured bootstrap resolver"
+        );
+    }
+    Ok(resolved)
+}
+
 async fn run_userspace_daemon(
     daemon: DaemonArgs,
     mut cfg: honk_config::Config,
@@ -573,6 +589,7 @@ async fn run_userspace_daemon(
 
     honk_core::install_roots(&cfg)?;
     let _namespaces = honk_transport::netns::install(&cfg.network_namespaces)?;
+    install_userspace_bootstrap(&cfg)?;
     honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut cfg)
         .await
         .context("failed to prepare remote rule_sets")?;
@@ -830,5 +847,59 @@ mod runtime_tests {
             client.await.unwrap().unwrap();
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         });
+    }
+
+    #[test]
+    fn userspace_startup_installs_global_bootstrap_resolver_from_tag_and_literal() {
+        struct ResetGlobal;
+        impl Drop for ResetGlobal {
+            fn drop(&mut self) {
+                honk_transport::bootstrap::set_global(None);
+            }
+        }
+        let _reset = ResetGlobal;
+        honk_transport::bootstrap::set_global(None);
+
+        let tag_cfg = honk_config::Config::from_json_str(
+            r#"{
+                "dns": {
+                    "servers": [{ "type": "udp", "tag": "bootstrap", "server": "223.5.5.5", "server_port": 53 }]
+                },
+                "route": { "default_domain_resolver": "bootstrap" }
+            }"#,
+        )
+        .unwrap();
+        let installed = super::install_userspace_bootstrap(&tag_cfg)
+            .unwrap()
+            .expect("tag bootstrap must install resolver");
+        assert_eq!(installed.server(), "223.5.5.5:53".parse().unwrap());
+        assert!(!installed.uses_tcp());
+        assert_eq!(honk_transport::bootstrap::global(), Some(installed));
+
+        let ipv6_cfg = honk_config::Config::from_json_str(
+            r#"{ "route": { "default_domain_resolver": "tcp://[2001:4860:4860::8888]:5353" } }"#,
+        )
+        .unwrap();
+        let installed_v6 = super::install_userspace_bootstrap(&ipv6_cfg)
+            .unwrap()
+            .expect("IPv6 TCP literal must install resolver");
+        assert_eq!(
+            installed_v6.server(),
+            "[2001:4860:4860::8888]:5353".parse().unwrap()
+        );
+        assert!(installed_v6.uses_tcp());
+        assert_eq!(honk_transport::bootstrap::global(), Some(installed_v6));
+
+        let bad_cfg = honk_config::Config::from_json_str(
+            r#"{
+                "dns": {
+                    "servers": [{ "type": "udp", "tag": "host-only", "server": "dns.alidns.com" }]
+                },
+                "route": { "default_domain_resolver": "host-only" }
+            }"#,
+        )
+        .unwrap();
+        assert!(super::install_userspace_bootstrap(&bad_cfg).is_err());
+        assert_eq!(honk_transport::bootstrap::global(), Some(installed_v6));
     }
 }

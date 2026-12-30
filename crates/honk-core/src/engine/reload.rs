@@ -535,6 +535,13 @@ impl EngineCore {
                 ReloadOutcome::Noop { generation }
             });
         }
+        let next_bootstrap = crate::resolve_bootstrap_resolver(&next_cfg).map_err(|e| {
+            cfg_err(
+                "invalid-default-domain-resolver",
+                "route.default_domain_resolver",
+                e,
+            )
+        })?;
         // Phase 1: Prepare reloadable BoxRuntime components; roll back on any later failure (N3).
         let mut prepared_box: Option<PreparedBoxReload> = match &box_rt {
             Some(rt) => Some(
@@ -662,11 +669,11 @@ impl EngineCore {
         let post_box_task = prepared_box.take().and_then(PreparedBoxReload::commit);
         drop((config_guard, router_guard));
         // Phase 4: Async post-commit reconciliation outside all locks.
+        honk_transport::bootstrap::set_global(next_bootstrap);
         let post_report = match post_box_task {
             Some(task) => task.await,
             None => PostCommitReport::default(),
         };
-        honk_transport::bootstrap::clear_bootstrap_cache();
         let closed = self
             .connection_tracker
             .close_after_reload(policy_changed, |d| {
@@ -746,6 +753,7 @@ impl EngineCore {
     }
     /// Validates `candidate` without applying it; returns `Ok(false)` if a remote rule_set lacks a local cache.
     pub async fn check_config(&self, candidate: &Config) -> anyhow::Result<bool> {
+        let _ = crate::resolve_bootstrap_resolver(candidate)?;
         if let Some(cert) = &candidate.certificate {
             honk_transport::tls::configured_roots(cert)?;
         }
