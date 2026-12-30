@@ -1,6 +1,6 @@
 # `honk-box` 全量对齐 `tsubasa` / `yamabiko` 协议预研与架构设计
 
-> **基准版本**：`atpd-project/tsubasa` `v1.313.90`（Wire Protocol v2，能力位 bit 0–28）与 `atpd-project/yamabiko`  
+> **基准版本**：`AFK-in-RL/tsubasa` `v1.314.03`（`atpd-project/tsubasa` 同步目标，Wire Protocol v2，能力位 bit 0–28）与 `atpd-project/yamabiko`  
 > **目标仓库**：`honk-box`（Rust Edition 2024，GPL-3.0-only）
 
 ---
@@ -37,12 +37,12 @@
 
 ### 2.1 业界参考基线：`MetaCubeX/mihomo` (`Alpha`) 能力对照
 
-| 维度 | `MetaCubeX/mihomo` (`Alpha`, 对齐 `v313.34`–`v313.71`) | `honk-box` 全量对齐目标（`v313.90`） |
+| 维度 | `MetaCubeX/mihomo` (`Alpha`, 对齐 `v313.34`–`v313.71`) | `honk-box` 全量对齐目标（`v314.03`） |
 |---|---|---|
 | **架构模式** | Client + Server 共享 `transport/tsubasa`（70+ 文件）；Outbound 支持 `dialer-proxy`；Inbound 支持逗号分隔多端口、多用户 `users`/`peers`/`refuse` 热更新（`UpdateUsers`） | 同款共享引擎（`honk-proto-tsubasa` + `honk-tsubasa`），同步接入 `honk-outbound`、`honk-inbound`、`honk-endpoint`，叠加 eBPF `bypass_mark()` 与 Linux GSO/`recvmmsg` |
 | **已实现能力位** | 15 个能力位：bit 0 (`PQ`), 3 (`Stream`), 4 (`Datagram`), 7 (`WideTally`), 8 (`Brief`), 12 (`0-RTT comeback`), 15 (`Short`), 16 (`TwoKeys`), 17 (`Along` 滑动 FEC), 18 (`Waits`), 19 (`DatagramPacket`), 21 (`Probed`), 22 (`Elsewhere`), 24 (`Thirds`), 25 (`ShortReport`) | 全部包含，并补齐剩余全部能力位 |
 | **伪装与回落** | 原生 UDP、`obfs`（含 TLS prefix）、`look=quic`、服务端 `look-site` 走内部 tunnel 做 HTTP/3 回落 | 同等支持，并补齐 `look=tls`（Fake-TCP） |
-| **未实现（honk-box 补齐项）** | 无 Fake-TCP（bit 20/28）、无原生 `via` 零解密中继（bit 5/6/26）、无 Section 10 Mesh 与 L3 TUN（bit 27）、无 bit 23（`dns:` 服务端解析） | 全部纳入 M2–M5 补齐，达到与上游 `313.90` 全量对齐 |
+| **未实现（honk-box 补齐项）** | 无 Fake-TCP（bit 20/28）、无原生 `via` 零解密中继（bit 5/6/26）、无 Section 10 Mesh 与 L3 TUN（bit 27）、无 bit 23（`dns:` 服务端解析） | 全部纳入 M2–M5 补齐，达到与上游 `314.03` 全量对齐 |
 
 ---
 
@@ -146,9 +146,9 @@ flowchart TD
   - **Score 与健康检查**：`ProbeableOutbound` 直接在已有会话上开一条 `OPEN` 流做 URLTest，避免每次探测重新跑 64MiB Argon2id 与握手；多路径与 FEC 恢复内部消化单包丢失，不误伤 `honk-group` 的 Score 评分。
 
 ### 5.4 `honk-config` 与分享链接对齐
-- **Node / Outbound 配置**（`type: "tsubasa"`）：覆盖 `server`、`port`、`password`、`transport`（`udp` / `faketcp` / `faketcp-auto`）、`obfs`（`none` / `tls`）、`look`（`none` / `quic` / `tls`）、`sni`、`hello`（`browser`）、`paths`（1–16）、`also`（多地址列表）、`via`（中继链密码）、`fec`（开关与参数）、`streams`（默认开启）、`ip`（L3 TUN 地址）。
-- **分享链接**（[share_link.rs](../../crates/honk-config/src/share_link.rs) 与 `honk-provider`）：完整支持 `tsubasa://PASSWORD@host:port?transport=...&obfs=...&look=...&sni=...&hello=...&also=...&via=...&ip=...#Name` 及其 base64 订阅列表。
-- **Inbound 配置**（`type: "tsubasa"`）：支持单端口与端口段（`listen_ports`）、多用户密码表、`streams`、`gateway`/`multi`、`relay`（middle 转发）、`fallback_site`（Section 8.5 陌生流量 HTTP/3 / TLS 回落）。
+- **Node / Outbound 配置**（`type: "tsubasa"`）：覆盖 `server`、`port`、`server_ports`（多端口白名单/故障切换，对应上游 `313.91` `-server-ports`）、`password`、`transport`（`udp` / `faketcp` / `faketcp-auto`）、`obfs`（`none` / `tls`）、`look`（`none` / `quic` / `tls`）、`sni`、`hello`（`browser`）、`paths`（1–16）、`also`（多地址列表）、`via`（中继链密码）、`fec`（开关与参数）、`streams`（默认开启）、`ip`（L3 TUN 地址）。
+- **分享链接**（[share_link.rs](../../crates/honk-config/src/share_link.rs) 与 `honk-provider`）：完整支持 `tsubasa://PASSWORD@host:port?ports=443,8443&transport=...&obfs=...&look=...&sni=...&hello=...&also=...&via=...&ip=...#Name`（含 `313.91` 新增的 `ports=` 参数）及其 base64 订阅列表。
+- **Inbound 配置**（`type: "tsubasa"`）：支持单端口、逗号分隔多端口与端口段（`listen_ports`）、多用户密码表、`streams`、`gateway`/`multi`、`relay`（middle 转发）、`fallback_site`（Section 8.5 陌生流量 HTTP/3 / TLS 回落）。
 - **Endpoint 配置**（`type: "tsubasa"`）：支持 L3 TUN 虚拟 IP 与 Section 10 Mesh（owner 公钥、邀请码、节点密钥持久化、子网广播）。
 
 ### 5.5 Inbound 与 Outbound 同进程共存与联动
@@ -159,6 +159,13 @@ flowchart TD
   - Inbound 与 Outbound 共享 `honk-proto-tsubasa`、`honk-tsubasa` 引擎、进程级 Argon2id PSK 缓存（避免多实例重复占用 64 MiB）以及 GF(256) SIMD 核。
   - Inbound 监听端口段、Section 8.5 回落出站 socket、Outbound 多路径 socket 统一经 `bypass_mark()` 标记；Fake-TCP 的 nftables RST 屏蔽规则按精确五元组与监听端口隔离，防止同机同时开启 Inbound + Outbound + eBPF 透明代理时互抢流量。
 - **三向互操作闭环**：Inbound 与 Outbound 自 M1 起同步落地，CI 覆盖 **Rust Client ↔ Go Server**、**Go Client ↔ Rust Server**、**Rust Client ↔ Rust Server** 三向互通与 `tc netem` 丢包回归。
+
+### 5.6 `v314.03` 安全与健壮性不变量（全阶段强制落地）
+- **流层与会话 DoS 防护**：拒绝 `pn == u64::MAX` 等边界溢出包号；服务端限制总会话内存配额（优先淘汰会话数最多用户的最久未用会话）、限制 `piece` 分片握手并发与 4 分钟重放缓存规模；带 `COPY` 双发包的条带不得过早释放。
+- **服务端出口 SSRF 防护**：Inbound 默认拦截云元数据地址（如 `169.254.169.254` 等）。
+- **单流限包与多端口容错（`313.91` / `314.03`）**：支持 `ports=` / `server_ports` 端口竞速切换与本地源端口顺延分配（避免复用刚被防火墙计满的端口）；对同局域网无响应服务端加退避限流。
+- **Mesh 权限与地址过滤（`PROTOCOL.md` Sec 10 `314.03` 更新）**：过滤非法/多播/link-local/port 0 及未标记 `seen` 位 0/1 的非公网广播地址；`manage` 权限不得越权代他机 `admit`；无访问权限的节点禁止枚举本机 `:` 服务列表。
+- **凭据脱敏**：配置解析错误仅报告行号/字段路径，严禁回显含密码的原始行。
 
 ---
 
