@@ -122,6 +122,7 @@ sha1.workspace = true
 nix = { workspace = true, features = ["signal"] }
 tokio-tungstenite.workspace = true
 rcgen.workspace = true
+quinn = { workspace = true, features = ["rustls-ring"] }
 tokio-rustls.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 futures-util = "0.3"

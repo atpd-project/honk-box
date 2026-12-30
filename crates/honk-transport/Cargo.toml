@@ -58,6 +58,7 @@ honk-platform.workspace = true
 winreg.workspace = true
 
 [dev-dependencies]
+quinn = { workspace = true, features = ["rustls-ring"] }
 rcgen.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
@@ -69,7 +70,7 @@ grpc = []
 reality = []
 flow_observation = []
 owned_tasks = []
-test_util = ["dep:rcgen", "dep:tokio-rustls"]
+test_util = ["dep:rcgen", "dep:tokio-rustls", "quinn/rustls-ring"]
 
 [lints]
 workspace = true
