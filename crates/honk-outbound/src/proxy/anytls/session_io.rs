@@ -4,9 +4,9 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
-use bytes::Bytes;
+use bytes::{Buf, Bytes, BytesMut};
 use parking_lot::Mutex;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc};
 use tokio::time::Instant;
 use tracing::{debug, warn};
@@ -21,8 +21,8 @@ use super::{
     CMD_UPDATE_PADDING_SCHEME, CMD_WASTE, FrameCommand, InboundPayload,
     MAX_STREAM_ERROR_SOURCE_BYTES, OVERFLOW_EMERGENCY_WAIT, OVERFLOW_STALL_GRACE, OverflowAction,
     OverflowUsage, OverflowVictim, StreamEvent, StreamSink, WRITER_BATCH_MAX_BYTES,
-    WRITER_BATCH_MAX_FRAMES, WRITER_IO_TIMEOUT, WriterQueue, complete_frame_body, drain_frame_body,
-    read_frame_body, read_frame_header, server_synack_setting,
+    WRITER_BATCH_MAX_FRAMES, WRITER_IO_TIMEOUT, WriterQueue, complete_frame_body,
+    server_synack_setting,
 };
 
 pub(super) struct BudgetWait(Arc<AnyTlsSession>);
@@ -475,38 +475,86 @@ pub(super) async fn session_writer(
     }
 }
 
-async fn read_frame_body_slab<R>(
-    reader: &mut R,
-    slab: &mut bytes::BytesMut,
-    len: usize,
-) -> std::io::Result<()>
-where
-    R: tokio::io::AsyncReadExt + Unpin,
-{
-    use bytes::BufMut;
-    const SLAB_CAP: usize = 256 * 1024;
-    slab.clear();
-    if slab.capacity() < len {
-        *slab = bytes::BytesMut::with_capacity(len.max(SLAB_CAP));
-    }
-    while slab.len() < len {
-        let remaining = len - slab.len();
-        let n = reader.read_buf(&mut (&mut *slab).limit(remaining)).await?;
-        if n == 0 {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "AnyTLS frame body ended early",
-            ));
+const DEMUX_SLAB_CAP: usize = 512 * 1024;
+const DEMUX_SLAB_MIN_FREE: usize = 64 * 1024;
+
+/// Single-slab buffered reader for `session_demux`: reads TLS plaintext
+/// directly into a reusable `BytesMut` slab and hands out frame bodies via
+/// zero-copy `split_to().freeze()` instead of double-copying through a
+/// separate `BufReader`.
+struct SlabReader<R> {
+    reader: R,
+    buf: BytesMut,
+}
+
+impl<R: AsyncReadExt + Unpin> SlabReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: BytesMut::with_capacity(DEMUX_SLAB_CAP),
         }
     }
-    Ok(())
+
+    async fn ensure(&mut self, need: usize) -> std::io::Result<()> {
+        while self.buf.len() < need {
+            let missing = need - self.buf.len();
+            if self.buf.capacity() - self.buf.len() < missing.max(DEMUX_SLAB_MIN_FREE) {
+                self.buf.reserve(DEMUX_SLAB_CAP.max(missing));
+            }
+            if self.reader.read_buf(&mut self.buf).await? == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "AnyTLS frame ended early",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_frame_header(&mut self) -> std::io::Result<(u8, u32, usize)> {
+        self.ensure(7).await?;
+        let cmd = self.buf[0];
+        let sid = u32::from_be_bytes([self.buf[1], self.buf[2], self.buf[3], self.buf[4]]);
+        let len = u16::from_be_bytes([self.buf[5], self.buf[6]]) as usize;
+        self.buf.advance(7);
+        Ok((cmd, sid, len))
+    }
+
+    async fn read_frame_body(&mut self, len: usize) -> std::io::Result<Bytes> {
+        if len == 0 {
+            return Ok(Bytes::new());
+        }
+        self.ensure(len).await?;
+        Ok(self.buf.split_to(len).freeze())
+    }
+
+    async fn drain_frame_body(&mut self, mut len: usize) -> std::io::Result<()> {
+        while len > 0 {
+            if !self.buf.is_empty() {
+                let take = self.buf.len().min(len);
+                self.buf.advance(take);
+                len -= take;
+                continue;
+            }
+            if self.buf.capacity() < DEMUX_SLAB_MIN_FREE {
+                self.buf = BytesMut::with_capacity(DEMUX_SLAB_CAP);
+            }
+            if self.reader.read_buf(&mut self.buf).await? == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "AnyTLS frame body ended early",
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader) {
-    // Buffer the split TLS read half so 7-byte frame headers do not bounce
-    // through `tokio::io::split`'s `BiLock` and `poll_read` on every frame.
-    let mut read = tokio::io::BufReader::with_capacity(256 * 1024, read);
-    let mut body_slab = bytes::BytesMut::with_capacity(256 * 1024);
+    // Buffer the split TLS read half in a single `BytesMut` slab so 7-byte
+    // frame headers do not bounce through `tokio::io::split`'s `BiLock` and
+    // frame bodies freeze zero-copy without a second `memcpy`.
+    let mut read = SlabReader::new(read);
     let mut local_budget: Option<Arc<SessionLocalBudget>> = None;
     let mut local_avail: usize = 0;
     type TcpCacheEntry = (u32, mpsc::Sender<StreamEvent>, Arc<super::TcpInbound>);
@@ -514,7 +562,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
     let mut tcp_cache_next: usize = 0;
     let mut fail_reason: Option<anyhow::Error> = None;
     loop {
-        let (cmd, sid, payload_len) = match read_frame_header(&mut read).await {
+        let (cmd, sid, payload_len) = match read.read_frame_header().await {
             Ok(header) => header,
             Err(e) => {
                 debug!("AnyTLS session {} demux read failed: {}", session.seq, e);
@@ -556,7 +604,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                             }
                         }
                         session.end_stream(sid, false);
-                        if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+                        if let Err(e) = read.drain_frame_body(payload_len).await {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
                             break;
                         }
@@ -633,7 +681,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         session.end_stream(sid, false);
                         if let Err(e) = complete_frame_body(
                             budget_wait.is_some(),
-                            drain_frame_body(&mut read, payload_len),
+                            read.drain_frame_body(payload_len),
                         )
                         .await
                         {
@@ -649,7 +697,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         session.end_stream(sid, false);
                         if let Err(e) = complete_frame_body(
                             budget_wait.is_some(),
-                            drain_frame_body(&mut read, payload_len),
+                            read.drain_frame_body(payload_len),
                         )
                         .await
                         {
@@ -660,67 +708,20 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         drop(budget_wait);
                         continue;
                     }
-                    let mut credit = credit;
-                    if let Err(e) = complete_frame_body(
+                    let data = match complete_frame_body(
                         budget_wait.is_some(),
-                        read_frame_body_slab(&mut read, &mut body_slab, payload_len),
+                        read.read_frame_body(payload_len),
                     )
                     .await
                     {
-                        body_slab.clear();
-                        fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
-                        break;
-                    }
+                        Ok(data) => data,
+                        Err(e) => {
+                            fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
+                            break;
+                        }
+                    };
                     session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                     drop(budget_wait);
-                    // Coalesce consecutive bulk PSH frames for the same stream in-place
-                    // inside `body_slab` (zero extra heap allocation or double-copy of the
-                    // first frame) so we pay one mpsc send, one cross-thread wakeup, and
-                    // one budget credit per burst while keeping tiny frames uncoalesced.
-                    const COALESCE_MIN_BYTES: usize = 512;
-                    const COALESCE_MAX_BYTES: usize = 128 * 1024;
-                    let mut extra = 0usize;
-                    if matches!(&credit, PayloadCredit::Local(_))
-                        && (COALESCE_MIN_BYTES..COALESCE_MAX_BYTES).contains(&payload_len)
-                    {
-                        while payload_len + extra < COALESCE_MAX_BYTES {
-                            let [next_cmd, s0, s1, s2, s3, l0, l1, rest @ ..] = read.buffer()
-                            else {
-                                break;
-                            };
-                            let next_sid = u32::from_be_bytes([*s0, *s1, *s2, *s3]);
-                            let next_len = u16::from_be_bytes([*l0, *l1]) as usize;
-                            let Some(next_body) = rest.get(..next_len) else {
-                                break;
-                            };
-                            let new_total = payload_len + extra + next_len;
-                            if *next_cmd != CMD_PSH
-                                || next_sid != sid
-                                || next_len == 0
-                                || new_total > COALESCE_MAX_BYTES
-                                || new_total > body_slab.capacity()
-                                || local_avail < next_len
-                            {
-                                break;
-                            }
-                            body_slab.extend_from_slice(next_body);
-                            read.consume(7 + next_len);
-                            local_avail -= next_len;
-                            extra += next_len;
-                            session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
-                        }
-                        if extra > 0
-                            && let Some(pool) = &local_budget
-                        {
-                            let total = payload_len + extra;
-                            drop(credit);
-                            credit = PayloadCredit::Local(LocalBudgetCredit::new(
-                                Arc::clone(pool),
-                                total,
-                            ));
-                        }
-                    }
-                    let data = body_slab.split_to(payload_len + extra).freeze();
                     session
                         .dispatch_payload_with_tx(
                             sid,
@@ -734,7 +735,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         Ok(queue) => queue,
                         Err(_) => {
                             session.end_uot_stream(sid, true);
-                            if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+                            if let Err(e) = read.drain_frame_body(payload_len).await {
                                 fail_reason =
                                     Some(anyhow::Error::new(e).context("demux read failed"));
                                 break;
@@ -748,7 +749,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         Err(_) => {
                             drop(queue);
                             session.end_uot_stream(sid, true);
-                            if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+                            if let Err(e) = read.drain_frame_body(payload_len).await {
                                 fail_reason =
                                     Some(anyhow::Error::new(e).context("demux read failed"));
                                 break;
@@ -765,14 +766,14 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         drop(queue);
                         drop(credit);
                         session.end_uot_stream(sid, true);
-                        if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+                        if let Err(e) = read.drain_frame_body(payload_len).await {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
                             break;
                         }
                         session.rx_frame_seq.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
-                    let data = match read_frame_body(&mut read, payload_len).await {
+                    let data = match read.read_frame_body(payload_len).await {
                         Ok(data) => data,
                         Err(e) => {
                             fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
@@ -787,7 +788,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                         "AnyTLS session {} PSH for unknown sid={} ({} bytes)",
                         session.seq, sid, payload_len
                     );
-                    if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+                    if let Err(e) = read.drain_frame_body(payload_len).await {
                         fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
                         break;
                     }
@@ -802,7 +803,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
             CMD_SYNACK | CMD_ALERT | CMD_SERVER_SETTINGS | CMD_UPDATE_PADDING_SCHEME
         );
         let data = if retain_body {
-            match read_frame_body(&mut read, payload_len).await {
+            match read.read_frame_body(payload_len).await {
                 Ok(data) => data,
                 Err(e) => {
                     fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
@@ -810,7 +811,7 @@ pub(super) async fn session_demux(session: Arc<AnyTlsSession>, read: BoxedReader
                 }
             }
         } else {
-            if let Err(e) = drain_frame_body(&mut read, payload_len).await {
+            if let Err(e) = read.drain_frame_body(payload_len).await {
                 fail_reason = Some(anyhow::Error::new(e).context("demux read failed"));
                 break;
             }
