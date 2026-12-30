@@ -223,9 +223,11 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
-# Optimize crypto, QUIC, TLS wrapper, IO/buffer, and protocol/transport hot paths
-# at `opt-level = 3`, keep core/dns/router/tokio at `opt-level = 2`, and leave
-# everything else compact under `opt-level = "z"`.
+# Optimize crypto, QUIC, TLS wrapper, IO/buffer, and protocol/transport/core hot
+# paths (plus `honk-box` so LLVM Fat LTO runs its post-link pipeline at `-O3`
+# while cold crates retain per-function `minsize`/`optsize` attributes) at
+# `opt-level = 3`, keep dns/group/router at `opt-level = 2`, and leave cold
+# crates compact under `opt-level = "z"`.
 [profile.release.package]
 aes = { opt-level = 3 }
 aes-gcm = { opt-level = 3 }
@@ -235,8 +237,10 @@ boring-sys = { opt-level = 3 }
 bytes = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
+futures-util = { opt-level = 3 }
 ghash = { opt-level = 3 }
-honk-core = { opt-level = 2 }
+honk-box = { opt-level = 3 }
+honk-core = { opt-level = 3 }
 honk-dns = { opt-level = 2 }
 honk-group = { opt-level = 2 }
 honk-inbound = { opt-level = 3 }
@@ -261,7 +265,7 @@ honk-proto-vmess = { opt-level = 3 }
 honk-proto-wireguard = { opt-level = 3 }
 honk-router = { opt-level = 2 }
 honk-transport = { opt-level = 3 }
-honk-tun = { opt-level = 2 }
+honk-tun = { opt-level = 3 }
 mio = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
@@ -269,12 +273,14 @@ quinn = { opt-level = 3 }
 quinn-proto = { opt-level = 3 }
 quinn-udp = { opt-level = 3 }
 sha2 = { opt-level = 3 }
-tokio = { opt-level = 2 }
+socket2 = { opt-level = 3 }
+tokio = { opt-level = 3 }
 tokio-boring = { opt-level = 3 }
+tokio-util = { opt-level = 3 }
 
 # Android arm64 shipping profile: preserves the exact pre-#394 compact
 # optimization table (`opt-level = "z"` on control-plane/IO/TLS-wrapper crates,
-# `opt-level = 2` on protocol/transport/inbound/outbound) so Linux/Windows
+# `opt-level = 2` on protocol/transport/inbound/outbound/tun) so Linux/Windows
 # hot-path overrides in `[profile.release.package]` never inflate Android.
 [profile.release-android]
 inherits = "release"
@@ -282,6 +288,8 @@ inherits = "release"
 [profile.release-android.package]
 boring = { opt-level = "z" }
 bytes = { opt-level = "z" }
+futures-util = { opt-level = "z" }
+honk-box = { opt-level = "z" }
 honk-core = { opt-level = "z" }
 honk-dns = { opt-level = "z" }
 honk-inbound = { opt-level = 2 }
@@ -305,9 +313,12 @@ honk-proto-vmess = { opt-level = 2 }
 honk-proto-wireguard = { opt-level = 2 }
 honk-router = { opt-level = "z" }
 honk-transport = { opt-level = 2 }
+honk-tun = { opt-level = 2 }
 mio = { opt-level = "z" }
+socket2 = { opt-level = "z" }
 tokio = { opt-level = "z" }
 tokio-boring = { opt-level = "z" }
+tokio-util = { opt-level = "z" }
 
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
 # for controlled benchmarks.
