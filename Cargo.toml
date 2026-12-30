@@ -233,6 +233,8 @@ boring-sys = { opt-level = 3 }
 chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 ghash = { opt-level = 3 }
+honk-core = { opt-level = 2 }
+honk-dns = { opt-level = 2 }
 honk-group = { opt-level = 2 }
 honk-inbound = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
@@ -253,6 +255,7 @@ honk-proto-tuic = { opt-level = 2 }
 honk-proto-vless = { opt-level = 2 }
 honk-proto-vmess = { opt-level = 2 }
 honk-proto-wireguard = { opt-level = 2 }
+honk-router = { opt-level = 2 }
 honk-transport = { opt-level = 2 }
 honk-tun = { opt-level = 2 }
 poly1305 = { opt-level = 3 }
@@ -261,6 +264,7 @@ quinn = { opt-level = 3 }
 quinn-proto = { opt-level = 3 }
 quinn-udp = { opt-level = 3 }
 sha2 = { opt-level = 3 }
+tokio = { opt-level = 2 }
 
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
 # for controlled benchmarks.
