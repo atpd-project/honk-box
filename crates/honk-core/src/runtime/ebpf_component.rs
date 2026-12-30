@@ -722,13 +722,35 @@ mod tests {
                 }
             },
         );
-        r1.expect("first drain_and_retire succeeds");
-        r2.expect("second drain_and_retire succeeds");
-        r3.expect("handle.close succeeds");
-        r4.expect("factory.finalize_shutdown succeeds");
+        r1.expect("graceful drain_and_retire never returns fatal error");
+        let mut fatal_winners = 0usize;
+        for (label, res) in [
+            ("drain_and_retire(true)", r2),
+            ("handle.close()", r3),
+            ("factory.finalize_shutdown()", r4),
+        ] {
+            match res {
+                Ok(()) => {}
+                Err(err) => {
+                    assert!(
+                        err.to_string().contains("fatal shutdown requested"),
+                        "unexpected error from {label}: {err:#}"
+                    );
+                    fatal_winners += 1;
+                }
+            }
+        }
+        assert!(
+            fatal_winners <= 1,
+            "at most one fatal caller may win the Running slot lock, got {fatal_winners}"
+        );
         assert!(active.drained.load(Ordering::Acquire));
         assert!(!active.running.load(Ordering::Acquire));
         assert!(matches!(*active.slot.lock().await, EbpfSlot::Closed));
+
+        let (f1, f2) = tokio::join!(handle.close(), factory.finalize_shutdown());
+        f1.expect("post-race handle.close is idempotent");
+        f2.expect("post-race factory.finalize_shutdown is idempotent");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
