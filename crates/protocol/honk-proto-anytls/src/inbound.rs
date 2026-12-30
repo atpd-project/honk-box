@@ -1,8 +1,9 @@
 //! Inbound payload retention, receive state, and frame-body timeout helpers.
 
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -26,15 +27,12 @@ pub enum StreamEvent<E> {
     Error(E),
 }
 
-#[derive(Debug)]
-struct RetentionState {
-    bytes: usize,
-    last_progress_at: Option<Instant>,
-}
-
 pub struct TcpInbound<E> {
     delivery: Mutex<()>,
-    retention: Mutex<RetentionState>,
+    epoch: Instant,
+    bytes: AtomicUsize,
+    /// Encoded as `elapsed_ms + 1` from `epoch`; `0` means no retained bytes.
+    last_progress_ms: AtomicU64,
     receive: Weak<Mutex<TcpReceiveState<E>>>,
 }
 
@@ -42,10 +40,9 @@ impl<E> TcpInbound<E> {
     pub fn new(receive: &Arc<Mutex<TcpReceiveState<E>>>) -> Arc<Self> {
         Arc::new(Self {
             delivery: Mutex::new(()),
-            retention: Mutex::new(RetentionState {
-                bytes: 0,
-                last_progress_at: None,
-            }),
+            epoch: Instant::now(),
+            bytes: AtomicUsize::new(0),
+            last_progress_ms: AtomicU64::new(0),
             receive: Arc::downgrade(receive),
         })
     }
@@ -54,35 +51,46 @@ impl<E> TcpInbound<E> {
         self.delivery.lock()
     }
 
+    fn encode_now(&self) -> u64 {
+        let ms = Instant::now()
+            .saturating_duration_since(self.epoch)
+            .as_millis();
+        u64::try_from(ms).unwrap_or(u64::MAX - 1).saturating_add(1)
+    }
+
+    fn decode_instant(&self, encoded: u64) -> Option<Instant> {
+        encoded
+            .checked_sub(1)
+            .map(|ms| self.epoch + Duration::from_millis(ms))
+    }
+
     fn retain(&self, bytes: usize) {
-        let mut state = self.retention.lock();
-        if state.bytes == 0 {
-            state.last_progress_at = Some(Instant::now());
+        if self.bytes.fetch_add(bytes, Ordering::AcqRel) == 0 {
+            self.last_progress_ms
+                .store(self.encode_now(), Ordering::Release);
         }
-        state.bytes += bytes;
     }
 
     fn release(&self, bytes: usize) {
-        let mut state = self.retention.lock();
-        assert!(state.bytes >= bytes, "AnyTLS inbound retention underflow");
-        state.bytes -= bytes;
-        if state.bytes == 0 {
-            state.last_progress_at = None;
+        let prev = self.bytes.fetch_sub(bytes, Ordering::AcqRel);
+        assert!(prev >= bytes, "AnyTLS inbound retention underflow");
+        if prev == bytes {
+            self.last_progress_ms.store(0, Ordering::Release);
         }
     }
 
     fn note_progress(&self) {
-        let mut state = self.retention.lock();
-        if state.bytes != 0 {
-            state.last_progress_at = Some(Instant::now());
+        if self.bytes.load(Ordering::Acquire) != 0 {
+            self.last_progress_ms
+                .store(self.encode_now(), Ordering::Release);
         }
     }
 
     pub fn stalled_since(&self) -> Option<Instant> {
-        let state = self.retention.lock();
-        (state.bytes != 0)
-            .then_some(state.last_progress_at)
-            .flatten()
+        if self.bytes.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.decode_instant(self.last_progress_ms.load(Ordering::Acquire))
     }
 
     pub fn reap_if_stalled<T>(
@@ -92,10 +100,8 @@ impl<E> TcpInbound<E> {
     ) -> Option<(Instant, usize, T)> {
         let receive = self.receive.upgrade()?;
         let mut receive = receive.lock();
-        let (since, bytes) = {
-            let state = self.retention.lock();
-            (state.last_progress_at?, state.bytes)
-        };
+        let bytes = self.bytes.load(Ordering::Acquire);
+        let since = self.decode_instant(self.last_progress_ms.load(Ordering::Acquire))?;
         if bytes == 0 || now.saturating_duration_since(since) < OVERFLOW_STALL_GRACE {
             return None;
         }
