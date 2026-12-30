@@ -72,13 +72,18 @@ def check_recipes(build_raw: str, release_raw: str) -> list[str]:
             errors.append(f"{name}: {','.join(got)} != expected {','.join(expected)}")
     if "v2ray_api" in build_text:
         errors.append("v2ray_api must not ship (#364); remove it from recipes")
-    # Shipped Linux and Windows packages use the compact `release` profile (#394).
+    # Shipped Linux and Windows packages use the compact `release` profile (#394);
+    # Android ships `release-android` to preserve pre-#394 compact control-plane sizing.
     if build_text.count("HONK_CARGO_PROFILE=release") != 1:
         errors.append("expected exactly 1 HONK_CARGO_PROFILE=release in build.yml")
     if "release-perf" in build_text:
         errors.append("build.yml must ship the `release` profile, not `release-perf` (#394)")
     if 'target/${{ matrix.target }}/release/honk-box' not in build_text:
         errors.append("Linux package must install the release binary")
+    if not re.search(r"^\s*HONK_ANDROID_PROFILE:\s*release-android\s*$", build_text, re.M):
+        errors.append("build.yml must set HONK_ANDROID_PROFILE: release-android (#394)")
+    if 'target/${ANDROID_TARGET}/${HONK_ANDROID_PROFILE}/honk-box' not in build_text:
+        errors.append("Android package must install the release-android binary")
     for label, text in (("build.yml", build_text), ("release.yml", release_text)):
         for forbidden in ("build-linux-server", "LINUX_SERVER_FEATURES"):
             if forbidden in text:
