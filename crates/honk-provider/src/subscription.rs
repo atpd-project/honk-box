@@ -350,8 +350,8 @@ pub fn effective_subscription_user_agent(sub: &Subscription) -> &str {
         .unwrap_or(DEFAULT_SUBSCRIPTION_USER_AGENT)
 }
 
-fn subscription_client() -> anyhow::Result<crate::marked_http::Client> {
-    crate::marked_http::Client::new()
+fn subscription_client() -> anyhow::Result<honk_transport::http_client::Client> {
+    honk_transport::http_client::Client::new()
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -383,7 +383,7 @@ fn parse_subscription_userinfo(header: &str) -> SubscriptionUserinfo {
 }
 
 async fn fetch_body(
-    client: &crate::marked_http::Client,
+    client: &honk_transport::http_client::Client,
     sub: &Subscription,
 ) -> anyhow::Result<(Vec<u8>, SubscriptionUserinfo)> {
     fetch_following(sub, route::Hop::Direct(client)).await
@@ -419,11 +419,11 @@ async fn fetch_following(
     let mut url = url::Url::parse(&sub.url)?;
     let mut headers = subscription_request_headers(sub)?;
     // Userinfo becomes Basic auth unless a configured Authorization wins.
-    crate::marked_http::normalize_url(&mut url, &mut headers)?;
+    honk_transport::http_client::normalize_url(&mut url, &mut headers)?;
     let origin = url.clone();
     for redirects in 0..=MAX_SUBSCRIPTION_REDIRECTS {
         let (reply, via) = hop.get(sub, &url, &headers, deadline).await?;
-        if crate::marked_http::followed_redirect(reply.status)
+        if honk_transport::http_client::followed_redirect(reply.status)
             && let Some(location) = reply.location
         {
             // The bound comes first, so a hop past it fails the same way
@@ -436,7 +436,7 @@ async fn fetch_following(
             // Redirect userinfo must not restore credentials after an origin change.
             let _ = next.set_username("");
             let _ = next.set_password(None);
-            if let Some(reason) = crate::marked_http::redirect_refusal(&origin, &next) {
+            if let Some(reason) = honk_transport::http_client::redirect_refusal(&origin, &next) {
                 anyhow::bail!("subscription {reason}");
             }
             follow_subscription_redirect(&url, &next, &mut headers);
@@ -458,7 +458,7 @@ async fn fetch_following(
 }
 
 enum SubscriptionHttp {
-    Shared(crate::marked_http::Client),
+    Shared(honk_transport::http_client::Client),
     #[cfg(feature = "native_api")]
     Owned(network::SubscriptionNetwork),
 }

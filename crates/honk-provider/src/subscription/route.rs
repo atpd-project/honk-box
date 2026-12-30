@@ -7,7 +7,7 @@ use honk_group::group::ScoreContinuation;
 use tokio::time::Instant;
 
 use crate::download_route::{Detour, Failed, NoUsableNode, Request, Via};
-use crate::marked_http::{self, Reply};
+use honk_transport::http_client::{self, Reply};
 
 pub type Routing = crate::download_route::SharedOutbounds;
 
@@ -148,7 +148,7 @@ pub fn failure_code(error: &anyhow::Error) -> &'static str {
 /// Where each request of a subscription fetch goes.
 pub(super) enum Hop<'a> {
     /// Straight to the host on the marked client, outside routing.
-    Direct(&'a marked_http::Client),
+    Direct(&'a http_client::Client),
     /// Through the subscription's route, decided again for every redirect
     /// because its host usually differs. `original` is the chain's first
     /// admitted Score business, which later hops continue.
@@ -176,7 +176,7 @@ impl Hop<'_> {
                     Err(_) => Err(DownloadFailed::new(subscription, "download_timeout", None)),
                     Ok(response) => match response {
                         Ok(response) => {
-                            marked_http::read(response, wants_body, deadline.into(), max_bytes)
+                            http_client::read(response, wants_body, deadline.into(), max_bytes)
                                 .await
                                 .map(|reply| (reply, None))
                                 .map_err(|error| {
@@ -235,7 +235,7 @@ impl Hop<'_> {
 
 /// Classify direct-client errors without retaining URL-bearing request wrappers.
 fn direct_stage(error: &anyhow::Error) -> Option<(&'static str, Option<String>)> {
-    if let Some(failed) = error.downcast_ref::<marked_http::Error>() {
+    if let Some(failed) = error.downcast_ref::<http_client::Error>() {
         return Some((failed.stage, None));
     }
     let io = error.downcast_ref::<std::io::Error>()?;
@@ -258,7 +258,7 @@ fn direct_stage(error: &anyhow::Error) -> Option<(&'static str, Option<String>)>
 fn wants_body(status: http::StatusCode, headers: &http::HeaderMap) -> bool {
     !status.is_client_error()
         && !status.is_server_error()
-        && !(marked_http::followed_redirect(status) && headers.contains_key(http::header::LOCATION))
+        && !(http_client::followed_redirect(status) && headers.contains_key(http::header::LOCATION))
 }
 
 #[cfg(all(unix, test))]

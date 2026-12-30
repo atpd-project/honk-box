@@ -27,6 +27,7 @@ honk-outbound = { workspace = true, default-features = false }
 honk-platform.workspace = true
 honk-provider.workspace = true
 honk-router.workspace = true
+honk-transport.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, features = ["http2", "ws"] }

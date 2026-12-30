@@ -22,7 +22,9 @@ struct NetworkThread {
 
 impl NetworkThread {
     fn start(
-        build_client: impl FnOnce() -> anyhow::Result<crate::marked_http::Client> + Send + 'static,
+        build_client: impl FnOnce() -> anyhow::Result<honk_transport::http_client::Client>
+        + Send
+        + 'static,
     ) -> anyhow::Result<Self> {
         let (requests, receiver) = mpsc::channel(MAX_REQUESTS);
         let (stop, stopped) = watch::channel(false);
@@ -103,7 +105,9 @@ impl SubscriptionNetwork {
     }
 
     fn with_client(
-        build_client: impl FnOnce() -> anyhow::Result<crate::marked_http::Client> + Send + 'static,
+        build_client: impl FnOnce() -> anyhow::Result<honk_transport::http_client::Client>
+        + Send
+        + 'static,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             state: Mutex::new(State {
@@ -204,7 +208,7 @@ impl SubscriptionNetwork {
 }
 
 async fn run(
-    client: crate::marked_http::Client,
+    client: honk_transport::http_client::Client,
     mut requests: mpsc::Receiver<Request>,
     mut stop: watch::Receiver<bool>,
 ) -> ThreadResult {

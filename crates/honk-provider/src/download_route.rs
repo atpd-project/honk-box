@@ -24,8 +24,8 @@ use tokio::sync::RwLock;
 use tokio::time::{Instant, timeout_at};
 use tracing::debug;
 
-use crate::marked_http::{self, Deadline, Reply};
 use honk_router::{ConnectionInfo, Router};
+use honk_transport::http_client::{self, Deadline, Reply};
 
 /// What a download needs to be routed like user traffic.
 #[derive(Clone, Copy)]
@@ -525,7 +525,7 @@ impl Tunnel<'_> {
 pub struct Request<'a> {
     pub url: &'a url::Url,
     pub headers: &'a http::HeaderMap,
-    /// Which answers' bodies are read, as in [`marked_http::read`].
+    /// Which answers' bodies are read, as in [`http_client::read`].
     pub wants_body: fn(http::StatusCode, &http::HeaderMap) -> bool,
     pub deadline: Deadline,
     pub max_bytes: usize,
@@ -669,14 +669,14 @@ impl Outbounds<'_> {
                 .tunnel(self.proxy_registry, (host, port))
                 .map_err(|error| {
                     debug!(%error, node = %node.name, "{purpose} tunnel setup failed");
-                    marked_http::Error::caused("connection_failed", error)
+                    http_client::Error::caused("connection_failed", error)
                 })?;
             stamp = proxy.admit_route_health();
             let reply = match timeout_at(by, tunnel.dial()).await {
                 Err(_) => Err("download_timeout".into()),
                 Ok(Err(error)) => {
                     debug!(%error, node = %node.name, "{purpose} tunnel dial failed");
-                    Err(marked_http::Error::caused("connection_failed", error))
+                    Err(http_client::Error::caused("connection_failed", error))
                 }
                 Ok(Ok(stream)) => get(stream, request).await,
             };
@@ -817,21 +817,21 @@ async fn connect_direct(
 async fn get(
     stream: Box<dyn AsyncReadWrite>,
     request: &Request<'_>,
-) -> Result<Reply, marked_http::Error> {
+) -> Result<Reply, http_client::Error> {
     // Built once, and only for https: plain http must not load the CA store.
-    static TLS: std::sync::OnceLock<marked_http::Client> = std::sync::OnceLock::new();
+    static TLS: std::sync::OnceLock<http_client::Client> = std::sync::OnceLock::new();
     let plain;
     let client = if request.url.scheme() == "https" {
         match TLS.get() {
             Some(client) => client,
             None => {
-                let client = marked_http::Client::new()
-                    .map_err(|error| marked_http::Error::caused("tls_failed", error))?;
+                let client = http_client::Client::new()
+                    .map_err(|error| http_client::Error::caused("tls_failed", error))?;
                 TLS.get_or_init(|| client)
             }
         }
     } else {
-        plain = marked_http::Client::plain();
+        plain = http_client::Client::plain();
         &plain
     };
     let prepared = client
@@ -842,10 +842,10 @@ async fn get(
             request.deadline.headers,
         )
         .await?;
-    let response = timeout_at(request.deadline.headers, marked_http::send(prepared))
+    let response = timeout_at(request.deadline.headers, http_client::send(prepared))
         .await
         .map_err(|_| "download_timeout")??;
-    marked_http::read(
+    http_client::read(
         response,
         request.wants_body,
         request.deadline,
@@ -898,5 +898,196 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stream.peer_addr().unwrap(), second);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root and an isolated network namespace"]
+    fn marked_downloads_netns() {
+        const CHILD: &str = "HONK_MARKED_HTTP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "download_route::tests::marked_downloads_netns",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env_remove("HTTP_PROXY")
+                .env_remove("HTTPS_PROXY")
+                .env_remove("ALL_PROXY")
+                .env_remove("http_proxy")
+                .env_remove("https_proxy")
+                .env_remove("all_proxy")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+        honk_transport::util::init_bypass_mark(0x200).unwrap();
+        for args in [
+            vec!["link", "set", "lo", "up"],
+            vec!["addr", "add", "198.18.0.1/32", "dev", "lo"],
+            vec![
+                "-4",
+                "route",
+                "del",
+                "local",
+                "198.18.0.1/32",
+                "dev",
+                "lo",
+                "table",
+                "local",
+            ],
+            vec![
+                "-4",
+                "route",
+                "add",
+                "local",
+                "198.18.0.1/32",
+                "dev",
+                "lo",
+                "table",
+                "200",
+                "src",
+                "127.0.0.1",
+            ],
+            vec![
+                "-6",
+                "route",
+                "add",
+                "local",
+                "2001:db8::1/128",
+                "dev",
+                "lo",
+                "table",
+                "200",
+            ],
+            vec![
+                "-4",
+                "rule",
+                "add",
+                "fwmark",
+                "0x200/0xffffffff",
+                "lookup",
+                "200",
+            ],
+            vec![
+                "-6",
+                "rule",
+                "add",
+                "fwmark",
+                "0x200/0xffffffff",
+                "lookup",
+                "200",
+            ],
+        ] {
+            let output = std::process::Command::new("ip")
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "ip {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                for (bind, address) in [("0.0.0.0:0", "198.18.0.1"), ("[::]:0", "2001:db8::1")] {
+                    let listener = tokio::net::TcpListener::bind(bind).await.unwrap();
+                    let target = std::net::SocketAddr::new(
+                        address.parse().unwrap(),
+                        listener.local_addr().unwrap().port(),
+                    );
+                    assert!(
+                        tokio::net::TcpStream::connect(target).await.is_err(),
+                        "unmarked dial must have no route"
+                    );
+                    // The direct fetch, the routed fetch when built, and the archive download.
+                    let requests = if cfg!(feature = "native_api") { 3 } else { 2 };
+                    let server = tokio::spawn(async move {
+                        for _ in 0..requests {
+                            let (mut stream, _) = listener.accept().await.unwrap();
+                            let mut headers = Vec::new();
+                            let mut byte = [0];
+                            while !headers.ends_with(b"\r\n\r\n") {
+                                stream.read_exact(&mut byte).await.unwrap();
+                                headers.push(byte[0]);
+                            }
+                            let body = "socks5://127.0.0.1:1080#marked";
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+                                body.len()
+                            );
+                            stream.write_all(response.as_bytes()).await.unwrap();
+                        }
+                    });
+                    let sub = honk_config::subscription::Subscription {
+                        url: format!("http://{target}/subscription"),
+                        download_detour: "direct".into(),
+                        ..Default::default()
+                    };
+                    let nodes = crate::subscription::SubscriptionManager::new()
+                        .unwrap()
+                        .fetch(&sub)
+                        .await
+                        .unwrap();
+                    assert_eq!(nodes[0].name, "marked");
+                    // An empty detour leaves the fetch to routing, whose fallback here is `direct`.
+                    #[cfg(feature = "native_api")]
+                    {
+                        let manager = crate::subscription::SubscriptionManager::new().unwrap();
+                        manager.route_through(direct_routing());
+                        let sub = honk_config::subscription::Subscription {
+                            download_detour: String::new(),
+                            ..sub
+                        };
+                        assert_eq!(manager.fetch(&sub).await.unwrap()[0].name, "marked");
+                    }
+                    let url = url::Url::parse(&format!("http://{target}/archive")).unwrap();
+                    let response = honk_transport::http_client::Client::new()
+                        .unwrap()
+                        .get(&url, &http::HeaderMap::new(), Duration::from_secs(1))
+                        .await
+                        .unwrap();
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+                    let reply = honk_transport::http_client::read(
+                        response,
+                        |_, _| true,
+                        deadline.into(),
+                        64,
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(&*reply.body, b"socks5://127.0.0.1:1080#marked");
+                    server.await.unwrap();
+                }
+            });
+    }
+
+    #[cfg(all(target_os = "linux", feature = "native_api"))]
+    fn direct_routing() -> crate::download_route::SharedOutbounds {
+        use std::sync::Arc;
+        let config = honk_config::Config::default();
+        crate::download_route::SharedOutbounds {
+            router: Arc::new(tokio::sync::RwLock::new(
+                honk_router::Router::new(&[], "direct").unwrap(),
+            )),
+            group_manager: Arc::new(parking_lot::RwLock::new(Arc::new(
+                honk_group::group::GroupManager::new(&config.groups_vec(), &config.nodes_vec()),
+            ))),
+            config: Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+            proxy_registry: Arc::new(honk_outbound::proxy::ProxyRegistry::new()),
+            runtime_registry: Arc::new(parking_lot::RwLock::new(Arc::new(
+                honk_outbound::runtime::OutboundRuntimeRegistry::build(&[]).unwrap(),
+            ))),
+        }
     }
 }

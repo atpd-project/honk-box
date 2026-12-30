@@ -2,7 +2,7 @@ use super::*;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 fn download_tls() -> (
-    honk_provider::marked_http::Client,
+    honk_transport::http_client::Client,
     tokio_rustls::TlsAcceptor,
 ) {
     use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
@@ -26,7 +26,7 @@ fn download_tls() -> (
         )
         .unwrap();
     (
-        honk_provider::marked_http::Client::with_tls(client.build()),
+        honk_transport::http_client::Client::with_tls(client.build()),
         tokio_rustls::TlsAcceptor::from(Arc::new(server)),
     )
 }
@@ -80,7 +80,7 @@ impl AsyncWrite for FailedCarrier {
 #[tokio::test(start_paused = true)]
 async fn completed_setup_header_stall_is_target_scoped_but_carrier_loss_is_node_scoped() {
     let (tls, acceptor) = download_tls();
-    let plain = honk_provider::marked_http::Client::plain();
+    let plain = honk_transport::http_client::Client::plain();
     for (https, carrier) in [(false, false), (true, false), (true, true)] {
         let nodes = [("primary", 1080), ("spare", 1081)].map(|(name, port)| {
             Node::from_share_link(&format!("socks5://127.0.0.1:{port}#{name}")).unwrap()
