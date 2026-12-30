@@ -4,16 +4,15 @@
 Checks normal (non-dev, non-build) Cargo dependency graphs for `honk-box` using
 `cargo tree --locked -e normal`:
 
-1. Minimal (`--no-default-features`) and shipped Linux features without `acme`:
-   `rustls`, `rustls-webpki`, and `rustls-platform-verifier` MUST NOT appear at
-   all.
-2. Full shipped Linux features (including `acme`, read from
+1. Full shipped Linux features (including `acme`, read from
    `.github/workflows/build.yml`):
-   - `rustls` may be completely absent (post-#394 Lane C target), OR
-   - `rustls` may enter ONLY through the single temporary allowlisted
-     `instant-acme` path (`#394`: pending ACME migration off `hyper-rustls`).
-   - Any path through `quinn`, `quinn-proto`, `reqwest`, direct `hyper-rustls`
-     outside `instant-acme`, or any other crate FAILS this guard.
+   `rustls`, `rustls-webpki`, `rustls-platform-verifier`, and `hyper-rustls`
+   MUST NOT appear at all (0 paths; post-#394 Lanes B+C strict zero-rustls).
+2. Shipped Linux features without `acme`:
+   `rustls`, `rustls-webpki`, `rustls-platform-verifier`, and `hyper-rustls`
+   MUST NOT appear at all.
+3. Minimal (`--no-default-features`):
+   `rustls` MUST NOT appear at all.
 """
 
 from __future__ import annotations
@@ -32,20 +31,13 @@ DEFAULT_LINUX_FEATURES = (
     "wireguard,cloudflared,grpc,reality,mcp,acme"
 )
 
-# Temporary single allowlist (#394): until Lane C removes `instant-acme`'s
-# `hyper-rustls`/`rustls` transport, `rustls` is permitted in the `acme`-enabled
-# graph ONLY if every reverse-dependency path from `rustls` passes through
-# `instant-acme` via these intermediate glue crates alone.
-ALLOWLIST_ACME_SINK = "instant-acme"
-ALLOWLIST_ACME_INTERMEDIATES = frozenset(
-    {
-        "rustls",
-        "hyper-rustls",
-        "tokio-rustls",
-        "rustls-platform-verifier",
-    }
+STRICT_FORBIDDEN_ROOT_PKGS = (
+    "rustls",
+    "rustls-webpki",
+    "rustls-platform-verifier",
+    "hyper-rustls",
 )
-FORBIDDEN_CRATES = frozenset({"quinn", "quinn-proto", "reqwest"})
+HIGHLIGHTED_CULPRITS = frozenset({"quinn", "quinn-proto", "reqwest", "instant-acme"})
 
 DEPTH_LINE_RE = re.compile(r"^(\d+)([A-Za-z0-9_-]+)\s+v\S+")
 MISSING_PKG_MARKER = "did not match any packages"
@@ -100,10 +92,13 @@ def parse_inverted_tree(stdout: str) -> tuple[str | None, dict[str, set[str]]]:
 def find_disallowed_paths(
     stdout: str,
     *,
-    allow_instant_acme: bool,
     max_paths: int = 20,
 ) -> list[str]:
-    """Return human-readable violating reverse-dependency chains from `cargo tree -i`."""
+    """Return human-readable violating reverse-dependency chains from `cargo tree -i`.
+
+    Strict zero-rustls mode (#394 Lanes B+C): every reverse-dependency path from
+    a forbidden target package is a violation (no allowlist remains).
+    """
     root, adj = parse_inverted_tree(stdout)
     if root is None:
         return []
@@ -113,47 +108,16 @@ def find_disallowed_paths(
     def dfs(node: str, path: list[str]) -> None:
         if len(violations) >= max_paths:
             return
-        if node in FORBIDDEN_CRATES:
+        if node in HIGHLIGHTED_CULPRITS:
             violations.append(f"forbidden crate {node!r}: {' -> '.join(path)}")
-            return
-        if allow_instant_acme and node == ALLOWLIST_ACME_SINK:
-            # Every crate strictly between root and `instant-acme` must be in the
-            # narrow allowlisted intermediate set (e.g. hyper-rustls/tokio-rustls).
-            bad_mid = [p for p in path[:-1] if p not in ALLOWLIST_ACME_INTERMEDIATES]
-            if bad_mid:
-                violations.append(
-                    f"unexpected intermediate(s) {bad_mid!r} before {ALLOWLIST_ACME_SINK}: "
-                    f"{' -> '.join(path)}"
-                )
-            return
-        if not allow_instant_acme:
-            # Strict zero-rustls mode: any immediate dependent (or root alone) fails.
-            dependents = sorted(adj.get(node, ()))
-            if not dependents:
-                violations.append(f"disallowed path: {' -> '.join(path)}")
-                return
-            for dep in dependents:
-                if dep in path:
-                    violations.append(f"disallowed cycle: {' -> '.join([*path, dep])}")
-                    continue
-                dfs(dep, [*path, dep])
-            return
-
-        # `allow_instant_acme=True` and `node` is not yet `instant-acme`:
-        if node not in ALLOWLIST_ACME_INTERMEDIATES:
-            violations.append(
-                f"non-ACME path (not allowlisted under #394): {' -> '.join(path)}"
-            )
             return
         dependents = sorted(adj.get(node, ()))
         if not dependents:
-            violations.append(
-                f"path terminated without reaching {ALLOWLIST_ACME_SINK!r}: {' -> '.join(path)}"
-            )
+            violations.append(f"disallowed path: {' -> '.join(path)}")
             return
         for dep in dependents:
             if dep in path:
-                violations.append(f"cycle before {ALLOWLIST_ACME_SINK!r}: {' -> '.join([*path, dep])}")
+                violations.append(f"disallowed cycle: {' -> '.join([*path, dep])}")
                 continue
             dfs(dep, [*path, dep])
 
@@ -170,7 +134,7 @@ def run_cargo_tree_invert(
     """Run `cargo tree --locked -e normal -i <target_pkg> -p honk-box ...`.
 
     Returns `(present, stdout)`. Fails closed on any cargo error other than the
-    target package being absent from the resolved dependency graph.
+    target package being absent from the resolved normal dependency graph.
     """
     cmd = [
         "cargo",
@@ -190,6 +154,11 @@ def run_cargo_tree_invert(
         cmd += ["--features", ",".join(features)]
     proc = subprocess.run(cmd, cwd=cwd, text=True, capture_output=True)
     if proc.returncode == 0:
+        if not proc.stdout.strip():
+            # `cargo tree` exits 0 with empty stdout ("warning: nothing to print.")
+            # when the package exists in Cargo.lock (e.g. dev-dependencies or
+            # inactive weak optional deps) but is absent from `-e normal`.
+            return False, ""
         return True, proc.stdout
     if MISSING_PKG_MARKER in proc.stderr:
         return False, ""
@@ -199,30 +168,27 @@ def run_cargo_tree_invert(
 
 
 def check_workspace(cwd: pathlib.Path = ROOT) -> list[str]:
-    """Run all production rustls dependency-graph assertions."""
+    """Run all strict zero-rustls production dependency-graph assertions."""
     linux_features = read_shipped_linux_features(cwd / ".github" / "workflows" / "build.yml")
     no_acme_features = [f for f in linux_features if f != "acme"]
     errors: list[str] = []
 
-    # 1. Shipped Linux features (with `acme`): only the temporary `#394` instant-acme path.
-    present, stdout = run_cargo_tree_invert("rustls", linux_features, cwd=cwd)
-    if present:
-        bad = find_disallowed_paths(stdout, allow_instant_acme=True)
-        if bad:
-            errors.extend(f"[shipped-linux] {item}" for item in bad)
+    # 1. Shipped Linux features (including `acme`): strict zero rustls stack.
+    for pkg in STRICT_FORBIDDEN_ROOT_PKGS:
+        present, stdout = run_cargo_tree_invert(pkg, linux_features, cwd=cwd)
+        if present:
+            bad = find_disallowed_paths(stdout)
+            if not bad:
+                bad = [f"{pkg} unexpectedly present in normal dependency graph"]
+            errors.extend(f"[shipped-linux:{pkg}] {item}" for item in bad)
         else:
-            print(
-                "[rustls-guard] shipped-linux: rustls present ONLY via temporary #394 "
-                "allowlisted instant-acme path (0 quinn/quinn-proto/reqwest paths)"
-            )
-    else:
-        print("[rustls-guard] shipped-linux: rustls absent (0 paths)")
+            print(f"[rustls-guard] shipped-linux: {pkg} absent (ok)")
 
-    # 2. Shipped Linux features WITHOUT `acme`: rustls stack must be completely absent.
-    for pkg in ("rustls", "rustls-webpki", "rustls-platform-verifier"):
+    # 2. Shipped Linux features WITHOUT `acme`: strict zero rustls stack.
+    for pkg in STRICT_FORBIDDEN_ROOT_PKGS:
         present, stdout = run_cargo_tree_invert(pkg, no_acme_features, cwd=cwd)
         if present:
-            bad = find_disallowed_paths(stdout, allow_instant_acme=False)
+            bad = find_disallowed_paths(stdout)
             if not bad:
                 bad = [f"{pkg} unexpectedly present in normal dependency graph"]
             errors.extend(f"[shipped-linux-no-acme:{pkg}] {item}" for item in bad)
@@ -232,7 +198,7 @@ def check_workspace(cwd: pathlib.Path = ROOT) -> list[str]:
     # 3. Minimal (`--no-default-features`): rustls must be completely absent.
     present, stdout = run_cargo_tree_invert("rustls", [], cwd=cwd)
     if present:
-        bad = find_disallowed_paths(stdout, allow_instant_acme=False)
+        bad = find_disallowed_paths(stdout)
         if not bad:
             bad = ["rustls unexpectedly present in --no-default-features graph"]
         errors.extend(f"[minimal] {item}" for item in bad)
