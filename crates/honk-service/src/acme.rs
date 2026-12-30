@@ -542,8 +542,15 @@ mod tests {
         }
     }
 
+    #[derive(Debug, PartialEq, Eq)]
+    struct RecordedAcmeCall {
+        method: http::Method,
+        uri: String,
+        content_type: Option<String>,
+    }
+
     struct MockAcmeTransport {
-        seen: Arc<Mutex<Vec<(http::Method, String, Option<String>)>>>,
+        seen: Arc<Mutex<Vec<RecordedAcmeCall>>>,
     }
 
     #[async_trait::async_trait]
@@ -565,9 +572,11 @@ mod tests {
                 .await
                 .map_err(anyhow::Error::from_boxed)?
                 .to_bytes();
-            self.seen
-                .lock()
-                .push((parts.method.clone(), uri.clone(), ct));
+            self.seen.lock().push(RecordedAcmeCall {
+                method: parts.method.clone(),
+                uri: uri.clone(),
+                content_type: ct,
+            });
 
             match (parts.method, uri.as_str()) {
                 (http::Method::GET, "https://acme.mock.test/directory") => {
@@ -690,35 +699,35 @@ mod tests {
         assert_eq!(calls.len(), 4);
         assert_eq!(
             calls[0],
-            (
-                http::Method::GET,
-                "https://acme.mock.test/directory".to_owned(),
-                None
-            )
+            RecordedAcmeCall {
+                method: http::Method::GET,
+                uri: "https://acme.mock.test/directory".to_owned(),
+                content_type: None,
+            }
         );
         assert_eq!(
             calls[1],
-            (
-                http::Method::HEAD,
-                "https://acme.mock.test/new-nonce".to_owned(),
-                None
-            )
+            RecordedAcmeCall {
+                method: http::Method::HEAD,
+                uri: "https://acme.mock.test/new-nonce".to_owned(),
+                content_type: None,
+            }
         );
         assert_eq!(
             calls[2],
-            (
-                http::Method::POST,
-                "https://acme.mock.test/new-account".to_owned(),
-                Some("application/jose+json".to_owned())
-            )
+            RecordedAcmeCall {
+                method: http::Method::POST,
+                uri: "https://acme.mock.test/new-account".to_owned(),
+                content_type: Some("application/jose+json".to_owned()),
+            }
         );
         assert_eq!(
             calls[3],
-            (
-                http::Method::GET,
-                "https://acme.mock.test/directory".to_owned(),
-                None
-            )
+            RecordedAcmeCall {
+                method: http::Method::GET,
+                uri: "https://acme.mock.test/directory".to_owned(),
+                content_type: None,
+            }
         );
     }
 
