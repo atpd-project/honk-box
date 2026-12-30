@@ -30,9 +30,19 @@
 
 - `atpd-project/yamabiko` 与 `atpd-project/tsubasa` 均采用 **PolyForm Noncommercial License 1.0.0**（非商用许可）。
 - `honk-box` 为 **GPL-3.0-only**。
-- **全量对齐的合规要求**：
-  1. 若无上游书面 GPL 兼容授权，**严禁**直接翻译 Go 源码或拷贝 `internal/mimic/chrome/*.hex` 等资产。
-  2. `PROTOCOL.md` 已覆盖 Section 1–10 的大部分线缆规范，但 **Section 3.3 (bit 3) 尚未将 `internal/stream/` 写入 `PROTOCOL.md`**。全量对齐前必须先确定法律路径：获得上游双许可/授权，或由 `atpd-project` 侧先沉淀干净的独立线缆规范文档再由 Rust clean-room 实现。
+- **合规突破（GPL-3.0 独立参考基线已打通）**：
+  1. `MetaCubeX/mihomo` 已在 `Alpha` 分支合入独立的 GPL-3.0 Tsubasa v2 Client + Server 实现（提交 `3f82d2b` 至 `a3ef353`，覆盖 `transport/tsubasa`、`adapter/outbound/tsubasa.go`、`listener/tsubasa`）。
+  2. 上游作者 `AFK-in-RL` 在 `MetaCubeX/mihomo` Issue `#3708` 中逐文件审计并指出初期实现与 PolyForm 源码过近的函数；mihomo 在 `5ba4ac3` / `a3ef353` 重写后，**`AFK-in-RL` 已复审确认全部符合 GPL-3.0 并关闭该 Issue**。
+  3. 因此 `honk-box`（同为 GPL-3.0-only）在 **M1–M3（UDP + `-streams` + 多路径 + CC + 滑动 FEC + `look=quic` + Inbound 回落）** 阶段可直接参考 `MetaCubeX/mihomo` (`Alpha`) 的 GPL-3.0 设计与 `PROTOCOL.md`，**严禁**直接翻译或拷贝 PolyForm 源码及内嵌资产（如 `internal/mimic/chrome/*.hex`）；mihomo 未覆盖的 `via`、Fake-TCP、Section 10 Mesh 则严格依据 `PROTOCOL.md` 做 clean-room 实现。
+
+### 2.1 业界参考基线：`MetaCubeX/mihomo` (`Alpha`) 能力对照
+
+| 维度 | `MetaCubeX/mihomo` (`Alpha`, 对齐 `v313.34`–`v313.71`) | `honk-box` 全量对齐目标（`v313.90`） |
+|---|---|---|
+| **架构模式** | Client + Server 共享 `transport/tsubasa`（70+ 文件）；Outbound 支持 `dialer-proxy`；Inbound 支持逗号分隔多端口、多用户 `users`/`peers`/`refuse` 热更新（`UpdateUsers`） | 同款共享引擎（`honk-proto-tsubasa` + `honk-tsubasa`），同步接入 `honk-outbound`、`honk-inbound`、`honk-endpoint`，叠加 eBPF `bypass_mark()` 与 Linux GSO/`recvmmsg` |
+| **已实现能力位** | 15 个能力位：bit 0 (`PQ`), 3 (`Stream`), 4 (`Datagram`), 7 (`WideTally`), 8 (`Brief`), 12 (`0-RTT comeback`), 15 (`Short`), 16 (`TwoKeys`), 17 (`Along` 滑动 FEC), 18 (`Waits`), 19 (`DatagramPacket`), 21 (`Probed`), 22 (`Elsewhere`), 24 (`Thirds`), 25 (`ShortReport`) | 全部包含，并补齐剩余全部能力位 |
+| **伪装与回落** | 原生 UDP、`obfs`（含 TLS prefix）、`look=quic`、服务端 `look-site` 走内部 tunnel 做 HTTP/3 回落 | 同等支持，并补齐 `look=tls`（Fake-TCP） |
+| **未实现（honk-box 补齐项）** | 无 Fake-TCP（bit 20/28）、无原生 `via` 零解密中继（bit 5/6/26）、无 Section 10 Mesh 与 L3 TUN（bit 27）、无 bit 23（`dns:` 服务端解析） | 全部纳入 M2–M5 补齐，达到与上游 `313.90` 全量对齐 |
 
 ---
 
@@ -170,6 +180,6 @@ flowchart TD
 
 ## 7. 待决策项
 
-1. **许可证路径确认**：`atpd-project` 是否已获得上游授权，或计划在 `atpd-project/tsubasa` 中先补齐 `stream` 层协议规范后再开展 Rust 实现？
+1. **参考基线与合规边界确认**：M1–M3 阶段（UDP + `-streams` + 多路径 + CC + 滑动 FEC + `look=quic` + Inbound 回落）可直接以已通过上游作者审计的 `MetaCubeX/mihomo` (`Alpha`) GPL-3.0 实现 + `PROTOCOL.md` 为基线；M3–M5 中超出 mihomo 范围的 `via` / Fake-TCP / Mesh 严格依据 `PROTOCOL.md` 做 clean-room 实现。
 2. **Feature 开关策略**：建议在 workspace 中新增独立可选 feature `tsubasa`（类比 `tailscale`/`wireguard`），同时控制 `honk-outbound` / `honk-inbound` / `honk-endpoint` 中的 tsubasa 能力，避免增加不需要此协议的构建体积（特别是 `honk-tsubasa` + SIMD + `ed25519-dalek`）。
-3. **启动确认**：按上述 **Inbound/Outbound 同步推进的 M1 → M2 → M3 → M4 → M5** 路线图分 PR 落地，确认许可证路径后即可启动 M1 详细设计与编码。
+3. **启动确认**：按上述 **Inbound/Outbound 同步推进的 M1 → M2 → M3 → M4 → M5** 路线图分 PR 落地，确认后即可启动 M1 详细设计与编码。
