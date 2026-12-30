@@ -196,7 +196,7 @@ jobs:
       - name: Build static musl honk-box (release)
         run: |
           set -euo pipefail
-          HONK_CARGO_PROFILE=release ci/build-musl.sh honk-box --no-default-features --features "${LINUX_FEATURES}"
+          HONK_CARGO_PROFILE=release ci/build-musl.sh honk-box -v --no-default-features --features "${LINUX_FEATURES}"
 
       - name: Package Linux musl archive
         run: |
@@ -267,7 +267,7 @@ jobs:
       - name: Build single-binary honk-box.exe (client + server, no eBPF)
         shell: pwsh
         run: |
-          cargo build --locked --profile release -p honk-box --bin honk-box --no-default-features --features $env:FEATURES
+          cargo build --locked -v --profile release -p honk-box --bin honk-box --no-default-features --features $env:FEATURES
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           .\target\release\honk-box.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -348,6 +348,7 @@ jobs:
       HONK_ANDROID_PROFILE: release-android
       HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
+      CARGO_TERM_VERBOSE: "true"
       CARGO_BUILD_JOBS: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
