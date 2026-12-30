@@ -217,18 +217,22 @@ tempfile = "3"
 rcgen = "0.14"
 
 [profile.release]
-opt-level = "z"
+# Keep the root binary (`honk-box`) and hot workspace datapath crates at
+# `opt-level = 3` so LLVM Fat LTO runs its post-link pipeline at `-O3` with
+# `strip = true` intact (avoiding Cargo's per-package bin-crate strip reset),
+# while `[profile.release.package."*"]` and cold workspace overrides compile
+# all non-hot crates with `opt-level = "z"` (`minsize`/`optsize` attributes).
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
 
-# Optimize crypto, QUIC, TLS wrapper, IO/buffer, and protocol/transport/core hot
-# paths (plus `honk-box` so LLVM Fat LTO runs its post-link pipeline at `-O3`
-# while cold crates retain per-function `minsize`/`optsize` attributes) at
-# `opt-level = 3`, keep dns/group/router at `opt-level = 2`, and leave cold
-# crates compact under `opt-level = "z"`.
+[profile.release.package."*"]
+opt-level = "z"
+
 [profile.release.package]
+# Hot external crates promoted out of `opt-level = "z"`:
 aes = { opt-level = 3 }
 aes-gcm = { opt-level = 3 }
 blake3 = { opt-level = 3 }
@@ -239,33 +243,6 @@ chacha20 = { opt-level = 3 }
 chacha20poly1305 = { opt-level = 3 }
 futures-util = { opt-level = 3 }
 ghash = { opt-level = 3 }
-honk-box = { opt-level = 3 }
-honk-core = { opt-level = 3 }
-honk-dns = { opt-level = 2 }
-honk-group = { opt-level = 2 }
-honk-inbound = { opt-level = 3 }
-honk-netstack = { opt-level = 3 }
-honk-outbound = { opt-level = 3 }
-honk-proto-anytls = { opt-level = 3 }
-honk-proto-direct = { opt-level = 3 }
-honk-proto-http = { opt-level = 3 }
-honk-proto-hysteria2 = { opt-level = 3 }
-honk-proto-masque = { opt-level = 3 }
-honk-proto-naive = { opt-level = 3 }
-honk-proto-shadowsocks = { opt-level = 3 }
-honk-proto-shadowtls = { opt-level = 3 }
-honk-proto-snell = { opt-level = 3 }
-honk-proto-socks = { opt-level = 3 }
-honk-proto-tailscale = { opt-level = 3 }
-honk-proto-trojan = { opt-level = 3 }
-honk-proto-trusttunnel = { opt-level = 3 }
-honk-proto-tuic = { opt-level = 3 }
-honk-proto-vless = { opt-level = 3 }
-honk-proto-vmess = { opt-level = 3 }
-honk-proto-wireguard = { opt-level = 3 }
-honk-router = { opt-level = 2 }
-honk-transport = { opt-level = 3 }
-honk-tun = { opt-level = 3 }
 mio = { opt-level = 3 }
 poly1305 = { opt-level = 3 }
 polyval = { opt-level = 3 }
@@ -277,19 +254,41 @@ socket2 = { opt-level = 3 }
 tokio = { opt-level = 3 }
 tokio-boring = { opt-level = 3 }
 tokio-util = { opt-level = 3 }
+# Warm workspace crates at `opt-level = 2` (and `honk-netstack = 3` so
+# `release-android` inherits it too):
+honk-dns = { opt-level = 2 }
+honk-group = { opt-level = 2 }
+honk-netstack = { opt-level = 3 }
+honk-router = { opt-level = 2 }
+# Cold workspace crates kept compact at `opt-level = "z"`:
+honk-adapter = { opt-level = "z" }
+honk-clash-api = { opt-level = "z" }
+honk-config = { opt-level = "z" }
+honk-ebpf-common = { opt-level = "z" }
+honk-ebpf-runtime = { opt-level = "z" }
+honk-endpoint = { opt-level = "z" }
+honk-mcp = { opt-level = "z" }
+honk-native-api = { opt-level = "z" }
+honk-nfqueue = { opt-level = "z" }
+honk-platform = { opt-level = "z" }
+honk-provider = { opt-level = "z" }
+honk-service = { opt-level = "z" }
+honk-tailscale = { opt-level = "z" }
 
 # Android arm64 shipping profile: preserves the exact pre-#394 compact
-# optimization table (`opt-level = "z"` on control-plane/IO/TLS-wrapper crates,
-# `opt-level = 2` on protocol/transport/inbound/outbound/tun) so Linux/Windows
-# hot-path overrides in `[profile.release.package]` never inflate Android.
+# optimization table (`opt-level = "z"` on `honk-box` + control-plane/IO/TLS
+# crates with `strip = true`, `opt-level = 2` on protocol/transport/inbound/
+# outbound/tun/group, `opt-level = 3` on crypto/QUIC/netstack) so Linux/Windows
+# hot-path overrides in `[profile.release]` never inflate Android.
 [profile.release-android]
 inherits = "release"
+opt-level = "z"
+strip = true
 
 [profile.release-android.package]
 boring = { opt-level = "z" }
 bytes = { opt-level = "z" }
 futures-util = { opt-level = "z" }
-honk-box = { opt-level = "z" }
 honk-core = { opt-level = "z" }
 honk-dns = { opt-level = "z" }
 honk-inbound = { opt-level = 2 }
@@ -345,26 +344,26 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+[profile.release-perf.package."*"]
+opt-level = 3
+
 [profile.release-perf.package]
-honk-inbound = { opt-level = 3 }
-honk-outbound = { opt-level = 3 }
-honk-proto-anytls = { opt-level = 3 }
-honk-proto-direct = { opt-level = 3 }
-honk-proto-http = { opt-level = 3 }
-honk-proto-hysteria2 = { opt-level = 3 }
-honk-proto-masque = { opt-level = 3 }
-honk-proto-naive = { opt-level = 3 }
-honk-proto-shadowsocks = { opt-level = 3 }
-honk-proto-shadowtls = { opt-level = 3 }
-honk-proto-snell = { opt-level = 3 }
-honk-proto-socks = { opt-level = 3 }
-honk-proto-tailscale = { opt-level = 3 }
-honk-proto-trojan = { opt-level = 3 }
-honk-proto-tuic = { opt-level = 3 }
-honk-proto-vless = { opt-level = 3 }
-honk-proto-vmess = { opt-level = 3 }
-honk-proto-wireguard = { opt-level = 3 }
-honk-transport = { opt-level = 3 }
+honk-adapter = { opt-level = 3 }
+honk-clash-api = { opt-level = 3 }
+honk-config = { opt-level = 3 }
+honk-dns = { opt-level = 3 }
+honk-ebpf-common = { opt-level = 3 }
+honk-ebpf-runtime = { opt-level = 3 }
+honk-endpoint = { opt-level = 3 }
+honk-group = { opt-level = 3 }
+honk-mcp = { opt-level = 3 }
+honk-native-api = { opt-level = 3 }
+honk-nfqueue = { opt-level = 3 }
+honk-platform = { opt-level = 3 }
+honk-provider = { opt-level = 3 }
+honk-router = { opt-level = 3 }
+honk-service = { opt-level = 3 }
+honk-tailscale = { opt-level = 3 }
 
 # Static musl build for portable deployment (VyOS/Debian/etc.)
 [profile.release-musl]
