@@ -205,7 +205,7 @@ A process holds its lock for its lifetime, and `reload` verifies that the file i
 honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting the JSON file. A build without `clash_api`, such as the releases, refuses a mode other than `Rule` and leaves the file unchanged.
+Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting the JSON file. With the native API enabled, honk starts in `Rule` whatever the file says; see [`default_mode`](./experimental.md#clash_apidefault_mode).
 
 Only JSON configuration files are supported; the `.dae` dialect parser has been removed.
 

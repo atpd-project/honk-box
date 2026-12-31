@@ -72,13 +72,17 @@ impl CompiledFeatures {
         Ok(())
     }
 
-    /// Names of custom modes count too: `clash_mode` rules declare them in `clash_api`.
+    /// `default_mode` and `mode_list` configure routing, not the API, so every build takes them.
     pub(crate) fn admit_clash_api(&self, config: &Config) -> anyhow::Result<()> {
+        let api = &config.experimental.clash_api;
+        let modes_only = honk_config::experimental::ClashApiConfig {
+            default_mode: api.default_mode.clone(),
+            mode_list: api.mode_list.clone(),
+            ..Default::default()
+        };
         anyhow::ensure!(
-            self.clash_api
-                || config.experimental.clash_api
-                    == honk_config::experimental::ClashApiConfig::default(),
-            "clash_api is not included in this build: replace experimental.clash_api with experimental.native_api and use only Rule, Global and Direct in clash_mode rules, or rebuild with --features clash_api"
+            self.clash_api || *api == modes_only,
+            "clash_api is not included in this build: replace the experimental.clash_api settings other than default_mode and mode_list with experimental.native_api, or rebuild with --features clash_api"
         );
         Ok(())
     }

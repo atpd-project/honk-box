@@ -125,7 +125,7 @@ The table lists the 13 user-facing Cargo features of `honk-box` (temporary `core
 | Feature | Default | Effect |
 | --- | --- | --- |
 | `acme` | no | Enables ACME certificate issuance and renewal services. When disabled, enabling ACME fails closed with `"acme is not included in this build, rebuild with --features acme"`. |
-| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build: ..."`. |
+| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` other than `default_mode` and `mode_list` fails closed with `"clash_api is not included in this build: ..."`. |
 | `cloudflared` | no | Enables Cloudflare Tunnel (`cloudflared`) integration. |
 | `ebpf` | no | Linux/Android only (compile-time error on macOS/Windows). Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
 | `grpc` | no | Gates both outbound and inbound gRPC stream transport support (no lite fallback; shipped recipes explicitly include `grpc`). |

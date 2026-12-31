@@ -401,23 +401,18 @@ fn acme_certificate_provider_fails_closed_without_acme_feature() {
 #[cfg(not(feature = "clash_api"))]
 #[test]
 fn legacy_clash_config_fails_closed_without_clash_api_feature() {
-    let none = serde_json::json!([]);
-    for (label, clash_api, rules) in [
+    for (label, clash_api) in [
         (
             "external_controller",
             serde_json::json!({ "external_controller": "127.0.0.1:9090" }),
-            none.clone(),
         ),
         (
             "external_ui",
             serde_json::json!({ "external_ui": "zashboard" }),
-            none.clone(),
         ),
-        ("secret", serde_json::json!({ "secret": "x" }), none),
         (
-            "custom clash_mode",
-            serde_json::json!({}),
-            serde_json::json!([{ "clash_mode": "Work", "outbound": "direct" }]),
+            "secret beside mode_list",
+            serde_json::json!({ "secret": "x", "mode_list": ["Work"] }),
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -426,7 +421,7 @@ fn legacy_clash_config_fails_closed_without_clash_api_feature() {
         std::fs::write(
             &config,
             serde_json::json!({
-                "route": { "rules": rules, "final": "direct" },
+                "route": { "final": "direct" },
                 "experimental": {
                     "clash_api": clash_api,
                     "runtime": { "data_dir": data_dir }
@@ -482,7 +477,8 @@ fn local_clash_client_commands_name_the_missing_feature() {
 fn mode_command_does_not_write_a_config_this_build_refuses() {
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("config.json");
-    let source = r#"{"route":{"final":"direct"}}"#;
+    let source =
+        r#"{"experimental":{"clash_api":{"external_ui":"zashboard"}},"route":{"final":"direct"}}"#;
     std::fs::write(&config, source).unwrap();
     let (ok, text) = run_with_timeout(
         Command::new(env!("CARGO_BIN_EXE_honk-box"))
@@ -569,4 +565,89 @@ fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
         proxies.contains("location: /dashboard/"),
         "{proxies}\n{log}"
     );
+}
+
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn custom_clash_modes_switch_through_the_native_api_without_clash_api() {
+    for (label, clash_api) in [
+        ("named by a rule", serde_json::json!({})),
+        (
+            "declared",
+            serde_json::json!({ "default_mode": "Google VPN", "mode_list": ["Google VPN"] }),
+        ),
+    ] {
+        let port = free_port();
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.json");
+        let log = directory.path().join("log");
+        std::fs::write(
+            &config,
+            serde_json::json!({
+                "route": {
+                    "rules": [{ "clash_mode": "Google VPN", "outbound": "direct" }],
+                    "final": "direct"
+                },
+                "experimental": {
+                    "clash_api": clash_api,
+                    "native_api": { "enabled": true, "listen": format!("127.0.0.1:{port}"), "secret": "native-secret" },
+                    "runtime": { "data_dir": directory.path().join("data") }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (ok, text) = run_with_timeout(
+            Command::new(env!("CARGO_BIN_EXE_honk-box"))
+                .arg("check")
+                .arg("--config")
+                .arg(&config),
+            label,
+        );
+        assert!(ok, "{label}: check refused the config: {text}");
+
+        let output = std::fs::File::create(&log).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .arg("--config")
+            .arg(&config)
+            .env("HONK_RUNTIME_DIR", directory.path())
+            .stdin(Stdio::null())
+            .stderr(output.try_clone().unwrap())
+            .stdout(output)
+            .spawn()
+            .unwrap();
+        let call = |method: &str, body: &str| -> std::io::Result<String> {
+            let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            write!(
+                stream,
+                "{method} /api/v1/x-honk/runtime/mode HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\nauthorization: Bearer native-secret\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            )?;
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply)?;
+            Ok(String::from_utf8_lossy(&reply).into_owned())
+        };
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut switched = String::new();
+        while !switched.contains("200 OK")
+            && Instant::now() < deadline
+            && child.try_wait().unwrap().is_none()
+        {
+            switched = call("PUT", r#"{"mode":"google vpn"}"#).unwrap_or_default();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let current = call("GET", "");
+        let _ = child.kill();
+        child.wait().unwrap();
+        let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+        assert!(switched.contains("200 OK"), "{label}: {switched}\n{log}");
+        let current = current.unwrap();
+        for part in [
+            r#""mode":"Google VPN""#,
+            r#""mode_list":["Rule","Global","Direct","Google VPN"]"#,
+        ] {
+            assert!(current.contains(part), "{label}: {current}\n{log}");
+        }
+    }
 }

@@ -140,7 +140,7 @@ flowchart TB
 | Feature | 預設 | 作用 |
 | --- | --- | --- |
 | `acme` | 否 | 啟用 ACME 憑證簽發與續期服務。關閉時啟用 ACME 會 fail-closed 報錯 `"acme is not included in this build, rebuild with --features acme"`。 |
-| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。關閉時，`experimental.clash_api` 下任何非預設欄位都會 fail-closed 報錯 `"clash_api is not included in this build: ..."`。 |
+| `clash_api` | 否 | 引入可選 `axum` 與 `tower-http`，提供 Clash 相容 REST/WebSocket 服務。關閉時，`experimental.clash_api` 下除 `default_mode` 和 `mode_list` 外的任何非預設欄位都會 fail-closed 報錯 `"clash_api is not included in this build: ..."`。 |
 | `cloudflared` | 否 | 啟用 Cloudflare Tunnel（`cloudflared`）整合。 |
 | `ebpf` | 否 | 僅限 Linux/Android（在 macOS/Windows 上會觸發編譯期錯誤）。引入 `aya`、`aya-obj`、`aya-log` 和可選 `honk-nfqueue`；`build.rs` 嵌入靜態 `honk-ebpf` 物件，使用者態在執行時編譯 policy extension。執行時要求 Linux kernel 6.12+。 |
 | `grpc` | 否 | 同時門控出站與入站 gRPC 串流傳輸（無輕量回退實作；發行配方明確包含 `grpc`）。 |

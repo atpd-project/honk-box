@@ -147,7 +147,7 @@ On Windows, honk looks up the process of a new connection only when a rule, or a
 }
 ```
 
-The eBPF datapath and userspace evaluate the same mode: a mode switch through the Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, with one exception: a rule that lists `Direct` in `clash_mode`, is not inverted and names a group, such as `"clash_mode": ["Direct"], "outbound": "proxy"`, keeps its group. Such a rule behaves as if it set [`"must": true`](#must) in every mode it lists, so port-53 traffic it matches bypasses honk's DNS and its connections are not sniffed. Add a negated port-53 condition to keep DNS in honk. Rules to `direct` or `block` are unaffected, and custom modes have no override.
+The eBPF datapath and userspace evaluate the same mode: a mode switch through the native or Clash API applies to new flows at once without republishing rules. An established flow keeps its decision. The built-in `Global` and `Direct` overrides still apply after rule evaluation, with one exception: a rule that lists `Direct` in `clash_mode`, is not inverted and names a group, such as `"clash_mode": ["Direct"], "outbound": "proxy"`, keeps its group. Such a rule behaves as if it set [`"must": true`](#must) in every mode it lists, so port-53 traffic it matches bypasses honk's DNS and its connections are not sniffed. Add a negated port-53 condition to keep DNS in honk. Rules to `direct` or `block` are unaffected, and custom modes have no override.
 
 ### Network rules
 

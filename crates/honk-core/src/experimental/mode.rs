@@ -467,10 +467,7 @@ impl ModeController {
         modes: Arc<[String]>,
         mode_db: Option<&honk_provider::state::cache::CacheDb>,
     ) -> ModeState {
-        #[cfg(feature = "clash_api")]
         let default_mode = config.experimental.clash_api.default_mode.as_str();
-        #[cfg(not(feature = "clash_api"))]
-        let default_mode = "Rule";
         let mode = mode_db
             .and_then(|db| db.load_clash_mode())
             .filter(|saved| honk_config::experimental::clash_mode_id(&modes, saved).is_some())
