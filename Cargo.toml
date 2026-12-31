@@ -399,7 +399,7 @@ boring-sys = { git = "https://github.com/atpd-project/honk-boring-sys", rev = "1
 # Patched runtime/QUIC forks (Concord scheduler/timer/ConnectEx + Quinn burst/BBRv3/Brutal).
 mio = { git = "https://github.com/atpd-project/honk-mio", rev = "59a57386175f8825069e8bc2786cd876bd7c02c7" }
 tokio = { git = "https://github.com/atpd-project/honk-tokio", rev = "a1c0761aeebbccb294e4b7f963002691318e54de" }
-quinn = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
-quinn-proto = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+quinn = { git = "https://github.com/atpd-project/honk-quinn", rev = "fe78db4dfdd5bb0ae59a576f02734d707dec27a5" }
+quinn-proto = { git = "https://github.com/atpd-project/honk-quinn", rev = "fe78db4dfdd5bb0ae59a576f02734d707dec27a5" }
 tun-rs = { path = "vendor/tun-rs" }
-quinn-udp = { git = "https://github.com/atpd-project/honk-quinn", rev = "27248df1aa5791dbbff85ed1d7e3eb427921ebc2" }
+quinn-udp = { git = "https://github.com/atpd-project/honk-quinn", rev = "fe78db4dfdd5bb0ae59a576f02734d707dec27a5" }

@@ -522,7 +522,7 @@ impl Hy2CongestionConfig {
     pub fn from_bps_with_bbr_profile(bps: u64, bbr_profile: BbrProfile) -> Self {
         Self {
             configured_bytes_per_second: bps / 8,
-            bbr: congestion_factory_with_bbr_profile(Some("bbr"), None, bbr_profile),
+            bbr: congestion_factory_with_bbr_profile(Some("bbr"), Some(256 * 1024), bbr_profile),
             latest_rate: SyncMutex::new(None),
         }
     }
@@ -1190,5 +1190,29 @@ mod label_tests {
         assert_ne!(checked, key(&[0], &[7; 32]));
         // The parts are delimited, so moving a byte between them changes the name.
         assert_ne!(key(&[0, 1], &[2]), key(&[0], &[1, 2]));
+    }
+
+    #[test]
+    fn hy2_congestion_config_bbr_fallback_uses_256k_initial_window() {
+        use std::sync::Arc;
+        use std::time::Instant;
+
+        use quinn::congestion::ControllerFactory;
+
+        let now = Instant::now();
+        let build = |profile| {
+            Arc::new(super::Hy2CongestionConfig::from_bps_with_bbr_profile(
+                0, profile,
+            ))
+            .build(now, 1252)
+        };
+        let std_cc = build(super::BbrProfile::Standard);
+        assert_eq!(std_cc.initial_window(), 256 * 1024);
+        assert_eq!(std_cc.window(), 256 * 1024);
+
+        let cons_cc = build(super::BbrProfile::Conservative);
+        assert!(cons_cc.initial_window() < 256 * 1024);
+        let agg_cc = build(super::BbrProfile::Aggressive);
+        assert!(agg_cc.initial_window() > 256 * 1024);
     }
 }
