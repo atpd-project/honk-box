@@ -365,6 +365,28 @@ async fn stripe_fec_recovers_simulated_packet_loss_without_retransmit() {
 }
 
 #[tokio::test]
+async fn server_mux_without_a_token_does_not_wake_itself() {
+    let (_mux, mut driver) = StreamMux::new(
+        Role::Responder,
+        0,
+        1350,
+        true,
+        true,
+        4 * 1024 * 1024,
+        16 * 1024 * 1024,
+        None,
+    );
+    assert!(driver.poll_outbound().unwrap().is_empty());
+    let wake = driver.wake_notifier();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), wake.notified())
+            .await
+            .is_err(),
+        "queued control frames must not wake the loop before the token is known"
+    );
+}
+
+#[tokio::test]
 async fn datagram_inside_outer_fec_source_is_delivered() {
     use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 
