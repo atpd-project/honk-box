@@ -2626,6 +2626,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-proto-tsubasa"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "argon2",
+ "boring",
+ "hkdf",
+ "rand 0.10.4",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "honk-proto-tuic"
 version = "1.0.0"
 dependencies = [
