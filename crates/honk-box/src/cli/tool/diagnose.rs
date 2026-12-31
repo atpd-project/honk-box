@@ -1,22 +1,31 @@
 //! `honk-tool diagnose` — one-shot health check of a running honk engine.
 //!
 //! Read-only: inspects the process, namespace/veth plumbing, pinned maps,
-//! policy routing, and the clash API.  Requires root for the map reads.
+//! policy routing, and the control API.  Requires root for the map reads.
 
 use std::{ffi::OsString, io, path::PathBuf};
 
 use clap::Args;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+/// Default URL and version path of the control API this build serves.
+/// The Native API is off by default, so it is checked only on request.
+const API: (&str, &str) = if cfg!(feature = "clash_api") {
+    ("http://127.0.0.1:9090", "/version")
+} else {
+    ("", "/api/v1/version")
+};
+
 #[derive(Args)]
 pub struct DiagnoseArgs {
     /// BPF pin root.
     #[arg(long, default_value = "/sys/fs/bpf")]
     pub pin_root: PathBuf,
-    /// Clash API base URL to probe (empty = skip API checks).
-    #[arg(long, default_value = "http://127.0.0.1:9090")]
+    /// Base URL of the Clash API, or of the Native API in builds without
+    /// `clash_api` (empty = skip the API check).
+    #[arg(long, default_value = API.0)]
     pub api: String,
-    /// Clash API Bearer token (overrides HONK_API_SECRET).
+    /// API Bearer token (overrides HONK_API_SECRET).
     #[arg(long, env = "HONK_API_SECRET", hide_env_values = true)]
     pub secret: Option<String>,
     /// Expected TPROXY mark (hex, no 0x).
@@ -78,11 +87,11 @@ pub async fn run(args: DiagnoseArgs) -> anyhow::Result<()> {
     }
 
     if !args.api.is_empty() {
-        let url = format!("{}/version", args.api.trim_end_matches('/'));
+        let url = format!("{}{}", args.api.trim_end_matches('/'), API.1);
         match reqwest_get(&url, args.secret.as_deref()).await {
-            Ok(body) => println!("[ok] clash API {}: {}", args.api, body.trim()),
+            Ok(body) => println!("[ok] control API {}: {}", args.api, body.trim()),
             Err(e) => {
-                println!("[FAIL] clash API {}: {}", args.api, e);
+                println!("[FAIL] control API {}: {}", args.api, e);
                 issues += 1;
             }
         }

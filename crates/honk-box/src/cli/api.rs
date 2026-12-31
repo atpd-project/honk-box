@@ -11,7 +11,7 @@ use anyhow::{Context, Result, bail};
 pub fn run_api(args: &[String]) -> Result<()> {
     let mut endpoint = std::env::var("BOX_API_URL")
         .or_else(|_| std::env::var("HONK_API"))
-        .unwrap_or_else(|_| "http://127.0.0.1:9090".to_owned());
+        .ok();
     let mut secret = std::env::var("BOX_API_SECRET")
         .or_else(|_| std::env::var("HONK_SECRET"))
         .unwrap_or_default();
@@ -25,7 +25,7 @@ pub fn run_api(args: &[String]) -> Result<()> {
                 let Some(v) = args.get(i) else {
                     bail!("missing value after --url/-e");
                 };
-                endpoint = v.clone();
+                endpoint = Some(v.clone());
             }
             "-s" | "--secret" => {
                 i += 1;
@@ -39,7 +39,7 @@ pub fn run_api(args: &[String]) -> Result<()> {
                     .strip_prefix("--url=")
                     .or_else(|| other.strip_prefix("--endpoint="))
                 {
-                    endpoint = v.to_owned();
+                    endpoint = Some(v.to_owned());
                 } else if let Some(v) = other.strip_prefix("--secret=") {
                     secret = v.to_owned();
                 } else {
@@ -54,6 +54,20 @@ pub fn run_api(args: &[String]) -> Result<()> {
         print_api_usage();
         return Ok(());
     };
+
+    // Without a URL these commands mean the local engine, which is this build.
+    if !cfg!(feature = "clash_api")
+        && endpoint.is_none()
+        && matches!(
+            cmd,
+            "version" | "status" | "outbounds" | "group" | "mode" | "connection" | "reload"
+        )
+    {
+        bail!(
+            "clash_api is not included in this build: `api {cmd}` needs the Clash API; use experimental.native_api, or pass --url for an instance built with --features clash_api"
+        );
+    }
+    let endpoint = endpoint.unwrap_or_else(|| "http://127.0.0.1:9090".to_owned());
 
     match cmd {
         "version" => {
