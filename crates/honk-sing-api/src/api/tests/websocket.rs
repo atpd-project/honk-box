@@ -69,7 +69,7 @@ impl Panel {
         let mut headers =
             "content-type: application/grpc-web+proto\r\nx-grpc-web: 1\r\n".to_owned();
         if !secret.is_empty() {
-            headers += &format!("authorization: Bearer {secret}\r\n");
+            headers.extend(["authorization: Bearer ", secret, "\r\n"]);
         }
         self.send(headers.into_bytes()).await;
     }
@@ -194,6 +194,17 @@ async fn a_socket_needs_the_secret_in_its_first_message() {
         let mut panel = Panel::call(api.addr, "SubscribeGroups", secret, &proto::Empty {}).await;
         assert_eq!(panel.next().await, Err(Some(16)), "{secret:?}");
     }
+    // More than the server reads at once: it closes in order all the same, and
+    // does not reset a client that is still sending.
+    let mut panel = Panel::new(connect(api.addr, "GetVersion", None).await.unwrap());
+    panel.metadata("wrong").await;
+    panel.send(vec![0; 32 * 1024]).await;
+    assert_eq!(panel.next().await, Err(Some(16)));
+    let close = panel.socket.next().await;
+    assert!(matches!(close, Some(Ok(Frame::Close(_)))), "{close:?}");
+    let end = panel.socket.next().await;
+    assert!(end.is_none(), "{end:?}");
+
     let mut panel = Panel::call(api.addr, "GetVersion", SECRET, &proto::Empty {}).await;
     let version: proto::Version = panel.message().await;
     assert!(version.version.starts_with("honk "));
