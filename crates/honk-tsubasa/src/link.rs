@@ -1249,7 +1249,7 @@ mod tests {
             .expect("decoded packet must contain OuterField::Report");
 
         assert_eq!(report.path, 0);
-        assert_eq!(report.counter, (1u64 << 63) | 0);
+        assert_eq!(report.counter, 1u64 << 63);
         let pn = report.counter & ((1u64 << 56) - 1);
         assert_eq!(report.packets, 1);
         assert!(report.packets <= pn + 1);
