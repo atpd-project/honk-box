@@ -2,6 +2,12 @@ name: "Interop: Tsubasa Official v314.03"
 
 on:
   workflow_dispatch:
+    inputs:
+      bench_wan:
+        description: "Run M2 lossy-WAN 100M/120ms RTT 0-30% loss benchmark"
+        required: false
+        type: boolean
+        default: false
   push:
     branches:
       - feat/tsubasa-interop-ci
@@ -106,3 +112,84 @@ jobs:
             --tsubasa-tun ./tsubasa-tun \
             --yamabiko ./yamabiko \
             --with-netem
+
+  bench-wan:
+    name: Tsubasa M2 Lossy-WAN Benchmark (100M / 120ms RTT / 0-30% loss)
+    if: github.event_name == 'workflow_dispatch' && inputs.bench_wan == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*\"\K[^\"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-tsubasa-interop
+          save-if: ${{ github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
+
+      - name: Install build and network benchmark deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev iproute2 curl
+
+      - name: Build honk-box with tsubasa feature
+        run: cargo build --locked --release -p honk-box --bin honk-box --no-default-features --features jemalloc,tsubasa
+
+      - name: Download official AFK-in-RL tsubasa-tun & yamabiko v314.03
+        run: |
+          set -euo pipefail
+          dl_dir="$RUNNER_TEMP/tsubasa-official"
+          mkdir -p "$dl_dir/tsubasa" "$dl_dir/yamabiko"
+
+          ts_tar="tsubasa-${TSUBASA_VERSION}-linux-amd64.tar.gz"
+          ts_sums="SHA256SUMS-${TSUBASA_VERSION}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$dl_dir/tsubasa/$ts_tar" \
+            "https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/${ts_tar}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$dl_dir/tsubasa/$ts_sums" \
+            "https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/${ts_sums}"
+          (cd "$dl_dir/tsubasa" && grep -E "[ *]${ts_tar}\$" "$ts_sums" | sha256sum -c -)
+          tar -xzf "$dl_dir/tsubasa/$ts_tar" -C "$dl_dir/tsubasa"
+          ts_bin="$(find "$dl_dir/tsubasa" -type f -name tsubasa-tun | head -n 1)"
+          if [ -z "$ts_bin" ]; then
+            echo "tsubasa-tun binary not found in archive" >&2
+            exit 1
+          fi
+          install -m 0755 "$ts_bin" ./tsubasa-tun
+
+          yb_tar="yamabiko-${TSUBASA_VERSION}-linux-amd64.tar.gz"
+          yb_sums="SHA256SUMS-${TSUBASA_VERSION}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$dl_dir/yamabiko/$yb_tar" \
+            "https://github.com/AFK-in-RL/yamabiko/releases/download/v${TSUBASA_VERSION}/${yb_tar}"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+            -o "$dl_dir/yamabiko/$yb_sums" \
+            "https://github.com/AFK-in-RL/yamabiko/releases/download/v${TSUBASA_VERSION}/${yb_sums}"
+          (cd "$dl_dir/yamabiko" && grep -E "[ *]${yb_tar}\$" "$yb_sums" | sha256sum -c -)
+          tar -xzf "$dl_dir/yamabiko/$yb_tar" -C "$dl_dir/yamabiko"
+          yb_bin="$(find "$dl_dir/yamabiko" -type f -name yamabiko | head -n 1)"
+          if [ -z "$yb_bin" ]; then
+            echo "yamabiko binary not found in archive" >&2
+            exit 1
+          fi
+          install -m 0755 "$yb_bin" ./yamabiko
+
+      - name: Run M2 Lossy-WAN 100M / 120ms RTT 0-30% loss benchmark
+        run: |
+          set -euo pipefail
+          sudo python3 ci/tsubasa-bench-wan.py \
+            --honk ./target/release/honk-box \
+            --tsubasa-tun ./tsubasa-tun \
+            --yamabiko ./yamabiko
