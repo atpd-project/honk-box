@@ -1158,11 +1158,18 @@ pub async fn run_with_apis(
     let (config_path, reload_tx) = (cli.config.clone(), cmd_tx.clone());
     let mut activation =
         configuration::Activation::new(reload_tx.clone(), reload_subscription_supervisor);
+    // The native configuration service refuses reloads until the epoch loop is running.
+    let starting = native_configuration.is_some().then(|| core.observe_phase());
     let sighup_handle = tokio::spawn(async move {
         let Ok(mut sighup) = sighup else {
             warn!("failed to register SIGHUP handler");
             return;
         };
+        if let Some(mut phase) = starting {
+            let _ = phase
+                .wait_for(|phase| *phase != crate::engine::EnginePhase::Starting)
+                .await;
+        }
         let mut request_id = 0u64;
         loop {
             let answer = tokio::select! {

@@ -173,7 +173,11 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
 }
 
 /// Holds start-up at its rule-set download, sends SIGHUP there, then lets start-up finish.
-fn assert_sighup_during_start_up_reloads(inbounds: serde_json::Value, reloaded: &str) {
+fn assert_sighup_during_start_up_reloads(
+    inbounds: serde_json::Value,
+    native_api: serde_json::Value,
+    reloaded: &str,
+) {
     use std::io::Write as _;
 
     let directory = tempfile::tempdir().unwrap();
@@ -193,11 +197,14 @@ fn assert_sighup_during_start_up_reloads(inbounds: serde_json::Value, reloaded: 
                 "rules": [{ "rule_set": ["list"], "outbound": "block" }],
                 "final": "direct"
             },
-            "experimental": { "runtime": {
-                "data_dir": directory.path().join("data"),
-                "tcp_check_url": ["http://127.0.0.1:1/"],
-                "udp_check_dns": ["127.0.0.1:53"]
-            }}
+            "experimental": {
+                "native_api": native_api,
+                "runtime": {
+                    "data_dir": directory.path().join("data"),
+                    "tcp_check_url": ["http://127.0.0.1:1/"],
+                    "udp_check_dns": ["127.0.0.1:53"]
+                }
+            }
         })
         .to_string(),
     )
@@ -270,7 +277,23 @@ fn sighup_during_gateway_start_up_reloads_once_it_is_running() {
         serde_json::json!([{
             "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
         }]),
+        serde_json::json!({}),
         "SIGHUP reload request 1 applied",
+    );
+}
+
+#[test]
+fn sighup_during_native_api_gateway_start_up_reloads_once_it_is_running() {
+    assert_sighup_during_start_up_reloads(
+        serde_json::json!([{
+            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+        }]),
+        serde_json::json!({
+            "enabled": true,
+            "listen": format!("127.0.0.1:{}", free_port()),
+            "secret": "early-sighup-secret"
+        }),
+        "SIGHUP reload applied",
     );
 }
 
@@ -280,6 +303,7 @@ fn sighup_during_userspace_start_up_reloads_once_it_is_running() {
         serde_json::json!([{
             "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": free_port()
         }]),
+        serde_json::json!({}),
         "SIGHUP configuration reloaded",
     );
 }
