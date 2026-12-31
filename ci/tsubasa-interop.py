@@ -183,12 +183,23 @@ def curl_socks5_get(
     return res.stdout
 
 
+def print_report_cadence(label: str, honk_log: Path, offset: int, elapsed: float) -> None:
+    """Print how often honk exchanged TALLYs and path Reports since `offset` in its log."""
+    with open(honk_log, "rb") as f:
+        f.seek(offset)
+        data = f.read()
+    counts = [(name, data.count(name.encode())) for name in ("tx TALLY", "rx TALLY", "tx Report", "rx ReportsWanted")]
+    rates = ", ".join(f"{name} {n} ({n / max(elapsed, 1e-6):.1f}/s)" for name, n in counts)
+    print(f"  [CADENCE] {label} 4 MiB over {elapsed:.2f}s: {rates}", flush=True)
+
+
 def verify_http_downloads(
     label: str,
     socks_host: str,
     socks_port: int,
     target_host: str,
     http_port: int,
+    honk_log: Path,
     timeout: int = 45,
     check_64k: bool = True,
 ) -> None:
@@ -203,9 +214,13 @@ def verify_http_downloads(
             raise AssertionError(f"{label} 64k SHA-256 mismatch: got {got64}, expected {PAYLOAD_64K_SHA256}")
         print(f"  [PASS] {label} HTTP 64 KiB SHA-256 verified ({dt64:.2f}s)", flush=True)
 
+    log_offset = honk_log.stat().st_size
     t0 = time.monotonic()
-    body4m = curl_socks5_get(socks_host, socks_port, f"http://{target_host}:{http_port}/4m", timeout=timeout)
-    dt4m = time.monotonic() - t0
+    try:
+        body4m = curl_socks5_get(socks_host, socks_port, f"http://{target_host}:{http_port}/4m", timeout=timeout)
+    finally:
+        dt4m = time.monotonic() - t0
+        print_report_cadence(label, honk_log, log_offset, dt4m)
     if len(body4m) != PAYLOAD_4M_LEN:
         raise AssertionError(f"{label} 4m length mismatch: got {len(body4m)}, expected {PAYLOAD_4M_LEN}")
     got4m = hashlib.sha256(body4m).hexdigest()
@@ -469,7 +484,7 @@ def run_direction_1(
                     env=honk_env(),
                 )
                 wait_tcp("127.0.0.1", socks_port, timeout=15.0)
-                verify_http_downloads(label, "127.0.0.1", socks_port, tun_ip, http_port)
+                verify_http_downloads(label, "127.0.0.1", socks_port, tun_ip, http_port, client_log_path)
                 verify_socks5_udp_echo(label, "127.0.0.1", socks_port, tun_ip, udp_port)
             except Exception:
                 dump_log_tail(f"{label} honk-box client", client_log_path)
@@ -529,7 +544,7 @@ def run_direction_2(
                 client_log_path,
             )
             wait_tcp("127.0.0.1", socks_port, timeout=15.0)
-            verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port)
+            verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, server_log_path)
         except Exception:
             dump_log_tail(f"{label} honk-box server", server_log_path)
             dump_log_tail(f"{label} yamabiko client", client_log_path)
@@ -638,7 +653,7 @@ def run_direction_3(
             env=honk_env(),
         )
         wait_tcp("127.0.0.1", socks_port, timeout=15.0)
-        verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, timeout=60, check_64k=False)
+        verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, client_log_path, timeout=60, check_64k=False)
     except Exception:
         dump_log_tail(f"{label} honk-box server", server_log_path)
         dump_log_tail(f"{label} honk-box client", client_log_path)
