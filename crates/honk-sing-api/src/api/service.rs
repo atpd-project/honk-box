@@ -53,6 +53,7 @@ impl Engine {
     }
 }
 
+#[cfg(feature = "clash_api")]
 const LOG_LINES: usize = 1000;
 const LOG_CHANNEL_CAPACITY: usize = 256;
 /// How often group, outbound and mode subscriptions look for a change.
@@ -84,6 +85,7 @@ impl Logs {
     }
 
     // Sent under the lock, so a new subscriber sees each line once.
+    #[cfg(feature = "clash_api")]
     fn push(&self, message: proto::LogMessage) {
         let mut lines = self.lines.lock();
         if lines.len() == LOG_LINES {

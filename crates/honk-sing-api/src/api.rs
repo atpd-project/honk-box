@@ -16,9 +16,10 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any_service, get};
 use futures::{FutureExt as _, StreamExt as _};
 use honk_adapter::constant_time_eq;
 use honk_config::Config;
@@ -204,11 +205,21 @@ fn router(api: Arc<Api>, dashboard: Option<&Path>) -> Router {
         .max_age(std::time::Duration::from_secs(300));
     let mut app = Router::new().fallback(handle);
     if let Some(folder) = dashboard {
-        app = app
-            .route("/dashboard", get(to_dashboard))
-            .nest_service("/dashboard/", tower_http::services::ServeDir::new(folder));
+        app = app.route("/dashboard", get(to_dashboard)).nest_service(
+            "/dashboard/",
+            any_service(tower_http::services::ServeDir::new(folder)).layer(map_request(index_page)),
+        );
     }
     app.layer(cors).with_state(api)
+}
+
+/// `ServeDir` first looks whether the path is a folder, then opens it. A download
+/// that puts the folder there in between would be read as a file.
+async fn index_page(mut request: Request) -> Request {
+    if request.uri().path() == "/" {
+        *request.uri_mut() = Uri::from_static("/index.html");
+    }
+    request
 }
 
 async fn to_dashboard() -> Response {
