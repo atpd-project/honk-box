@@ -166,7 +166,14 @@ async fn run_client_session(
                                         }
                                     }
                                     _ => {
-                                        let _ = mux.on_outer_packet(outer);
+                                        if let Err(err) = mux.on_outer_packet(outer) {
+                                            tracing::warn!(
+                                                sid = link.session_id,
+                                                peer = %peer,
+                                                %err,
+                                                "tsubasa client mux on_outer_packet failed"
+                                            );
+                                        }
                                     }
                                 }
                                 if link.farewell_received || mux.is_closed() {
