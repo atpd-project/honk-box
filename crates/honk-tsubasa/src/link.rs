@@ -27,7 +27,7 @@ use honk_proto_tsubasa::obfs::{ObfsKey, ObfsPrefix, has_tls_prefix};
 use honk_proto_tsubasa::wire::{
     FIELD_CARRY, FIELD_FLOWS_CARRY, FIELD_IN_PLACE_OF, FIELD_PORTS, FIELD_REPAIRS,
     FIELD_REPORTS_WANTED, FIELD_SIZES, HelloPayload, KeepaliveBody, OuterField, OuterFrame,
-    OuterPacket,
+    OuterPacket, ReportField,
 };
 use rand::RngExt as _;
 use tokio::net::UdpSocket;
@@ -179,6 +179,16 @@ pub struct LinkSession {
     pub last_activity: Instant,
     pub last_tx: Instant,
     pub farewell_received: bool,
+    epoch: Instant,
+    rx_highest_counter: u64,
+    rx_highest_at: Option<Instant>,
+    rx_packets: u64,
+    rx_bytes: u64,
+    rx_bytes_since_report: u64,
+    peer_reports_wanted_ver: u16,
+    peer_reports_wanted_us: u32,
+    report_due_now: bool,
+    last_report_sent: Instant,
     phase0: PacketCipher,
     phase1: Option<PacketCipher>,
     tx_phase1: bool,
@@ -237,6 +247,20 @@ impl LinkSession {
             last_activity: now,
             last_tx: now,
             farewell_received: false,
+            epoch: now,
+            rx_highest_counter: 0,
+            rx_highest_at: None,
+            rx_packets: 0,
+            rx_bytes: 0,
+            rx_bytes_since_report: 0,
+            peer_reports_wanted_ver: 0,
+            peer_reports_wanted_us: if (negotiated_caps & CAP_STREAM) != 0 {
+                250_000
+            } else {
+                0
+            },
+            report_due_now: false,
+            last_report_sent: now,
             phase0,
             phase1: None,
             tx_phase1: false,
@@ -532,6 +556,33 @@ impl LinkSession {
         }
     }
 
+    /// True if an outer path `Report` (`0x01`, §5.3) should be sent now.
+    pub fn should_send_report(&self) -> bool {
+        if !self.is_ready() || self.rx_highest_at.is_none() {
+            return false;
+        }
+        if self.report_due_now {
+            return true;
+        }
+        if self.peer_reports_wanted_us == 0 || self.rx_bytes_since_report == 0 {
+            return false;
+        }
+        let elapsed = self.last_report_sent.elapsed();
+        (self.rx_bytes_since_report >= 3200
+            && elapsed >= Duration::from_micros(u64::from(self.peer_reports_wanted_us)))
+            || elapsed >= Duration::from_millis(250)
+    }
+
+    /// Emit a standalone `OuterFrame::None` packet carrying an outer path
+    /// `Report` (`0x01`, §5.3) when due and not already piggybacked on TX traffic.
+    pub fn poll_standalone_report(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        if self.should_send_report() {
+            Ok(Some(self.seal_outer(OuterPacket::new(OuterFrame::None))?))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Seal an [`OuterPacket`] into an obfuscation-wrapped wire datagram.
     pub fn seal_outer(&mut self, mut pkt: OuterPacket) -> Result<Vec<u8>, Error> {
         let is_kem = matches!(pkt.frame, OuterFrame::Kem { .. });
@@ -541,6 +592,29 @@ impl LinkSession {
             128
         } else {
             self.decl.attach_outgoing(&mut pkt.fields);
+            if self.should_send_report()
+                && let Some(highest_at) = self.rx_highest_at
+            {
+                let now = Instant::now();
+                let received_at_us =
+                    highest_at.saturating_duration_since(self.epoch).as_micros() as u64;
+                let held_us = now
+                    .saturating_duration_since(highest_at)
+                    .as_micros()
+                    .min(u128::from(u32::MAX)) as u32;
+                pkt.fields.push(OuterField::Report(ReportField {
+                    path: 0,
+                    counter: self.rx_highest_counter,
+                    packets: self.rx_packets,
+                    bytes: self.rx_bytes,
+                    received_at_us,
+                    held_us,
+                    came: None,
+                }));
+                self.report_due_now = false;
+                self.rx_bytes_since_report = 0;
+                self.last_report_sent = now;
+            }
             0
         };
         let plain = pkt.encode(pad_to)?;
@@ -582,7 +656,32 @@ impl LinkSession {
         };
 
         let pkt = OuterPacket::decode(&opened.plaintext)?;
-        self.last_activity = Instant::now();
+        let now = Instant::now();
+        self.last_activity = now;
+        self.rx_packets = self.rx_packets.saturating_add(1);
+        self.rx_bytes = self.rx_bytes.saturating_add(raw.len() as u64);
+        if self.rx_highest_at.is_none() || opened.counter > self.rx_highest_counter {
+            self.rx_highest_counter = opened.counter;
+            self.rx_highest_at = Some(now);
+        }
+        if !matches!(pkt.frame, OuterFrame::None) {
+            self.rx_bytes_since_report =
+                self.rx_bytes_since_report.saturating_add(raw.len() as u64);
+        }
+        if pkt.report_requested {
+            self.report_due_now = true;
+        }
+        for field in &pkt.fields {
+            if let OuterField::ReportsWanted {
+                version,
+                interval_us,
+            } = *field
+                && version >= self.peer_reports_wanted_ver
+            {
+                self.peer_reports_wanted_ver = version;
+                self.peer_reports_wanted_us = interval_us;
+            }
+        }
         self.decl.on_incoming_fields(&pkt.fields);
         if matches!(
             pkt.frame,

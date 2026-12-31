@@ -231,6 +231,9 @@ async fn run_client_session(
                 }
                 Err(_) => break,
             }
+            if let Ok(Some(wire)) = link.poll_standalone_report() {
+                let _ = socket.send_to(&wire, peer).await;
+            }
         }
 
         if mux.is_closed() {

@@ -431,6 +431,9 @@ async fn run_server_session<F, Fut>(
                 }
                 Err(_) => break,
             }
+            if let Ok(Some(wire)) = link.poll_standalone_report() {
+                let _ = reply_socket.send_to(&wire, link.peer_addr).await;
+            }
         }
 
         if mux.is_closed() {
