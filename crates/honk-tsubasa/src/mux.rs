@@ -1444,6 +1444,13 @@ impl MuxDriver {
 
         let settled = self.rx_settled.min(self.rx_largest + 1);
         let next = self.rx_next.min(settled);
+        tracing::debug!(
+            largest = self.rx_largest,
+            settled,
+            next,
+            stripes = stripes.len(),
+            "tsubasa mux tx TALLY"
+        );
 
         StreamReportHeader {
             tally: Some(StreamTally {

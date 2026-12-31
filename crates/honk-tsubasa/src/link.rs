@@ -613,6 +613,12 @@ impl LinkSession {
                     held_us,
                     came: None,
                 }));
+                tracing::debug!(
+                    sid = self.session_id,
+                    packets = self.rx_packets,
+                    held_us,
+                    "tsubasa link tx Report"
+                );
                 self.report_due_now = false;
                 self.rx_bytes_since_report = 0;
                 self.last_report_sent = now;
@@ -687,6 +693,11 @@ impl LinkSession {
             {
                 self.peer_reports_wanted_ver = version;
                 self.peer_reports_wanted_us = interval_us;
+                tracing::debug!(
+                    sid = self.session_id,
+                    interval_us,
+                    "tsubasa link rx ReportsWanted"
+                );
             }
         }
         self.decl.on_incoming_fields(&pkt.fields);
