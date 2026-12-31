@@ -57,6 +57,7 @@ jobs:
       routing_test_object_key: ${{ steps.obj-keys.outputs.rt_key }}
       intended_lanes: ${{ steps.decide.outputs.intended_lanes }}
       features_matrix: ${{ steps.decide.outputs.features_matrix }}
+      no_changelog: ${{ steps.decide.outputs.no_changelog }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -223,7 +224,9 @@ jobs:
             core.setOutput("run_ebpf_object", String(runEbpfObject));
             core.setOutput("ebpf_build_main", String(buildMain));
             core.setOutput("ebpf_build_rt", String(buildRt));
+            core.setOutput("no_changelog", String(labels.includes("no-changelog")));
             const lanes = ["changes"];
+            if (pr) lanes.push("changelog");
             if (code) lanes.push("lint", "test");
             if (scripts) lanes.push("scripts");
             if (windows) lanes.push("windows-clippy", "windows-lint");
@@ -264,6 +267,24 @@ jobs:
           path: target/ci-report/selection.json
           retention-days: 30
           if-no-files-found: error
+
+  # Not a step in `changes`: when that job fails, every lane runs.
+  changelog:
+    needs: [changes]
+    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check PR changelog fragments
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NO_CHANGELOG: ${{ needs.changes.outputs.no_changelog }}
+        run: bash .github/ci/check-changelog.sh
 
   docs:
     needs: [changes]
@@ -1642,6 +1663,7 @@ jobs:
     name: ci-ok
     needs:
       - changes
+      - changelog
       - docs
       - scripts
       - lint
