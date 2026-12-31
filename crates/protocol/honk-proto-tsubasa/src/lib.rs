@@ -14,6 +14,7 @@ pub mod fec_simd;
 pub mod obfs;
 pub mod stream_wire;
 pub mod wire;
+mod wire_report;
 
 /// Errors returned by Tsubasa v2 protocol and cryptographic operations.
 #[derive(Debug, thiserror::Error)]
