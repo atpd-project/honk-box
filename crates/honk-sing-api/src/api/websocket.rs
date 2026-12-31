@@ -15,8 +15,8 @@ use axum::response::{IntoResponse, Response};
 use futures::StreamExt as _;
 use tokio::time::{MissedTickBehavior, interval_at, sleep, timeout};
 
-use super::Api;
 use super::grpc::{Code, MAX_REQUEST, Messages, Status, Wire};
+use super::{Api, FOREIGN_PAGE};
 
 const PROTOCOL: &str = "grpc-websockets";
 /// A whole request with the byte that marks it as data. It also bounds what a
@@ -45,8 +45,7 @@ pub(super) async fn open(api: &Arc<Api>, parts: &mut Parts) -> Option<Response> 
         .refusal(&parts.headers, !api.secret.is_empty())
         .is_some()
     {
-        let reason = "access_control_allow_origin does not list this page's origin";
-        return Some((StatusCode::FORBIDDEN, reason).into_response());
+        return Some((StatusCode::FORBIDDEN, FOREIGN_PAGE).into_response());
     }
     let api = Arc::clone(api);
     let path = parts.uri.path().to_owned();
@@ -113,7 +112,9 @@ async fn call(socket: &mut WebSocket, api: &Api, path: &str) -> Result<Messages,
     api.call(path, &Wire::Web.message(body)?).await
 }
 
-/// The data messages, which start with 0, up to the message that is a 1.
+/// The data messages, which start with 0, until they hold one gRPC message or a
+/// message that is a 1 ends them. A bidirectional call sends no 1, and has to
+/// learn that honk does not implement it.
 async fn request(socket: &mut WebSocket) -> Result<Bytes, Status> {
     let invalid = || Status::new(Code::InvalidArgument, "invalid request body");
     let mut body = Vec::new();
@@ -123,6 +124,11 @@ async fn request(socket: &mut WebSocket) -> Result<Bytes, Status> {
                 Some((1, _)) => return Ok(body.into()),
                 Some((0, data)) if body.len() + data.len() <= MAX_REQUEST => {
                     body.extend_from_slice(data);
+                    if let Some([_, length @ ..]) = body.first_chunk::<5>()
+                        && body.len() - 5 >= u32::from_be_bytes(*length) as usize
+                    {
+                        return Ok(body.into());
+                    }
                 }
                 None => {}
                 Some(_) => return Err(invalid()),
