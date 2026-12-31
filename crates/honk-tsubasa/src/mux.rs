@@ -686,7 +686,8 @@ impl MuxDriver {
         }
 
         // If more ready work remains, re-notify wake so the event loop interleaves recv & send.
-        if !self.pending_control.is_empty()
+        // Control frames wait for the token; waking for them earlier spins the loop.
+        if (self.token != 0 && !self.pending_control.is_empty())
             || !self.pending_outer_dgrams.is_empty()
             || (!self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT)
         {
