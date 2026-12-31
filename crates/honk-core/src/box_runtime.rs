@@ -24,6 +24,11 @@ pub fn admit_compiled_features(config: &Config) -> anyhow::Result<()> {
     CompiledFeatures::THIS_BUILD.admit(config)
 }
 
+/// Refuses Clash API settings in a build without the `clash_api` feature.
+pub fn admit_clash_api(config: &Config) -> anyhow::Result<()> {
+    CompiledFeatures::THIS_BUILD.admit_clash_api(config)
+}
+
 /// Refuses heavy protocol inbounds/outbounds whose Cargo feature is not compiled in.
 /// Naive *inbounds* are always compiled; only naive *outbounds* require `naive_outbound`.
 pub fn admit_protocol_features(config: &Config) -> anyhow::Result<()> {

@@ -272,6 +272,7 @@ pub async fn handle_clash_command_with_native(
             let mode = &modes[usize::from(id)];
             config.experimental.clash_api.default_mode = mode.clone();
             config.validate()?;
+            crate::box_runtime::admit_clash_api(&config)?;
             config.to_file(cli.config.to_str().unwrap())?;
             println!("Mode set to {}", mode);
         }

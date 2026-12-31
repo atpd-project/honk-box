@@ -125,7 +125,7 @@ The table lists the 13 user-facing Cargo features of `honk-box` (temporary `core
 | Feature | Default | Effect |
 | --- | --- | --- |
 | `acme` | no | Enables ACME certificate issuance and renewal services. When disabled, enabling ACME fails closed with `"acme is not included in this build, rebuild with --features acme"`. |
-| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build, rebuild with --features clash_api"`. |
+| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build: ..."`. |
 | `cloudflared` | no | Enables Cloudflare Tunnel (`cloudflared`) integration. |
 | `ebpf` | no | Linux/Android only (compile-time error on macOS/Windows). Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
 | `grpc` | no | Gates both outbound and inbound gRPC stream transport support (no lite fallback; shipped recipes explicitly include `grpc`). |
@@ -142,10 +142,10 @@ Explicit per-platform shipped recipe feature sets (no silent slimming; `native_a
 
 | Shipped target | `--features` | Count |
 | --- | --- | --- |
-| Linux (`build-linux`) | `ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 12 |
+| Linux (`build-linux`) | `ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 11 |
 | Linux native-only musl (`build-musl-native`) | `ebpf,jemalloc` | 2 |
-| Android (`build-android`) | `ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 11 |
-| Windows (`build-windows`) | `clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 10 |
+| Android (`build-android`) | `ebpf,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 10 |
+| Windows (`build-windows`) | `tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme` | 9 |
 
 Intentional deviations from sing-box:
 - `ebpf` is included in Linux/Android release recipes (sing-box does not ship `with_ebpf` in releases).

@@ -109,7 +109,7 @@ jobs:
 
       - name: Build unified honk-box binary (${{ inputs.build_profile || 'release' }}, no eBPF)
         # Same feature superset as build.yml LINUX_FEATURES minus ebpf (this job does not build the eBPF object).
-        run: cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+        run: cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
       - name: Download pinned reF1nd/sing-box-releases binary (Linux)
         env:
@@ -347,7 +347,7 @@ jobs:
       # Shipped Windows recipe (build.yml); default = [] since #363, so a
       # bare --no-default-features build silently loses these capabilities
       # and fail-closed admission rejects hy2/tuic/naive/reality configs.
-      WINDOWS_FEATURES: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+      WINDOWS_FEATURES: tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

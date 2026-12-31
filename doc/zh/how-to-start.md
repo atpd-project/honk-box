@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+cargo build --release -p honk-box --features ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -399,8 +399,9 @@ OpenWrt 上改为在 LAN 区域开启 IP 动态伪装。以上 iptables 规则�
 - `enabled` 启用原生 API listener；`listen` 指定监听地址和端口。
 - `password_auth` 启用密码登录（通过 `POST /api/v1/auth/setup` 创建管理员账号；账号保存在 `data_dir` 下的 `state/honk.db` 里，不在配置文件中）。
 - `config_write` 允许通过认证的用户写入配置并 reload。含 listener 凭据的源文件仍然只读。
+- zashboard v3.30.0 及以上版本选择后端类型 `dae` 即可连接。honk 不托管该页面，需要把页面来源写入 [`allow_origins`](reference/experimental.md#native_apiallow_origins)。
 
-Clash 面板要通过 Clash API 访问。使用启用了 `clash_api` 的构建，例如 Linux 发布版本，并把 secret 换成一个足够长的随机字符串：
+Clash 面板要通过 Clash API 访问。发布版本不包含它，并会拒绝下面的配置；请在上文的构建命令中加上 `clash_api` feature 自行构建，并把 secret 换成一个足够长的随机字符串：
 
 ```json
 {
@@ -621,7 +622,7 @@ sudo journalctl -u honk-box --since '5 minutes ago'
 ```shell
 cargo build --release -p honk-box --features ebpf
 sudo ./target/release/honk-box api ebpf diagnose \
-  --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
+  --api http://127.0.0.1:9080 --pin-root /sys/fs/bpf
 ```
 
 最终必须从真实客户端分别验证应直连和应代理的 TCP、UDP、DNS，以及部署需要的 IPv4/IPv6。`dae0` 存在或 API 可访问不能替代端到端验证。

@@ -239,6 +239,7 @@ fn check_rejects_a_dangling_dns_detour_and_accepts_the_minimal_example() {
     }
 }
 
+#[cfg(feature = "clash_api")]
 #[test]
 fn check_accepts_custom_modes_and_rule_sets_that_are_not_downloaded() {
     let directory = tempfile::tempdir().unwrap();

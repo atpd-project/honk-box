@@ -27,7 +27,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 DEFAULT_LINUX_FEATURES = (
-    "ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,"
+    "ebpf,jemalloc,tailscale,quic,naive_outbound,"
     "wireguard,cloudflared,grpc,reality,mcp,acme"
 )
 

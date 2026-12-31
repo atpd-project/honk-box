@@ -205,7 +205,7 @@ A process holds its lock for its lifetime, and `reload` verifies that the file i
 honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting the JSON file.
+Loads `--config`, resolves the supplied string case-insensitively against `Rule`, `Global`, `Direct` and `experimental.clash_api.mode_list`, assigns the declared spelling to `experimental.clash_api.default_mode`, and validates before rewriting the JSON file. A build without `clash_api`, such as the releases, refuses a mode other than `Rule` and leaves the file unchanged.
 
 Only JSON configuration files are supported; the `.dae` dialect parser has been removed.
 
@@ -382,7 +382,7 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 | `schema` | Print the JSON Schema for the configuration. |
 | `rule-set` | Rule-set tools. |
 | `generate warp-masque` | WARP/MASQUE registration (formerly part of `honk-tool`). |
-| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash-API client commands. |
+| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API client commands. A build without `clash_api`, such as the releases, refuses them unless you name an instance with `--url`, `BOX_API_URL` or `HONK_API`. |
 | `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `ebpf` feature only. |
 | `api tailscale <status\|set-exit-node\|reauth>` | Tailscale inspection/control (formerly `honk-tool tailscale`); Unix + `ebpf` feature only. |
 | `tools <connect\|dns\|fetch\|stun>` | Small network probes. |
@@ -469,18 +469,18 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `--api URL` | Omitted; `http://127.0.0.1:9090` | Clash API base URL. See [`--api`](#--api). |
-| `--secret TOKEN` | Omitted; `HONK_API_SECRET`, if set | Bearer token for the Clash API. The flag overrides the environment variable. |
+| `--api URL` | Omitted; no API check, or `http://127.0.0.1:9090` in a `clash_api` build | API base URL. See [`--api`](#--api). |
+| `--secret TOKEN` | Omitted; `HONK_API_SECRET`, if set | Bearer token for that API. The flag overrides the environment variable. |
 | `--pin-root PATH` | Omitted; `/sys/fs/bpf` | Root used for pinned-map presence and statistics reads. |
 | `--tproxy-mark VALUE` | Omitted; `134217728` (`0x08000000`) | Expected fwmark in the `daens` policy rule, as a decimal 32-bit integer; hexadecimal input is rejected. |
 
 #### --api
 
 ```text
-honk-box api ebpf diagnose --api http://127.0.0.1:9090
+honk-box api ebpf diagnose --api http://127.0.0.1:9080
 ```
 
-Plain-HTTP Clash API base URL. The port is required, as in `http://panel.example:80`; HTTPS is not supported.
+Plain-HTTP base URL of the Native API, or of the Clash API in a `clash_api` build. The port is required, as in `http://panel.example:80`; HTTPS is not supported.
 
 An empty value skips the API check.
 

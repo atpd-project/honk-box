@@ -1359,9 +1359,24 @@ jobs:
       # Portable Native API observation without kernel trace dictionaries.
       - if: ${{ matrix.lane == 'check' }}
         run: cargo check --locked -p honk-core --no-default-features --lib
-      # The feature set of the Android release (build.yml), run instead of only linted.
+      # The CLI tests drive reload through the opt-in Clash API.
       - if: ${{ matrix.lane == 'check' }}
         run: cargo test --locked -p honk-box --no-default-features --features ebpf,clash_api,tailscale --test core_cli_test
+      # Shipped gateways have no Clash API; the workspace run always has it.
+      - if: ${{ matrix.lane == 'check' }}
+        name: Test the gateway without the Clash API (issue #364)
+        run: |
+          set -euo pipefail
+          run_one() {
+            local name=$1
+            shift
+            test "$(cargo test --locked "$@" "$name" -- --exact --list --format terse)" = "$name: test"
+            cargo test --locked "$@" "$name" -- --exact
+          }
+          box=(-p honk-box --no-default-features --features ebpf --test feature_acceptance_test)
+          run_one legacy_clash_config_fails_closed_without_clash_api_feature "${box[@]}"
+          run_one mode_command_does_not_write_a_config_this_build_refuses "${box[@]}"
+          run_one runtime::startup_lifecycle_tests::operator_load_names_the_missing_clash_api_feature -p honk-core --no-default-features --features ebpf --lib
 
       # The `test` lane runs the whole suite with every feature on. Each build here
       # runs only the case that its own feature set changes.
@@ -1471,7 +1486,7 @@ jobs:
         name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --features tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1552,7 +1567,7 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
-      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_FEATURES: ebpf,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       HONK_ANDROID_CLIPPY_ONLY: "1"
       CARGO_BUILD_JOBS: 4
     steps:

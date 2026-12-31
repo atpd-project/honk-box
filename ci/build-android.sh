@@ -12,7 +12,7 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd -P)
 target=aarch64-linux-android
 api_level=${ANDROID_API_LEVEL:-29}
-features=${HONK_ANDROID_FEATURES:-ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme}
+features=${HONK_ANDROID_FEATURES:-ebpf,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme}
 profile=${HONK_ANDROID_PROFILE:-release-android}
 
 : "${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to Android NDK r29}"

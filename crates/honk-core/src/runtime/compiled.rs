@@ -64,15 +64,21 @@ impl CompiledFeatures {
                     ))),
             "mcp is not included in this build, rebuild with --features mcp"
         );
+        self.admit_clash_api(config)?;
+        anyhow::ensure!(
+            self.v2ray_api || config.api_services().next().is_none(),
+            "v2ray_api is not included in this build, rebuild with --features v2ray_api"
+        );
+        Ok(())
+    }
+
+    /// Names of custom modes count too: `clash_mode` rules declare them in `clash_api`.
+    pub(crate) fn admit_clash_api(&self, config: &Config) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.clash_api
                 || config.experimental.clash_api
                     == honk_config::experimental::ClashApiConfig::default(),
-            "clash_api is not included in this build, rebuild with --features clash_api"
-        );
-        anyhow::ensure!(
-            self.v2ray_api || config.api_services().next().is_none(),
-            "v2ray_api is not included in this build, rebuild with --features v2ray_api"
+            "clash_api is not included in this build: replace experimental.clash_api with experimental.native_api and use only Rule, Global and Direct in clash_mode rules, or rebuild with --features clash_api"
         );
         Ok(())
     }

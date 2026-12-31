@@ -400,33 +400,103 @@ fn acme_certificate_provider_fails_closed_without_acme_feature() {
 
 #[cfg(not(feature = "clash_api"))]
 #[test]
-fn clash_api_non_controller_field_fails_closed_without_clash_api_feature() {
-    let directory = tempfile::tempdir().unwrap();
-    let config = directory.path().join("clash-secret.json");
-    std::fs::write(
-        &config,
-        serde_json::json!({
-            "route": { "final": "direct" },
-            "experimental": {
-                "clash_api": { "secret": "x" },
-                "runtime": { "data_dir": directory.path().join("data") }
+fn legacy_clash_config_fails_closed_without_clash_api_feature() {
+    let none = serde_json::json!([]);
+    for (label, clash_api, rules) in [
+        (
+            "external_controller",
+            serde_json::json!({ "external_controller": "127.0.0.1:9090" }),
+            none.clone(),
+        ),
+        (
+            "external_ui",
+            serde_json::json!({ "external_ui": "zashboard" }),
+            none.clone(),
+        ),
+        ("secret", serde_json::json!({ "secret": "x" }), none),
+        (
+            "custom clash_mode",
+            serde_json::json!({}),
+            serde_json::json!([{ "clash_mode": "Work", "outbound": "direct" }]),
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("clash.json");
+        let data_dir = directory.path().join("data");
+        std::fs::write(
+            &config,
+            serde_json::json!({
+                "route": { "rules": rules, "final": "direct" },
+                "experimental": {
+                    "clash_api": clash_api,
+                    "runtime": { "data_dir": data_dir }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for subcommand in ["check", "run"] {
+            let (ok, text) = run_with_timeout(
+                Command::new(env!("CARGO_BIN_EXE_honk-box"))
+                    .arg(subcommand)
+                    .arg("--config")
+                    .arg(&config)
+                    .env("HONK_RUNTIME_DIR", directory.path()),
+                label,
+            );
+            assert!(!ok, "{label}, {subcommand}: unexpectedly accepted: {text}");
+            for part in [
+                "clash_api is not included in this build",
+                "experimental.native_api",
+                "--features clash_api",
+            ] {
+                assert!(text.contains(part), "{label}, {subcommand}: {text}");
             }
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }
+        assert!(
+            !data_dir.join("state/honk.db").exists(),
+            "{label}: refused before the state db is created"
+        );
+    }
+}
+
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn local_clash_client_commands_name_the_missing_feature() {
+    let (ok, text) = run_with_timeout(
+        Command::new(env!("CARGO_BIN_EXE_honk-box"))
+            .args(["api", "status"])
+            .env_remove("BOX_API_URL")
+            .env_remove("HONK_API"),
+        "api status",
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("clash_api is not included in this build"),
+        "{text}"
+    );
+}
+
+#[cfg(all(unix, feature = "ebpf", not(feature = "clash_api")))]
+#[test]
+fn mode_command_does_not_write_a_config_this_build_refuses() {
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.json");
+    let source = r#"{"route":{"final":"direct"}}"#;
+    std::fs::write(&config, source).unwrap();
     let (ok, text) = run_with_timeout(
         Command::new(env!("CARGO_BIN_EXE_honk-box"))
             .arg("--config")
             .arg(&config)
-            .env("HONK_RUNTIME_DIR", directory.path()),
-        "clash_api secret without external_controller",
+            .args(["mode", "global"]),
+        "mode global",
     );
-    assert!(!ok, "clash_api secret unexpectedly succeeded: {text}");
+    assert!(!ok, "{text}");
     assert!(
-        text.contains("rebuild with --features clash_api"),
-        "clash_api error must mention 'rebuild with --features clash_api': {text}"
+        text.contains("clash_api is not included in this build"),
+        "{text}"
     );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
 }
 
 #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]

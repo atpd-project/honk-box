@@ -16,9 +16,9 @@ env:
   CARGO_TERM_COLOR: always
   # Shipped recipes are one capability superset minus platform-forbidden
   # items (ebpf: linux/android only; jemalloc: not windows/android).
-  # v2ray_api is deliberately not shipped (#364); mcp ships everywhere.
+  # clash_api and v2ray_api are deliberately not shipped (#364); mcp ships everywhere.
   # ci/check-shipped-recipes.py enforces these relationships.
-  LINUX_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+  LINUX_FEATURES: ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
 jobs:
   build-ebpf:
@@ -239,7 +239,7 @@ jobs:
     env:
       # Without a generator, cmake-rs drops /O2 and /DNDEBUG from BoringSSL.
       CMAKE_GENERATOR: Ninja
-      FEATURES: clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+      FEATURES: tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -283,14 +283,20 @@ jobs:
           python ci/windows-tun-e2e.py .\target\release\honk-box.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Query both control APIs of the single binary
+      - name: Query the Native API and refuse a Clash API config
         shell: pwsh
         run: |
           $dir = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\apis"
-          '{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"},"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
+          '{"experimental":{"clash_api":{"external_controller":"127.0.0.1:19090"}},"route":{"final":"direct"}}' | Set-Content "$dir\legacy.json"
+          $refused = Start-Process .\target\release\honk-box.exe -ArgumentList "--config", "$dir\legacy.json" -PassThru -NoNewWindow -RedirectStandardError "$dir\legacy.err"
+          $null = $refused.Handle
+          if (-not $refused.WaitForExit(30000)) { $refused.Kill(); throw "a clash_api config started a shipped binary" }
+          $why = Get-Content -Raw "$dir\legacy.err"
+          if ($refused.ExitCode -eq 0 -or $why -notmatch "clash_api is not included in this build") { throw "unexpected refusal: $why" }
+          '{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
           $honk = Start-Process .\target\release\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
           try {
-            foreach ($url in "http://127.0.0.1:19090/proxies", "http://127.0.0.1:19080/api/v1/version", "http://127.0.0.1:19080/api/v1/runtime") {
+            foreach ($url in "http://127.0.0.1:19080/api/v1/version", "http://127.0.0.1:19080/api/v1/runtime") {
               for ($try = 1; ; $try++) {
                 try {
                   Invoke-RestMethod $url -TimeoutSec 5 | ConvertTo-Json -Depth 5
@@ -346,7 +352,7 @@ jobs:
       ANDROID_API_LEVEL: 29
       ANDROID_TARGET: aarch64-linux-android
       HONK_ANDROID_PROFILE: release-android
-      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+      HONK_ANDROID_FEATURES: ebpf,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
       HONK_ANDROID_SKIP_CLIPPY: "1"
       CARGO_TERM_VERBOSE: "true"
       CARGO_BUILD_JOBS: 4

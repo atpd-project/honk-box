@@ -8,8 +8,8 @@
 
 | 發行產物 | 原生 API | Clash API |
 | --- | --- | --- |
-| `honk-box-linux-*`、`honk-box-android-arm64` | 有 | 有 |
-| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | [部分](#使用者態引擎) |
+| `honk-box-linux-*`、`honk-box-android-arm64` | 有 | 無 |
+| `honk-box-windows-x86_64` | [部分](#使用者態引擎) | 無 |
 
 listener 預設關閉，需要在設定裡明確啟用 [`experimental.native_api`](./experimental.md#native_api)。設定格式是 JSON。取得寫入授權後，原生 API 可以讀取並替換 `-c` 指定的已接受原始檔；也可以加上 `--store db`，把修訂記錄存進 SQLite 設定資料庫，見[設定資料庫](#設定資料庫--store-db)。
 
@@ -1427,7 +1427,7 @@ API 自身不提供 TLS。請把它繫結到 localhost，或在前方放一個 T
 
 設定 `secret` 後，Clash listener 允許任意 Origin，除非 [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) 列出了具體的 Origin；它不檢查 Host。沒有 `secret` 時，它只回應[本機請求和列出的 Origin](./experimental.md#認證與傳輸)。
 
-隨附的 `config.json` 繫結的是 `127.0.0.1:9090`。如果控制器位址不是 loopback、`secret` 又為空，設定驗證會失敗，honk 拒絕啟動或 reload。不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
+發行版本不包含 `clash_api`，隨附的 `config.json` 啟用的是原生 API。如果控制器位址不是 loopback、`secret` 又為空，設定驗證會失敗，honk 拒絕啟動或 reload。不管有沒有設防火牆，通配位址與已分配的介面位址都適用。
 
 ## endpoint 表
 

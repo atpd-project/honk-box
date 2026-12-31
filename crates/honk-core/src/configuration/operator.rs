@@ -39,6 +39,15 @@ pub fn admit_operator_config(
                 SettingPath::new("subscriptions").field("id"),
                 "subscription IDs must be non-nil and unique",
             )
+        })?;
+        crate::box_runtime::admit_clash_api(&config).map_err(|error| {
+            DetailedConfigError::new(
+                ErrorCategory::Validation,
+                "feature-not-included",
+                source.clone(),
+                SettingPath::new("experimental").field("clash_api"),
+                error.to_string(),
+            )
         })
     });
     let result = result.map_err(|mut error| {

@@ -197,7 +197,7 @@ honk-box reload
 honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-加载 `--config`，将参数按不区分大小写的方式与 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 对照，把声明时的写法写进 `experimental.clash_api.default_mode`，并在重写 JSON 文件之前完成校验。
+加载 `--config`，将参数按不区分大小写的方式与 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 对照，把声明时的写法写进 `experimental.clash_api.default_mode`，并在重写 JSON 文件之前完成校验。没有 `clash_api` 的构建（包括发布版本）会拒绝 `Rule` 以外的模式，并保持文件不变。
 
 只支持 JSON 配置文件；`.dae` 方言解析器已移除。
 
@@ -374,7 +374,7 @@ honk 在 probe/loading 之前就拒绝对象声明的 `ByName` pinning：要用�
 | `schema` | 打印配置的 JSON Schema。 |
 | `rule-set`、`geoip`、`geosite` | 规则集与离线 Geo 资源工具（原 `honk-tool geoip/geosite`）。 |
 | `generate warp-masque` | WARP/MASQUE 注册（原为 `honk-tool` 的一部分）。 |
-| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API 客户端命令。 |
+| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API 客户端命令。没有 `clash_api` 的构建（包括发布版本）会拒绝这些命令，除非用 `--url`、`BOX_API_URL` 或 `HONK_API` 指定实例。 |
 | `api ebpf [diagnose\|--deep\|<map-cmd>]` | 已固定 map 检查与健康检查（原 `honk-tool bpf` / `honk-tool diagnose`）；仅限 Unix + `ebpf` feature。 |
 | `api tailscale <status\|set-exit-node\|reauth>` | Tailscale 检查/控制（原 `honk-tool tailscale`）；仅限 Unix + `ebpf` feature。 |
 | `tools <connect\|dns\|fetch\|stun>` | 小型网络探测工具。 |
@@ -461,18 +461,18 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 
 | Key | 默认值 | 含义 |
 | --- | --- | --- |
-| `--api URL` | 省略，`http://127.0.0.1:9090` | Clash API 基础 URL。见 [`--api`](#--api)。 |
-| `--secret TOKEN` | 省略，设置了就用 `HONK_API_SECRET` | Clash API 的 Bearer token。命令行参数优先于环境变量。 |
+| `--api URL` | 省略时不检查 API；`clash_api` 构建为 `http://127.0.0.1:9090` | API 基础 URL。见 [`--api`](#--api)。 |
+| `--secret TOKEN` | 省略，设置了就用 `HONK_API_SECRET` | 该 API 的 Bearer token。命令行参数优先于环境变量。 |
 | `--pin-root PATH` | 省略，`/sys/fs/bpf` | 检查 pin map 是否存在、读取统计时用的根目录。 |
 | `--tproxy-mark VALUE` | 省略，`134217728`（`0x08000000`） | `daens` 策略规则里预期的 fwmark，以十进制 32 位整数给出，不接受十六进制。 |
 
 #### --api
 
 ```text
-honk-box api ebpf diagnose --api http://127.0.0.1:9090
+honk-box api ebpf diagnose --api http://127.0.0.1:9080
 ```
 
-明文 HTTP Clash API 基础 URL。必须写端口，例如 `http://panel.example:80`；不支持 HTTPS。
+原生 API 的明文 HTTP 基础 URL；`clash_api` 构建则用 Clash API 的 URL。必须写端口，例如 `http://panel.example:80`；不支持 HTTPS。
 
 空值跳过 API 检查。
 

@@ -245,7 +245,7 @@ Geodata 的下载 URL 和出口由 [`assets.geodata`](./assets.md) 配置。加�
 
 ## `clash_api`
 
-`clash_api` 需要 `clash_api` Cargo feature（Linux 网关、Linux 服务端、Android 与 Windows 发布版本已包含）。没编译该 feature 时，`experimental.clash_api` 下任何非默认字段都会 fail-closed 报错 `"clash_api is not included in this build, rebuild with --features clash_api"`。
+`clash_api` 需要 `clash_api` Cargo feature，发布版本已不再包含它；请改用 [`native_api`](#native_api)。没编译该 feature 时，如果 `experimental.clash_api` 下有任何非默认字段，或 `clash_mode` 规则使用了 `Rule`、`Global`、`Direct` 以外的模式名，启动、reload 和 `honk-box check` 都会拒绝该配置并报错 `"clash_api is not included in this build: ..."`。只含默认值的 `clash_api` 不启用任何功能，可以保留。
 
 `--store db` 模式不运行 Clash API。该模式下 `external_controller` 非空会导致启动被拒，详见[配置数据库](./api.md#配置数据库--store-db)。
 

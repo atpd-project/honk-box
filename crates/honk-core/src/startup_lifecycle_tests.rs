@@ -570,6 +570,32 @@ fn startup_load_reports_duplicate_node_identity() {
     assert!(!rendered.contains("configuration validation failed"));
 }
 
+/// Gateway startup, SIGHUP and native source writes all load through this path.
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn operator_load_names_the_missing_clash_api_feature() {
+    let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+    std::fs::write(
+        file.path(),
+        r#"{"experimental":{"clash_api":{"external_controller":"127.0.0.1:9090"}}}"#,
+    )
+    .unwrap();
+
+    let error = load_operator_config(file.path().to_str().unwrap(), &mut Vec::new())
+        .expect_err("a build without clash_api must refuse the section");
+    assert_eq!(error.diagnostic.code, "feature-not-included");
+    assert_eq!(
+        error.diagnostic.setting.to_string(),
+        "experimental.clash_api"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("clash_api is not included in this build"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
     let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

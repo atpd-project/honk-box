@@ -1148,10 +1148,10 @@ def write_honk_config(
                 "check_interval_secs": 300,
                 "check_tolerance_ms": 30,
             },
-            "clash_api": {
-                "external_controller": "127.0.0.1:19090",
-                "secret": "",
-                "default_mode": "Rule",
+            "native_api": {
+                "enabled": True,
+                "listen": "127.0.0.1:19090",
+                "allow_anonymous_loopback": True,
             }
         },
     }
@@ -1696,7 +1696,8 @@ def print_verifier_cost(name: str) -> None:
               f"verified_insns={verified.group(1) if verified else '?'}", flush=True)
 
 
-def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
+def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path, engine: str = "honk") -> float:
+    version = "/api/v1/version" if engine == "honk" else "/version"
     t0 = time.monotonic()
     t0_wall = time.time()
     deadline = t0 + 20.0
@@ -1706,7 +1707,7 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
         if proc.poll() is not None:
             raise RuntimeError(f"Proxy exited prematurely ({proc.returncode}):\n{log_path.read_text()[-4000:]}")
         api = run_cmd(ns_cmd("ns_proxy", [
-            "curl", "-fsS", "--max-time", "1", "http://127.0.0.1:19090/version",
+            "curl", "-fsS", "--max-time", "1", f"http://127.0.0.1:19090{version}",
         ]), check=False)
         if api.returncode == 0:
             probe_t = time.monotonic()
@@ -1722,7 +1723,7 @@ def wait_proxy_ready(proc: subprocess.Popen[str], log_path: Path) -> float:
             if r.returncode == 0 and "honk-singbox-stress-payload" in r.stdout and proc.poll() is None:
                 return (time.monotonic() - t0) * 1000.0
         time.sleep(0.01)
-    raise RuntimeError(f"Proxy did not pass Clash API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
+    raise RuntimeError(f"Proxy did not pass control API + HTTP readiness within 20s:\n{log_path.read_text()[-4000:]}")
 
 
 DROP_COUNTERS = {
@@ -2469,7 +2470,7 @@ def benchmark_scenario(
     sampler.start()
     result: dict[str, Any] = {"name": name, "engine": engine}
     try:
-        ready_ms = wait_proxy_ready(proc, log_path)
+        ready_ms = wait_proxy_ready(proc, log_path, engine)
         result["cold_start_ms"] = round(ready_ms, 1)
         if engine == "honk":
             print_verifier_cost(name)

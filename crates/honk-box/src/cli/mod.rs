@@ -422,6 +422,8 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
         config.resolve_relative_rule_set_paths(&base_dir);
     }
 
+    honk_core::box_runtime::admit_clash_api(&config)?;
+
     if let Some(certificate) = &config.certificate {
         // Relative paths are below it when the gateway runs.
         let data_dir = config.runtime().data_dir.trim();

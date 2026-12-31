@@ -47,7 +47,7 @@
 
 ## 网页界面
 
-honk 通过 `experimental.clash_api` 兼容 [zashboard](https://github.com/Zephyruso/zashboard) 等 Clash 面板：在 Linux 上配置 `external_ui` 后首次启动会自动下载 zashboard（在 Windows 上请自行解压到 `external_ui` 目录）。外部面板与自动化客户端也可以直接连接 `experimental.native_api`（`/api/v1/*`）与 MCP（`/mcp`）。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
+面板与自动化客户端连接 `experimental.native_api`（`/api/v1/*`）与 MCP（`/mcp`）。[zashboard](https://github.com/Zephyruso/zashboard) v3.30.0 及以上版本选择后端类型 `dae` 即可连接。发布版本不再包含 Clash API，并会拒绝设置了 `experimental.clash_api` 的配置；用 `--features clash_api` 自行构建的版本仍包含它。各设置项的说明见 [experimental 设置](doc/zh/reference/experimental.md)。
 
 ## 文档
 
