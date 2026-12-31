@@ -299,6 +299,7 @@ impl Tcb {
         }
         let mut stamp = self.stamp(now);
         let mut from = self.snd_nxt;
+        let mut direct_segs = 0u64;
         while direct_end.gt(from) {
             let chunk = direct_end.since(from).min(room);
             let to = from + chunk;
@@ -314,7 +315,10 @@ impl Tcb {
                 stamp,
             });
             from = to;
+            direct_segs += 1;
         }
+        let direct_bytes = direct_end.since(self.snd_nxt);
+        self.advance_pacing(now, direct_bytes, direct_segs);
         self.snd_nxt = direct_end;
         let inflight = self.inflight();
         self.max_inflight = self.max_inflight.max(inflight);
@@ -334,12 +338,26 @@ impl Tcb {
 
     /// Builds the lock-free snapshot used by caller-side direct TCP transmission.
     pub(crate) fn direct_tx_params(&mut self, now: u64) -> crate::direct_tx::DirectTxParams {
+        let room = self.payload_room(0);
+        let pace_budget = self.pacing_budget(now, room);
+        let pacing_ok = pace_budget.is_none_or(|budget| budget > 0);
         let ready = matches!(self.state, State::Established)
             && self.lost_bytes == 0
-            && !self.cc.paced()
+            && pacing_ok
             && self.snd_wnd > 0
             && self.fin_seq.is_none();
-        let snd_wnd_end = self.snd_una + self.snd_wnd.min(self.cc.cwnd);
+        let cwnd_end = self.snd_una + self.snd_wnd.min(self.cc.cwnd);
+        let snd_wnd_end = match pace_budget {
+            Some(budget) => {
+                let pace_end = self.snd_nxt + budget;
+                if pace_end.lt(cwnd_end) {
+                    pace_end
+                } else {
+                    cwnd_end
+                }
+            }
+            None => cwnd_end,
+        };
         let window = (self.rcv_published.since(self.rcv_nxt) >> self.rcv_shift).min(65_535) as u16;
         let ts_val = if self.ts_ok { self.ts_value(now) } else { 0 };
         crate::direct_tx::DirectTxParams {
@@ -347,7 +365,7 @@ impl Tcb {
             snd_wnd_end: snd_wnd_end.0,
             rcv_nxt: self.rcv_nxt.0,
             rcv_wnd: window,
-            mss: self.payload_room(0),
+            mss: room,
             ts_ok: self.ts_ok,
             ts_recent: self.ts_recent,
             ts_val,
@@ -843,5 +861,63 @@ mod tests {
         assert_eq!(tcb.send_base, Seq(501) + 1460);
         assert_eq!(tcb.max_inflight, 1460);
         assert_eq!(state.send.len(), 1460);
+    }
+
+    #[test]
+    fn bbr_direct_tx_respects_pacing_budget_and_advances_clock() {
+        let syn = TcpSegment {
+            src_port: 5000,
+            dst_port: 80,
+            seq: 1000,
+            ack: 0,
+            flags: FLAG_SYN,
+            window: 65_535,
+            options: TcpOptions {
+                mss: Some(1460),
+                ..TcpOptions::default()
+            },
+            payload: &[],
+        };
+        let mut tcb = Tcb::passive(
+            "10.0.0.1:80".parse().unwrap(),
+            "10.0.0.2:5000".parse().unwrap(),
+            &syn,
+            TcpConfig {
+                congestion: crate::cc::Congestion::Bbr,
+                ..TcpConfig::default()
+            },
+            Seq(500),
+            0,
+        );
+        let mut state = SharedState::default();
+        state.send_base = tcb.send_base.0;
+        let mut wire = crate::tests::Wire::default();
+        tcb.output(0, &mut state, &mut wire);
+        tcb.state = State::Established;
+        tcb.snd_una = tcb.send_base;
+        tcb.snd_nxt = tcb.send_base;
+        tcb.snd_wnd = 65_535;
+        state.established = true;
+
+        // Initial unpaced burst (segs_out < PACING_UNPACED_SEGMENTS) is ready.
+        let params = tcb.direct_tx_params(1_000);
+        assert!(params.ready);
+        assert_eq!(params.snd_wnd_end, (tcb.snd_una + tcb.cc.cwnd).0);
+
+        // Once paced, high-rate BBR stays ready within PACING_TICK and advances pace_next.
+        tcb.segs_out = 20;
+        tcb.pace_next = 1_000 * 1000;
+        let params = tcb.direct_tx_params(1_000);
+        assert!(params.ready);
+        let pool = ChunkPool::default();
+        direct_send(&tcb, &mut state, &pool, 2920);
+        tcb.sync_direct_tx(&mut state, 1_000);
+        assert_eq!(tcb.segs_out, 22);
+        assert!(tcb.pace_next > 1_000 * 1000);
+
+        // When pacing clock is past now + PACING_TICK, DirectTx disables cleanly.
+        tcb.pace_next = (1_000 + 2_000) * 1000;
+        let blocked = tcb.direct_tx_params(1_000);
+        assert!(!blocked.ready);
     }
 }

@@ -254,6 +254,24 @@ impl Tcb {
         self.pace_next = stamp + cost - (cost / 2).min(credit);
     }
 
+    /// Bytes the pacing clock allows to leave now without tripping `pace_blocked(now)`.
+    /// `None` means unpaced (CUBIC/Reno or initial unpaced burst).
+    pub(super) fn pacing_budget(&self, now: u64, room: u32) -> Option<u32> {
+        let rate = self.cc.pacing_rate()?;
+        if rate == 0 || self.segs_out < PACING_UNPACED_SEGMENTS {
+            return None;
+        }
+        let horizon = now.saturating_add(PACING_TICK).saturating_mul(1000);
+        if self.pace_next > horizon {
+            return Some(0);
+        }
+        let start = self.pace_next.max(now.saturating_mul(1000));
+        let avail_ns = horizon.saturating_sub(start);
+        let bytes = (u128::from(avail_ns) * u128::from(rate) / 1_000_000_000)
+            .min(u128::from(u32::MAX)) as u32;
+        Some(if bytes >= room { bytes } else { 0 })
+    }
+
     /// `tcp_tso_autosize`: under pacing, a frame carries about a millisecond of the pacing rate.
     pub(super) fn frame_cap(&self, frame: u32, room: u32) -> u32 {
         let Some(rate) = self.cc.pacing_rate() else {
