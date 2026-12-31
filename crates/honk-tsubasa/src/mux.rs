@@ -12,8 +12,8 @@ use bytes::Bytes;
 use honk_proto_tsubasa::crypto::{PACKET_NUMBER_LIMIT, Role};
 use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed};
 use honk_proto_tsubasa::stream_wire::{
-    MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StreamSeen,
-    StreamTally, StripeMembership, StripeStatus,
+    MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StreamTally,
+    StripeMembership, StripeStatus,
 };
 use honk_proto_tsubasa::wire::{
     OuterFrame, OuterPacket, decode_stream_datagram_in_data, encode_stream_datagram_in_data,
@@ -721,6 +721,17 @@ impl MuxDriver {
             return Err(honk_proto_tsubasa::Error::Malformed("invalid stream pn").into());
         }
 
+        // Advance rx_settled to at least pkt.base (the sender's watermark: any
+        // packet number below pkt.base has been retired/retransmitted by the
+        // sender and will never arrive, so settled must not stall behind it).
+        if pkt.base > self.rx_settled {
+            self.rx_settled = pkt.base;
+            self.rx_received.retain(|&p| p >= self.rx_settled);
+            while self.rx_received.remove(&self.rx_settled) {
+                self.rx_settled += 1;
+            }
+        }
+
         let is_new = self.record_rx_pn(pn);
 
         // Deliver frames if this pn wasn't already processed (or recovered via FEC).
@@ -863,6 +874,7 @@ impl MuxDriver {
                         });
                         continue;
                     };
+                    tracing::debug!(stream_id = id, target = %target_str, "tsubasa mux rx OPEN");
                     if let Some(udp_target) = target_str.strip_prefix("udp:") {
                         let (rx_tx, rx_rx) = mpsc::unbounded_channel();
                         let closed = Arc::new(AtomicBool::new(false));
@@ -932,20 +944,29 @@ impl MuxDriver {
                     }
                 }
                 StreamFrame::MaxData { id, max } => {
+                    tracing::debug!(stream_id = id, max, "tsubasa mux rx MAXDATA");
                     if id == 0 {
                         self.conn_window.update_max(max);
                     } else if let Some(st) = self.tcp_streams.get(&id) {
                         st.lock().on_max_data(max);
                     }
                 }
-                StreamFrame::Windows { id, window } => {
-                    if id == 0 {
-                        self.conn_window.update_max(window);
-                    } else if let Some(st) = self.tcp_streams.get(&id) {
-                        st.lock().on_max_data(window);
+                StreamFrame::Windows {
+                    id: stream_win,
+                    window: conn_win,
+                } => {
+                    tracing::debug!(stream_win, conn_win, "tsubasa mux rx WINDOWS");
+                    if conn_win > 0 {
+                        self.conn_window.update_max(conn_win);
+                    }
+                    if stream_win > 0 {
+                        for st in self.tcp_streams.values() {
+                            st.lock().on_max_data(stream_win);
+                        }
                     }
                 }
                 StreamFrame::Reset { id, code } => {
+                    tracing::debug!(stream_id = id, code, "tsubasa mux rx RESET");
                     if let Some(st) = self.tcp_streams.remove(&id) {
                         st.lock().on_reset(code);
                     }
@@ -982,19 +1003,18 @@ impl MuxDriver {
 
     fn on_report(&mut self, report: StreamReportHeader) {
         if report.gone {
+            tracing::debug!("tsubasa mux rx GONE");
             self.shutdown_all();
             return;
         }
-        if let Some(seen) = report.seen {
-            for bit in 0..64u64 {
-                if (seen.mask & (1u64 << bit)) != 0
-                    && let Some(acked_pn) = seen.top.checked_sub(bit)
-                {
-                    self.unacked.remove(&acked_pn);
-                }
-            }
-        }
         if let Some(tally) = report.tally {
+            tracing::debug!(
+                largest = tally.largest,
+                settled = tally.settled,
+                stripes = tally.stripes.len(),
+                unacked = self.unacked.len(),
+                "tsubasa mux rx TALLY"
+            );
             self.unacked.retain(|&pn, _| pn >= tally.settled);
             self.recent_tx_stripes
                 .retain(|_, s| s.last_pn >= tally.settled);
@@ -1245,18 +1265,6 @@ impl MuxDriver {
         self.rx_dirty_count = 0;
         self.last_tally_sent = Instant::now();
 
-        let mut mask = 0u64;
-        if self.rx_largest > 0 {
-            for bit in 0..64u64 {
-                if let Some(pn) = self.rx_largest.checked_sub(bit)
-                    && pn > 0
-                    && (pn < self.rx_settled || self.rx_received.contains(&pn))
-                {
-                    mask |= 1u64 << bit;
-                }
-            }
-        }
-
         let mut stripes = Vec::new();
         for (&first, s) in &self.rx_stripes {
             if first == 0 || first > self.rx_largest {
@@ -1283,10 +1291,7 @@ impl MuxDriver {
                 again_per_mille: None,
                 paths: None,
             }),
-            seen: Some(StreamSeen {
-                top: self.rx_largest,
-                mask,
-            }),
+            seen: None,
             gone: false,
             copied: false,
         }

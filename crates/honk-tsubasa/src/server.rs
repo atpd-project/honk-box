@@ -353,7 +353,14 @@ async fn run_server_session<F, Fut>(
                                 }
                             }
                             _ => {
-                                let _ = mux.on_outer_packet(outer);
+                                if let Err(err) = mux.on_outer_packet(outer) {
+                                    tracing::warn!(
+                                        sid,
+                                        peer = %peer,
+                                        %err,
+                                        "tsubasa server mux on_outer_packet failed"
+                                    );
+                                }
                             }
                         }
                         if link.farewell_received || mux.is_closed() {
