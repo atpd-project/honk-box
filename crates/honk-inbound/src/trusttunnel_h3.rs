@@ -42,20 +42,20 @@ pub(crate) fn spawn_h3(
     let mut transport = TransportConfig::default();
     transport.max_idle_timeout(Some(Duration::from_secs(120).try_into()?));
     transport.initial_rtt(Duration::from_millis(20));
-    transport.initial_mtu(1252);
+    transport.initial_mtu(1452);
     let mut mtud = quinn::MtuDiscoveryConfig::default();
     mtud.upper_bound(1452);
     transport.mtu_discovery_config(Some(mtud));
-    transport.stream_receive_window((8 * 1024 * 1024u32).into());
-    transport.receive_window((16 * 1024 * 1024u32).into());
-    transport.send_window(16 * 1024 * 1024);
+    transport.stream_receive_window((16 * 1024 * 1024u32).into());
+    transport.receive_window((20 * 1024 * 1024u32).into());
+    transport.send_window(32 * 1024 * 1024);
     transport.max_concurrent_bidi_streams(1024u32.into());
     transport.max_concurrent_uni_streams(256u32.into());
     transport.datagram_receive_buffer_size(Some(1024 * 1024));
     transport.datagram_send_buffer_size(1024 * 1024);
-    let mut cubic = quinn::congestion::CubicConfig::default();
-    cubic.initial_window(256 * 1024);
-    transport.congestion_controller_factory(Arc::new(cubic));
+    transport.congestion_controller_factory(
+        honk_transport::quic::congestion_factory_with_initial_window(Some("bbr"), Some(256 * 1024)),
+    );
 
     let transport = Arc::new(transport);
     let mut server_cfg = ServerConfig::with_crypto(Arc::new(crypto));
@@ -153,7 +153,7 @@ async fn serve_h3_connection(
         let router = Arc::clone(&router);
         let inbound_name = inbound_name.clone();
         let stream_tracker = tracker.clone();
-        let mut stream_shutdown = shutdown.clone();
+        let stream_shutdown = shutdown.clone();
         tracker.spawn(async move {
             let Ok((req, mut stream)) = resolver.resolve_request().await else {
                 return;
@@ -214,52 +214,73 @@ async fn serve_h3_connection(
                 return;
             }
 
-            let (mut out_read, mut out_write) = tokio::io::split(outbound);
-            let (mut h3_send, mut h3_recv) = stream.split();
-
-            let tx_task = stream_tracker.spawn(async move {
-                let mut buf = bytes::BytesMut::with_capacity(128 * 1024);
-                loop {
-                    buf.reserve(128 * 1024);
-                    match out_read.read_buf(&mut buf).await {
-                        Ok(0) | Err(_) => {
-                            let _ = h3_send.finish().await;
-                            break;
-                        }
-                        Ok(_) => {
-                            if h3_send.send_data(buf.split().freeze()).await.is_err() {
-                                break;
-                            }
-                        }
-                    }
+            let (h3_send, h3_recv) = stream.split();
+            match honk_outbound::proxy::try_unwrap_plain_tcp(outbound) {
+                Ok((tcp, _guard)) => {
+                    let (out_read, out_write) = tcp.into_split();
+                    relay_h3_bidirectional(out_read, out_write, h3_send, h3_recv, stream_shutdown)
+                        .await;
                 }
-            });
-            let rx_task = stream_tracker.spawn(async move {
-                while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
-                    while chunk.has_remaining() {
-                        let slice = chunk.chunk();
-                        if out_write.write_all(slice).await.is_err() {
-                            return;
-                        }
-                        let n = slice.len();
-                        chunk.advance(n);
-                    }
+                Err(outbound) => {
+                    let (out_read, out_write) = tokio::io::split(outbound);
+                    relay_h3_bidirectional(out_read, out_write, h3_send, h3_recv, stream_shutdown)
+                        .await;
                 }
-                let _ = out_write.shutdown().await;
-            });
-
-            let tx_abort = tx_task.abort_handle();
-            let rx_abort = rx_task.abort_handle();
-            tokio::select! {
-                _ = stream_shutdown.cancelled() => {
-                    tx_abort.abort();
-                    rx_abort.abort();
-                }
-                _ = async {
-                    let _ = tokio::join!(tx_task, rx_task);
-                } => {}
             }
         });
     }
     Ok(())
+}
+
+async fn relay_h3_bidirectional<R, W>(
+    mut out_read: R,
+    mut out_write: W,
+    mut h3_send: h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>,
+    mut h3_recv: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
+    mut shutdown: crate::InboundShutdown,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let tx = async move {
+        let mut cap = 32 * 1024;
+        let mut buf = bytes::BytesMut::with_capacity(cap);
+        loop {
+            buf.reserve(cap);
+            match out_read.read_buf(&mut buf).await {
+                Ok(0) | Err(_) => {
+                    let _ = h3_send.finish().await;
+                    break;
+                }
+                Ok(n) => {
+                    if n >= cap && cap < 128 * 1024 {
+                        cap = 128 * 1024;
+                    }
+                    if h3_send.send_data(buf.split().freeze()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    let rx = async move {
+        while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
+            while chunk.has_remaining() {
+                let slice = chunk.chunk();
+                if out_write.write_all(slice).await.is_err() {
+                    return;
+                }
+                let n = slice.len();
+                chunk.advance(n);
+            }
+        }
+        let _ = out_write.shutdown().await;
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
+        _ = tokio::task::coop::unconstrained(async move {
+            let _ = tokio::join!(tx, rx);
+        }) => {}
+    }
 }
