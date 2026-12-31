@@ -60,23 +60,14 @@ pub fn gf_inv(a: u8) -> u8 {
 
 /// Compute `dst[i] ^= gf_mul(src[i], coeff)` for each byte in `src`.
 ///
+/// Automatically dispatches to SIMD kernels (AVX2 / SSSE3 / NEON) when
+/// available on the host CPU, with a scalar fallback.
+///
 /// # Panics
 /// Panics if `dst.len() < src.len()`.
 #[inline]
 pub fn gf_mul_add_slice(dst: &mut [u8], src: &[u8], coeff: u8) {
-    if coeff == 0 {
-        return;
-    }
-    if coeff == 1 {
-        for (d, &s) in dst.iter_mut().zip(src.iter()) {
-            *d ^= s;
-        }
-        return;
-    }
-    let row = &gf_tables().mul[usize::from(coeff)];
-    for (d, &s) in dst.iter_mut().zip(src.iter()) {
-        *d ^= row[usize::from(s)];
-    }
+    crate::fec_simd::gf_mul_add_slice_simd(dst, src, coeff);
 }
 
 /// Coefficient generator mode.
