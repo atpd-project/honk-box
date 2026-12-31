@@ -6,6 +6,7 @@
 
 pub mod client;
 pub mod config;
+mod conn_window;
 pub mod datagram;
 pub mod link;
 pub mod mux;
