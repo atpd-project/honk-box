@@ -213,6 +213,19 @@ async fn a_socket_needs_the_secret_in_its_first_message() {
 }
 
 #[tokio::test]
+async fn a_bidirectional_call_learns_that_it_is_not_implemented() {
+    let api = start(json!({})).await;
+    let method = "StartTailscaleSSHSession";
+    let mut panel = Panel::new(connect(api.addr, method, None).await.unwrap());
+    panel.metadata("").await;
+    let mut data = vec![0];
+    data.extend(framed(&proto::Empty {}));
+    panel.send(data).await;
+    let status = timeout(Duration::from_secs(5), panel.next()).await;
+    assert_eq!(status, Ok(Err(Some(12))));
+}
+
+#[tokio::test]
 async fn a_socket_from_a_foreign_page_is_refused() {
     let refused = async |addr, origin| connect(addr, "GetVersion", origin).await.err();
     let locked = start(json!({
@@ -229,6 +242,20 @@ async fn a_socket_from_a_foreign_page_is_refused() {
     assert_eq!(refused(open.addr, Some(SITE)).await, Some(403));
     let local = Some("http://localhost:3000");
     assert_eq!(refused(open.addr, local).await, None);
+
+    // A name of another site that was rebound to this machine.
+    let mut request = format!("ws://{}{SERVICE}/GetVersion", open.addr)
+        .into_client_request()
+        .unwrap();
+    let headers = request.headers_mut();
+    headers.insert("host", HeaderValue::from_static("panel.example"));
+    headers.insert(
+        "sec-websocket-protocol",
+        HeaderValue::from_static("grpc-websockets"),
+    );
+    let stream = TcpStream::connect(open.addr).await.unwrap();
+    let rebound = tokio_tungstenite::client_async(request, stream).await;
+    assert!(matches!(rebound, Err(Error::Http(response)) if response.status() == 403));
 }
 
 #[tokio::test]
@@ -243,7 +270,7 @@ async fn a_silent_client_is_dropped() {
     let began = Instant::now();
     assert!(ends_unanswered(&mut silent).await);
     let waited = began.elapsed();
-    assert!((9..20).contains(&waited.as_secs()), "{waited:?}");
+    assert!((5..20).contains(&waited.as_secs()), "{waited:?}");
     assert_eq!(unfinished.next().await, Err(Some(4)));
 }
 

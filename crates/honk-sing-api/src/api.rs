@@ -177,6 +177,8 @@ impl Listeners {
     }
 }
 
+const FOREIGN_PAGE: &str = "an api service without a secret answers only this machine; to use it from another site, set its secret or list the site in access_control_allow_origin";
+
 struct Api {
     service: Arc<Service>,
     secret: String,
@@ -277,10 +279,7 @@ impl Api {
             .refusal(headers, !self.secret.is_empty())
             .is_some()
         {
-            return Err(Status::new(
-                Code::PermissionDenied,
-                "an api service without a secret answers only this machine; to use it from another site, set its secret or list the site in access_control_allow_origin",
-            ));
+            return Err(Status::new(Code::PermissionDenied, FOREIGN_PAGE));
         }
         self.check_secret(
             headers
