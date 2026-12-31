@@ -233,7 +233,7 @@ if [[ "${HONK_SCCACHE:-}" == "1" ]]; then
     -e "CARGO_INCREMENTAL=0"
     -e "HONK_SCCACHE=1"
   )
-  for v in ACTIONS_RESULTS_URL ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN; do
+  for v in ACTIONS_RESULTS_URL ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN ACTIONS_CACHE_SERVICE_V2; do
     if [[ -n "${!v:-}" ]]; then
       extra_env+=(-e "$v=${!v}")
     fi
