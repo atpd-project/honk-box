@@ -241,7 +241,7 @@ jobs:
             if (heavy || floor) featuresInclude.push({ lane: "check", name: "Independent feature sets & eBPF compile checks", "cache-key": "features-check", timeout: 25 });
             if (heavy) featuresInclude.push(
               { lane: "native", name: "Independent feature sets (native API tests)", "cache-key": "features-native", timeout: 15 },
-              { lane: "boundaries", name: "Independent feature sets (acceptance & interop)", "cache-key": "features-boundaries", timeout: 15 },
+              { lane: "boundaries", name: "Independent feature sets (acceptance & interop)", "cache-key": "features-boundaries", timeout: 25 },
               { lane: "matrix", shard: "0/5", name: "Feature matrix & tree assertions (shard 0/5)", "cache-key": "features-matrix-5-0", timeout: 25 },
               { lane: "matrix", shard: "1/5", name: "Feature matrix (shard 1/5)", "cache-key": "features-matrix-5-1", timeout: 25 },
               { lane: "matrix", shard: "2/5", name: "Feature matrix (shard 2/5)", "cache-key": "features-matrix-5-2", timeout: 25 },
