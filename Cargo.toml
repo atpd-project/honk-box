@@ -20,6 +20,7 @@ members = [
     "crates/honk-ebpf-runtime",
     "crates/honk-provider",
     "crates/honk-tailscale",
+    "crates/honk-tsubasa",
     "crates/honk-service",
     "crates/honk-core",
     "crates/honk-clash-api",
@@ -81,6 +82,7 @@ honk-provider = { path = "crates/honk-provider" }
 honk-router = { path = "crates/honk-router" }
 honk-service = { path = "crates/honk-service" }
 honk-tailscale = { path = "crates/honk-tailscale" }
+honk-tsubasa = { path = "crates/honk-tsubasa" }
 honk-transport = { path = "crates/honk-transport" }
 
 # Async runtime
@@ -262,6 +264,7 @@ honk-group = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-proto-tsubasa = { opt-level = 2 }
 honk-router = { opt-level = 2 }
+honk-tsubasa = { opt-level = 2 }
 # Cold workspace crates kept compact at `opt-level = "z"`:
 honk-adapter = { opt-level = "z" }
 honk-clash-api = { opt-level = "z" }
@@ -315,6 +318,7 @@ honk-proto-vmess = { opt-level = 2 }
 honk-proto-wireguard = { opt-level = 2 }
 honk-router = { opt-level = "z" }
 honk-transport = { opt-level = 2 }
+honk-tsubasa = { opt-level = 2 }
 honk-tun = { opt-level = 2 }
 mio = { opt-level = "z" }
 socket2 = { opt-level = "z" }
