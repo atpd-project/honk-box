@@ -13,7 +13,7 @@ use honk_proto_tsubasa::crypto::{PACKET_NUMBER_LIMIT, Role};
 use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed};
 use honk_proto_tsubasa::stream_wire::{
     MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StreamTally,
-    StripeMembership, StripeStatus,
+    StripeMembership, StripeStatus, prepend_report_header, strip_report_prefix,
 };
 use honk_proto_tsubasa::wire::{
     OuterFrame, OuterPacket, decode_stream_datagram_in_data, encode_stream_datagram_in_data,
@@ -36,6 +36,8 @@ pub const RESET_NO_ADDRESS: u8 = 6;
 const STRIPE_MAX_PACKETS: usize = 8;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
 const TALLY_INTERVAL: Duration = Duration::from_millis(20);
+const GAP_SETTLE_WAIT: Duration = Duration::from_millis(25);
+const MAX_HIGH_MARKS: usize = 4096;
 const INITIAL_RTO: Duration = Duration::from_millis(120);
 const MAX_RTO: Duration = Duration::from_secs(1);
 const MAX_IN_FLIGHT: usize = 64;
@@ -248,7 +250,9 @@ impl StreamMux {
             current_stripe: None,
             recent_tx_stripes: BTreeMap::new(),
             rx_largest: 0,
+            rx_next: 1,
             rx_settled: 1,
+            rx_high_marks: VecDeque::new(),
             rx_received: BTreeSet::new(),
             rx_stripes: BTreeMap::new(),
             rx_dirty_count: 0,
@@ -384,7 +388,9 @@ struct RxStripe {
     sources: HashMap<usize, Vec<u8>>,
     repairs: Vec<(u32, Vec<u8>)>,
     count: Option<usize>,
-    whole: bool,
+    span: u64,
+    whole_coding: bool,
+    complete: bool,
     created: Instant,
 }
 
@@ -418,7 +424,9 @@ pub struct MuxDriver {
     current_stripe: Option<TxStripe>,
     recent_tx_stripes: BTreeMap<u64, TxStripe>,
     rx_largest: u64,
+    rx_next: u64,
     rx_settled: u64,
+    rx_high_marks: VecDeque<(u64, Instant)>,
     rx_received: BTreeSet<u64>,
     rx_stripes: BTreeMap<u64, RxStripe>,
     rx_dirty_count: usize,
@@ -670,7 +678,8 @@ impl MuxDriver {
             self.flush_current_stripe(&mut out)?;
         }
 
-        // 6. Send standalone TALLY/SEEN report if RX progressed and nothing piggybacked it.
+        // 6. Advance loss-declaration watermark and send standalone TALLY report if needed.
+        self.expire_rx_settled();
         if self.should_send_report() && self.token != 0 {
             let report = self.build_report_header();
             let pkt = StreamPacket {
@@ -721,45 +730,47 @@ impl MuxDriver {
             return Err(honk_proto_tsubasa::Error::Malformed("invalid stream pn").into());
         }
 
-        // Advance rx_settled to at least pkt.base (the sender's watermark: any
-        // packet number below pkt.base has been retired/retransmitted by the
-        // sender and will never arrive, so settled must not stall behind it).
-        if pkt.base > self.rx_settled {
-            self.rx_settled = pkt.base;
-            self.rx_received.retain(|&p| p >= self.rx_settled);
-            while self.rx_received.remove(&self.rx_settled) {
-                self.rx_settled += 1;
+        // Advance rx_next / rx_settled to at least pkt.base (the sender's watermark:
+        // any packet number below pkt.base has been retired/retransmitted by the
+        // sender and will never arrive, so neither next nor settled may stall behind it).
+        if pkt.base > self.rx_next {
+            self.rx_next = pkt.base;
+            self.rx_received.retain(|&p| p >= self.rx_next);
+            while self.rx_received.remove(&self.rx_next) {
+                self.rx_next += 1;
+            }
+            if self.rx_next > self.rx_settled {
+                self.rx_settled = self.rx_next;
             }
         }
+        if pkt.base > self.rx_settled {
+            self.rx_settled = pkt.base;
+        }
 
-        let is_new = self.record_rx_pn(pn);
+        let is_new = self.record_rx_pn(pn, true);
 
         // Deliver frames if this pn wasn't already processed (or recovered via FEC).
         if is_new && !pkt.frames.is_empty() {
             self.deliver_frames(pkt.frames.clone());
         }
 
-        // Record stripe membership for FEC recovery.
+        // Record exact raw packet body (after optional 0x00 report prefix) for FEC recovery.
         if let Some(m) = pkt.membership {
-            let canonical = StreamPacket {
-                report: None,
-                number: Some(pn),
-                base: pkt.base,
-                frames: pkt.frames,
-                membership: None,
-                parity: None,
-            }
-            .encode(false)?;
-
+            let raw_body = strip_report_prefix(raw)?;
             self.prune_rx_stripes();
             let entry = self.rx_stripes.entry(m.first).or_insert_with(|| RxStripe {
                 sources: HashMap::new(),
                 repairs: Vec::new(),
                 count: None,
-                whole: false,
+                span: 0,
+                whole_coding: true,
+                complete: false,
                 created: Instant::now(),
             });
-            entry.sources.entry(m.index).or_insert(canonical);
+            entry
+                .sources
+                .entry(m.index)
+                .or_insert_with(|| raw_body.to_vec());
             self.try_decode_rx_stripe(m.first);
         }
 
@@ -770,14 +781,34 @@ impl MuxDriver {
                 sources: HashMap::new(),
                 repairs: Vec::new(),
                 count: Some(p.count),
-                whole: false,
+                span: p.span,
+                whole_coding: p.whole,
+                complete: false,
                 created: Instant::now(),
             });
-            entry.count = Some(p.count);
-            if !entry.repairs.iter().any(|(seed, _)| *seed == p.seed) {
-                entry.repairs.push((p.seed, p.coded));
+            if entry.whole_coding
+                && !p.whole
+                && !p.brief
+                && entry.count == Some(p.count)
+                && entry.span == p.span
+            {
+                entry.repairs.clear();
+                entry.whole_coding = false;
             }
-            self.try_decode_rx_stripe(p.first);
+            if entry.count.is_none() {
+                entry.count = Some(p.count);
+                entry.span = p.span;
+                entry.whole_coding = p.whole;
+            }
+            if entry.count == Some(p.count)
+                && entry.span == p.span
+                && entry.whole_coding == p.whole
+                && !entry.complete
+                && !entry.repairs.iter().any(|(seed, _)| *seed == p.seed)
+            {
+                entry.repairs.push((p.seed, p.coded));
+                self.try_decode_rx_stripe(p.first);
+            }
         }
 
         Ok(())
@@ -788,7 +819,7 @@ impl MuxDriver {
             let Some(stripe) = self.rx_stripes.get_mut(&first) else {
                 return;
             };
-            if stripe.whole {
+            if stripe.complete {
                 return;
             }
             let Some(k) = stripe.count else {
@@ -797,67 +828,155 @@ impl MuxDriver {
             if k == 0 || k > MAX_STRIPE_SIZE {
                 return;
             }
-            if stripe.sources.len() >= k {
-                stripe.whole = true;
+            let missing = k.saturating_sub(stripe.sources.len());
+            if missing == 0 {
+                stripe.complete = true;
                 return;
             }
-            if stripe.sources.len() + stripe.repairs.len() < k {
+            let needed_repairs = if stripe.whole_coding {
+                missing
+            } else {
+                2 * missing
+            };
+            if stripe.repairs.len() < needed_repairs {
                 return;
             }
 
-            let mut block = FecBlock::new(k, CoeffMode::Splitmix);
-            for (&idx, data) in &stripe.sources {
-                if block.add_source(idx, data.clone()).is_err() {
-                    return;
-                }
-            }
-            for (seed, coded) in &stripe.repairs {
-                if block.add_repair(*seed, coded.clone()).is_err() {
-                    return;
-                }
-            }
-            match block.try_decode() {
-                Ok(true) => {
-                    stripe.whole = true;
-                    let mut newly_recovered = Vec::new();
-                    for (idx, slot) in block.sources().iter().enumerate() {
-                        if !stripe.sources.contains_key(&idx)
-                            && let Some(bytes) = slot
-                        {
-                            stripe.sources.insert(idx, bytes.clone());
-                            newly_recovered.push(bytes.clone());
-                        }
+            if stripe.whole_coding {
+                let mut block = FecBlock::new(k, CoeffMode::Splitmix);
+                for (&idx, data) in &stripe.sources {
+                    if block.add_source(idx, data.clone()).is_err() {
+                        return;
                     }
-                    newly_recovered
                 }
-                _ => Vec::new(),
+                for (seed, coded) in &stripe.repairs {
+                    if block.add_repair(*seed, coded.clone()).is_err() {
+                        return;
+                    }
+                }
+                match block.try_decode() {
+                    Ok(true) => {
+                        stripe.complete = true;
+                        let mut newly_recovered = Vec::new();
+                        for (idx, slot) in block.sources().iter().enumerate() {
+                            if !stripe.sources.contains_key(&idx)
+                                && let Some(bytes) = slot
+                            {
+                                stripe.sources.insert(idx, bytes.clone());
+                                newly_recovered.push(bytes.clone());
+                            }
+                        }
+                        newly_recovered
+                    }
+                    _ => Vec::new(),
+                }
+            } else {
+                // 2-halves mode (matching upstream tsubasa / mihomo halves()):
+                // each source packet is split at mid = (len + 1) / 2 into 2 symbols.
+                let mut block = FecBlock::new(2 * k, CoeffMode::Splitmix);
+                for (&idx, data) in &stripe.sources {
+                    let mid = data.len().div_ceil(2);
+                    if block.add_source(2 * idx, data[..mid].to_vec()).is_err()
+                        || block.add_source(2 * idx + 1, data[mid..].to_vec()).is_err()
+                    {
+                        return;
+                    }
+                }
+                for (seed, coded) in &stripe.repairs {
+                    if block.add_repair(*seed, coded.clone()).is_err() {
+                        return;
+                    }
+                }
+                match block.try_decode() {
+                    Ok(true) => {
+                        stripe.complete = true;
+                        let mut newly_recovered = Vec::new();
+                        let slots = block.sources();
+                        for idx in 0..k {
+                            if !stripe.sources.contains_key(&idx)
+                                && let (Some(left), Some(right)) =
+                                    (&slots[2 * idx], &slots[2 * idx + 1])
+                            {
+                                let mut full = Vec::with_capacity(left.len() + right.len());
+                                full.extend_from_slice(left);
+                                full.extend_from_slice(right);
+                                stripe.sources.insert(idx, full.clone());
+                                newly_recovered.push(full);
+                            }
+                        }
+                        newly_recovered
+                    }
+                    _ => Vec::new(),
+                }
             }
         };
 
         for raw in recovered_raw {
             if let Ok(rec) = StreamPacket::decode(&raw)
                 && let Some(rec_pn) = rec.number
-                && self.record_rx_pn(rec_pn)
+                && self.record_rx_pn(rec_pn, false)
             {
                 self.fec_recovered_packets += 1;
+                tracing::debug!(
+                    stripe_first = first,
+                    recovered_pn = rec_pn,
+                    total_recovered = self.fec_recovered_packets,
+                    "tsubasa mux FEC recovered packet"
+                );
                 self.deliver_frames(rec.frames);
             }
         }
     }
 
-    fn record_rx_pn(&mut self, pn: u64) -> bool {
+    fn record_rx_pn(&mut self, pn: u64, wire_observed: bool) -> bool {
         if pn > self.rx_largest {
             self.rx_largest = pn;
+            if wire_observed {
+                if self.rx_high_marks.len() >= MAX_HIGH_MARKS
+                    && let Some((oldest_pn, _)) = self.rx_high_marks.pop_front()
+                {
+                    self.rx_settled = self.rx_settled.max(oldest_pn + 1);
+                }
+                self.rx_high_marks.push_back((pn, Instant::now()));
+            }
         }
         self.rx_dirty_count += 1;
-        if pn < self.rx_settled {
+        if pn < self.rx_next {
             return false;
         }
         let inserted = self.rx_received.insert(pn);
-        while self.rx_received.remove(&self.rx_settled) {
-            self.rx_settled += 1;
+        while self.rx_received.remove(&self.rx_next) {
+            self.rx_next += 1;
+        }
+        if self.rx_next > self.rx_settled {
+            self.rx_settled = self.rx_next;
+        }
+        while let Some(&(mark_pn, _)) = self.rx_high_marks.front() {
+            if mark_pn < self.rx_settled {
+                self.rx_high_marks.pop_front();
+            } else {
+                break;
+            }
         }
         inserted
+    }
+
+    fn expire_rx_settled(&mut self) {
+        let now = Instant::now();
+        let prev = self.rx_settled;
+        while let Some(&(mark_pn, at)) = self.rx_high_marks.front() {
+            if mark_pn < self.rx_settled {
+                self.rx_high_marks.pop_front();
+            } else if now.saturating_duration_since(at) >= GAP_SETTLE_WAIT {
+                self.rx_settled = self.rx_settled.max(mark_pn + 1);
+                self.rx_high_marks.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.rx_settled > prev && self.rx_settled > self.rx_next {
+            self.rx_dirty_count += 4;
+        }
     }
 
     fn deliver_frames(&mut self, frames: Vec<StreamFrame>) {
@@ -1011,13 +1130,16 @@ impl MuxDriver {
             tracing::debug!(
                 largest = tally.largest,
                 settled = tally.settled,
+                next = tally.next,
                 stripes = tally.stripes.len(),
                 unacked = self.unacked.len(),
                 "tsubasa mux rx TALLY"
             );
-            self.unacked.retain(|&pn, _| pn >= tally.settled);
+            // Only packets strictly below `next` are contiguously received by the peer;
+            // packets in `[next, settled)` are missing and may still need repair/retransmit.
+            self.unacked.retain(|&pn, _| pn >= tally.next);
             self.recent_tx_stripes
-                .retain(|_, s| s.last_pn >= tally.settled);
+                .retain(|_, s| s.last_pn >= tally.next);
 
             for st in tally.stripes {
                 if st.whole {
@@ -1037,6 +1159,14 @@ impl MuxDriver {
         }
     }
 
+    fn tx_base(&self, pn: u64) -> u64 {
+        let mut base = self.unacked.keys().next().copied().unwrap_or(pn);
+        if let Some(stripe) = &self.current_stripe {
+            base = base.min(stripe.first_pn);
+        }
+        base.min(pn)
+    }
+
     fn emit_extra_stripe_repair(&mut self, stripe_first: u64) -> Result<(), Error> {
         let Some(stripe) = self.recent_tx_stripes.get_mut(&stripe_first) else {
             return Ok(());
@@ -1047,7 +1177,14 @@ impl MuxDriver {
         }
         let pn = self.tx_next_pn;
         self.tx_next_pn += 1;
-        let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+        let base = self
+            .unacked
+            .keys()
+            .next()
+            .copied()
+            .unwrap_or(pn)
+            .min(stripe.first_pn)
+            .min(pn);
         let span = stripe.last_pn.saturating_sub(stripe.first_pn);
         if stripe.first_pn + span >= pn {
             return Ok(());
@@ -1095,7 +1232,7 @@ impl MuxDriver {
         }
         let pn = self.tx_next_pn;
         self.tx_next_pn += 1;
-        let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+        let base = self.tx_base(pn);
 
         let report = if self.rx_dirty_count > 0 {
             Some(self.build_report_header())
@@ -1103,21 +1240,10 @@ impl MuxDriver {
             None
         };
 
-        let mut membership = None;
         let mut stripe_first = None;
         let mut should_flush_stripe = false;
 
-        if self.fec && reliable {
-            let canonical = StreamPacket {
-                report: None,
-                number: Some(pn),
-                base,
-                frames: frames.clone(),
-                membership: None,
-                parity: None,
-            }
-            .encode(false)?;
-
+        let encoded = if self.fec && reliable {
             let stripe = self.current_stripe.get_or_insert_with(|| TxStripe {
                 first_pn: pn,
                 last_pn: pn,
@@ -1127,28 +1253,43 @@ impl MuxDriver {
                 last_extra_repair: Instant::now(),
             });
             let idx = stripe.sources.len();
-            stripe.sources.push(canonical);
-            stripe.last_pn = pn;
             stripe_first = Some(stripe.first_pn);
-            membership = Some(StripeMembership {
+            let membership = Some(StripeMembership {
                 first: stripe.first_pn,
                 index: idx,
                 brief: false,
             });
+            // Encode the exact packet body (without report prefix, with LAST/MEMBER)
+            // so stripe FEC symbols match the wire body bytes bit-for-bit.
+            let body = StreamPacket {
+                report: None,
+                number: Some(pn),
+                base,
+                frames: frames.clone(),
+                membership,
+                parity: None,
+            }
+            .encode(true)?;
+            stripe.sources.push(body.clone());
+            stripe.last_pn = pn;
             if stripe.sources.len() >= STRIPE_MAX_PACKETS {
                 should_flush_stripe = true;
             }
-        }
-
-        let pkt = StreamPacket {
-            report,
-            number: Some(pn),
-            base,
-            frames: frames.clone(),
-            membership,
-            parity: None,
+            match report.as_ref() {
+                Some(rep) => prepend_report_header(rep, &body)?,
+                None => body,
+            }
+        } else {
+            StreamPacket {
+                report,
+                number: Some(pn),
+                base,
+                frames: frames.clone(),
+                membership: None,
+                parity: None,
+            }
+            .encode(true)?
         };
-        let encoded = pkt.encode(true)?;
         out.push(OuterPacket::new(OuterFrame::Stream {
             token: self.token,
             packet: encoded,
@@ -1189,7 +1330,7 @@ impl MuxDriver {
         for _ in 0..repair_count {
             let pn = self.tx_next_pn;
             self.tx_next_pn += 1;
-            let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+            let base = self.tx_base(pn).min(stripe.first_pn);
             let idx = stripe.next_repair_idx;
             stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
             let seed = repair_seed(0, u32::from(idx));
@@ -1255,13 +1396,18 @@ impl MuxDriver {
     }
 
     fn should_send_report(&self) -> bool {
-        if self.rx_largest == 0 || self.rx_dirty_count == 0 {
+        if self.rx_largest == 0 {
             return false;
         }
-        self.rx_dirty_count >= 4 || self.last_tally_sent.elapsed() >= TALLY_INTERVAL
+        if self.rx_dirty_count >= 4 {
+            return true;
+        }
+        (self.rx_dirty_count > 0 || self.rx_settled > self.rx_next)
+            && self.last_tally_sent.elapsed() >= TALLY_INTERVAL
     }
 
     fn build_report_header(&mut self) -> StreamReportHeader {
+        self.expire_rx_settled();
         self.rx_dirty_count = 0;
         self.last_tally_sent = Instant::now();
 
@@ -1274,18 +1420,21 @@ impl MuxDriver {
                 first,
                 packets: s.sources.len(),
                 repairs: s.repairs.len(),
-                whole: s.whole,
+                whole: s.complete,
             });
             if stripes.len() >= 32 {
                 break;
             }
         }
 
+        let settled = self.rx_settled.min(self.rx_largest + 1);
+        let next = self.rx_next.min(settled);
+
         StreamReportHeader {
             tally: Some(StreamTally {
                 largest: self.rx_largest,
-                settled: self.rx_settled.min(self.rx_largest + 1),
-                next: self.rx_settled.min(self.rx_largest + 1),
+                settled,
+                next,
                 more: false,
                 stripes,
                 again_per_mille: None,
@@ -1303,7 +1452,7 @@ impl MuxDriver {
         }
         let now = Instant::now();
         self.rx_stripes.retain(|_, s| {
-            !s.whole && now.saturating_duration_since(s.created) < Duration::from_secs(10)
+            !s.complete && now.saturating_duration_since(s.created) < Duration::from_secs(10)
         });
         while self.rx_stripes.len() >= MAX_RX_STRIPES {
             if let Some(&oldest) = self.rx_stripes.keys().next() {
