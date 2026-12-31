@@ -39,7 +39,7 @@ use super::{
     timestamp,
     types::{RequestId, WriteRefusal},
 };
-#[cfg(all(unix, feature = "ebpf"))]
+#[cfg(unix)]
 use honk_core::configuration::ReloadAnswer;
 use honk_core::configuration::{
     Accepted, AcceptedSources, MAX_SOURCE_BYTES, MAX_SOURCES, SourceUpdate,
@@ -126,7 +126,7 @@ enum Work {
         request: ValidationRequest,
         response: oneshot::Sender<Result<Value, ApiError>>,
     },
-    #[cfg(all(unix, feature = "ebpf"))]
+    #[cfg(unix)]
     Sighup {
         answer: Option<ReloadAnswer>,
     },
@@ -538,7 +538,7 @@ impl ConfigService {
             .map_err(|_| unavailable())
     }
 
-    #[cfg(all(unix, feature = "ebpf"))]
+    #[cfg(unix)]
     pub(crate) fn request_sighup(&self, answer: Option<ReloadAnswer>) -> Result<(), ApiError> {
         self.enqueue(Work::Sighup { answer })
     }
