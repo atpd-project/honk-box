@@ -32,6 +32,29 @@ pub const MIN_RING_CAPACITY: u32 = 0x2_0000;
 /// Maximum pool name length including zero terminator
 pub const MAX_POOL: usize = 256;
 
+/// Power-of-two per-thread shard count for `WinTunAdapter::active_ops` so
+/// concurrent RX/TX threads never bounce a single shared cache line on
+/// multi-CCX CPUs (e.g. AMD EPYC).
+const ACTIVE_OPS_SHARDS: usize = 16;
+
+#[repr(align(64))]
+struct CachePaddedAtomicUsize(AtomicUsize);
+
+#[repr(align(64))]
+struct CachePaddedSessionPtr(AtomicPtr<WinTunSession>);
+
+static NEXT_ACTIVE_OPS_SHARD: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static THREAD_ACTIVE_OPS_SHARD: usize =
+        NEXT_ACTIVE_OPS_SHARD.fetch_add(1, Ordering::Relaxed) & (ACTIVE_OPS_SHARDS - 1);
+}
+
+fn new_active_ops_shards() -> Box<[CachePaddedAtomicUsize; ACTIVE_OPS_SHARDS]> {
+    Box::new(std::array::from_fn(|_| {
+        CachePaddedAtomicUsize(AtomicUsize::new(0))
+    }))
+}
+
 pub struct TunDevice {
     index: u32,
     luid: NET_LUID_LH,
@@ -43,8 +66,8 @@ struct WinTunAdapter {
     event: OwnedHandle,
     ring_capacity: u32,
     state: State,
-    session_ptr: AtomicPtr<WinTunSession>,
-    active_ops: AtomicUsize,
+    session_ptr: CachePaddedSessionPtr,
+    active_ops: Box<[CachePaddedAtomicUsize; ACTIVE_OPS_SHARDS]>,
     delete_driver: bool,
 }
 unsafe impl Send for WinTunAdapter {}
@@ -60,16 +83,14 @@ struct SessionGuard<'a> {
 }
 impl Drop for SessionGuard<'_> {
     fn drop(&mut self) {
-        self.active_ops.fetch_sub(1, Ordering::SeqCst);
+        self.active_ops.fetch_sub(1, Ordering::Release);
     }
 }
 impl Drop for WinTunAdapter {
     fn drop(&mut self) {
-        let ptr = self.session_ptr.swap(ptr::null_mut(), Ordering::SeqCst);
+        let ptr = self.session_ptr.0.swap(ptr::null_mut(), Ordering::SeqCst);
         if !ptr.is_null() {
-            while self.active_ops.load(Ordering::SeqCst) != 0 {
-                std::hint::spin_loop();
-            }
+            self.drain_active_ops(false);
             unsafe {
                 drop(Box::from_raw(ptr));
             }
@@ -117,19 +138,33 @@ impl WinTunAdapter {
     /// Uses `SeqCst` increment-before-load paired with `swap(null)` + drain in `disable`/`drop`.
     #[inline]
     fn acquire_session(&self) -> Option<SessionGuard<'_>> {
-        self.active_ops.fetch_add(1, Ordering::SeqCst);
-        let ptr = self.session_ptr.load(Ordering::SeqCst);
+        let shard = THREAD_ACTIVE_OPS_SHARD.with(|s| *s);
+        let counter = &self.active_ops[shard].0;
+        counter.fetch_add(1, Ordering::SeqCst);
+        let ptr = self.session_ptr.0.load(Ordering::SeqCst);
         if ptr.is_null() {
-            self.active_ops.fetch_sub(1, Ordering::SeqCst);
+            counter.fetch_sub(1, Ordering::Release);
             return None;
         }
-        // SAFETY: `active_ops` was incremented before loading non-null `ptr`, so
+        // SAFETY: `active_ops[shard]` was incremented before loading non-null `ptr`, so
         // `disable()`/`drop()` cannot free `ptr` until `SessionGuard` drops.
         let session = unsafe { &*ptr };
         Some(SessionGuard {
-            active_ops: &self.active_ops,
+            active_ops: counter,
             session,
         })
+    }
+
+    fn drain_active_ops(&self, yield_thread: bool) {
+        for shard in self.active_ops.iter() {
+            while shard.0.load(Ordering::SeqCst) != 0 {
+                if yield_thread {
+                    std::thread::yield_now();
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
     }
 
     fn disable(&self) -> io::Result<()> {
@@ -142,15 +177,13 @@ impl WinTunAdapter {
             self.state.enable();
             return Err(e);
         }
-        let ptr = self.session_ptr.swap(ptr::null_mut(), Ordering::SeqCst);
+        let ptr = self.session_ptr.0.swap(ptr::null_mut(), Ordering::SeqCst);
         if !ptr.is_null() {
             // Wake any waiter blocked on the read event before draining active ops.
             unsafe {
                 _ = ffi::set_event((*ptr).read_event);
             }
-            while self.active_ops.load(Ordering::SeqCst) != 0 {
-                std::thread::yield_now();
-            }
+            self.drain_active_ops(true);
             unsafe {
                 drop(Box::from_raw(ptr));
             }
@@ -195,11 +228,10 @@ impl WinTunAdapter {
                 });
                 let old = self
                     .session_ptr
+                    .0
                     .swap(Box::into_raw(wintun_session), Ordering::SeqCst);
                 if !old.is_null() {
-                    while self.active_ops.load(Ordering::SeqCst) != 0 {
-                        std::thread::yield_now();
-                    }
+                    self.drain_active_ops(true);
                     drop(Box::from_raw(old));
                 }
             }
@@ -577,8 +609,8 @@ impl TunDevice {
                 state: State::default(),
                 event,
                 ring_capacity,
-                session_ptr: AtomicPtr::new(ptr::null_mut()),
-                active_ops: AtomicUsize::new(0),
+                session_ptr: CachePaddedSessionPtr(AtomicPtr::new(ptr::null_mut())),
+                active_ops: new_active_ops_shards(),
                 delete_driver,
             };
             // SAFETY: wintun_raw::NET_LUID and windows_sys::NET_LUID_LH are both
@@ -661,8 +693,8 @@ impl TunDevice {
                 state: State::default(),
                 event,
                 ring_capacity,
-                session_ptr: AtomicPtr::new(ptr::null_mut()),
-                active_ops: AtomicUsize::new(0),
+                session_ptr: CachePaddedSessionPtr(AtomicPtr::new(ptr::null_mut())),
+                active_ops: new_active_ops_shards(),
                 delete_driver,
             };
             // SAFETY: wintun_raw::NET_LUID and windows_sys::NET_LUID_LH are both

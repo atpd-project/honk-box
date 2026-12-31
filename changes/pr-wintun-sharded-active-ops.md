@@ -1,0 +1,1 @@
+- Performance: shard `WinTunAdapter::active_ops` across 16 cache-line-padded slots to eliminate cross-CCX atomic contention between RX/TX threads on Windows EPYC hosts, and promote `tun-rs` to `opt-level = 3` in `[profile.release]`.

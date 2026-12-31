@@ -254,6 +254,7 @@ socket2 = { opt-level = 3 }
 tokio = { opt-level = 3 }
 tokio-boring = { opt-level = 3 }
 tokio-util = { opt-level = 3 }
+tun-rs = { opt-level = 3 }
 # Warm workspace crates at `opt-level = 2` (and `honk-netstack = 3` so
 # `release-android` inherits it too):
 honk-dns = { opt-level = 2 }
@@ -318,6 +319,7 @@ socket2 = { opt-level = "z" }
 tokio = { opt-level = "z" }
 tokio-boring = { opt-level = "z" }
 tokio-util = { opt-level = "z" }
+tun-rs = { opt-level = 2 }
 
 # Keep the shipping profile size-oriented; opt-in profiles isolate LTO effects
 # for controlled benchmarks.
