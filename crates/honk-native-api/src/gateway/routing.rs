@@ -231,8 +231,7 @@ async fn evaluate_current(
                 .observation
                 .configuration
                 .rule_source(Some(source_index))
-                .map(|(_, _, source)| source.expression)
-                .filter(|expression| !expression.is_empty())
+                .and_then(|(_, _, source)| display_rule_expression(&source.expression))
                 .unwrap_or_else(|| {
                     router.configured_rule_expression(&compiled.conditions, &configured.condition)
                 });
@@ -351,8 +350,8 @@ pub(super) async fn rules(
             }
             if let Some((source, expression)) = source(Some(source_index)) {
                 rule.source = Some(source);
-                if !expression.is_empty() {
-                    rule.expression = expression;
+                if let Some(formatted) = display_rule_expression(&expression) {
+                    rule.expression = formatted;
                 }
             }
         }
@@ -487,3 +486,229 @@ fn unavailable(id: &RequestId) -> ApiError {
 
 #[cfg(all(unix, feature = "ebpf", test))]
 mod tests;
+
+/// Format a stored rule source expression for `/api/v1/rules` and `/api/v1/routing/trace`.
+///
+/// JSON route rule objects (indexed by `honk_config::json_edit`) are rendered in
+/// `sing-box` `DefaultRule.String()` / `LogicalRule.String()` style (`key=val`,
+/// `key=[v1 v2]`, `&&`/`||`, `!(...)`), omitting action/outbound fields that are
+/// already carried in dedicated response fields. Non-JSON expressions pass through.
+fn display_rule_expression(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('{')
+        && let Ok(value) = serde_json::from_str::<Value>(trimmed)
+    {
+        return format_json_rule_expression(&value, false);
+    }
+    Some(trimmed.to_owned())
+}
+
+fn format_json_rule_expression(value: &Value, nested: bool) -> Option<String> {
+    let obj = value.as_object()?;
+    let invert = obj.get("invert").and_then(Value::as_bool).unwrap_or(false);
+    let is_logical = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("logical"));
+    let body = if is_logical {
+        let op = match obj.get("mode").and_then(Value::as_str) {
+            Some(mode) if mode.eq_ignore_ascii_case("or") => " || ",
+            _ => " && ",
+        };
+        let raw_rules = obj.get("rules").and_then(Value::as_array)?;
+        let mut sub_rules = Vec::with_capacity(raw_rules.len());
+        for sub in raw_rules {
+            // Do not silently drop a sub-rule we cannot format; fall back to the
+            // compiled router expression instead.
+            sub_rules.push(format_json_rule_expression(sub, true)?);
+        }
+        if sub_rules.is_empty() {
+            return None;
+        }
+        let joined = sub_rules.join(op);
+        if nested && !invert && sub_rules.len() > 1 {
+            format!("({joined})")
+        } else {
+            joined
+        }
+    } else {
+        let mut items = Vec::new();
+        for (key, val) in obj {
+            if is_rule_action_or_meta_key(key) {
+                continue;
+            }
+            if key == "not" {
+                let not_obj = val.as_object()?;
+                for (nk, nv) in not_obj {
+                    if is_rule_action_or_meta_key(nk) {
+                        continue;
+                    }
+                    if let Some(formatted) = format_rule_item(nk, nv) {
+                        items.push(format!("!({formatted})"));
+                    }
+                }
+                continue;
+            }
+            if let Some(formatted) = format_rule_item(key, val) {
+                items.push(formatted);
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
+        items.join(" ")
+    };
+    if invert {
+        Some(format!("!({body})"))
+    } else {
+        Some(body)
+    }
+}
+
+fn is_rule_action_or_meta_key(key: &str) -> bool {
+    key.starts_with('_')
+        || matches!(
+            key,
+            "outbound"
+                | "action"
+                | "must"
+                | "priority"
+                | "name"
+                | "mark"
+                | "invert"
+                | "type"
+                | "mode"
+                | "rules"
+                | "override_address"
+                | "override_port"
+                | "timeout"
+                | "sniffer"
+                | "strategy"
+                | "disable_cache"
+                | "rewrite_ttl"
+                | "client_subnet"
+                | "method"
+                | "no_drop"
+        )
+}
+
+fn format_rule_item(key: &str, value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Bool(true) => Some(format!("{key}=true")),
+        Value::Bool(false) => None,
+        Value::Number(n) => Some(format!("{key}={n}")),
+        Value::String(s) if !s.is_empty() => Some(format!("{key}={s}")),
+        Value::String(_) => None,
+        Value::Array(arr) => {
+            let parts: Vec<String> = arr.iter().filter_map(format_scalar_item).collect();
+            match parts.as_slice() {
+                [] => None,
+                [single] => Some(format!("{key}={single}")),
+                many => Some(format!("{key}=[{}]", many.join(" "))),
+            }
+        }
+        Value::Object(_) => Some(format!("{key}={value}")),
+    }
+}
+
+fn format_scalar_item(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::display_rule_expression;
+
+    #[test]
+    fn formats_default_json_rules_in_sing_box_style() {
+        assert_eq!(
+            display_rule_expression(
+                r#"{"ip_cidr":["100.64.0.0/10","fd7a:115c:a1e0::/48"],"outbound":"Tailscale"}"#
+            )
+            .as_deref(),
+            Some("ip_cidr=[100.64.0.0/10 fd7a:115c:a1e0::/48]")
+        );
+        assert_eq!(
+            display_rule_expression(r#"{"network":"udp","outbound":"block","port":443}"#)
+                .as_deref(),
+            Some("network=udp port=443")
+        );
+        assert_eq!(
+            display_rule_expression(r#"{"rule_set":["geosite/google"],"outbound":"Google"}"#)
+                .as_deref(),
+            Some("rule_set=geosite/google")
+        );
+    }
+
+    #[test]
+    fn formats_logical_and_inverted_json_rules() {
+        assert_eq!(
+            display_rule_expression(
+                r#"{"mode":"and","outbound":"direct","rules":[{"ip_cidr":["127.0.0.0/8","10.0.0.0/8"]},{"invert":true,"port":53}],"type":"logical"}"#
+            )
+            .as_deref(),
+            Some("ip_cidr=[127.0.0.0/8 10.0.0.0/8] && !(port=53)")
+        );
+        assert_eq!(
+            display_rule_expression(
+                r#"{"invert":true,"mode":"or","outbound":"Proxy","rules":[{"domain":["a.com"]},{"rule_set":["s1","s2"]}],"type":"logical"}"#
+            )
+            .as_deref(),
+            Some("!(domain=a.com || rule_set=[s1 s2])")
+        );
+        assert_eq!(
+            display_rule_expression(
+                r#"{"mode":"and","outbound":"Proxy","rules":[{"mode":"or","rules":[{"port":1},{"port":2}],"type":"logical"},{"network":"udp"}],"type":"logical"}"#
+            )
+            .as_deref(),
+            Some("(port=1 || port=2) && network=udp")
+        );
+        assert_eq!(
+            display_rule_expression(
+                r#"{"mode":"and","outbound":"Proxy","rules":[{"port":53},{"_comment":"empty"}],"type":"logical"}"#
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn skips_metadata_and_formats_honk_not_blocks() {
+        assert_eq!(
+            display_rule_expression(
+                r#"{"name":"lan","mark":5,"_comment":"why","port":53,"outbound":"direct"}"#
+            )
+            .as_deref(),
+            Some("port=53")
+        );
+        assert_eq!(
+            display_rule_expression(r#"{"_comment":"catch-all","outbound":"block"}"#),
+            None
+        );
+        assert_eq!(
+            display_rule_expression(
+                r#"{"domain_regex":["a->b#c"],"not":{"port":["53"],"network":"udp"},"outbound":"direct"}"#
+            )
+            .as_deref(),
+            Some("domain_regex=a->b#c !(network=udp) !(port=53)")
+        );
+    }
+
+    #[test]
+    fn passes_through_plain_expressions_and_falls_back_on_empty_json() {
+        assert_eq!(
+            display_rule_expression("dip(10.0.0.0/8)").as_deref(),
+            Some("dip(10.0.0.0/8)")
+        );
+        assert_eq!(display_rule_expression(r#"{"outbound":"direct"}"#), None);
+        assert_eq!(display_rule_expression("   "), None);
+    }
+}

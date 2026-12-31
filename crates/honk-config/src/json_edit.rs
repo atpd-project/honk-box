@@ -548,6 +548,9 @@ pub fn source_indices(
         if let Some(routing) = root.get("routing").or_else(|| root.get("route")) {
             if let Some(rules) = routing.get("rules").and_then(Value::as_array) {
                 for rule in rules {
+                    if is_non_routing_action_rule(rule) {
+                        continue;
+                    }
                     result.rules.push(RuleSourceLocation {
                         source_index,
                         bytes: 0..0,
@@ -647,6 +650,15 @@ pub fn source_indices(
     }
 
     Ok((groups, result))
+}
+
+fn is_non_routing_action_rule(rule: &Value) -> bool {
+    rule.get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|action| {
+            matches!(action, "sniff" | "resolve" | "hijack-dns" | "route-options")
+        })
 }
 
 fn compact_rule_display(rule: &Value) -> String {

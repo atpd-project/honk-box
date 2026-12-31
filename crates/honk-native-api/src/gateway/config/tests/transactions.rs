@@ -41,8 +41,16 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
     );
     let before = fixture.get("/api/v1/rules").await;
     assert_eq!(before["rules"][0]["source"]["file"], "auth.json");
+    assert_eq!(
+        before["rules"][0]["expression"],
+        "process_name=credential-source-process"
+    );
     assert_eq!(before["rules"][1]["outbound"], "direct");
     assert_eq!(before["rules"][1]["must"], true);
+    assert_eq!(
+        before["rules"][1]["expression"],
+        "domain_regex=a->b#c !(port=53)"
+    );
     assert_eq!(before["rules"][1]["source"]["line"], 1);
     let rule_source = &before["rules"][1]["source"];
     assert_eq!(rule_source["file"], "locked.json");
@@ -125,6 +133,10 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
             .unwrap()
             .contains("853")
     );
+    assert_eq!(
+        after["rules"][1]["expression"],
+        "domain_regex=a->b#c !(port=853)"
+    );
     let traced_after = ok(trace().send().await.unwrap()).await;
     assert_eq!(traced_after["generation_id"], after["generation_id"]);
     assert_eq!(
@@ -135,6 +147,58 @@ async fn rule_details_use_accepted_expressions_without_exposing_source_content()
         traced_after["evaluations"][0]["rules"][1]["conditions"][1]["expression"],
         r#"!dport(853)"#
     );
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn rules_and_trace_align_sources_when_leading_sniff_action_rule_is_present() {
+    let fixture = Fixture::new_custom(Access::Metadata, false, |_, files| {
+        files.insert(
+            "locked.json",
+            serde_json::to_string_pretty(&json!({
+                "route": {
+                    "rules": [
+                        { "action": "sniff" },
+                        {
+                            "name": "dns-direct",
+                            "mark": 7,
+                            "_comment": "skip-me",
+                            "port": 53,
+                            "outbound": "direct"
+                        },
+                        {
+                            "domain": ["example.com"],
+                            "outbound": "block"
+                        }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+    })
+    .await;
+
+    let rules = fixture.get("/api/v1/rules").await;
+    assert_eq!(rules["rules"][0]["outbound"], "direct");
+    assert_eq!(rules["rules"][0]["expression"], "port=53");
+    assert_eq!(rules["rules"][0]["source"]["file"], "locked.json");
+    assert_eq!(rules["rules"][1]["outbound"], "block");
+    assert_eq!(rules["rules"][1]["expression"], "domain=example.com");
+    assert_eq!(rules["rules"][1]["source"]["file"], "locked.json");
+
+    let traced = ok(fixture
+        .request(Method::POST, "/api/v1/routing/trace")
+        .json(&json!({
+            "input": {"network": "tcp", "domain": "example.com", "dst_port": 443},
+            "resolve": "none"
+        }))
+        .send()
+        .await
+        .unwrap())
+    .await;
+    let evaluated = &traced["evaluations"][0]["rules"];
+    assert_eq!(evaluated[0]["expression"], "port=53");
+    assert_eq!(evaluated[1]["expression"], "domain=example.com");
     fixture.shutdown().await;
 }
 
