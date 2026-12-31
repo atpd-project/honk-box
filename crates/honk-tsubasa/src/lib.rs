@@ -12,6 +12,7 @@ pub mod datagram;
 pub mod link;
 pub mod multipath;
 pub mod mux;
+mod mux_wire;
 pub mod psk_cache;
 pub mod server;
 pub mod sliding_fec;
