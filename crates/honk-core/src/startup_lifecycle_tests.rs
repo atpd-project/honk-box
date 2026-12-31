@@ -785,24 +785,22 @@ fn masque_endpoint_names_wireguard_shared_engine() {
 }
 
 #[test]
-fn clash_api_non_default_field_requires_feature() {
-    let config = serde_json::json!({
-        "experimental": {
-            "clash_api": {
-                "default_mode": "Direct"
-            }
-        }
-    });
+fn clash_api_settings_other_than_modes_require_the_feature() {
     let without = CompiledFeatures {
         clash_api: false,
         ..ROOTED_ANDROID
     };
+    let config = |clash_api| serde_json::json!({ "experimental": { "clash_api": clash_api } });
+    let modes = config(serde_json::json!({ "default_mode": "Work", "mode_list": ["Work"] }));
+    assert_eq!(admission(&without, modes), Ok(()));
+
+    let secret = config(serde_json::json!({ "secret": "x", "mode_list": ["Work"] }));
     assert!(
-        admission(&without, config.clone())
+        admission(&without, secret.clone())
             .unwrap_err()
             .contains("clash_api")
     );
-    assert_eq!(admission(&ROOTED_ANDROID, config), Ok(()));
+    assert_eq!(admission(&ROOTED_ANDROID, secret), Ok(()));
 }
 
 #[test]
