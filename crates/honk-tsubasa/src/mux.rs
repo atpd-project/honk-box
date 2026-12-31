@@ -23,16 +23,11 @@ use tokio::sync::{Notify, mpsc};
 use crate::Error;
 use crate::conn_window::{ConnRecvWindow, ConnSendWindow};
 use crate::datagram::{DatagramReassembler, TsubasaDatagram};
-pub use crate::mux_wire::{AcceptedFlow, random_token};
-use crate::mux_wire::{encode_report_only, frame_approx_len};
+pub use crate::mux_wire::{
+    AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
+};
+use crate::mux_wire::{RESET_STOPPED, encode_report_only, frame_approx_len, streams_in};
 use crate::stream::{StreamState, TsubasaStream};
-
-/// Reset code: remote dial failed (§10).
-pub const RESET_DIAL_FAILED: u8 = 1;
-/// Reset code: not given / policy refusal (§10).
-pub const RESET_NOT_GIVEN: u8 = 5;
-/// Reset code: no address / invalid target (§10).
-pub const RESET_NO_ADDRESS: u8 = 6;
 
 const STRIPE_MAX_PACKETS: usize = 8;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
@@ -163,6 +158,7 @@ impl StreamMux {
             tcp_streams: HashMap::new(),
             early_tcp_streams: BTreeMap::new(),
             udp_streams: HashMap::new(),
+            unwanted: BTreeSet::new(),
             pending_early_dgrams: HashMap::new(),
             tx_next_pn: 1,
             tx_dgram_seq: 0,
@@ -331,6 +327,8 @@ pub struct MuxDriver {
     accept_tx: Option<mpsc::UnboundedSender<AcceptedFlow>>,
     tcp_streams: HashMap<u64, Arc<Mutex<StreamState>>>,
     udp_streams: HashMap<u64, UdpStreamEntry>,
+    /// Dropped TCP streams the peer still sends to.
+    unwanted: BTreeSet<u64>,
     /// TCP streams whose data overtook their `OPEN`. The data is already acknowledged, so the
     /// peer will not send it again.
     early_tcp_streams: BTreeMap<u64, StreamState>,
@@ -564,6 +562,7 @@ impl MuxDriver {
 
         // 1. Check RTO retransmissions.
         self.check_retransmits();
+        self.stop_unwanted_streams();
 
         // 2. Emit queued control frames first (OPEN/MAXDATA/RESET must precede datagrams/data).
         while self.token != 0 && !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
@@ -1006,7 +1005,10 @@ impl MuxDriver {
                     let end = offset.saturating_add(data.len() as u64);
                     if let Some(st) = self.tcp_streams.get(&id) {
                         let unread = st.lock().push_incoming(offset, data, fin);
-                        self.give_back(unread);
+                        if unread > 0 {
+                            self.unwanted.insert(id);
+                            self.give_back(unread);
+                        }
                     } else if let Some(unread) = self.conn_recv.late_data(id, end) {
                         self.give_back(unread);
                     } else if self.accept_tx.is_some() && !self.udp_streams.contains_key(&id) {
@@ -1353,6 +1355,37 @@ impl MuxDriver {
         }
         self.recent_tx_stripes.insert(stripe.first_pn, stripe);
         Ok(())
+    }
+
+    /// Reset dropped streams the peer still sends to, but only once it has everything we wrote:
+    /// a RESET that overtakes the last resend would make it discard that data.
+    fn stop_unwanted_streams(&mut self) {
+        if self.unwanted.is_empty() {
+            return;
+        }
+        let unacked = self.unacked.values().flat_map(|u| &u.frames);
+        let sending = streams_in(unacked.chain(&self.pending_data));
+        for id in std::mem::take(&mut self.unwanted) {
+            if sending.contains(&id) {
+                self.unwanted.insert(id);
+                continue;
+            }
+            let Some(st) = self.tcp_streams.get(&id) else {
+                continue;
+            };
+            let (finished, high) = {
+                let st = st.lock();
+                (st.recv_fin_offset.is_some(), st.recv_high)
+            };
+            if !finished {
+                self.tcp_streams.remove(&id);
+                self.conn_recv.retire(id, high);
+                self.pending_control.push_back(StreamFrame::Reset {
+                    id,
+                    code: RESET_STOPPED,
+                });
+            }
+        }
     }
 
     fn check_retransmits(&mut self) {

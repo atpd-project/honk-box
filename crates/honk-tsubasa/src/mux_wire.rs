@@ -1,5 +1,7 @@
 //! Pure stream-mux wire encoding and length-estimation helpers.
 
+use std::collections::BTreeSet;
+
 use honk_proto_tsubasa::stream_wire::{StreamFrame, StreamPacket, StreamReportHeader};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use rand::RngExt as _;
@@ -7,6 +9,16 @@ use rand::RngExt as _;
 use crate::Error;
 use crate::datagram::TsubasaDatagram;
 use crate::stream::TsubasaStream;
+
+/// Reset code: remote dial failed (§10).
+pub const RESET_DIAL_FAILED: u8 = 1;
+/// Reset code: not given / policy refusal (§10).
+pub const RESET_NOT_GIVEN: u8 = 5;
+/// Reset code: no address / invalid target (§10).
+pub const RESET_NO_ADDRESS: u8 = 6;
+
+/// Reset code: still sending to a stream nobody reads any more, as mihomo has it.
+pub(crate) const RESET_STOPPED: u8 = 4;
 
 /// Accepted incoming stream or datagram flow produced by [`crate::mux::MuxDriver`].
 pub enum AcceptedFlow {
@@ -55,4 +67,14 @@ pub(crate) fn frame_approx_len(frame: &StreamFrame) -> usize {
         StreamFrame::Open { target, .. } => 8 + target.len(),
         _ => 16,
     }
+}
+
+/// IDs of the streams `frames` carry data or a FIN of.
+pub(crate) fn streams_in<'a>(frames: impl Iterator<Item = &'a StreamFrame>) -> BTreeSet<u64> {
+    frames
+        .filter_map(|f| match f {
+            StreamFrame::Stream { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect()
 }

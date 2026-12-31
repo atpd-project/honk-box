@@ -113,6 +113,36 @@ async fn dropped_uploads_do_not_block_the_session() {
     shutdown.cancel();
 }
 
+/// Without this a server would hold a cancelled download, and its connection to the target, until
+/// the session ends.
+#[tokio::test]
+async fn a_dropped_stream_stops_its_sender_and_still_delivers() {
+    const LEN: usize = 32 * 1024;
+    let (client, mut accepted, shutdown) = session().await;
+    // Drop the stream while the sender is running, and once the stream window has stopped it.
+    for wait in [Duration::ZERO, Duration::from_millis(500)] {
+        let mut stream = client.open_tcp("a.example:80").await.unwrap();
+        let (_, server) = accepted.recv().await.unwrap();
+        let (mut rx, tx) = tokio::io::split(server);
+        let sender = tokio::spawn(write_forever(tx));
+        stream.read_u8().await.unwrap();
+        tokio::time::sleep(wait).await;
+        stream.write_all(&vec![5; LEN]).await.unwrap();
+        drop(stream);
+
+        tokio::time::timeout(LIMIT, sender)
+            .await
+            .expect("the sender must learn that nobody reads")
+            .unwrap();
+        let mut got = Vec::new();
+        rx.read_to_end(&mut got)
+            .await
+            .expect("a clean end, not the RESET");
+        assert_eq!(got.len(), LEN, "what was written before the drop arrives");
+    }
+    shutdown.cancel();
+}
+
 fn driver_pair() -> (
     StreamMux,
     MuxDriver,
@@ -170,7 +200,8 @@ async fn reset_streams_return_their_unread_data() {
     for sender_resets in [true, false] {
         let (mux, mut client, mut server, mut accepted) = driver_pair();
         let mut kept = Vec::new();
-        for i in 0..ENDED_EARLY {
+        // One burst per stream is unread at the RESET, so it takes more streams to add up.
+        for i in 0..3 * ENDED_EARLY {
             let mut upload = mux.open_tcp("a.example:80").unwrap();
             exchange(&mut client, &mut server);
             let Ok(AcceptedFlow::Tcp { stream, .. }) = accepted.try_recv() else {
@@ -211,4 +242,61 @@ async fn reset_that_overtakes_its_open_wins() {
         accepted.try_recv().is_err(),
         "the client has already given up on this stream"
     );
+}
+
+#[tokio::test]
+async fn a_dropped_stream_resends_its_data_before_the_reset() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let mut upload = mux.open_tcp("a.example:80").unwrap();
+    exchange(&mut client, &mut server);
+    let Ok(AcceptedFlow::Tcp { mut stream, .. }) = accepted.try_recv() else {
+        panic!("expected a TCP flow");
+    };
+
+    upload.write_all(b"request").await.unwrap();
+    assert!(!client.poll_outbound().unwrap().is_empty(), "lost packet");
+    drop(upload);
+    stream.write_all(b"answer").await.unwrap();
+    for _ in 0..60 {
+        exchange(&mut client, &mut server);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let mut got = Vec::new();
+    stream.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, b"request");
+    assert!(
+        stream.write_all(b"more").await.is_err(),
+        "the RESET follows once the request has arrived"
+    );
+}
+
+#[tokio::test]
+async fn a_reset_wakes_a_writer_waiting_for_the_connection_window() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let mut unread = Vec::new();
+    for _ in 0..CONN_WINDOW / STREAM_WINDOW {
+        let mut upload = mux.open_tcp("a.example:80").unwrap();
+        fill(&mut upload).await;
+        unread.push(upload);
+    }
+    let mut blocked = mux.open_tcp("b.example:80").unwrap();
+    let writer = tokio::spawn(async move { blocked.write_all(b"request").await });
+    for _ in 0..8 {
+        exchange(&mut client, &mut server);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!writer.is_finished(), "the connection window is used up");
+
+    while let Ok(AcceptedFlow::Tcp { target, stream }) = accepted.try_recv() {
+        if target == "b.example:80" {
+            stream.reset(RESET_NOT_GIVEN);
+        }
+        unread.push(stream);
+    }
+    exchange(&mut client, &mut server);
+    let result = tokio::time::timeout(LIMIT, writer)
+        .await
+        .expect("the writer must learn about the RESET");
+    assert!(result.unwrap().is_err());
 }

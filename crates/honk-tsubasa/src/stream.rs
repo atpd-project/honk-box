@@ -260,17 +260,18 @@ impl AsyncRead for TsubasaStream {
             return Poll::Ready(Ok(()));
         }
 
+        // A RESET after the FIN only stops our sending: what we received is complete.
+        if let Some(fin_off) = st.recv_fin_offset
+            && st.recv_next_offset >= fin_off
+        {
+            return Poll::Ready(Ok(())); // EOF
+        }
+
         if let Some(code) = st.reset_code {
             return Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::ConnectionReset,
                 format!("tsubasa stream reset by peer (code {code})"),
             )));
-        }
-
-        if let Some(fin_off) = st.recv_fin_offset
-            && st.recv_next_offset >= fin_off
-        {
-            return Poll::Ready(Ok(())); // EOF
         }
 
         if st.closed {
@@ -319,6 +320,7 @@ impl AsyncWrite for TsubasaStream {
 
         let granted = self.conn_window.try_reserve(want as u64, cx.waker());
         if granted == 0 {
+            st.write_waker = Some(cx.waker().clone()); // for a RESET
             return Poll::Pending;
         }
 
