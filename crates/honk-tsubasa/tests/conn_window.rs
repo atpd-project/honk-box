@@ -1,0 +1,214 @@
+//! Streams that end early must not use up the connection window.
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use honk_proto_tsubasa::crypto::Role;
+use honk_tsubasa::mux::{AcceptedFlow, MuxDriver};
+use honk_tsubasa::{
+    ClientConfig, DefaultUdpSocketFactory, IncomingStream, RESET_NOT_GIVEN, ServerConfig,
+    StreamMux, TsubasaClient, TsubasaServer, TsubasaStream,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+const STREAM_WINDOW: u64 = 64 * 1024;
+const CONN_WINDOW: u64 = 256 * 1024;
+/// More than the connection window holds, at one stream window each.
+const ENDED_EARLY: usize = 8;
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// A connected client and the streams its server accepts.
+async fn session() -> (
+    TsubasaClient,
+    mpsc::UnboundedReceiver<(String, TsubasaStream)>,
+    CancellationToken,
+) {
+    let sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .await
+        .unwrap();
+    let mut client_cfg = ClientConfig::new(sock.local_addr().unwrap(), "pw");
+    client_cfg.stream_window = STREAM_WINDOW;
+    client_cfg.conn_window = CONN_WINDOW;
+    let mut server_cfg = ServerConfig::new(vec![("user".into(), "pw".into())]);
+    server_cfg.stream_window = STREAM_WINDOW;
+    server_cfg.conn_window = CONN_WINDOW;
+
+    let (accept_tx, accept_rx) = mpsc::unbounded_channel();
+    let shutdown = CancellationToken::new();
+    let stop = shutdown.clone();
+    tokio::spawn(async move {
+        let handler = move |incoming| {
+            let accept_tx = accept_tx.clone();
+            async move {
+                if let IncomingStream::Tcp { target, stream, .. } = incoming {
+                    let _ = accept_tx.send((target, stream));
+                }
+            }
+        };
+        let _ = TsubasaServer::new(server_cfg)
+            .serve(vec![Arc::new(sock)], handler, stop)
+            .await;
+    });
+    let client = TsubasaClient::new(client_cfg, Arc::new(DefaultUdpSocketFactory));
+    (client, accept_rx, shutdown)
+}
+
+/// Write until the peer refuses more.
+async fn write_forever(mut stream: impl AsyncWriteExt + Unpin) {
+    while stream.write_all(&[7; 4096]).await.is_ok() {}
+}
+
+/// Send 512 KiB, twice the connection window, from `tx` to `rx`.
+async fn assert_transfer(mut tx: TsubasaStream, mut rx: TsubasaStream) {
+    const LEN: usize = 512 * 1024;
+    let send = async {
+        tx.write_all(&vec![9; LEN]).await.unwrap();
+        tx.shutdown().await.unwrap();
+    };
+    let mut got = Vec::new();
+    let receive = async { rx.read_to_end(&mut got).await.unwrap() };
+    let (_, len) = tokio::time::timeout(LIMIT, async { tokio::join!(send, receive) })
+        .await
+        .expect("streams that ended early must not block this one");
+    assert_eq!(len, LEN);
+}
+
+#[tokio::test]
+async fn cancelled_downloads_do_not_block_the_session() {
+    let (client, mut accepted, shutdown) = session().await;
+    for _ in 0..ENDED_EARLY {
+        let mut download = client.open_tcp("a.example:80").await.unwrap();
+        let (_, stream) = accepted.recv().await.unwrap();
+        tokio::spawn(write_forever(stream));
+        tokio::time::timeout(LIMIT, download.read_u8())
+            .await
+            .expect("earlier cancelled downloads must not block this one")
+            .unwrap();
+    }
+    let rx = client.open_tcp("b.example:80").await.unwrap();
+    let (_, tx) = accepted.recv().await.unwrap();
+    assert_transfer(tx, rx).await;
+    shutdown.cancel();
+}
+
+#[tokio::test]
+async fn dropped_uploads_do_not_block_the_session() {
+    let (client, mut accepted, shutdown) = session().await;
+    for _ in 0..ENDED_EARLY {
+        let upload = client.open_tcp("a.example:80").await.unwrap();
+        tokio::spawn(write_forever(upload));
+        let (_, mut stream) = accepted.recv().await.unwrap();
+        tokio::time::timeout(LIMIT, stream.read_u8())
+            .await
+            .expect("earlier dropped uploads must not block this one")
+            .unwrap();
+    }
+    let tx = client.open_tcp("b.example:80").await.unwrap();
+    let (_, rx) = accepted.recv().await.unwrap();
+    assert_transfer(tx, rx).await;
+    shutdown.cancel();
+}
+
+fn driver_pair() -> (
+    StreamMux,
+    MuxDriver,
+    MuxDriver,
+    mpsc::UnboundedReceiver<AcceptedFlow>,
+) {
+    let (accept_tx, accept_rx) = mpsc::unbounded_channel();
+    let new_mux = |role, accept_tx| {
+        StreamMux::new(
+            role,
+            7,
+            1350,
+            false,
+            true,
+            STREAM_WINDOW,
+            CONN_WINDOW,
+            accept_tx,
+        )
+    };
+    let (mux, client) = new_mux(Role::Initiator, None);
+    let (_, server) = new_mux(Role::Responder, Some(accept_tx));
+    (mux, client, server, accept_rx)
+}
+
+/// Pass packets both ways until neither side has anything to send.
+fn exchange(a: &mut MuxDriver, b: &mut MuxDriver) {
+    loop {
+        let from_a = a.poll_outbound().unwrap();
+        let from_b = b.poll_outbound().unwrap();
+        if from_a.is_empty() && from_b.is_empty() {
+            return;
+        }
+        for pkt in from_a {
+            b.on_outer_packet(pkt).unwrap();
+        }
+        for pkt in from_b {
+            a.on_outer_packet(pkt).unwrap();
+        }
+    }
+}
+
+/// Write until flow control stops the stream; returns the bytes accepted.
+async fn fill(stream: &mut TsubasaStream) -> usize {
+    let mut sent = 0;
+    while let Ok(n) = tokio::time::timeout(Duration::from_millis(1), stream.write(&[7; 1024])).await
+    {
+        sent += n.unwrap();
+    }
+    sent
+}
+
+/// Either end resets each stream while data is unread, and the RESET overtakes queued data.
+#[tokio::test]
+async fn reset_streams_return_their_unread_data() {
+    for sender_resets in [true, false] {
+        let (mux, mut client, mut server, mut accepted) = driver_pair();
+        let mut kept = Vec::new();
+        for i in 0..ENDED_EARLY {
+            let mut upload = mux.open_tcp("a.example:80").unwrap();
+            exchange(&mut client, &mut server);
+            let Ok(AcceptedFlow::Tcp { stream, .. }) = accepted.try_recv() else {
+                panic!("expected a TCP flow");
+            };
+            let sent = fill(&mut upload).await;
+            assert_eq!(sent as u64, STREAM_WINDOW, "stream {i}");
+            // Some of it arrives before the RESET, the rest after it.
+            for pkt in client.poll_outbound().unwrap() {
+                server.on_outer_packet(pkt).unwrap();
+            }
+            if sender_resets {
+                upload.reset(RESET_NOT_GIVEN);
+            } else {
+                stream.reset(RESET_NOT_GIVEN);
+            }
+            for _ in 0..8 {
+                exchange(&mut client, &mut server);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            kept.push((upload, stream));
+        }
+    }
+}
+
+#[tokio::test]
+async fn reset_that_overtakes_its_open_wins() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let stream = mux.open_tcp("a.example:80").unwrap();
+    let open = client.poll_outbound().unwrap();
+    stream.reset(RESET_NOT_GIVEN);
+    let reset = client.poll_outbound().unwrap();
+    assert!(!open.is_empty() && !reset.is_empty());
+    for pkt in reset.into_iter().chain(open) {
+        server.on_outer_packet(pkt).unwrap();
+    }
+    assert!(
+        accepted.try_recv().is_err(),
+        "the client has already given up on this stream"
+    );
+}

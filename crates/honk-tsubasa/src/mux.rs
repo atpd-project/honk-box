@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use tokio::sync::{Notify, mpsc};
 
 use crate::Error;
-use crate::conn_window::ConnSendWindow;
+use crate::conn_window::{ConnRecvWindow, ConnSendWindow};
 use crate::datagram::{DatagramReassembler, TsubasaDatagram};
 pub use crate::mux_wire::{AcceptedFlow, random_token};
 use crate::mux_wire::{encode_report_only, frame_approx_len};
@@ -151,12 +151,10 @@ impl StreamMux {
             fec,
             use_datagram_packet,
             stream_window,
-            conn_window_size,
             max_stream_chunk,
             max_dgram_chunk,
             conn_window,
-            conn_recv_consumed: 0,
-            conn_recv_window_sent: conn_window_size,
+            conn_recv: ConnRecvWindow::new(conn_window_size),
             cmd_tx,
             cmd_rx,
             wake,
@@ -322,12 +320,10 @@ pub struct MuxDriver {
     fec: bool,
     use_datagram_packet: bool,
     stream_window: u64,
-    conn_window_size: u64,
     max_stream_chunk: usize,
     max_dgram_chunk: usize,
     conn_window: Arc<ConnSendWindow>,
-    conn_recv_consumed: u64,
-    conn_recv_window_sent: u64,
+    conn_recv: ConnRecvWindow,
     cmd_tx: mpsc::UnboundedSender<MuxCommand>,
     cmd_rx: mpsc::UnboundedReceiver<MuxCommand>,
     wake: Arc<Notify>,
@@ -403,7 +399,7 @@ impl MuxDriver {
                     });
                     self.pending_control.push_back(StreamFrame::MaxData {
                         id: 0,
-                        max: self.conn_recv_window_sent,
+                        max: self.conn_recv.advertised(),
                     });
                     self.pending_control.push_back(StreamFrame::MaxData {
                         id,
@@ -465,19 +461,12 @@ impl MuxDriver {
                         self.pending_control
                             .push_back(StreamFrame::MaxData { id, max });
                     }
-                    self.conn_recv_consumed += bytes;
-                    let new_conn_max = self.conn_recv_consumed + self.conn_window_size;
-                    let conn_threshold = (self.conn_window_size / 4).clamp(1, 128 * 1024);
-                    if new_conn_max.saturating_sub(self.conn_recv_window_sent) >= conn_threshold {
-                        self.conn_recv_window_sent = new_conn_max;
-                        self.pending_control.push_back(StreamFrame::MaxData {
-                            id: 0,
-                            max: new_conn_max,
-                        });
-                    }
+                    self.give_back(bytes);
                 }
                 MuxCommand::Reset { id, code } => {
-                    self.tcp_streams.remove(&id);
+                    let st = self.tcp_streams.remove(&id);
+                    self.conn_recv
+                        .retire(id, st.map_or(0, |st| st.lock().recv_high));
                     if let Some(u) = self.udp_streams.remove(&id) {
                         u.closed.store(true, Ordering::Release);
                     }
@@ -491,6 +480,14 @@ impl MuxDriver {
                     self.shutdown_all();
                 }
             }
+        }
+    }
+
+    /// Return `bytes` nobody has to pay for any more to the connection window.
+    fn give_back(&mut self, bytes: u64) {
+        if let Some(max) = self.conn_recv.consume(bytes) {
+            self.pending_control
+                .push_back(StreamFrame::MaxData { id: 0, max });
         }
     }
 
@@ -924,8 +921,11 @@ impl MuxDriver {
         for frame in frames {
             match frame {
                 StreamFrame::Open { id, target } => {
-                    if self.tcp_streams.contains_key(&id) || self.udp_streams.contains_key(&id) {
-                        continue; // idempotent on retransmit
+                    if self.tcp_streams.contains_key(&id)
+                        || self.udp_streams.contains_key(&id)
+                        || self.conn_recv.is_retired(id)
+                    {
+                        continue; // idempotent on retransmit, and never undoes a RESET
                     }
                     let Ok(target_str) = String::from_utf8(target) else {
                         self.pending_control.push_back(StreamFrame::Reset {
@@ -975,7 +975,7 @@ impl MuxDriver {
                         self.tcp_streams.insert(id, Arc::clone(&state));
                         self.pending_control.push_back(StreamFrame::MaxData {
                             id: 0,
-                            max: self.conn_recv_window_sent,
+                            max: self.conn_recv.advertised(),
                         });
                         self.pending_control.push_back(StreamFrame::MaxData {
                             id,
@@ -1003,16 +1003,26 @@ impl MuxDriver {
                     fin,
                     data,
                 } => {
+                    let end = offset.saturating_add(data.len() as u64);
                     if let Some(st) = self.tcp_streams.get(&id) {
-                        st.lock().push_incoming(offset, data, fin);
+                        let unread = st.lock().push_incoming(offset, data, fin);
+                        self.give_back(unread);
+                    } else if let Some(unread) = self.conn_recv.late_data(id, end) {
+                        self.give_back(unread);
                     } else if self.accept_tx.is_some() && !self.udp_streams.contains_key(&id) {
                         self.early_tcp_streams
                             .entry(id)
                             .or_insert_with(|| StreamState::new(self.stream_window))
                             .push_incoming(offset, data, fin);
-                        // Stream IDs grow, so the lowest is the likeliest to be reset already.
-                        if self.early_tcp_streams.len() > MAX_EARLY_TCP_STREAMS {
-                            self.early_tcp_streams.pop_first();
+                        if self.early_tcp_streams.len() > MAX_EARLY_TCP_STREAMS
+                            && let Some((id, mut st)) = self.early_tcp_streams.pop_first()
+                        {
+                            self.conn_recv.retire(id, st.recv_high);
+                            self.give_back(st.release_credit());
+                            self.pending_control.push_back(StreamFrame::Reset {
+                                id,
+                                code: RESET_DIAL_FAILED,
+                            });
                         }
                     }
                 }
@@ -1040,10 +1050,17 @@ impl MuxDriver {
                 }
                 StreamFrame::Reset { id, code } => {
                     tracing::debug!(stream_id = id, code, "tsubasa mux rx RESET");
-                    self.early_tcp_streams.remove(&id);
-                    if let Some(st) = self.tcp_streams.remove(&id) {
-                        st.lock().on_reset(code);
+                    let (mut high, mut unread) = (0, 0);
+                    if let Some(mut st) = self.early_tcp_streams.remove(&id) {
+                        (high, unread) = (st.recv_high, st.release_credit());
                     }
+                    if let Some(st) = self.tcp_streams.remove(&id) {
+                        let mut st = st.lock();
+                        st.on_reset(code);
+                        (high, unread) = (st.recv_high, st.release_credit());
+                    }
+                    self.conn_recv.retire(id, high);
+                    self.give_back(unread);
                     if let Some(u) = self.udp_streams.remove(&id) {
                         u.closed.store(true, Ordering::Release);
                         let _ = u.tx.send(Err(Error::StreamReset(code)));
