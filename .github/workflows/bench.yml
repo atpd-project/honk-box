@@ -390,41 +390,95 @@ jobs:
           # dispatches restore only and do not pollute the shared cache.
           save-if: ${{ github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
 
-      - name: Build the baseline honk-box.exe for the TUN benchmark
+      # The baseline exe is a pure function of (baseline SHA, profile,
+      # features that ref defines, rustc), so cache it under that exact
+      # key: repeat dispatches against the same baseline compile only the
+      # current branch. No restore-keys: a near-miss baseline is a wrong
+      # baseline. Caches saved on a feature branch are readable only from
+      # that branch; seed once from testing for cross-branch hits.
+      - name: Resolve the TUN baseline cache key
+        id: baseline
         if: ${{ inputs.tun_baseline }}
         shell: pwsh
         env:
           TUN_BASELINE: ${{ inputs.tun_baseline }}
-          CARGO_TARGET_DIR: ${{ github.workspace }}\target
         run: |
           git fetch --depth 1 origin "$env:TUN_BASELINE"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $src = Join-Path $env:RUNNER_TEMP "baseline-src"
-          git worktree add --detach $src FETCH_HEAD
+          $sha = git rev-parse FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location $src
           # Baseline refs predate the opt-in switch replan (#362/#363) to
           # varying degrees: enable whichever client-recipe features that
           # ref actually defines, and keep the historical bare build for
           # refs defining none of them. Log the recipe so reports from
           # different baselines stay comparable.
-          $manifest = Get-Content "crates\honk-box\Cargo.toml" -Raw
+          $manifest = git show "FETCH_HEAD:crates/honk-box/Cargo.toml" | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $baselineFeatures = @($env:WINDOWS_FEATURES -split "," | Where-Object { $manifest -match "(?m)^$_\s*=" })
-          if ($baselineFeatures.Count -gt 0) {
-            $featureArg = $baselineFeatures -join ","
-            Write-Host "Baseline build features: $featureArg"
-            cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features $featureArg
+          $featureArg = $baselineFeatures -join ","
+          function Get-ShortHash($text) {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+            $hash = [System.Security.Cryptography.SHA256]::HashData($bytes)
+            return [Convert]::ToHexString($hash).ToLower().Substring(0, 16)
+          }
+          $featuresHash = Get-ShortHash $featureArg
+          $rustcHash = Get-ShortHash (rustc -V | Out-String)
+          $profile = "${{ inputs.build_profile || 'release' }}"
+          $key = "bench-win-baseline-exe-v1-$sha-$profile-$featuresHash-$rustcHash"
+          Write-Host "Baseline $env:TUN_BASELINE = $sha, features: $(if ($featureArg) { $featureArg } else { '(none; legacy bare --no-default-features)' })"
+          Write-Host "Baseline cache key: $key"
+          echo "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          echo "features=$featureArg" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          echo "key=$key" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Restore the cached baseline honk-box.exe
+        id: baseline-cache
+        if: ${{ inputs.tun_baseline }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: baseline-bin-cache
+          key: ${{ steps.baseline.outputs.key }}
+
+      - name: Build the baseline honk-box.exe for the TUN benchmark
+        if: ${{ inputs.tun_baseline && steps.baseline-cache.outputs.cache-hit != 'true' }}
+        shell: pwsh
+        env:
+          BASELINE_SHA: ${{ steps.baseline.outputs.sha }}
+          BASELINE_FEATURES: ${{ steps.baseline.outputs.features }}
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
+        run: |
+          git fetch --depth 1 origin "$env:BASELINE_SHA"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $src = Join-Path $env:RUNNER_TEMP "baseline-src"
+          git worktree add --detach $src FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $src
+          if ($env:BASELINE_FEATURES) {
+            cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features --features $env:BASELINE_FEATURES
           } else {
-            Write-Host "Baseline build features: (none; legacy bare --no-default-features)"
             cargo build --locked --profile ${{ inputs.build_profile || 'release' }} -p honk-box --bin honk-box --no-default-features
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
-          $dst = Join-Path $env:RUNNER_TEMP "baseline-bin"
-          New-Item -ItemType Directory -Force -Path $dst | Out-Null
-          Copy-Item "target\${{ inputs.build_profile || 'release' }}\honk-box.exe" "$dst\honk-box.exe"
-          Copy-Item "$env:HONK_WINTUN_DLL" "$dst\wintun.dll"
-          echo "BASELINE_EXE=$dst\honk-box.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          New-Item -ItemType Directory -Force -Path baseline-bin-cache | Out-Null
+          Copy-Item "target\${{ inputs.build_profile || 'release' }}\honk-box.exe" "baseline-bin-cache\honk-box.exe"
+
+      - name: Save the baseline honk-box.exe to cache
+        if: ${{ inputs.tun_baseline && steps.baseline-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: baseline-bin-cache
+          key: ${{ steps.baseline.outputs.key }}
+
+      - name: Stage the baseline honk-box.exe
+        if: ${{ inputs.tun_baseline }}
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD "baseline-bin-cache\honk-box.exe"
+          if (!(Test-Path $exe)) { throw "baseline honk-box.exe missing at $exe" }
+          Copy-Item "$env:HONK_WINTUN_DLL" "baseline-bin-cache\wintun.dll" -Force
+          Write-Host "Baseline cache hit: ${{ steps.baseline-cache.outputs.cache-hit }}"
+          echo "BASELINE_EXE=$exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build unified honk-box.exe (Windows shipped recipe)
         shell: pwsh
