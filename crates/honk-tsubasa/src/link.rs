@@ -575,6 +575,14 @@ impl LinkSession {
             || elapsed >= Duration::from_millis(250)
     }
 
+    /// Owe the peer a path `Report` now if packets arrived since the last one.
+    ///
+    /// Called when a stream `TALLY` goes out: a v314 sender's congestion window
+    /// opens on path reports only, so the 250 ms interval alone keeps it shut.
+    pub fn owe_report(&mut self) {
+        self.report_due_now |= self.peer_reports_wanted_us > 0 && self.rx_bytes_since_report > 0;
+    }
+
     /// Emit a standalone `OuterFrame::None` packet carrying an outer path
     /// `Report` (`0x01`, §5.3) when due and not already piggybacked on TX traffic.
     pub fn poll_standalone_report(&mut self) -> Result<Option<Vec<u8>>, Error> {
@@ -1257,5 +1265,46 @@ mod tests {
         let highest = client.rx_highest_counter;
         client.open_outer(&older).unwrap();
         assert_eq!(client.rx_highest_counter, highest);
+    }
+
+    #[test]
+    fn owed_report_goes_before_the_interval() {
+        let (_, obfs_key) = derive_obfs_key_cached(b"owed-report-test-pw");
+        let session = |role| {
+            LinkSession::new(
+                7,
+                role,
+                None,
+                "127.0.0.1:39900".parse().unwrap(),
+                ObfsMode::None,
+                obfs_key.clone(),
+                local_caps(false),
+                &[0x11; 32],
+                &[0x22; 32],
+                None,
+                1400,
+            )
+            .unwrap()
+        };
+        let (mut client, mut server) = (session(Role::Initiator), session(Role::Responder));
+
+        client.owe_report();
+        assert!(!client.should_send_report(), "nothing has arrived yet");
+
+        client
+            .open_outer(&server.build_keepalive().unwrap())
+            .unwrap();
+        assert!(!client.should_send_report(), "the interval has not passed");
+        client.owe_report();
+        assert!(client.poll_standalone_report().unwrap().is_some());
+        client.owe_report();
+        assert!(!client.should_send_report(), "nothing new to report");
+
+        client.peer_reports_wanted_us = 0;
+        client
+            .open_outer(&server.build_keepalive().unwrap())
+            .unwrap();
+        client.owe_report();
+        assert!(!client.should_send_report(), "the peer wants no reports");
     }
 }
