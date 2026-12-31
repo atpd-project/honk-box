@@ -615,7 +615,7 @@ where
     // A pending codec can exhaust the copy task's budget before the timer is polled.
     tokio::select! {
         biased;
-        result = tokio::task::coop::unconstrained(copy) => result?,
+        result = copy => result?,
         () = tokio::task::unconstrained(cutoff) => (),
     }
     Ok((
