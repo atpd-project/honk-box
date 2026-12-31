@@ -519,10 +519,16 @@ mod tests {
     use crate::state::{StateDb, inspect_tailscale_state, save_tailscale_identity_with_timestamp};
 
     fn sample_identity_json(byte: u8, node_id: Option<u64>) -> Vec<u8> {
+        let m_priv = [byte; 32];
+        let m_pub = [byte.wrapping_add(1); 32];
+        let n_priv = [byte.wrapping_add(2); 32];
+        let n_pub = [byte.wrapping_add(3); 32];
+        let d_priv = [byte.wrapping_add(4); 32];
+        let d_pub = [byte.wrapping_add(5); 32];
         serde_json::to_vec(&serde_json::json!({
-            "machine": { "private": [byte; 32], "public": [byte.wrapping_add(1); 32] },
-            "node": { "private": [byte.wrapping_add(2); 32], "public": [byte.wrapping_add(3); 32] },
-            "disco": { "private": [byte.wrapping_add(4); 32], "public": [byte.wrapping_add(5); 32] },
+            "machine": { "private": m_priv, "public": m_pub },
+            "node": { "private": n_priv, "public": n_pub },
+            "disco": { "private": d_priv, "public": d_pub },
             "node_id": node_id,
         }))
         .unwrap()
