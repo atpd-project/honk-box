@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "run_id": 51261120775,
+    "workflow": "Stress Compare (AWS 20G Soft-Router)",
+    "branch": "testing",
+    "head_sha": "0a465df59cc4aa8e5394f731a3c3397e5cd3f827",
+    "event": "workflow_dispatch",
+    "created_at": "2026-12-23T05:58:12Z",
+    "updated_at": "2026-12-23T05:59:11Z",
+    "conclusion": "success",
+    "html_url": "https://github.com/atpd-project/honk-box/actions/runs/51261120775",
+    "jobs": [
+      {
+        "name": "honk vs sing-box / concord stress comparison",
+        "conclusion": "success",
+        "started_at": "2026-12-23T05:58:17Z",
+        "completed_at": "2026-12-23T05:59:10Z"
+      }
+    ],
+    "artifact": null,
+    "bench_data": "none: stress job landed on a non-AWS runner and re-dispatched (require_aws); no bench-router artifact was produced"
+  },
+  "scenarios": []
+}

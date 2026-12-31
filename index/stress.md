@@ -1,14 +1,32 @@
 # Linux 20G Stress Compare (`stress-compare.yml`)
 
-- **Runs**: `112` (valid: `112`)
+- **Runs**: `145` (valid: `112`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-31 | [`52876096218`](../runs/52876096218/summary.md) | `c9f03010` | - | - | - | no (empty scenarios) |
+| 2026-12-31 | [`52873176147`](../runs/52873176147/summary.md) | `a9030361` | - | - | - | no (empty scenarios) |
 | 2026-12-30 | [`52681013849`](../runs/52681013849/summary.md) | `7a5492b` | 54.27 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-30 | [`52680908749`](../runs/52680908749/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52680825043`](../runs/52680825043/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52680715634`](../runs/52680715634/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52680598764`](../runs/52680598764/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52680478820`](../runs/52680478820/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
 | 2026-12-30 | [`52673596122`](../runs/52673596122/summary.md) | `7a5492b` | 54.27 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-30 | [`52673500470`](../runs/52673500470/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52673381958`](../runs/52673381958/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52673272358`](../runs/52673272358/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
+| 2026-12-30 | [`52669716220`](../runs/52669716220/summary.md) | `7a5492b3` | - | - | - | no (empty scenarios) |
 | 2026-12-30 | [`52662381089`](../runs/52662381089/summary.md) | `7a5492b` | 54.27 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-27 | [`52126517774`](../runs/52126517774/summary.md) | `ef6b470` | 50.81 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-27 | [`52126421976`](../runs/52126421976/summary.md) | `ef6b470c` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52126327385`](../runs/52126327385/summary.md) | `ef6b470c` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52126238160`](../runs/52126238160/summary.md) | `ef6b470c` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52121286840`](../runs/52121286840/summary.md) | `ef6b470c` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52093671462`](../runs/52093671462/summary.md) | `be2102ab` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52089258432`](../runs/52089258432/summary.md) | `b9e5bc5a` | - | - | - | no (empty scenarios) |
+| 2026-12-27 | [`52085495256`](../runs/52085495256/summary.md) | `b9e5bc5a` | - | - | - | no (empty scenarios) |
 | 2026-12-27 | [`52065814326`](../runs/52065814326/summary.md) | `2033bb7` | 50.7 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-26 | [`51950894669`](../runs/51950894669/summary.md) | `749f816` | 49.46 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-26 | [`51950728070`](../runs/51950728070/summary.md) | `236e51e` | 49.46 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
@@ -23,14 +41,29 @@
 | 2026-12-25 | [`51827862447`](../runs/51827862447/summary.md) | `e789cb4` | 49.12 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-25 | [`51827755704`](../runs/51827755704/summary.md) | `c045d1f` | 49.12 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-25 | [`51821800014`](../runs/51821800014/summary.md) | `c045d1f` | 49.12 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-25 | [`51821705614`](../runs/51821705614/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51821601311`](../runs/51821601311/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51817019820`](../runs/51817019820/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816909400`](../runs/51816909400/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816817505`](../runs/51816817505/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816692975`](../runs/51816692975/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816580582`](../runs/51816580582/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816478973`](../runs/51816478973/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816366299`](../runs/51816366299/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816271866`](../runs/51816271866/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
 | 2026-12-25 | [`51816182467`](../runs/51816182467/summary.md) | `828dc7e` | 49.13 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-25 | [`51816175622`](../runs/51816175622/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
+| 2026-12-25 | [`51816091591`](../runs/51816091591/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
 | 2026-12-25 | [`51816067862`](../runs/51816067862/summary.md) | `f150b71` | 47.75 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-25 | [`51815983810`](../runs/51815983810/summary.md) | `c045d1f3` | - | - | - | no (empty scenarios) |
 | 2026-12-25 | [`51805620885`](../runs/51805620885/summary.md) | `828dc7e` | 49.13 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-25 | [`51788479634`](../runs/51788479634/summary.md) | `9b6deaf` | 49.13 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-25 | [`51694807175`](../runs/51694807175/summary.md) | `d83003a` | 48.64 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-23 | [`51442927086`](../runs/51442927086/summary.md) | `f150b71` | 47.75 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-23 | [`51362395200`](../runs/51362395200/summary.md) | `4b01a2d` | 47.71 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-23 | [`51261399353`](../runs/51261399353/summary.md) | `0a465df` | 47.59 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
+| 2026-12-23 | [`51261120775`](../runs/51261120775/summary.md) | `0a465df5` | - | - | - | no (empty scenarios) |
+| 2026-12-23 | [`51260982745`](../runs/51260982745/summary.md) | `0a465df5` | - | - | - | no (empty scenarios) |
 | 2026-12-23 | [`51214616936`](../runs/51214616936/summary.md) | `640b7e1` | 32.51 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-22 | [`51021353147`](../runs/51021353147/summary.md) | `b93b560` | 32.47 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-21 | [`50713124355`](../runs/50713124355/summary.md) | `2ce1517` | 32.66 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
