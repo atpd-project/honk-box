@@ -1,18 +1,27 @@
 //! TrustTunnel HTTP/3 (QUIC) server listener (`http3: true`).
 //!
 //! Binds UDP on the same address/port as the TCP HTTP/2 listener, reusing
-//! `crate::tls::build_quic_server_config` with ALPN `h3`. Supports Surge
-//! `h3=true` TCP-only `CONNECT` requests and `_udp2` multiplexed UDP.
+//! `crate::tls::build_quic_server_config` with ALPN `h3`. Uses direct `quinn`
+//! RFC 9114 framing (`read_chunks` + `write_vectored` / `write_all_chunks`)
+//! instead of `h3`/`h3-quinn` per-chunk framing to avoid single-connection
+//! backpressure stalls. Supports Surge `h3=true` TCP-only `CONNECT` requests
+//! and `_udp2` multiplexed UDP.
 
-use std::io;
+use std::io::{self, IoSlice};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bytes::{Buf, Bytes};
+use bytes::{Bytes, BytesMut};
 use honk_config::inbound::InboundTlsConfig;
 use honk_proto_trusttunnel::{ConnectTarget, parse_connect_authority, verify_request_auth};
-use http::{Method, Response, StatusCode};
+use honk_transport::h3_wire::h3::{
+    H3_STREAM_QPACK_DECODER, H3_STREAM_QPACK_ENCODER, client_preface, h3_headers_frame,
+    qpack_encode_response_fields, read_h3_response_headers,
+};
+use honk_transport::h3_wire::varint::write_varint;
+use honk_transport::tasks::AbortOnDrop;
+use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use quinn::{ServerConfig, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::task::JoinHandle;
@@ -116,14 +125,16 @@ pub(crate) fn spawn_h3(
     Ok((task, endpoint_handle))
 }
 
-async fn send_h3_status(
-    stream: &mut h3::server::RequestStream<h3_quinn::BidiStream<Bytes>, Bytes>,
-    status: StatusCode,
-) {
-    if let Ok(resp) = Response::builder().status(status).body(()) {
-        let _ = stream.send_response(resp).await;
-        let _ = stream.finish().await;
+async fn send_h3_status(send: &mut quinn::SendStream, status: StatusCode, finish: bool) -> bool {
+    let fields = qpack_encode_response_fields(&[(":status", status.as_str())]);
+    let frame = h3_headers_frame(&fields);
+    if send.write_all(&frame).await.is_err() {
+        return false;
     }
+    if finish {
+        let _ = send.finish();
+    }
+    true
 }
 
 async fn serve_h3_connection(
@@ -135,18 +146,39 @@ async fn serve_h3_connection(
     mut shutdown: crate::InboundShutdown,
 ) -> io::Result<()> {
     let peer = conn.remote_address();
-    let mut h3 = h3::server::builder()
-        .build::<_, Bytes>(h3_quinn::Connection::new(conn))
+
+    // RFC 9114 §6.2 server connection preface: control stream with SETTINGS
+    // (QPACK dynamic table capacity = 0, blocked streams = 0) + QPACK uni streams.
+    let mut control = conn.open_uni().await.map_err(io::Error::other)?;
+    control
+        .write_all(&client_preface())
+        .await
+        .map_err(io::Error::other)?;
+    let mut qpack_enc = conn.open_uni().await.map_err(io::Error::other)?;
+    qpack_enc
+        .write_all(&[H3_STREAM_QPACK_ENCODER as u8])
+        .await
+        .map_err(io::Error::other)?;
+    let mut qpack_dec = conn.open_uni().await.map_err(io::Error::other)?;
+    qpack_dec
+        .write_all(&[H3_STREAM_QPACK_DECODER as u8])
         .await
         .map_err(io::Error::other)?;
 
+    let uni_conn = conn.clone();
+    let _uni_drain = AbortOnDrop(honk_transport::tasks::spawn_owned(async move {
+        while let Ok(mut recv) = uni_conn.accept_uni().await {
+            let mut buf = [0u8; 512];
+            while matches!(recv.read(&mut buf).await, Ok(Some(_))) {}
+        }
+    }));
+
     loop {
-        let resolver = tokio::select! {
+        let (mut send, mut recv) = tokio::select! {
             _ = shutdown.cancelled() => return Ok(()),
-            res = h3.accept() => match res {
-                Ok(Some(r)) => r,
-                Ok(None) => break,
-                Err(err) => return Err(io::Error::other(err)),
+            res = conn.accept_bi() => match res {
+                Ok(pair) => pair,
+                Err(_) => break,
             },
         };
         let auth_headers = Arc::clone(&auth_headers);
@@ -155,23 +187,40 @@ async fn serve_h3_connection(
         let stream_tracker = tracker.clone();
         let stream_shutdown = shutdown.clone();
         tracker.spawn(async move {
-            let Ok((req, mut stream)) = resolver.resolve_request().await else {
+            let Ok(fields) = read_h3_response_headers(&mut recv).await else {
                 return;
             };
-            if req.method() != Method::CONNECT {
-                send_h3_status(&mut stream, StatusCode::METHOD_NOT_ALLOWED).await;
+            let mut method: Option<String> = None;
+            let mut authority: Option<String> = None;
+            let mut headers = HeaderMap::new();
+            for (name, value) in fields {
+                if name == ":method" {
+                    method = Some(value);
+                } else if name == ":authority" {
+                    authority = Some(value);
+                } else if !name.starts_with(':')
+                    && let (Ok(hn), Ok(hv)) = (
+                        HeaderName::from_bytes(name.as_bytes()),
+                        HeaderValue::from_str(&value),
+                    )
+                {
+                    headers.append(hn, hv);
+                }
+            }
+            if method.as_deref() != Some("CONNECT") {
+                send_h3_status(&mut send, StatusCode::METHOD_NOT_ALLOWED, true).await;
                 return;
             }
-            let Some(user_name) = verify_request_auth(req.headers(), &auth_headers) else {
-                send_h3_status(&mut stream, StatusCode::PROXY_AUTHENTICATION_REQUIRED).await;
+            let Some(user_name) = verify_request_auth(&headers, &auth_headers) else {
+                send_h3_status(&mut send, StatusCode::PROXY_AUTHENTICATION_REQUIRED, true).await;
                 return;
             };
-            let Some(authority) = req.uri().authority().map(|a| a.as_str()) else {
-                send_h3_status(&mut stream, StatusCode::BAD_REQUEST).await;
+            let Some(authority) = authority.as_deref() else {
+                send_h3_status(&mut send, StatusCode::BAD_REQUEST, true).await;
                 return;
             };
             let Ok(connect_target) = parse_connect_authority(authority) else {
-                send_h3_status(&mut stream, StatusCode::BAD_REQUEST).await;
+                send_h3_status(&mut send, StatusCode::BAD_REQUEST, true).await;
                 return;
             };
             let meta = InboundMeta {
@@ -199,88 +248,302 @@ async fn serve_h3_connection(
                     Ok(Box::new(relayed) as Box<dyn honk_adapter::AsyncReadWrite>)
                 }
                 ConnectTarget::Icmp => {
-                    send_h3_status(&mut stream, StatusCode::NOT_IMPLEMENTED).await;
+                    send_h3_status(&mut send, StatusCode::NOT_IMPLEMENTED, true).await;
                     return;
                 }
             };
             let Ok(outbound) = opened else {
-                send_h3_status(&mut stream, StatusCode::BAD_GATEWAY).await;
+                send_h3_status(&mut send, StatusCode::BAD_GATEWAY, true).await;
                 return;
             };
-            let Ok(resp) = Response::builder().status(StatusCode::OK).body(()) else {
-                return;
-            };
-            if stream.send_response(resp).await.is_err() {
+            if !send_h3_status(&mut send, StatusCode::OK, false).await {
                 return;
             }
 
-            let (h3_send, h3_recv) = stream.split();
             match honk_outbound::proxy::try_unwrap_plain_tcp(outbound) {
                 Ok((tcp, _guard)) => {
                     let (out_read, out_write) = tcp.into_split();
-                    relay_h3_bidirectional(out_read, out_write, h3_send, h3_recv, stream_shutdown)
-                        .await;
+                    relay_h3_direct_quinn(send, recv, out_read, out_write, stream_shutdown).await;
                 }
                 Err(outbound) => {
                     let (out_read, out_write) = tokio::io::split(outbound);
-                    relay_h3_bidirectional(out_read, out_write, h3_send, h3_recv, stream_shutdown)
-                        .await;
+                    relay_h3_direct_quinn(send, recv, out_read, out_write, stream_shutdown).await;
                 }
             }
         });
     }
+    drop((control, qpack_enc, qpack_dec));
     Ok(())
 }
 
-async fn relay_h3_bidirectional<R, W>(
+#[inline]
+fn decode_varint_prefix(buf: &[u8]) -> Option<u64> {
+    let first = *buf.first()?;
+    let need = 1usize << (first >> 6);
+    if buf.len() < need {
+        return None;
+    }
+    let mut val = u64::from(first & 0x3f);
+    for &b in &buf[1..need] {
+        val = (val << 8) | u64::from(b);
+    }
+    Some(val)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum H3FrameState {
+    Header {
+        is_data: Option<bool>,
+        stage: [u8; 8],
+        len: usize,
+    },
+    Data(u64),
+    Skip(u64),
+}
+
+impl H3FrameState {
+    const START: Self = Self::header(None);
+
+    const fn header(is_data: Option<bool>) -> Self {
+        Self::Header {
+            is_data,
+            stage: [0u8; 8],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn header_byte(self, byte: u8) -> Self {
+        let Self::Header {
+            is_data,
+            mut stage,
+            mut len,
+        } = self
+        else {
+            return self;
+        };
+        stage[len] = byte;
+        len += 1;
+        match (decode_varint_prefix(&stage[..len]), is_data) {
+            (None, _) => Self::Header {
+                is_data,
+                stage,
+                len,
+            },
+            (Some(frame_type), None) => Self::header(Some(frame_type == 0)),
+            (Some(0), Some(_)) => Self::START,
+            (Some(length), Some(true)) => Self::Data(length),
+            (Some(length), Some(false)) => Self::Skip(length),
+        }
+    }
+
+    /// Extracts zero-copy `DATA` payload slices from `chunk` into `out`.
+    fn strip_chunk(&mut self, chunk: &Bytes, out: &mut Vec<Bytes>) {
+        let mut off = 0usize;
+        let total = chunk.len();
+        while off < total {
+            match *self {
+                Self::Data(rem) => {
+                    let take = rem.min((total - off) as u64) as usize;
+                    out.push(chunk.slice(off..off + take));
+                    off += take;
+                    let left = rem - take as u64;
+                    *self = if left == 0 {
+                        Self::START
+                    } else {
+                        Self::Data(left)
+                    };
+                }
+                Self::Skip(rem) => {
+                    let take = rem.min((total - off) as u64) as usize;
+                    off += take;
+                    let left = rem - take as u64;
+                    *self = if left == 0 {
+                        Self::START
+                    } else {
+                        Self::Skip(left)
+                    };
+                }
+                Self::Header { .. } => {
+                    *self = self.header_byte(chunk[off]);
+                    off += 1;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn encode_h3_data_header(len: usize) -> Bytes {
+    let mut hdr = Vec::with_capacity(9);
+    hdr.push(0x00); // H3_FRAME_DATA
+    write_varint(&mut hdr, len as u64);
+    Bytes::from(hdr)
+}
+
+async fn write_all_chunks<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    chunks: &[Bytes],
+) -> io::Result<()> {
+    let mut idx = 0;
+    let mut off = 0;
+    while idx < chunks.len() {
+        while idx < chunks.len() && off == chunks[idx].len() {
+            idx += 1;
+            off = 0;
+        }
+        if idx >= chunks.len() {
+            break;
+        }
+        if writer.is_write_vectored() {
+            let mut slices = std::array::from_fn::<_, 32, _>(|_| IoSlice::new(&[]));
+            let mut count = 0;
+            slices[count] = IoSlice::new(&chunks[idx][off..]);
+            count += 1;
+            for chunk in &chunks[idx + 1..] {
+                if count == slices.len() {
+                    break;
+                }
+                if !chunk.is_empty() {
+                    slices[count] = IoSlice::new(chunk);
+                    count += 1;
+                }
+            }
+            let n = writer.write_vectored(&slices[..count]).await?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            let mut rem = n;
+            while rem > 0 && idx < chunks.len() {
+                let avail = chunks[idx].len() - off;
+                if rem >= avail {
+                    rem -= avail;
+                    idx += 1;
+                    off = 0;
+                } else {
+                    off += rem;
+                    rem = 0;
+                }
+            }
+        } else {
+            writer.write_all(&chunks[idx][off..]).await?;
+            idx += 1;
+            off = 0;
+        }
+    }
+    Ok(())
+}
+
+async fn relay_h3_direct_quinn<R, W>(
+    mut send: quinn::SendStream,
+    mut recv: quinn::RecvStream,
     mut out_read: R,
     mut out_write: W,
-    mut h3_send: h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>,
-    mut h3_recv: h3::server::RequestStream<h3_quinn::RecvStream, Bytes>,
     mut shutdown: crate::InboundShutdown,
 ) where
     R: tokio::io::AsyncRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
 {
-    let tx = async move {
-        let mut cap = 32 * 1024;
-        let mut buf = bytes::BytesMut::with_capacity(cap);
+    const MIN_U2C_BUF: usize = 32 * 1024;
+    const MAX_U2C_BUF: usize = 256 * 1024;
+    const SLAB_U2C_BUF: usize = 512 * 1024;
+
+    let c2u = async move {
+        let mut chunks = [const { Bytes::new() }; 32];
+        let mut state = H3FrameState::START;
+        let mut payload = Vec::with_capacity(32);
         loop {
-            buf.reserve(cap);
-            match out_read.read_buf(&mut buf).await {
-                Ok(0) | Err(_) => {
-                    let _ = h3_send.finish().await;
-                    break;
-                }
-                Ok(n) => {
-                    if n >= cap && cap < 128 * 1024 {
-                        cap = 128 * 1024;
+            match recv.read_chunks(&mut chunks).await {
+                Ok(Some(count)) => {
+                    payload.clear();
+                    for chunk in &chunks[..count] {
+                        state.strip_chunk(chunk, &mut payload);
                     }
-                    if h3_send.send_data(buf.split().freeze()).await.is_err() {
-                        break;
+                    if !payload.is_empty() {
+                        write_all_chunks(&mut out_write, &payload).await?;
                     }
                 }
-            }
-        }
-    };
-    let rx = async move {
-        while let Ok(Some(mut chunk)) = h3_recv.recv_data().await {
-            while chunk.has_remaining() {
-                let slice = chunk.chunk();
-                if out_write.write_all(slice).await.is_err() {
-                    return;
-                }
-                let n = slice.len();
-                chunk.advance(n);
+                Ok(None) => break,
+                Err(err) => return Err(io::Error::other(err)),
             }
         }
         let _ = out_write.shutdown().await;
+        Ok::<(), io::Error>(())
     };
+
+    let u2c = async move {
+        let mut cap = MIN_U2C_BUF;
+        let mut buf = BytesMut::new();
+        loop {
+            if buf.capacity() < cap {
+                let alloc_cap = if cap == MAX_U2C_BUF {
+                    SLAB_U2C_BUF
+                } else {
+                    cap
+                };
+                buf = BytesMut::with_capacity(alloc_cap);
+            }
+            let read_cap = buf.capacity();
+            let n = out_read.read_buf(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            if n == read_cap && cap < MAX_U2C_BUF {
+                cap = (cap * 2).min(MAX_U2C_BUF);
+            }
+            let chunk = buf.split().freeze();
+            let hdr = encode_h3_data_header(chunk.len());
+            let mut bufs = [hdr, chunk];
+            send.write_all_chunks(&mut bufs)
+                .await
+                .map_err(io::Error::other)?;
+        }
+        let _ = send.finish();
+        Ok::<(), io::Error>(())
+    };
+
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}
         _ = tokio::task::coop::unconstrained(async move {
-            let _ = tokio::join!(tx, rx);
+            let _ = tokio::try_join!(c2u, u2c);
         }) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h3_frame_stripper_handles_split_varints_and_skips_non_data() {
+        let mut wire = Vec::new();
+        // DATA frame: "hello" (5 bytes)
+        wire.push(0x00);
+        write_varint(&mut wire, 5);
+        wire.extend_from_slice(b"hello");
+        // Unknown/GREASE frame (type 0x21, len 3) to skip
+        write_varint(&mut wire, 0x21);
+        write_varint(&mut wire, 3);
+        wire.extend_from_slice(b"XYZ");
+        // DATA frame: 200 bytes (2-byte varint length)
+        wire.push(0x00);
+        write_varint(&mut wire, 200);
+        wire.extend_from_slice(&[b'A'; 200]);
+
+        // Feed 1 byte at a time to stress header/payload splitting.
+        let mut state = H3FrameState::START;
+        let mut collected = Vec::new();
+        for &b in &wire {
+            let mut out = Vec::new();
+            state.strip_chunk(&Bytes::copy_from_slice(&[b]), &mut out);
+            for slice in out {
+                collected.extend_from_slice(&slice);
+            }
+        }
+        assert_eq!(&collected[..5], b"hello");
+        assert_eq!(collected.len(), 205);
+        assert!(collected[5..].iter().all(|&b| b == b'A'));
+        assert_eq!(state, H3FrameState::START);
     }
 }

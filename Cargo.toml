@@ -265,7 +265,7 @@ honk-dns = { opt-level = 2 }
 honk-group = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-proto-tsubasa = { opt-level = 2 }
-honk-provider = { opt-level = 3 }
+honk-provider = { opt-level = 2 }
 honk-router = { opt-level = 2 }
 honk-tsubasa = { opt-level = 2 }
 # Cold workspace crates kept compact at `opt-level = "z"`:
