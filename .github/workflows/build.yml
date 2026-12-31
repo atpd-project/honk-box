@@ -3,6 +3,11 @@ name: "Build (Linux, Windows, Android)"
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      sccache_read_write:
+        description: "Allow sccache GHA cache writes on this branch (validation only; default: long-lived branches only)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -194,7 +199,22 @@ jobs:
           restore-keys: |
             musl-ebpf-${{ matrix.arch }}-
 
+      # Exports ACTIONS_RESULTS_URL/ACTIONS_CACHE_URL/ACTIONS_RUNTIME_TOKEN
+      # into the job env; ci/build-musl.sh forwards them into the Alpine
+      # builder container for sccache's GHA cache backend. The host
+      # sccache binary it installs is unused (container has the pinned one).
+      - name: Enable sccache GHA cache backend
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          disable_annotations: true
+
       - name: Build static musl honk-box (release)
+        env:
+          HONK_SCCACHE: "1"
+          # Feature branches read the sccache GHA cache but never write
+          # it; testing/main/stable write. workflow_dispatch may opt in
+          # to writes for one-off validation of a feature branch.
+          SCCACHE_GHA_RW_MODE: ${{ (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' || inputs.sccache_read_write) && 'READ_WRITE' || 'READ_ONLY' }}
         run: |
           set -euo pipefail
           HONK_CARGO_PROFILE=release ci/build-musl.sh honk-box -v --no-default-features --features "${LINUX_FEATURES}"

@@ -4,6 +4,8 @@
 FROM docker.io/library/alpine:3.24
 
 ARG RUST_TOOLCHAIN
+ARG SCCACHE_VERSION
+ARG SCCACHE_SHA256
 
 RUN set -eux; \
     test -n "${RUST_TOOLCHAIN}"; \
@@ -57,6 +59,38 @@ RUN printf '%s\n' \
         'exec "$rustc" "$@"' \
         > /usr/local/bin/musl-host-rustc && \
     chmod 0755 /usr/local/bin/musl-host-rustc
+
+
+# Pinned sccache (opt-in via HONK_SCCACHE=1 in ci/build-musl.sh). The
+# wrapper chain preserves musl-host-rustc semantics exactly:
+# cargo -> sccache-musl-wrapper -> sccache -> musl-host-rustc-shim
+#       -> musl-host-rustc <pinned rustc> <args>
+RUN set -eux; \
+    test -n "${SCCACHE_VERSION}"; test -n "${SCCACHE_SHA256}"; \
+    case "$(uname -m)" in \
+        x86_64) arch=x86_64 ;; \
+        aarch64|arm64) arch=aarch64 ;; \
+        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    archive="sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl.tar.gz"; \
+    curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
+        "https://github.com/mozilla/sccache/releases/download/v${SCCACHE_VERSION}/${archive}" \
+        -o "/tmp/${archive}"; \
+    echo "${SCCACHE_SHA256}  /tmp/${archive}" | sha256sum -c -; \
+    tar -xzf "/tmp/${archive}" -C /tmp; \
+    install -m 0755 "/tmp/sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl/sccache" /usr/local/bin/sccache; \
+    rm -rf "/tmp/${archive}" "/tmp/sccache-v${SCCACHE_VERSION}-${arch}-unknown-linux-musl"; \
+    /usr/local/bin/sccache --version
+RUN printf '%s\n' \
+        '#!/bin/sh' \
+        'exec /usr/local/bin/musl-host-rustc /usr/local/rust/bin/rustc "$@"' \
+        > /usr/local/bin/musl-host-rustc-shim && \
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'shift' \
+        'exec /usr/local/bin/sccache /usr/local/bin/musl-host-rustc-shim "$@"' \
+        > /usr/local/bin/sccache-musl-wrapper && \
+    chmod 0755 /usr/local/bin/musl-host-rustc-shim /usr/local/bin/sccache-musl-wrapper
 
 # Put the pinned toolchain's bin directory ahead of rustup shims so non-root
 # runs execute cargo/rustc directly without attempting rust-toolchain.toml
