@@ -33,10 +33,11 @@ const RECV_BUF_CAP: usize = RELAY_BATCH + 16_384;
 const RECV_BATCH_READ_LIMIT: usize = RELAY_BATCH + 16 * (2 + 2 * 16);
 /// Minimum decrypted chunk size to keep polling for additional ready chunks in one read.
 const BULK_COALESCE_MIN: usize = 16_000;
-/// Maximum plaintext bytes sealed per `TxPipeline` batch, aligned to whole
-/// AEAD chunks so bulk `288 KiB` reads never emit a tiny trailing runt chunk
-/// (SS-2022: 5 × 65,535 = 327,675 B; legacy: 12 × 16,383 = 196,596 B).
-const TX_PIPELINE_MAX_PLAIN_2022: usize = 5 * CHUNK_MAX_LEN_2022;
+/// Maximum plaintext bytes sealed per `TxPipeline` / inline batch, aligned to
+/// 4 full SS-2022 chunks (4 × 65,535 = 262,140 B -> 262,276 B on wire, matching
+/// the server's 256 KiB `rx_buf` 1:1 with zero runt chunks or carry compaction;
+/// legacy: 12 × 16,383 = 196,596 B).
+const TX_PIPELINE_MAX_PLAIN_2022: usize = 4 * CHUNK_MAX_LEN_2022;
 const TX_PIPELINE_MAX_PLAIN_LEGACY: usize = 12 * CHUNK_MAX_LEN;
 
 #[inline]

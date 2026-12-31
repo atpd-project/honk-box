@@ -259,12 +259,13 @@ socket2 = { opt-level = 3 }
 tokio = { opt-level = 3 }
 tokio-boring = { opt-level = 3 }
 tokio-util = { opt-level = 3 }
-# Warm workspace crates at `opt-level = 2` (and `honk-netstack = 3` so
-# `release-android` inherits it too):
+# Warm workspace crates at `opt-level = 2` (and `honk-netstack` / `honk-provider`
+# at 3; `honk-provider` owns the eBPF gateway TCP relay loop):
 honk-dns = { opt-level = 2 }
 honk-group = { opt-level = 2 }
 honk-netstack = { opt-level = 3 }
 honk-proto-tsubasa = { opt-level = 2 }
+honk-provider = { opt-level = 3 }
 honk-router = { opt-level = 2 }
 honk-tsubasa = { opt-level = 2 }
 # Cold workspace crates kept compact at `opt-level = "z"`:
@@ -279,7 +280,6 @@ honk-mcp = { opt-level = "z" }
 honk-native-api = { opt-level = "z" }
 honk-nfqueue = { opt-level = "z" }
 honk-platform = { opt-level = "z" }
-honk-provider = { opt-level = "z" }
 honk-service = { opt-level = "z" }
 honk-tailscale = { opt-level = "z" }
 
