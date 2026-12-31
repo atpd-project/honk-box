@@ -18,12 +18,13 @@ use honk_proto_tsubasa::wire::{
     OuterFrame, OuterPacket, decode_stream_datagram_in_data, encode_stream_datagram_in_data,
 };
 use parking_lot::Mutex;
-use rand::RngExt as _;
 use tokio::sync::{Notify, mpsc};
 
 use crate::Error;
 use crate::conn_window::ConnSendWindow;
 use crate::datagram::{DatagramReassembler, TsubasaDatagram};
+pub use crate::mux_wire::{AcceptedFlow, random_token};
+use crate::mux_wire::{encode_report_only, frame_approx_len};
 use crate::stream::{StreamState, TsubasaStream};
 
 /// Reset code: remote dial failed (§10).
@@ -83,18 +84,6 @@ pub(crate) enum MuxCommand {
     },
     Ping,
     Close,
-}
-
-/// Accepted incoming stream or datagram flow produced by [`MuxDriver`].
-pub enum AcceptedFlow {
-    Tcp {
-        target: String,
-        stream: TsubasaStream,
-    },
-    Udp {
-        target: String,
-        datagram: TsubasaDatagram,
-    },
 }
 
 /// Cloneable handle to a session's [`StreamMux`] for opening TCP streams and UDP flows.
@@ -291,16 +280,6 @@ impl StreamMux {
         if !self.closed.swap(true, Ordering::AcqRel) {
             let _ = self.cmd_tx.send(MuxCommand::Close);
             self.wake.notify_one();
-        }
-    }
-}
-
-/// Generate a random non-zero 32-bit mux token.
-pub fn random_token() -> u32 {
-    loop {
-        let t: u32 = rand::rng().random();
-        if t != 0 {
-            return t;
         }
     }
 }
@@ -573,24 +552,15 @@ impl MuxDriver {
         if self.is_closed() {
             if !self.gone_sent && self.token != 0 {
                 self.gone_sent = true;
-                let pkt = StreamPacket {
-                    report: Some(StreamReportHeader {
+                out.push(encode_report_only(
+                    self.token,
+                    StreamReportHeader {
                         tally: None,
                         seen: None,
                         gone: true,
                         copied: false,
-                    }),
-                    number: None,
-                    base: 0,
-                    frames: Vec::new(),
-                    membership: None,
-                    parity: None,
-                };
-                let encoded = pkt.encode(false)?;
-                out.push(OuterPacket::new(OuterFrame::Stream {
-                    token: self.token,
-                    packet: encoded,
-                }));
+                    },
+                )?);
             }
             return Ok(out);
         }
@@ -651,19 +621,7 @@ impl MuxDriver {
         self.expire_rx_settled();
         if self.should_send_report() && self.token != 0 {
             let report = self.build_report_header();
-            let pkt = StreamPacket {
-                report: Some(report),
-                number: None,
-                base: 0,
-                frames: Vec::new(),
-                membership: None,
-                parity: None,
-            };
-            let encoded = pkt.encode(false)?;
-            out.push(OuterPacket::new(OuterFrame::Stream {
-                token: self.token,
-                packet: encoded,
-            }));
+            out.push(encode_report_only(self.token, report)?);
         }
 
         Ok(out)
@@ -1483,14 +1441,5 @@ impl MuxDriver {
                 self.rx_stripes.remove(&oldest);
             }
         }
-    }
-}
-
-fn frame_approx_len(frame: &StreamFrame) -> usize {
-    match frame {
-        StreamFrame::Stream { data, .. } => 16 + data.len(),
-        StreamFrame::Datagram { data, .. } => 12 + data.len(),
-        StreamFrame::Open { target, .. } => 8 + target.len(),
-        _ => 16,
     }
 }
