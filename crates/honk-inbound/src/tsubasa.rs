@@ -104,7 +104,7 @@ pub async fn spawn(
     tracker: TaskTracker,
     shutdown: crate::InboundShutdown,
 ) -> anyhow::Result<JoinHandle<()>> {
-    let server_cfg = build_server_config(&cfg)?;
+    let mut server_cfg = build_server_config(&cfg)?;
     let mut addrs = cfg.listen_addrs().map_err(anyhow::Error::msg)?;
     if addrs.is_empty() {
         addrs.push(listen);
@@ -121,6 +121,9 @@ pub async fn spawn(
         })?;
         bound_addrs.push(sock.local_addr().unwrap_or(addr));
         sockets.push(Arc::new(sock));
+    }
+    if bound_addrs.len() > 1 {
+        server_cfg.advertised_ports = bound_addrs.iter().map(SocketAddr::port).collect();
     }
 
     info!(
