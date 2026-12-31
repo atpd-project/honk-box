@@ -409,7 +409,7 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
     for line in format_check_diagnostics(&diagnostics) {
         eprintln!("{line}");
     }
-    let config = parsed.map_err(|e| {
+    let mut config = parsed.map_err(|e| {
         // The operator's own keys are safe to echo in the local CLI.
         let unknown = honk_config::config::unknown_sing_box_keys(&merged);
         if unknown.is_empty() {
@@ -418,6 +418,9 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
             anyhow::anyhow!("{} (keys: {})", e.into_legacy(), unknown.join(", "))
         }
     })?;
+    if let Some(base_dir) = primary_config_base_dir(&global.config_paths, &global.config_dirs) {
+        config.resolve_relative_rule_set_paths(&base_dir);
+    }
 
     if let Some(certificate) = &config.certificate {
         // Relative paths are below it when the gateway runs.
@@ -480,6 +483,15 @@ fn cmd_check(global: &GlobalOpts) -> Result<()> {
         config.routing.rule_set.len()
     );
     Ok(())
+}
+
+fn primary_config_base_dir(config_paths: &[PathBuf], config_dirs: &[PathBuf]) -> Option<PathBuf> {
+    config_paths
+        .first()
+        .and_then(|path| path.parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| config_dirs.first().cloned())
 }
 
 /// `check` downloads nothing, so a remote rule set without a local file compiles
