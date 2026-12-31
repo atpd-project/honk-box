@@ -30,19 +30,6 @@ fn opened(port: u16) -> bool {
     TcpStream::connect(("127.0.0.1", port)).is_ok()
 }
 
-/// Serves one rule-set download, after `before` ran while the client waits.
-fn serve_rule_set(listener: &TcpListener, before: impl FnOnce()) {
-    let (mut stream, _) = listener.accept().unwrap();
-    let _ = stream.read(&mut [0; 4096]);
-    before();
-    let body = r#"{"version":1,"rules":[{"domain":["blocked.example"]}]}"#;
-    let _ = write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-        body.len()
-    );
-}
-
 impl Honk {
     fn start(store: &str, inbound: u16) -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -56,6 +43,9 @@ impl Honk {
             .arg(directory.path().join("data"))
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
+            // Otherwise a proxy in the environment takes the rule-set download.
+            .env("NO_PROXY", "127.0.0.1")
+            .env("no_proxy", "127.0.0.1")
             .stdin(Stdio::null())
             .stderr(output.try_clone().unwrap())
             .stdout(output)
@@ -78,12 +68,25 @@ impl Honk {
         std::fs::read_to_string(self.directory.path().join("log")).unwrap()
     }
 
-    fn wait_for(&self, description: &str, done: impl Fn() -> bool) {
+    fn wait_for(&self, description: &str, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !done() {
             assert!(Instant::now() < deadline, "{description}\n{}", self.log());
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The next rule-set download, still waiting for its answer.
+    fn download(&self, rule_sets: &TcpListener) -> TcpStream {
+        rule_sets.set_nonblocking(true).unwrap();
+        let mut accepted = None;
+        self.wait_for("the rule-set download", || {
+            accepted = rule_sets.accept().ok();
+            accepted.is_some()
+        });
+        let (stream, _) = accepted.unwrap();
+        stream.set_nonblocking(false).unwrap();
+        stream
     }
 
     fn signal(&self, signal: Signal) {
@@ -99,15 +102,16 @@ impl Honk {
         });
     }
 
-    fn call(&self, method: &str, path: &str) -> String {
+    fn call(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", self.api)).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\nauthorization: Bearer native-secret-1234\r\ncontent-length: 0\r\n\r\n",
-            self.api
+            "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\nauthorization: Bearer native-secret-1234\r\n{headers}content-length: {}\r\n\r\n{body}",
+            self.api,
+            body.len()
         )
         .unwrap();
         let mut reply = String::new();
@@ -169,12 +173,37 @@ fn write_config(
 }
 
 #[test]
-fn sighup_with_the_configuration_db_ignores_the_file() {
-    let [first, second] = free_ports();
+fn sighup_with_the_configuration_db_reloads_the_active_revision() {
+    let [first, second, third] = free_ports();
     let honk = Honk::start("db", first);
-    honk.write_config(&[second], None);
+    let shown = honk.call("GET", "/api/v1/config", "", "");
+    let config: serde_json::Value =
+        serde_json::from_str(shown.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let source = &config["sources"][0];
+    let content = source["content"].as_str().unwrap();
+    let reply = honk.call(
+        "PUT",
+        &format!("/api/v1/config/sources/{}", source["id"].as_str().unwrap()),
+        &format!(
+            "content-type: application/json\r\nif-match: \"{}\"\r\n",
+            source["content_sha256"].as_str().unwrap()
+        ),
+        &serde_json::json!({
+            "content": content.replace(&first.to_string(), &second.to_string())
+        })
+        .to_string(),
+    );
+    honk.wait_for(&format!("the new revision: {reply}"), || {
+        opened(second) && !opened(first)
+    });
+
+    honk.write_config(&[third], None);
     honk.sighup();
-    assert!(opened(first) && !opened(second), "{}", honk.log());
+    assert!(
+        opened(second) && !opened(first) && !opened(third),
+        "{}",
+        honk.log()
+    );
 }
 
 #[test]
@@ -184,7 +213,7 @@ fn sighup_applies_the_file_and_the_api_shows_it() {
     honk.write_config(&[first, second], None);
     honk.sighup();
     honk.wait_for("the new inbound", || opened(second));
-    let shown = honk.call("GET", "/api/v1/config");
+    let shown = honk.call("GET", "/api/v1/config", "", "");
     assert!(
         shown.contains(&format!("in-{second}")),
         "{shown}\n{}",
@@ -199,24 +228,34 @@ fn sighup_and_the_api_reload_a_new_remote_rule_set() {
         let honk = Honk::start("file", first);
         let rule_sets = TcpListener::bind("127.0.0.1:0").unwrap();
         honk.write_config(&[first, second], Some(&rule_sets));
-        std::thread::spawn(move || serve_rule_set(&rule_sets, || {}));
         if api {
-            honk.call("POST", "/api/v1/operations/reload");
+            honk.call("POST", "/api/v1/operations/reload", "", "");
         } else {
             honk.signal(Signal::SIGHUP);
         }
+        let mut download = honk.download(&rule_sets);
+        let _ = download.read(&mut [0; 4096]);
+        let body = r#"{"version":1,"rules":[{"domain":["blocked.example"]}]}"#;
+        write!(
+            download,
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
         honk.wait_for(&format!("the reload, api: {api}"), || opened(second));
     }
 }
 
+/// `BoxRuntime` gives the configuration service 10 seconds to close.
 #[test]
-fn ctrl_c_during_a_sighup_reload_stops_honk() {
+fn ctrl_c_does_not_wait_for_a_stalled_download() {
     let [first] = free_ports();
     let mut honk = Honk::start("file", first);
     let rule_sets = TcpListener::bind("127.0.0.1:0").unwrap();
     honk.write_config(&[first], Some(&rule_sets));
     honk.signal(Signal::SIGHUP);
-    serve_rule_set(&rule_sets, || honk.signal(Signal::SIGINT));
+    let _stalled = honk.download(&rule_sets);
+    honk.signal(Signal::SIGINT);
     let status = honk.exit_status();
     assert!(
         status.is_some_and(|status| status.success()),
