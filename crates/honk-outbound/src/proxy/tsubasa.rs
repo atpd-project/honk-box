@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use honk_config::node::{Node, TsubasaConfig};
-use honk_tsubasa::{ClientConfig, ObfsMode, TsubasaClient, TsubasaDatagram, UdpSocketFactory};
+use honk_tsubasa::{
+    ClientConfig, MAX_PATHS, ObfsMode, TsubasaClient, TsubasaDatagram, UdpSocketFactory,
+};
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
 use tracing::debug;
@@ -91,8 +93,26 @@ fn client_config_fingerprint(cfg: &ClientConfig) -> [u8; 32] {
         ObfsMode::Random => 1u8,
         ObfsMode::Tls => 2u8,
     };
-    hasher.update(&[obfs_tag, u8::from(cfg.fec)]);
+    hasher.update(&[obfs_tag, u8::from(cfg.fec), cfg.paths]);
     hasher.update(&cfg.mtu.to_be_bytes());
+    hasher.update(&(cfg.server_ports.len() as u64).to_be_bytes());
+    for &port in &cfg.server_ports {
+        hasher.update(&port.to_be_bytes());
+    }
+    hasher.update(&(cfg.also.len() as u64).to_be_bytes());
+    for addr in &cfg.also {
+        match addr.ip() {
+            IpAddr::V4(v4) => {
+                hasher.update(&[4u8]);
+                hasher.update(&v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                hasher.update(&[6u8]);
+                hasher.update(&v6.octets());
+            }
+        }
+        hasher.update(&addr.port().to_be_bytes());
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -117,7 +137,8 @@ impl TsubasaHandler {
             .tsubasa()
             .ok_or_else(|| anyhow::anyhow!("node '{}' is not configured as Tsubasa", node.name))?;
         let server_addr = resolve_server_addr(node, connect_timeout).await?;
-        let client_cfg = build_client_config(server_addr, cfg, connect_timeout)?;
+        let also_addrs = resolve_also_addrs(&cfg.also, connect_timeout).await?;
+        let client_cfg = build_client_config(server_addr, cfg, also_addrs, connect_timeout)?;
         let key = ClientCacheKey {
             node_id: node.id,
             server_addr,
@@ -150,9 +171,79 @@ impl TsubasaHandler {
     }
 }
 
+fn parse_also_entry(raw: &str) -> anyhow::Result<Result<SocketAddr, (String, u16)>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("tsubasa outbound 'also' contains an empty endpoint");
+    }
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        if sa.port() == 0 {
+            anyhow::bail!("tsubasa outbound 'also' endpoint '{trimmed}' has invalid port 0");
+        }
+        return Ok(Ok(sa));
+    }
+    let (host, port_str) = if let Some(rest) = trimmed.strip_prefix('[') {
+        let Some((h, tail)) = rest.split_once(']') else {
+            anyhow::bail!("tsubasa outbound 'also' endpoint '{trimmed}' is invalid");
+        };
+        let Some(p) = tail.strip_prefix(':') else {
+            anyhow::bail!("tsubasa outbound 'also' endpoint '{trimmed}' is missing port");
+        };
+        (h, p)
+    } else {
+        let Some((h, p)) = trimmed.rsplit_once(':') else {
+            anyhow::bail!("tsubasa outbound 'also' endpoint '{trimmed}' must be host:port");
+        };
+        (h, p)
+    };
+    let port: u16 = port_str.parse().map_err(|_| {
+        anyhow::anyhow!("tsubasa outbound 'also' endpoint '{trimmed}' has invalid port")
+    })?;
+    if host.is_empty() || port == 0 {
+        anyhow::bail!(
+            "tsubasa outbound 'also' endpoint '{trimmed}' must have non-empty host and non-zero port"
+        );
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        Ok(Ok(SocketAddr::new(ip, port)))
+    } else {
+        Ok(Err((host.to_owned(), port)))
+    }
+}
+
+async fn resolve_also_addrs(
+    entries: &[String],
+    timeout: Duration,
+) -> anyhow::Result<Vec<SocketAddr>> {
+    let mut resolved = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match parse_also_entry(entry)? {
+            Ok(sa) => resolved.push(sa),
+            Err((host, port)) => {
+                let mut addrs =
+                    tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), port)))
+                        .await
+                        .map_err(|_| {
+                            anyhow::anyhow!(
+                                "tsubasa 'also' DNS resolve timed out for '{host}:{port}'"
+                            )
+                        })??;
+                let addr = addrs.next().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "tsubasa 'also' endpoint '{host}:{port}' resolved to no addresses"
+                    )
+                })?;
+                resolved.push(addr);
+            }
+        }
+    }
+    Ok(resolved)
+}
+
 fn build_client_config(
     server_addr: SocketAddr,
     cfg: &TsubasaConfig,
+    also_addrs: Vec<SocketAddr>,
     connect_timeout: Duration,
 ) -> anyhow::Result<ClientConfig> {
     if let Some(transport) = cfg
@@ -185,22 +276,24 @@ fn build_client_config(
             anyhow::bail!("tsubasa outbound option '{field}' is not supported yet");
         }
     }
-    if let Some(paths) = cfg.paths
-        && paths > 1
-    {
-        anyhow::bail!("tsubasa outbound multipath (paths={paths}) is not supported yet");
-    }
-    if !cfg.server_ports.is_empty() {
-        anyhow::bail!("tsubasa outbound 'server_ports' is not supported yet");
-    }
-    if !cfg.also.is_empty() {
-        anyhow::bail!("tsubasa outbound 'also' is not supported yet");
-    }
     if cfg.streams == Some(false) {
         anyhow::bail!("tsubasa outbound 'streams: false' is not supported yet");
     }
 
     let mut client_cfg = ClientConfig::new(server_addr, cfg.password.clone());
+    if let Some(paths) = cfg.paths {
+        if paths == 0 || usize::from(paths) > MAX_PATHS {
+            anyhow::bail!("tsubasa outbound 'paths' ({paths}) must be in 1..={MAX_PATHS}");
+        }
+        client_cfg.paths = paths;
+    }
+    for &port in &cfg.server_ports {
+        if port == 0 {
+            anyhow::bail!("tsubasa outbound 'server_ports' contains invalid port 0");
+        }
+    }
+    client_cfg.server_ports = cfg.server_ports.clone();
+    client_cfg.also = also_addrs;
     client_cfg.obfs = resolve_obfs_mode(cfg);
     if let Some(fec) = cfg.fec {
         client_cfg.fec = fec;
@@ -344,22 +437,48 @@ mod tests {
     }
 
     #[test]
-    fn build_client_config_accepts_supported_m1_fields() {
+    fn build_client_config_accepts_supported_m1_and_m2_fields() {
         let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let also_addr: SocketAddr = "127.0.0.2:8443".parse().unwrap();
         let mut cfg = base_cfg();
         cfg.transport = Some("udp".to_owned());
         cfg.look = Some("none".to_owned());
-        cfg.paths = Some(1);
+        cfg.paths = Some(4);
+        cfg.server_ports = vec![443, 8443];
+        cfg.also = vec![also_addr.to_string()];
         cfg.streams = Some(true);
         cfg.obfs = Some(true);
         cfg.obfs_prefix = Some("tls".to_owned());
         cfg.fec = Some(false);
         cfg.mtu = Some(1280);
 
-        let built = build_client_config(addr, &cfg, Duration::from_secs(5)).unwrap();
+        let built =
+            build_client_config(addr, &cfg, vec![also_addr], Duration::from_secs(5)).unwrap();
         assert_eq!(built.obfs, ObfsMode::Tls);
         assert!(!built.fec);
         assert_eq!(built.mtu, 1280);
+        assert_eq!(built.paths, 4);
+        assert_eq!(built.server_ports, vec![443, 8443]);
+        assert_eq!(built.also, vec![also_addr]);
+    }
+
+    #[test]
+    fn parse_also_entry_validates_ip_domain_and_rejects_invalid() {
+        assert_eq!(
+            parse_also_entry("127.0.0.1:8443").unwrap(),
+            Ok("127.0.0.1:8443".parse().unwrap())
+        );
+        assert_eq!(
+            parse_also_entry("[::1]:8443").unwrap(),
+            Ok("[::1]:8443".parse().unwrap())
+        );
+        assert_eq!(
+            parse_also_entry("alt.example.com:8443").unwrap(),
+            Err(("alt.example.com".to_owned(), 8443))
+        );
+        assert!(parse_also_entry("").is_err());
+        assert!(parse_also_entry("missing-port").is_err());
+        assert!(parse_also_entry("127.0.0.1:0").is_err());
     }
 
     #[test]
@@ -376,28 +495,41 @@ mod tests {
             ("via", |c| c.via = Some("hop-secret".to_owned())),
             ("max_rate", |c| c.max_rate = Some("100mbps".to_owned())),
             ("ip", |c| c.ip = Some("10.0.0.2/24".to_owned())),
-            ("paths=4", |c| c.paths = Some(4)),
-            ("server_ports", |c| c.server_ports = vec![443, 8443]),
-            ("also", |c| c.also = vec!["a.example:443".to_owned()]),
             ("streams=false", |c| c.streams = Some(false)),
         ];
 
         for &(label, mutate) in cases {
             let mut cfg = base_cfg();
             mutate(&mut cfg);
-            let err = build_client_config(addr, &cfg, Duration::from_secs(5))
+            let err = build_client_config(addr, &cfg, Vec::new(), Duration::from_secs(5))
                 .expect_err(&format!("expected fail-closed rejection for {label}"));
             assert!(
                 err.to_string().contains("not supported"),
                 "unexpected error for {label}: {err}"
             );
         }
+
+        let mut bad_paths_zero = base_cfg();
+        bad_paths_zero.paths = Some(0);
+        assert!(
+            build_client_config(addr, &bad_paths_zero, Vec::new(), Duration::from_secs(5)).is_err()
+        );
+
+        let mut bad_paths_hi = base_cfg();
+        bad_paths_hi.paths = Some((MAX_PATHS as u8) + 1);
+        assert!(
+            build_client_config(addr, &bad_paths_hi, Vec::new(), Duration::from_secs(5)).is_err()
+        );
+
+        let mut bad_port = base_cfg();
+        bad_port.server_ports = vec![0];
+        assert!(build_client_config(addr, &bad_port, Vec::new(), Duration::from_secs(5)).is_err());
     }
 
     #[test]
     fn client_config_fingerprint_changes_with_credentials_and_options() {
         let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
-        let a = build_client_config(addr, &base_cfg(), Duration::from_secs(5)).unwrap();
+        let a = build_client_config(addr, &base_cfg(), Vec::new(), Duration::from_secs(5)).unwrap();
         let mut b = a.clone();
         b.password = "rotated-secret".to_owned();
         let mut c = a.clone();
@@ -406,11 +538,20 @@ mod tests {
         d.fec = !a.fec;
         let mut e = a.clone();
         e.mtu = 1200;
+        let mut f = a.clone();
+        f.paths = 4;
+        let mut g = a.clone();
+        g.server_ports = vec![443, 8443];
+        let mut h = a.clone();
+        h.also = vec!["127.0.0.2:8443".parse().unwrap()];
 
         let fa = client_config_fingerprint(&a);
         assert_ne!(fa, client_config_fingerprint(&b));
         assert_ne!(fa, client_config_fingerprint(&c));
         assert_ne!(fa, client_config_fingerprint(&d));
         assert_ne!(fa, client_config_fingerprint(&e));
+        assert_ne!(fa, client_config_fingerprint(&f));
+        assert_ne!(fa, client_config_fingerprint(&g));
+        assert_ne!(fa, client_config_fingerprint(&h));
     }
 }
