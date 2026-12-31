@@ -9,6 +9,7 @@
 #   HONK_CARGO_PROFILE         Cargo profile to build (default: release; supported: release, release-perf)
 #   HONK_CONTAINER_ENGINE      Container CLI to use (default: docker, fallback: podman)
 #   HONK_MUSL_BUILDER_IMAGE    Prebuilt builder image tag (default: auto-built from ci/musl-builder.Dockerfile)
+#   HONK_SCCACHE=1             Route rustc through pinned sccache (GHA cache backend)
 set -euo pipefail
 
 usage() {
@@ -181,7 +182,12 @@ if [[ -z "$rust_toolchain" ]]; then
   echo "error: failed to parse channel from rust-toolchain.toml" >&2
   exit 1
 fi
-img_hash=$(sha256sum "$repo_root/ci/musl-builder.Dockerfile" "$repo_root/rust-toolchain.toml" | sha256sum | cut -c1-12)
+source "$repo_root/.github/ci/pins.env"
+case "$docker_arch" in
+  amd64) sccache_sha256=$SCCACHE_X86_64_SHA256 ;;
+  arm64) sccache_sha256=$SCCACHE_AARCH64_SHA256 ;;
+esac
+img_hash=$(sha256sum "$repo_root/ci/musl-builder.Dockerfile" "$repo_root/rust-toolchain.toml" "$repo_root/.github/ci/pins.env" | sha256sum | cut -c1-12)
 image="${HONK_MUSL_BUILDER_IMAGE:-honk-musl-builder:${docker_arch}-${rust_toolchain}-${img_hash}}"
 
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
@@ -189,6 +195,8 @@ if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
   "$engine" build \
     --platform "linux/$docker_arch" \
     --build-arg "RUST_TOOLCHAIN=$rust_toolchain" \
+    --build-arg "SCCACHE_VERSION=$SCCACHE_VERSION" \
+    --build-arg "SCCACHE_SHA256=$sccache_sha256" \
     -f "$repo_root/ci/musl-builder.Dockerfile" \
     -t "$image" \
     "$repo_root/ci"
@@ -211,6 +219,25 @@ if [[ -n "${GITHUB_REF:-}" ]]; then
 fi
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
   extra_env+=(-e "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS")
+fi
+if [[ "${HONK_SCCACHE:-}" == "1" ]]; then
+  # GHA cache backend credentials are short-lived per-job values; pass
+  # them only for opt-in sccache builds. Cache failure must not break
+  # the shipped build, hence IGNORE_SERVER_IO_ERROR.
+  extra_env+=(
+    -e "RUSTC_WRAPPER=/usr/local/bin/sccache-musl-wrapper"
+    -e "SCCACHE_GHA_ENABLED=on"
+    -e "SCCACHE_GHA_VERSION=honk-linux-${docker_arch}-${cargo_profile}-v1"
+    -e "SCCACHE_GHA_RW_MODE=${SCCACHE_GHA_RW_MODE:-READ_ONLY}"
+    -e "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+    -e "CARGO_INCREMENTAL=0"
+    -e "HONK_SCCACHE=1"
+  )
+  for v in ACTIONS_RESULTS_URL ACTIONS_CACHE_URL ACTIONS_RUNTIME_TOKEN; do
+    if [[ -n "${!v:-}" ]]; then
+      extra_env+=(-e "$v=${!v}")
+    fi
+  done
 fi
 
 # Use target-scoped RUSTFLAGS so host proc-macro dylibs stay unaffected while the
@@ -245,6 +272,10 @@ fi
       fi
     fi
     cargo build --locked --profile "$HONK_CARGO_PROFILE" -p "$HONK_PKG" --target "$HONK_TARGET" "$@"
+    if [ "${HONK_SCCACHE:-}" = "1" ]; then
+      echo "=== sccache stats ==="
+      sccache --show-stats || true
+    fi
     bin="target/$HONK_TARGET/$HONK_CARGO_PROFILE/$HONK_BIN"
     if readelf -l "$bin" | grep -q INTERP; then
       echo "error: $bin is dynamically linked (PT_INTERP present)" >&2
