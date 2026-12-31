@@ -854,9 +854,35 @@ impl Config {
             ));
         }
         let mut config = parse_json_str_detailed(&content, diagnostics, source.clone())?;
+        if let Some(base_dir) = std::path::Path::new(path).parent() {
+            config.resolve_relative_rule_set_paths(base_dir);
+        }
         config.derive_physical_node_ids(&source)?;
         config.resolve_programmatic_groups();
         Ok(config)
+    }
+
+    /// Resolve relative `route.rule_set[].path` and `initial_path` entries against
+    /// `base_dir` (the directory containing the configuration file).
+    ///
+    /// Absolute paths are left untouched. To preserve backwards compatibility with
+    /// deployments that place relative rule-set files under the process working
+    /// directory instead of alongside the config file, a relative path is kept as-is
+    /// when the file does not exist under `base_dir` but already exists relative to
+    /// the current working directory.
+    pub fn resolve_relative_rule_set_paths(&mut self, base_dir: &std::path::Path) {
+        if base_dir.as_os_str().is_empty() {
+            return;
+        }
+        for rs in &mut self.routing.rule_set {
+            let tag = rs.tag.trim().to_owned();
+            if let Some(resolved) = resolve_rule_set_path(&rs.path, &tag, base_dir) {
+                rs.path = resolved;
+            }
+            if let Some(resolved) = resolve_rule_set_path(&rs.initial_path, &tag, base_dir) {
+                rs.initial_path = resolved;
+            }
+        }
     }
 
     pub fn to_file(&self, path: &str) -> Result<(), crate::ConfigError> {
@@ -2007,4 +2033,130 @@ mod builtin_nodes_tests {
         .unwrap();
         assert!(bad.validate_detailed().is_err());
     }
+
+    #[test]
+    fn from_file_and_sources_resolve_relative_rule_set_paths_against_config_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rs_dir = dir.path().join("rule_set/geoip");
+        std::fs::create_dir_all(&rs_dir).expect("mkdir");
+        let cn_path = rs_dir.join("cn.srs");
+        let init_path = dir.path().join("rule_set/init.json");
+        std::fs::write(&cn_path, b"").expect("write cn.srs");
+        std::fs::write(&init_path, b"{}").expect("write init.json");
+
+        let abs_path = dir.path().join("abs.srs");
+        let cfg_path = dir.path().join("config.json");
+        let json = serde_json::json!({
+            "route": {
+                "rule_set": [
+                    {
+                        "tag": "geoip/cn",
+                        "type": "local",
+                        "format": "binary",
+                        "path": "./rule_set/{tag}.srs"
+                    },
+                    {
+                        "tag": "remote-seeded",
+                        "type": "remote",
+                        "format": "source",
+                        "url": "https://example.com/r.json",
+                        "initial_path": "./rule_set/init.json"
+                    },
+                    {
+                        "tag": "abs-local",
+                        "type": "local",
+                        "format": "binary",
+                        "path": abs_path.to_string_lossy()
+                    }
+                ]
+            }
+        });
+        std::fs::write(&cfg_path, serde_json::to_string_pretty(&json).unwrap())
+            .expect("write config");
+
+        let cfg = Config::from_file(cfg_path.to_str().unwrap()).expect("from_file");
+        assert_eq!(
+            std::path::PathBuf::from(&cfg.routing.rule_set[0].path),
+            dir.path().join("rule_set/{tag}.srs")
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&cfg.routing.rule_set[1].initial_path),
+            init_path
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&cfg.routing.rule_set[2].path),
+            abs_path
+        );
+
+        let mut diags = Vec::new();
+        let loaded = Config::from_json_file_with_sources(
+            &cfg_path,
+            &std::collections::HashMap::new(),
+            crate::sources::SourceLimits::default(),
+            &mut diags,
+        )
+        .expect("from_json_file_with_sources");
+        let expected_base = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(
+            std::path::PathBuf::from(&loaded.config.routing.rule_set[0].path),
+            expected_base.join("rule_set/{tag}.srs")
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&loaded.config.routing.rule_set[1].initial_path),
+            expected_base.join("rule_set/init.json")
+        );
+        assert_eq!(
+            std::path::PathBuf::from(&loaded.config.routing.rule_set[2].path),
+            abs_path
+        );
+    }
+
+    #[test]
+    fn resolve_relative_rule_set_paths_preserves_cwd_fallback_when_missing_in_config_dir() {
+        let cwd_dir = std::env::current_dir().expect("cwd");
+        let probe_name = format!(".honk-test-rs-cwd-fallback-{}.json", std::process::id());
+        let probe_path = cwd_dir.join(&probe_name);
+        std::fs::write(&probe_path, b"{}").expect("write cwd probe");
+
+        let other_dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = Config::from_json_str(&format!(
+            r#"{{
+                "route": {{
+                    "rule_set": [
+                        {{
+                            "tag": "cwd-only",
+                            "type": "local",
+                            "format": "source",
+                            "path": "./{probe_name}"
+                        }}
+                    ]
+                }}
+            }}"#
+        ))
+        .expect("parse");
+        cfg.resolve_relative_rule_set_paths(other_dir.path());
+        let _ = std::fs::remove_file(&probe_path);
+
+        assert_eq!(cfg.routing.rule_set[0].path, format!("./{probe_name}"));
+    }
+}
+
+fn resolve_rule_set_path(raw: &str, tag: &str, base_dir: &std::path::Path) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || base_dir.as_os_str().is_empty() {
+        return None;
+    }
+    let rel = std::path::Path::new(trimmed);
+    if rel.is_absolute() {
+        return None;
+    }
+    let clean_rel = rel.strip_prefix(".").unwrap_or(rel);
+    let candidate = base_dir.join(clean_rel);
+    let expanded_candidate =
+        std::path::PathBuf::from(candidate.to_string_lossy().replace("{tag}", tag));
+    let expanded_cwd = std::path::PathBuf::from(trimmed.replace("{tag}", tag));
+    if !expanded_candidate.exists() && expanded_cwd.exists() {
+        return None;
+    }
+    Some(candidate.to_string_lossy().into_owned())
 }

@@ -314,6 +314,9 @@ fn load_tree(
     let subscription_sources = collect_subscription_sources(&values, &sources);
     let merged = merge_json_values(values, &root_source)?;
     let mut config = crate::config::parse_json_value_detailed(merged, diagnostics, root_source)?;
+    if !memory_only {
+        config.resolve_relative_rule_set_paths(&base_dir);
+    }
     attach_subscription_sources(&mut config, subscription_sources);
     Ok(LoadedConfig { config, sources })
 }
