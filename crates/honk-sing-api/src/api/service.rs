@@ -753,6 +753,7 @@ async fn call_core(
                     }
                     _ => Status::new(Code::Unavailable, "mode transition failed"),
                 })?;
+            tracing::info!(message = "clash mode updated");
             Ok(Value::Null)
         }
         (Method::GET, ["proxies", tag, "delay"]) => {

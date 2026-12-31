@@ -494,5 +494,9 @@ fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
     let page = page.unwrap();
     assert!(page.contains("honk-dashboard-page"), "{page}\n{log}");
     let proxies = proxies.unwrap();
-    assert!(!proxies.contains("\"proxies\""), "{proxies}\n{log}");
+    // Unknown pages lead to the dashboard; there is no Clash route behind them.
+    assert!(
+        proxies.contains("location: /dashboard/"),
+        "{proxies}\n{log}"
+    );
 }
