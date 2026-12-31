@@ -2898,6 +2898,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "honk-tsubasa"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "honk-proto-tsubasa",
+ "lru",
+ "parking_lot 0.13.0",
+ "rand 0.10.4",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "honk-tun"
 version = "0.1.0"
 dependencies = [

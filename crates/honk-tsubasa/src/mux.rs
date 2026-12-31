@@ -1,0 +1,1299 @@
+//! Shared `StreamMux` (Client & Server) for Tsubasa v2 `-streams` multiplexing,
+//! `MAXDATA` flow control, stripe-level FEC (`MEMBER`/`LREPAIR`), `TALLY`/`SEEN`
+//! loss reporting, reliable retransmission, and §5.13 / `0x0A` UDP datagrams.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::task::Waker;
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use honk_proto_tsubasa::crypto::{PACKET_NUMBER_LIMIT, Role};
+use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed};
+use honk_proto_tsubasa::stream_wire::{
+    MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StreamSeen,
+    StreamTally, StripeMembership, StripeStatus,
+};
+use honk_proto_tsubasa::wire::{
+    OuterFrame, OuterPacket, decode_stream_datagram_in_data, encode_stream_datagram_in_data,
+};
+use parking_lot::Mutex;
+use rand::RngExt as _;
+use tokio::sync::{Notify, mpsc};
+
+use crate::Error;
+use crate::datagram::{DatagramReassembler, TsubasaDatagram};
+use crate::stream::{StreamState, TsubasaStream};
+
+/// Reset code: remote dial failed (§10).
+pub const RESET_DIAL_FAILED: u8 = 1;
+/// Reset code: not given / policy refusal (§10).
+pub const RESET_NOT_GIVEN: u8 = 5;
+/// Reset code: no address / invalid target (§10).
+pub const RESET_NO_ADDRESS: u8 = 6;
+
+const STRIPE_MAX_PACKETS: usize = 8;
+const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
+const TALLY_INTERVAL: Duration = Duration::from_millis(20);
+const INITIAL_RTO: Duration = Duration::from_millis(120);
+const MAX_RTO: Duration = Duration::from_secs(1);
+const MAX_IN_FLIGHT: usize = 64;
+const MAX_TX_BURST: usize = 24;
+const MAX_RECENT_TX_STRIPES: usize = 64;
+const MAX_RX_STRIPES: usize = 128;
+
+/// Shared connection-wide send flow-control window (`id = 0` `MAXDATA`).
+pub(crate) struct ConnSendWindow {
+    inner: Mutex<ConnSendWindowInner>,
+}
+
+struct ConnSendWindowInner {
+    used: u64,
+    max: u64,
+    closed: bool,
+    wakers: Vec<Waker>,
+}
+
+impl ConnSendWindow {
+    pub(crate) fn new(initial_max: u64) -> Self {
+        Self {
+            inner: Mutex::new(ConnSendWindowInner {
+                used: 0,
+                max: initial_max,
+                closed: false,
+                wakers: Vec::new(),
+            }),
+        }
+    }
+
+    pub(crate) fn try_reserve(&self, want: u64, waker: &Waker) -> u64 {
+        let mut inner = self.inner.lock();
+        if inner.closed {
+            return 0;
+        }
+        let avail = inner.max.saturating_sub(inner.used);
+        if avail == 0 {
+            inner.wakers.push(waker.clone());
+            return 0;
+        }
+        let grant = want.min(avail);
+        inner.used += grant;
+        grant
+    }
+
+    pub(crate) fn update_max(&self, new_max: u64) {
+        let wakers = {
+            let mut inner = self.inner.lock();
+            if new_max > inner.max {
+                inner.max = new_max;
+                std::mem::take(&mut inner.wakers)
+            } else {
+                Vec::new()
+            }
+        };
+        for w in wakers {
+            w.wake();
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        let wakers = {
+            let mut inner = self.inner.lock();
+            inner.closed = true;
+            std::mem::take(&mut inner.wakers)
+        };
+        for w in wakers {
+            w.wake();
+        }
+    }
+}
+
+/// Internal commands sent from [`TsubasaStream`] / [`TsubasaDatagram`] / [`StreamMux`] handles
+/// to the owning [`MuxDriver`].
+pub(crate) enum MuxCommand {
+    OpenTcp {
+        id: u64,
+        target: String,
+        state: Arc<Mutex<StreamState>>,
+    },
+    OpenUdp {
+        id: u64,
+        target: String,
+        rx_tx: mpsc::UnboundedSender<Result<Bytes, Error>>,
+        closed: Arc<AtomicBool>,
+    },
+    StreamData {
+        id: u64,
+        offset: u64,
+        data: Bytes,
+        fin: bool,
+    },
+    SendDatagram {
+        id: u64,
+        payload: Bytes,
+    },
+    Consumed {
+        id: u64,
+        bytes: u64,
+        stream_max: Option<u64>,
+    },
+    Reset {
+        id: u64,
+        code: u8,
+    },
+    Ping,
+    Close,
+}
+
+/// Accepted incoming stream or datagram flow produced by [`MuxDriver`].
+pub enum AcceptedFlow {
+    Tcp {
+        target: String,
+        stream: TsubasaStream,
+    },
+    Udp {
+        target: String,
+        datagram: TsubasaDatagram,
+    },
+}
+
+/// Cloneable handle to a session's [`StreamMux`] for opening TCP streams and UDP flows.
+#[derive(Clone)]
+pub struct StreamMux {
+    token: u32,
+    next_stream_id: Arc<AtomicU64>,
+    stream_window: u64,
+    max_stream_chunk: usize,
+    max_dgram_chunk: usize,
+    conn_window: Arc<ConnSendWindow>,
+    cmd_tx: mpsc::UnboundedSender<MuxCommand>,
+    wake: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for StreamMux {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamMux")
+            .field("token", &self.token)
+            .field("closed", &self.closed.load(Ordering::Relaxed))
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamMux {
+    /// Create a matched `(StreamMux, MuxDriver)` pair for a session.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        role: Role,
+        token: u32,
+        mtu: u16,
+        fec: bool,
+        use_datagram_packet: bool,
+        stream_window: u64,
+        conn_window_size: u64,
+        accept_tx: Option<mpsc::UnboundedSender<AcceptedFlow>>,
+    ) -> (Self, MuxDriver) {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let wake = Arc::new(Notify::new());
+        let closed = Arc::new(AtomicBool::new(false));
+        let conn_window = Arc::new(ConnSendWindow::new(conn_window_size));
+
+        let initial_id = match role {
+            Role::Initiator => 1,
+            Role::Responder => 2,
+        };
+        let max_stream_chunk = usize::from(mtu).saturating_sub(112).clamp(256, 1280);
+        let max_dgram_chunk = usize::from(mtu).saturating_sub(104).clamp(256, 1280);
+
+        let handle = Self {
+            token,
+            next_stream_id: Arc::new(AtomicU64::new(initial_id)),
+            stream_window,
+            max_stream_chunk,
+            max_dgram_chunk,
+            conn_window: Arc::clone(&conn_window),
+            cmd_tx: cmd_tx.clone(),
+            wake: Arc::clone(&wake),
+            closed: Arc::clone(&closed),
+        };
+
+        let driver = MuxDriver {
+            token,
+            fec,
+            use_datagram_packet,
+            stream_window,
+            conn_window_size,
+            max_stream_chunk,
+            max_dgram_chunk,
+            conn_window,
+            conn_recv_consumed: 0,
+            conn_recv_window_sent: conn_window_size,
+            cmd_tx,
+            cmd_rx,
+            wake,
+            closed,
+            accept_tx,
+            tcp_streams: HashMap::new(),
+            udp_streams: HashMap::new(),
+            tx_next_pn: 1,
+            tx_dgram_seq: 0,
+            unacked: BTreeMap::new(),
+            pending_control: VecDeque::new(),
+            pending_data: VecDeque::new(),
+            pending_outer_dgrams: VecDeque::new(),
+            current_stripe: None,
+            recent_tx_stripes: BTreeMap::new(),
+            rx_largest: 0,
+            rx_settled: 1,
+            rx_received: BTreeSet::new(),
+            rx_stripes: BTreeMap::new(),
+            rx_dirty_count: 0,
+            last_tally_sent: Instant::now(),
+            fec_recovered_packets: 0,
+            gone_sent: false,
+        };
+
+        (handle, driver)
+    }
+
+    /// Multiplexer session token (`u32`).
+    #[inline]
+    pub fn token(&self) -> u32 {
+        self.token
+    }
+
+    /// True if the multiplexer has been closed.
+    #[inline]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Open a multiplexed reliable TCP stream to `target` (`"host:port"`).
+    pub fn open_tcp(&self, target: &str) -> Result<TsubasaStream, Error> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let id = self.next_stream_id.fetch_add(2, Ordering::Relaxed);
+        let state = Arc::new(Mutex::new(StreamState::new(self.stream_window)));
+        self.cmd_tx
+            .send(MuxCommand::OpenTcp {
+                id,
+                target: target.to_string(),
+                state: Arc::clone(&state),
+            })
+            .map_err(|_| Error::Closed)?;
+        self.wake.notify_one();
+
+        Ok(TsubasaStream {
+            id,
+            state,
+            conn_window: Arc::clone(&self.conn_window),
+            cmd_tx: self.cmd_tx.clone(),
+            wake: Arc::clone(&self.wake),
+            max_chunk: self.max_stream_chunk,
+        })
+    }
+
+    /// Open a multiplexed UDP datagram flow to `target` (`"host:port"`).
+    /// Wire `OPEN` target is formatted as `"udp:{target}"`.
+    pub fn open_udp(&self, target: &str) -> Result<TsubasaDatagram, Error> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let id = self.next_stream_id.fetch_add(2, Ordering::Relaxed);
+        let (rx_tx, rx_rx) = mpsc::unbounded_channel();
+        let closed = Arc::new(AtomicBool::new(false));
+        let wire_target = if target.starts_with("udp:") {
+            target.to_string()
+        } else {
+            format!("udp:{target}")
+        };
+        self.cmd_tx
+            .send(MuxCommand::OpenUdp {
+                id,
+                target: wire_target,
+                rx_tx,
+                closed: Arc::clone(&closed),
+            })
+            .map_err(|_| Error::Closed)?;
+        self.wake.notify_one();
+
+        Ok(TsubasaDatagram {
+            id,
+            max_chunk: self.max_dgram_chunk,
+            next_frag_id: AtomicU8::new(1),
+            cmd_tx: self.cmd_tx.clone(),
+            wake: Arc::clone(&self.wake),
+            rx: tokio::sync::Mutex::new(rx_rx),
+            closed,
+        })
+    }
+
+    /// Queue a `PING` frame inside the mux.
+    pub fn ping(&self) {
+        let _ = self.cmd_tx.send(MuxCommand::Ping);
+        self.wake.notify_one();
+    }
+
+    /// Close the multiplexer and all active streams.
+    pub fn close(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _ = self.cmd_tx.send(MuxCommand::Close);
+            self.wake.notify_one();
+        }
+    }
+}
+
+/// Generate a random non-zero 32-bit mux token.
+pub fn random_token() -> u32 {
+    loop {
+        let t: u32 = rand::rng().random();
+        if t != 0 {
+            return t;
+        }
+    }
+}
+
+struct UdpStreamEntry {
+    tx: mpsc::UnboundedSender<Result<Bytes, Error>>,
+    closed: Arc<AtomicBool>,
+    reassembler: DatagramReassembler,
+}
+
+struct UnackedPacket {
+    frames: Vec<StreamFrame>,
+    sent_at: Instant,
+    retransmits: u8,
+    stripe_first: Option<u64>,
+}
+
+struct TxStripe {
+    first_pn: u64,
+    last_pn: u64,
+    sources: Vec<Vec<u8>>,
+    next_repair_idx: u16,
+    created: Instant,
+    last_extra_repair: Instant,
+}
+
+struct RxStripe {
+    sources: HashMap<usize, Vec<u8>>,
+    repairs: Vec<(u32, Vec<u8>)>,
+    count: Option<usize>,
+    whole: bool,
+    created: Instant,
+}
+
+/// State machine driving a [`StreamMux`] inside a client or server session loop.
+pub struct MuxDriver {
+    token: u32,
+    fec: bool,
+    use_datagram_packet: bool,
+    stream_window: u64,
+    conn_window_size: u64,
+    max_stream_chunk: usize,
+    max_dgram_chunk: usize,
+    conn_window: Arc<ConnSendWindow>,
+    conn_recv_consumed: u64,
+    conn_recv_window_sent: u64,
+    cmd_tx: mpsc::UnboundedSender<MuxCommand>,
+    cmd_rx: mpsc::UnboundedReceiver<MuxCommand>,
+    wake: Arc<Notify>,
+    closed: Arc<AtomicBool>,
+    accept_tx: Option<mpsc::UnboundedSender<AcceptedFlow>>,
+    tcp_streams: HashMap<u64, Arc<Mutex<StreamState>>>,
+    udp_streams: HashMap<u64, UdpStreamEntry>,
+    tx_next_pn: u64,
+    tx_dgram_seq: u32,
+    unacked: BTreeMap<u64, UnackedPacket>,
+    pending_control: VecDeque<StreamFrame>,
+    pending_data: VecDeque<StreamFrame>,
+    pending_outer_dgrams: VecDeque<OuterPacket>,
+    current_stripe: Option<TxStripe>,
+    recent_tx_stripes: BTreeMap<u64, TxStripe>,
+    rx_largest: u64,
+    rx_settled: u64,
+    rx_received: BTreeSet<u64>,
+    rx_stripes: BTreeMap<u64, RxStripe>,
+    rx_dirty_count: usize,
+    last_tally_sent: Instant,
+    fec_recovered_packets: u64,
+    gone_sent: bool,
+}
+
+impl MuxDriver {
+    /// Wakeup notifier triggered whenever a stream/datagram queues a command.
+    pub fn wake_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.wake)
+    }
+
+    /// True if the mux has been closed locally or by peer `GONE`.
+    #[inline]
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// Number of stream packets recovered via stripe FEC (for diagnostics & tests).
+    #[inline]
+    pub fn fec_recovered_packets(&self) -> u64 {
+        self.fec_recovered_packets
+    }
+
+    /// Current mux token (learned from peer on server if initialized to 0).
+    #[inline]
+    pub fn token(&self) -> u32 {
+        self.token
+    }
+
+    /// Drain incoming commands from [`TsubasaStream`] / [`TsubasaDatagram`] handles.
+    pub fn drain_commands(&mut self) {
+        while let Ok(cmd) = self.cmd_rx.try_recv() {
+            match cmd {
+                MuxCommand::OpenTcp { id, target, state } => {
+                    self.tcp_streams.insert(id, state);
+                    self.pending_control.push_back(StreamFrame::Open {
+                        id,
+                        target: target.into_bytes(),
+                    });
+                    self.pending_control.push_back(StreamFrame::MaxData {
+                        id: 0,
+                        max: self.conn_recv_window_sent,
+                    });
+                    self.pending_control.push_back(StreamFrame::MaxData {
+                        id,
+                        max: self.stream_window,
+                    });
+                }
+                MuxCommand::OpenUdp {
+                    id,
+                    target,
+                    rx_tx,
+                    closed,
+                } => {
+                    self.udp_streams.insert(
+                        id,
+                        UdpStreamEntry {
+                            tx: rx_tx,
+                            closed,
+                            reassembler: DatagramReassembler::default(),
+                        },
+                    );
+                    self.pending_control.push_back(StreamFrame::Open {
+                        id,
+                        target: target.into_bytes(),
+                    });
+                }
+                MuxCommand::StreamData {
+                    id,
+                    offset,
+                    data,
+                    fin,
+                } => {
+                    self.pending_data.push_back(StreamFrame::Stream {
+                        id,
+                        offset,
+                        fin,
+                        data: data.to_vec(),
+                    });
+                }
+                MuxCommand::SendDatagram { id, payload } => {
+                    if self.use_datagram_packet && self.token != 0 {
+                        let seq = self.tx_dgram_seq;
+                        self.tx_dgram_seq = self.tx_dgram_seq.wrapping_add(1);
+                        let body = encode_stream_datagram_in_data(self.token, id, &payload);
+                        self.pending_outer_dgrams
+                            .push_back(OuterPacket::new(OuterFrame::Data { seq, data: body }));
+                    } else {
+                        self.pending_data.push_back(StreamFrame::Datagram {
+                            id,
+                            data: payload.to_vec(),
+                        });
+                    }
+                }
+                MuxCommand::Consumed {
+                    id,
+                    bytes,
+                    stream_max,
+                } => {
+                    if let Some(max) = stream_max {
+                        self.pending_control
+                            .push_back(StreamFrame::MaxData { id, max });
+                    }
+                    self.conn_recv_consumed += bytes;
+                    let new_conn_max = self.conn_recv_consumed + self.conn_window_size;
+                    let conn_threshold = (self.conn_window_size / 4).clamp(1, 128 * 1024);
+                    if new_conn_max.saturating_sub(self.conn_recv_window_sent) >= conn_threshold {
+                        self.conn_recv_window_sent = new_conn_max;
+                        self.pending_control.push_back(StreamFrame::MaxData {
+                            id: 0,
+                            max: new_conn_max,
+                        });
+                    }
+                }
+                MuxCommand::Reset { id, code } => {
+                    self.tcp_streams.remove(&id);
+                    if let Some(u) = self.udp_streams.remove(&id) {
+                        u.closed.store(true, Ordering::Release);
+                    }
+                    self.pending_control
+                        .push_back(StreamFrame::Reset { id, code });
+                }
+                MuxCommand::Ping => {
+                    self.pending_control.push_back(StreamFrame::Ping);
+                }
+                MuxCommand::Close => {
+                    self.shutdown_all();
+                }
+            }
+        }
+    }
+
+    /// Process an incoming outer packet belonging to this mux.
+    pub fn on_outer_packet(&mut self, pkt: OuterPacket) -> Result<(), Error> {
+        match pkt.frame {
+            OuterFrame::Stream { token, packet } => {
+                if self.token == 0 {
+                    self.token = token;
+                } else if token != self.token {
+                    return Ok(());
+                }
+                self.on_stream_packet(&packet)
+            }
+            OuterFrame::ShortStream { token_lo, packet } => {
+                if self.token != 0 && (self.token as u8) != token_lo {
+                    return Ok(());
+                }
+                self.on_stream_packet(&packet)
+            }
+            OuterFrame::Data { data, .. } | OuterFrame::ShortData { data, .. } => {
+                if let Ok((token, stream_id, dgram_bytes)) = decode_stream_datagram_in_data(&data) {
+                    if self.token == 0 {
+                        self.token = token;
+                    } else if token != self.token {
+                        return Ok(());
+                    }
+                    self.deliver_datagram(stream_id, dgram_bytes);
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Produce all ready outgoing [`OuterPacket`]s (data, FEC repairs, retransmits,
+    /// `TALLY` reports, and §5.13 UDP datagrams).
+    pub fn poll_outbound(&mut self) -> Result<Vec<OuterPacket>, Error> {
+        self.drain_commands();
+
+        let mut out = Vec::new();
+
+        // 0. If closed and GONE hasn't been sent yet, send a report-only GONE packet.
+        if self.is_closed() {
+            if !self.gone_sent && self.token != 0 {
+                self.gone_sent = true;
+                let pkt = StreamPacket {
+                    report: Some(StreamReportHeader {
+                        tally: None,
+                        seen: None,
+                        gone: true,
+                        copied: false,
+                    }),
+                    number: None,
+                    base: 0,
+                    frames: Vec::new(),
+                    membership: None,
+                    parity: None,
+                };
+                let encoded = pkt.encode(false)?;
+                out.push(OuterPacket::new(OuterFrame::Stream {
+                    token: self.token,
+                    packet: encoded,
+                }));
+            }
+            return Ok(out);
+        }
+
+        // 1. Check RTO retransmissions.
+        self.check_retransmits();
+
+        // 2. Emit queued control frames first (OPEN/MAXDATA/RESET must precede datagrams/data).
+        while !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
+            let mut batch = Vec::new();
+            let mut approx_bytes = 0usize;
+            while let Some(frame) = self.pending_control.front() {
+                let sz = frame_approx_len(frame);
+                if !batch.is_empty() && approx_bytes + sz > self.max_stream_chunk {
+                    break;
+                }
+                approx_bytes += sz;
+                batch.push(self.pending_control.pop_front().expect("front"));
+            }
+            self.emit_numbered_packet(batch, true, &mut out)?;
+        }
+
+        // 3. Drain §5.13 outer DATA datagrams (after control frames so OPEN arrives first).
+        while out.len() < MAX_TX_BURST {
+            let Some(dpkt) = self.pending_outer_dgrams.pop_front() else {
+                break;
+            };
+            out.push(dpkt);
+        }
+
+        // 4. Emit queued data frames within in-flight & burst windows.
+        while !self.pending_data.is_empty()
+            && self.unacked.len() < MAX_IN_FLIGHT
+            && out.len() < MAX_TX_BURST
+        {
+            let frame = self.pending_data.pop_front().expect("front");
+            let reliable = !matches!(frame, StreamFrame::Datagram { .. });
+            self.emit_numbered_packet(vec![frame], reliable, &mut out)?;
+        }
+
+        // If more ready work remains, re-notify wake so the event loop interleaves recv & send.
+        if !self.pending_control.is_empty()
+            || !self.pending_outer_dgrams.is_empty()
+            || (!self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT)
+        {
+            self.wake.notify_one();
+        }
+
+        // 5. Flush open FEC stripe if aged past STRIPE_FLUSH_DELAY.
+        if let Some(stripe) = &self.current_stripe
+            && stripe.created.elapsed() >= STRIPE_FLUSH_DELAY
+        {
+            self.flush_current_stripe(&mut out)?;
+        }
+
+        // 6. Send standalone TALLY/SEEN report if RX progressed and nothing piggybacked it.
+        if self.should_send_report() && self.token != 0 {
+            let report = self.build_report_header();
+            let pkt = StreamPacket {
+                report: Some(report),
+                number: None,
+                base: 0,
+                frames: Vec::new(),
+                membership: None,
+                parity: None,
+            };
+            let encoded = pkt.encode(false)?;
+            out.push(OuterPacket::new(OuterFrame::Stream {
+                token: self.token,
+                packet: encoded,
+            }));
+        }
+
+        Ok(out)
+    }
+
+    /// Tear down the mux and wake all waiting streams/datagrams.
+    pub fn shutdown_all(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        self.conn_window.close();
+        for (_, st) in self.tcp_streams.drain() {
+            st.lock().on_mux_closed();
+        }
+        for (_, u) in self.udp_streams.drain() {
+            u.closed.store(true, Ordering::Release);
+            let _ = u.tx.send(Err(Error::Closed));
+        }
+    }
+
+    fn on_stream_packet(&mut self, raw: &[u8]) -> Result<(), Error> {
+        let pkt = StreamPacket::decode(raw)?;
+
+        // Process report header (TALLY / SEEN / GONE).
+        if let Some(report) = pkt.report {
+            self.on_report(report);
+        }
+
+        let Some(pn) = pkt.number else {
+            return Ok(());
+        };
+        // Explicit v314.03 DoS guard (also enforced in StreamPacket::decode).
+        if pn == 0 || pn == u64::MAX || pn >= PACKET_NUMBER_LIMIT {
+            return Err(honk_proto_tsubasa::Error::Malformed("invalid stream pn").into());
+        }
+
+        let is_new = self.record_rx_pn(pn);
+
+        // Deliver frames if this pn wasn't already processed (or recovered via FEC).
+        if is_new && !pkt.frames.is_empty() {
+            self.deliver_frames(pkt.frames.clone());
+        }
+
+        // Record stripe membership for FEC recovery.
+        if let Some(m) = pkt.membership {
+            let canonical = StreamPacket {
+                report: None,
+                number: Some(pn),
+                base: pkt.base,
+                frames: pkt.frames,
+                membership: None,
+                parity: None,
+            }
+            .encode(false)?;
+
+            self.prune_rx_stripes();
+            let entry = self.rx_stripes.entry(m.first).or_insert_with(|| RxStripe {
+                sources: HashMap::new(),
+                repairs: Vec::new(),
+                count: None,
+                whole: false,
+                created: Instant::now(),
+            });
+            entry.sources.entry(m.index).or_insert(canonical);
+            self.try_decode_rx_stripe(m.first);
+        }
+
+        // Record parity repair and attempt stripe recovery.
+        if let Some(p) = pkt.parity {
+            self.prune_rx_stripes();
+            let entry = self.rx_stripes.entry(p.first).or_insert_with(|| RxStripe {
+                sources: HashMap::new(),
+                repairs: Vec::new(),
+                count: Some(p.count),
+                whole: false,
+                created: Instant::now(),
+            });
+            entry.count = Some(p.count);
+            if !entry.repairs.iter().any(|(seed, _)| *seed == p.seed) {
+                entry.repairs.push((p.seed, p.coded));
+            }
+            self.try_decode_rx_stripe(p.first);
+        }
+
+        Ok(())
+    }
+
+    fn try_decode_rx_stripe(&mut self, first: u64) {
+        let recovered_raw: Vec<Vec<u8>> = {
+            let Some(stripe) = self.rx_stripes.get_mut(&first) else {
+                return;
+            };
+            if stripe.whole {
+                return;
+            }
+            let Some(k) = stripe.count else {
+                return;
+            };
+            if k == 0 || k > MAX_STRIPE_SIZE {
+                return;
+            }
+            if stripe.sources.len() >= k {
+                stripe.whole = true;
+                return;
+            }
+            if stripe.sources.len() + stripe.repairs.len() < k {
+                return;
+            }
+
+            let mut block = FecBlock::new(k, CoeffMode::Splitmix);
+            for (&idx, data) in &stripe.sources {
+                if block.add_source(idx, data.clone()).is_err() {
+                    return;
+                }
+            }
+            for (seed, coded) in &stripe.repairs {
+                if block.add_repair(*seed, coded.clone()).is_err() {
+                    return;
+                }
+            }
+            match block.try_decode() {
+                Ok(true) => {
+                    stripe.whole = true;
+                    let mut newly_recovered = Vec::new();
+                    for (idx, slot) in block.sources().iter().enumerate() {
+                        if !stripe.sources.contains_key(&idx)
+                            && let Some(bytes) = slot
+                        {
+                            stripe.sources.insert(idx, bytes.clone());
+                            newly_recovered.push(bytes.clone());
+                        }
+                    }
+                    newly_recovered
+                }
+                _ => Vec::new(),
+            }
+        };
+
+        for raw in recovered_raw {
+            if let Ok(rec) = StreamPacket::decode(&raw)
+                && let Some(rec_pn) = rec.number
+                && self.record_rx_pn(rec_pn)
+            {
+                self.fec_recovered_packets += 1;
+                self.deliver_frames(rec.frames);
+            }
+        }
+    }
+
+    fn record_rx_pn(&mut self, pn: u64) -> bool {
+        if pn > self.rx_largest {
+            self.rx_largest = pn;
+        }
+        self.rx_dirty_count += 1;
+        if pn < self.rx_settled {
+            return false;
+        }
+        let inserted = self.rx_received.insert(pn);
+        while self.rx_received.remove(&self.rx_settled) {
+            self.rx_settled += 1;
+        }
+        inserted
+    }
+
+    fn deliver_frames(&mut self, frames: Vec<StreamFrame>) {
+        for frame in frames {
+            match frame {
+                StreamFrame::Open { id, target } => {
+                    if self.tcp_streams.contains_key(&id) || self.udp_streams.contains_key(&id) {
+                        continue; // idempotent on retransmit
+                    }
+                    let Ok(target_str) = String::from_utf8(target) else {
+                        self.pending_control.push_back(StreamFrame::Reset {
+                            id,
+                            code: RESET_NO_ADDRESS,
+                        });
+                        continue;
+                    };
+                    if let Some(udp_target) = target_str.strip_prefix("udp:") {
+                        let (rx_tx, rx_rx) = mpsc::unbounded_channel();
+                        let closed = Arc::new(AtomicBool::new(false));
+                        self.udp_streams.insert(
+                            id,
+                            UdpStreamEntry {
+                                tx: rx_tx,
+                                closed: Arc::clone(&closed),
+                                reassembler: DatagramReassembler::default(),
+                            },
+                        );
+                        let datagram = TsubasaDatagram {
+                            id,
+                            max_chunk: self.max_dgram_chunk,
+                            next_frag_id: AtomicU8::new(1),
+                            cmd_tx: self.cmd_tx.clone(),
+                            wake: Arc::clone(&self.wake),
+                            rx: tokio::sync::Mutex::new(rx_rx),
+                            closed,
+                        };
+                        if let Some(accept_tx) = &self.accept_tx {
+                            let _ = accept_tx.send(AcceptedFlow::Udp {
+                                target: udp_target.to_string(),
+                                datagram,
+                            });
+                        }
+                    } else {
+                        let state = Arc::new(Mutex::new(StreamState::new(self.stream_window)));
+                        self.tcp_streams.insert(id, Arc::clone(&state));
+                        self.pending_control.push_back(StreamFrame::MaxData {
+                            id: 0,
+                            max: self.conn_recv_window_sent,
+                        });
+                        self.pending_control.push_back(StreamFrame::MaxData {
+                            id,
+                            max: self.stream_window,
+                        });
+                        let stream = TsubasaStream {
+                            id,
+                            state,
+                            conn_window: Arc::clone(&self.conn_window),
+                            cmd_tx: self.cmd_tx.clone(),
+                            wake: Arc::clone(&self.wake),
+                            max_chunk: self.max_stream_chunk,
+                        };
+                        if let Some(accept_tx) = &self.accept_tx {
+                            let _ = accept_tx.send(AcceptedFlow::Tcp {
+                                target: target_str,
+                                stream,
+                            });
+                        }
+                    }
+                }
+                StreamFrame::Stream {
+                    id,
+                    offset,
+                    fin,
+                    data,
+                } => {
+                    if let Some(st) = self.tcp_streams.get(&id) {
+                        st.lock().push_incoming(offset, data, fin);
+                    }
+                }
+                StreamFrame::MaxData { id, max } => {
+                    if id == 0 {
+                        self.conn_window.update_max(max);
+                    } else if let Some(st) = self.tcp_streams.get(&id) {
+                        st.lock().on_max_data(max);
+                    }
+                }
+                StreamFrame::Windows { id, window } => {
+                    if id == 0 {
+                        self.conn_window.update_max(window);
+                    } else if let Some(st) = self.tcp_streams.get(&id) {
+                        st.lock().on_max_data(window);
+                    }
+                }
+                StreamFrame::Reset { id, code } => {
+                    if let Some(st) = self.tcp_streams.remove(&id) {
+                        st.lock().on_reset(code);
+                    }
+                    if let Some(u) = self.udp_streams.remove(&id) {
+                        u.closed.store(true, Ordering::Release);
+                        let _ = u.tx.send(Err(Error::StreamReset(code)));
+                    }
+                }
+                StreamFrame::Datagram { id, data } => {
+                    self.deliver_datagram(id, &data);
+                }
+                StreamFrame::Ping | StreamFrame::AckFreq { .. } => {
+                    self.rx_dirty_count += 4;
+                }
+            }
+        }
+    }
+
+    fn deliver_datagram(&mut self, stream_id: u64, raw: &[u8]) {
+        if let Some(entry) = self.udp_streams.get_mut(&stream_id)
+            && let Some(complete) = entry.reassembler.push(raw)
+        {
+            let _ = entry.tx.send(Ok(complete));
+        }
+    }
+
+    fn on_report(&mut self, report: StreamReportHeader) {
+        if report.gone {
+            self.shutdown_all();
+            return;
+        }
+        if let Some(seen) = report.seen {
+            for bit in 0..64u64 {
+                if (seen.mask & (1u64 << bit)) != 0
+                    && let Some(acked_pn) = seen.top.checked_sub(bit)
+                {
+                    self.unacked.remove(&acked_pn);
+                }
+            }
+        }
+        if let Some(tally) = report.tally {
+            self.unacked.retain(|&pn, _| pn >= tally.settled);
+            self.recent_tx_stripes
+                .retain(|_, s| s.last_pn >= tally.settled);
+
+            for st in tally.stripes {
+                if st.whole {
+                    self.unacked.retain(|_, u| u.stripe_first != Some(st.first));
+                    self.recent_tx_stripes.remove(&st.first);
+                } else if self.fec
+                    && let Some(tx_stripe) = self.recent_tx_stripes.get_mut(&st.first)
+                    && st.packets + st.repairs < tx_stripe.sources.len()
+                    && tx_stripe.last_extra_repair.elapsed() >= Duration::from_millis(30)
+                {
+                    tx_stripe.last_extra_repair = Instant::now();
+                    // On-demand repair emission happens on next poll_outbound via pending_outer_dgrams
+                    // (encoded as OuterFrame::Stream carrying LREPAIR).
+                    let _ = self.emit_extra_stripe_repair(st.first);
+                }
+            }
+        }
+    }
+
+    fn emit_extra_stripe_repair(&mut self, stripe_first: u64) -> Result<(), Error> {
+        let Some(stripe) = self.recent_tx_stripes.get_mut(&stripe_first) else {
+            return Ok(());
+        };
+        let count = stripe.sources.len();
+        if count == 0 || self.token == 0 {
+            return Ok(());
+        }
+        let pn = self.tx_next_pn;
+        self.tx_next_pn += 1;
+        let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+        let span = stripe.last_pn.saturating_sub(stripe.first_pn);
+        if stripe.first_pn + span >= pn {
+            return Ok(());
+        }
+        let idx = stripe.next_repair_idx;
+        stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
+        let seed = repair_seed(0, u32::from(idx));
+        let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
+        let coded = encode_repair(&refs, seed, CoeffMode::Splitmix);
+
+        let pkt = StreamPacket {
+            report: None,
+            number: Some(pn),
+            base,
+            frames: Vec::new(),
+            membership: None,
+            parity: Some(StreamParity {
+                first: stripe.first_pn,
+                span,
+                count,
+                seed,
+                coded,
+                whole: true,
+                brief: false,
+                compact_index: Some(idx),
+            }),
+        };
+        let encoded = pkt.encode(false)?;
+        self.pending_outer_dgrams
+            .push_back(OuterPacket::new(OuterFrame::Stream {
+                token: self.token,
+                packet: encoded,
+            }));
+        Ok(())
+    }
+
+    fn emit_numbered_packet(
+        &mut self,
+        frames: Vec<StreamFrame>,
+        reliable: bool,
+        out: &mut Vec<OuterPacket>,
+    ) -> Result<(), Error> {
+        if self.token == 0 {
+            return Ok(());
+        }
+        let pn = self.tx_next_pn;
+        self.tx_next_pn += 1;
+        let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+
+        let report = if self.rx_dirty_count > 0 {
+            Some(self.build_report_header())
+        } else {
+            None
+        };
+
+        let mut membership = None;
+        let mut stripe_first = None;
+        let mut should_flush_stripe = false;
+
+        if self.fec && reliable {
+            let canonical = StreamPacket {
+                report: None,
+                number: Some(pn),
+                base,
+                frames: frames.clone(),
+                membership: None,
+                parity: None,
+            }
+            .encode(false)?;
+
+            let stripe = self.current_stripe.get_or_insert_with(|| TxStripe {
+                first_pn: pn,
+                last_pn: pn,
+                sources: Vec::with_capacity(STRIPE_MAX_PACKETS),
+                next_repair_idx: 0,
+                created: Instant::now(),
+                last_extra_repair: Instant::now(),
+            });
+            let idx = stripe.sources.len();
+            stripe.sources.push(canonical);
+            stripe.last_pn = pn;
+            stripe_first = Some(stripe.first_pn);
+            membership = Some(StripeMembership {
+                first: stripe.first_pn,
+                index: idx,
+                brief: false,
+            });
+            if stripe.sources.len() >= STRIPE_MAX_PACKETS {
+                should_flush_stripe = true;
+            }
+        }
+
+        let pkt = StreamPacket {
+            report,
+            number: Some(pn),
+            base,
+            frames: frames.clone(),
+            membership,
+            parity: None,
+        };
+        let encoded = pkt.encode(true)?;
+        out.push(OuterPacket::new(OuterFrame::Stream {
+            token: self.token,
+            packet: encoded,
+        }));
+
+        if reliable {
+            self.unacked.insert(
+                pn,
+                UnackedPacket {
+                    frames,
+                    sent_at: Instant::now(),
+                    retransmits: 0,
+                    stripe_first,
+                },
+            );
+        }
+
+        if should_flush_stripe {
+            self.flush_current_stripe(out)?;
+        }
+
+        Ok(())
+    }
+
+    fn flush_current_stripe(&mut self, out: &mut Vec<OuterPacket>) -> Result<(), Error> {
+        let Some(mut stripe) = self.current_stripe.take() else {
+            return Ok(());
+        };
+        let count = stripe.sources.len();
+        if count == 0 || self.token == 0 {
+            return Ok(());
+        }
+        // Emit 2 proactive repairs for stripes of >=4 packets, 1 repair for smaller stripes.
+        let repair_count: usize = if count >= 4 { 2 } else { 1 };
+        let span = stripe.last_pn.saturating_sub(stripe.first_pn);
+        let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
+
+        for _ in 0..repair_count {
+            let pn = self.tx_next_pn;
+            self.tx_next_pn += 1;
+            let base = self.unacked.keys().next().copied().unwrap_or(pn).min(pn);
+            let idx = stripe.next_repair_idx;
+            stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
+            let seed = repair_seed(0, u32::from(idx));
+            let coded = encode_repair(&refs, seed, CoeffMode::Splitmix);
+
+            let pkt = StreamPacket {
+                report: None,
+                number: Some(pn),
+                base,
+                frames: Vec::new(),
+                membership: None,
+                parity: Some(StreamParity {
+                    first: stripe.first_pn,
+                    span,
+                    count,
+                    seed,
+                    coded,
+                    whole: true,
+                    brief: false,
+                    compact_index: Some(idx),
+                }),
+            };
+            let encoded = pkt.encode(false)?;
+            out.push(OuterPacket::new(OuterFrame::Stream {
+                token: self.token,
+                packet: encoded,
+            }));
+        }
+
+        while self.recent_tx_stripes.len() >= MAX_RECENT_TX_STRIPES {
+            if let Some(&oldest) = self.recent_tx_stripes.keys().next() {
+                self.recent_tx_stripes.remove(&oldest);
+            }
+        }
+        self.recent_tx_stripes.insert(stripe.first_pn, stripe);
+        Ok(())
+    }
+
+    fn check_retransmits(&mut self) {
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        for (&pn, u) in &self.unacked {
+            let rto = INITIAL_RTO
+                .saturating_mul(1u32 << u.retransmits.min(3))
+                .min(MAX_RTO);
+            if now.saturating_duration_since(u.sent_at) >= rto {
+                expired.push(pn);
+            }
+        }
+        for pn in expired {
+            if let Some(u) = self.unacked.remove(&pn) {
+                if u.retransmits >= 20 {
+                    continue;
+                }
+                for f in u.frames.into_iter().rev() {
+                    match f {
+                        StreamFrame::Stream { .. } => self.pending_data.push_front(f),
+                        _ => self.pending_control.push_front(f),
+                    }
+                }
+            }
+        }
+    }
+
+    fn should_send_report(&self) -> bool {
+        if self.rx_largest == 0 || self.rx_dirty_count == 0 {
+            return false;
+        }
+        self.rx_dirty_count >= 4 || self.last_tally_sent.elapsed() >= TALLY_INTERVAL
+    }
+
+    fn build_report_header(&mut self) -> StreamReportHeader {
+        self.rx_dirty_count = 0;
+        self.last_tally_sent = Instant::now();
+
+        let mut mask = 0u64;
+        if self.rx_largest > 0 {
+            for bit in 0..64u64 {
+                if let Some(pn) = self.rx_largest.checked_sub(bit)
+                    && pn > 0
+                    && (pn < self.rx_settled || self.rx_received.contains(&pn))
+                {
+                    mask |= 1u64 << bit;
+                }
+            }
+        }
+
+        let mut stripes = Vec::new();
+        for (&first, s) in &self.rx_stripes {
+            if first == 0 || first > self.rx_largest {
+                continue;
+            }
+            stripes.push(StripeStatus {
+                first,
+                packets: s.sources.len(),
+                repairs: s.repairs.len(),
+                whole: s.whole,
+            });
+            if stripes.len() >= 32 {
+                break;
+            }
+        }
+
+        StreamReportHeader {
+            tally: Some(StreamTally {
+                largest: self.rx_largest,
+                settled: self.rx_settled.min(self.rx_largest + 1),
+                next: self.rx_settled.min(self.rx_largest + 1),
+                more: false,
+                stripes,
+                again_per_mille: None,
+                paths: None,
+            }),
+            seen: Some(StreamSeen {
+                top: self.rx_largest,
+                mask,
+            }),
+            gone: false,
+            copied: false,
+        }
+    }
+
+    fn prune_rx_stripes(&mut self) {
+        if self.rx_stripes.len() < MAX_RX_STRIPES {
+            return;
+        }
+        let now = Instant::now();
+        self.rx_stripes.retain(|_, s| {
+            !s.whole && now.saturating_duration_since(s.created) < Duration::from_secs(10)
+        });
+        while self.rx_stripes.len() >= MAX_RX_STRIPES {
+            if let Some(&oldest) = self.rx_stripes.keys().next() {
+                self.rx_stripes.remove(&oldest);
+            }
+        }
+    }
+}
+
+fn frame_approx_len(frame: &StreamFrame) -> usize {
+    match frame {
+        StreamFrame::Stream { data, .. } => 16 + data.len(),
+        StreamFrame::Datagram { data, .. } => 12 + data.len(),
+        StreamFrame::Open { target, .. } => 8 + target.len(),
+        _ => 16,
+    }
+}
