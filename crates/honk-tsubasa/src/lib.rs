@@ -27,6 +27,8 @@ pub use config::{
     ClientConfig, ObfsMode, ServerConfig, is_blocked_metadata_ip, is_blocked_metadata_target,
 };
 pub use datagram::TsubasaDatagram;
+pub use honk_proto_tsubasa::crypto::MAX_PATHS;
+pub use link::IncomingReport;
 pub use multipath::{
     LowestRttScheduler, PathId, PathManager, PathRole, PathScheduler, PathSnapshot, PathState,
     PathStatus, PrimaryFailoverScheduler, WeightedBandwidthScheduler,
