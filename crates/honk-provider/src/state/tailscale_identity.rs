@@ -632,7 +632,7 @@ mod tests {
             let c5 = rusqlite::Connection::open(&bak_v5).unwrap();
             c5.execute(
                 "INSERT INTO tailscale_state (name, updated_at, record) VALUES (?1, ?2, ?3)",
-                rusqlite::params!["ts-main", 500i64, v5_payload.clone()],
+                rusqlite::params!["ts-main", 500i64, &v5_payload],
             )
             .unwrap();
             c5.execute_batch("PRAGMA user_version = 5;").unwrap();
