@@ -206,6 +206,37 @@ pub struct StreamPacket {
     pub parity: Option<StreamParity>,
 }
 
+/// Return the raw stream packet body slice following any optional leading
+/// `0x00 | rlen | report[rlen]` header (i.e. starting at `pn uv | below uv`).
+///
+/// This exact byte slice is what Tsubasa v2 stripe FEC encodes as a source symbol.
+pub fn strip_report_prefix(buf: &[u8]) -> Result<&[u8], Error> {
+    if buf.first() != Some(&STREAM_REPORT) {
+        return Ok(buf);
+    }
+    let cur = &buf[1..];
+    let (rlen, n) = decode_uvarint(cur)?;
+    let rlen = usize::try_from(rlen).map_err(|_| Error::Malformed("report length overflow"))?;
+    let cur = &cur[n..];
+    if cur.len() < rlen {
+        return Err(Error::Malformed("truncated stream report header"));
+    }
+    Ok(&cur[rlen..])
+}
+
+/// Prepend an encoded `0x00 | rlen | report[rlen]` header to an already-encoded
+/// stream packet body.
+pub fn prepend_report_header(report: &StreamReportHeader, body: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut rbuf = Vec::new();
+    encode_report_body(report, &mut rbuf)?;
+    let mut out = Vec::with_capacity(1 + 4 + rbuf.len() + body.len());
+    out.push(STREAM_REPORT);
+    encode_uvarint(rbuf.len() as u64, &mut out);
+    out.extend_from_slice(&rbuf);
+    out.extend_from_slice(body);
+    Ok(out)
+}
+
 impl StreamPacket {
     /// Encode this stream packet to bytes.
     ///

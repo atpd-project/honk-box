@@ -9,7 +9,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use socket2::SockRef;
 use tokio::net::UdpSocket;
+
+const UDP_SOCKET_BUF_SIZE: usize = 4 * 1024 * 1024;
 
 /// Factory creating bound async UDP sockets for Tsubasa client sessions.
 #[async_trait]
@@ -31,6 +34,9 @@ impl UdpSocketFactory for DefaultUdpSocketFactory {
         _peer: SocketAddr,
     ) -> io::Result<Arc<UdpSocket>> {
         let sock = UdpSocket::bind(bind_addr).await?;
+        let sock_ref = SockRef::from(&sock);
+        let _ = sock_ref.set_recv_buffer_size(UDP_SOCKET_BUF_SIZE);
+        let _ = sock_ref.set_send_buffer_size(UDP_SOCKET_BUF_SIZE);
         Ok(Arc::new(sock))
     }
 }
