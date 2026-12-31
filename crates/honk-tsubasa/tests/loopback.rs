@@ -151,6 +151,64 @@ async fn tcp_concurrent_echo_and_multi_mb_transfer_plain_and_tls_obfs() {
     }
 }
 
+/// The client retries after 250 ms. A lost first response must not lock it out, and neither must
+/// a first response that arrives after the retry.
+#[tokio::test]
+async fn handshake_survives_a_lost_or_late_first_response() {
+    for obfs in [ObfsMode::None, ObfsMode::Tls, ObfsMode::Random] {
+        for late in [false, true] {
+            let server_cfg = ServerConfig::new(vec![("alice".into(), "shared-secret-pw".into())]);
+            let (server, shutdown, _obs_rx) = spawn_echo_server(server_cfg).await;
+            let front = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let back = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let addr = front.local_addr().unwrap();
+            let relay = tokio::spawn(async move {
+                let (mut up, mut down) = (vec![0u8; 65536], vec![0u8; 65536]);
+                let (mut client, mut inits, mut held) = (None, 0, None);
+                loop {
+                    tokio::select! {
+                        r = front.recv_from(&mut up) => {
+                            let (n, from) = r.unwrap();
+                            client = Some(from);
+                            inits += 1;
+                            back.send_to(&up[..n], server).await.unwrap();
+                        }
+                        r = back.recv_from(&mut down) => {
+                            let (n, _) = r.unwrap();
+                            let pkt = down[..n].to_vec();
+                            if inits == 1 {
+                                held = Some(pkt);
+                                continue;
+                            }
+                            // Late: the first response wins the race against the second.
+                            if late && let Some(first) = held.take() {
+                                front.send_to(&first, client.unwrap()).await.unwrap();
+                            }
+                            front.send_to(&pkt, client.unwrap()).await.unwrap();
+                        }
+                    }
+                }
+            });
+
+            let mut client_cfg = ClientConfig::new(addr, "shared-secret-pw");
+            client_cfg.obfs = obfs;
+            let client = TsubasaClient::new(client_cfg, Arc::new(DefaultUdpSocketFactory));
+            let echo = async {
+                let mut stream = client.open_tcp("echo.example:80").await.unwrap();
+                stream.write_all(b"hello").await.unwrap();
+                let mut got = [0u8; 5];
+                stream.read_exact(&mut got).await.unwrap();
+                assert_eq!(&got, b"hello");
+            };
+            tokio::time::timeout(Duration::from_secs(10), echo)
+                .await
+                .unwrap_or_else(|_| panic!("no echo: obfs={obfs:?} late={late}"));
+            relay.abort();
+            shutdown.cancel();
+        }
+    }
+}
+
 #[tokio::test]
 async fn udp_datagram_echo_and_oversized_fragmentation() {
     let server_cfg = ServerConfig::new(vec![("bob".into(), "udp-test-secret".into())]);
