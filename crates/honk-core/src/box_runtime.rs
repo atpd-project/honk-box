@@ -7,6 +7,7 @@
 //! any stage failure.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use honk_adapter::{
     CertificateProviderManager, HttpClientManager, HttpClientSpec, Lifecycle, ProviderManager,
@@ -142,6 +143,8 @@ pub struct BoxRuntime {
     pub providers: ProviderManager,
     pub services: ServiceManager,
     components: Vec<Arc<dyn Lifecycle>>,
+    /// How many leading `components` are past `StartStage::Start`.
+    started: AtomicUsize,
     pre_close_drain: parking_lot::Mutex<Option<PreCloseDrain>>,
 }
 
@@ -159,6 +162,7 @@ impl BoxRuntime {
             providers: ProviderManager::new(),
             services: ServiceManager::new(),
             components: Vec::new(),
+            started: AtomicUsize::new(0),
             pre_close_drain: parking_lot::Mutex::new(None),
         }
     }
@@ -283,7 +287,10 @@ impl BoxRuntime {
         })
     }
 
-    /// Phase 1 reload preparation across all registered [`Reloadable`] components.
+    /// Phase 1 reload preparation across all started [`Reloadable`] components.
+    ///
+    /// Startup merges cached subscriptions before the listeners open. Preparing a
+    /// component that has not started would open its listeners twice.
     ///
     /// If component `i` fails, components `i - 1..=0` are rolled back immediately in
     /// reverse order before returning the error.
@@ -293,7 +300,8 @@ impl BoxRuntime {
         next: &Config,
     ) -> anyhow::Result<PreparedBoxReload> {
         let mut items = Vec::new();
-        for component in &self.components {
+        let started = self.started.load(Ordering::Acquire);
+        for component in &self.components[..started] {
             let Some(reloadable) = component.as_reloadable() else {
                 continue;
             };
@@ -337,8 +345,11 @@ impl BoxRuntime {
                 svc.start(stage).await?;
             }
         }
-        for component in &self.components {
+        for (index, component) in self.components.iter().enumerate() {
             component.start(stage).await?;
+            if stage == StartStage::Start {
+                self.started.store(index + 1, Ordering::Release);
+            }
         }
         Ok(())
     }
@@ -971,6 +982,36 @@ mod tests {
         let rebound = std::net::TcpListener::bind(("127.0.0.1", port2));
         assert!(rebound.is_ok(), "rolled-back moved port must be free");
         drop(rebound);
+        rt.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn prepare_reload_leaves_components_that_have_not_started_alone() {
+        let cfg = Config::from_json_str(
+            &serde_json::json!({
+                "inbounds": [{
+                    "type": "mixed", "tag": "in", "listen": "127.0.0.1",
+                    "listen_port": free_loopback_port()
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let core =
+            crate::engine::EngineCore::build_with_options(&cfg, None, None, None, false, None)
+                .unwrap();
+        let mut rt = BoxRuntime::new();
+        rt.register_component(Arc::new(InboundComponent::new(
+            cfg.inbounds.clone(),
+            core.flow_router(),
+        )));
+        let early = rt.prepare_reload(&cfg, &cfg).await.unwrap();
+        assert!(early.is_empty(), "start() opens these listeners itself");
+        rt.start().await.unwrap();
+        let removed = Config::default();
+        let late = rt.prepare_reload(&cfg, &removed).await.unwrap();
+        assert!(!late.is_empty(), "a started component takes part");
+        late.rollback().await;
         rt.close().await.unwrap();
     }
 

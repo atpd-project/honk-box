@@ -740,8 +740,9 @@ async fn run_userspace_daemon(
         honk_inbound::tun::set_startup_bypass_ips(bypass_ips);
     }
     let box_rt = Arc::new(box_rt);
-    box_rt.start().await?;
+    // The control APIs accept reloads before `start` returns.
     core.attach_box_runtime(&box_rt);
+    box_rt.start().await?;
     purge_allocator_pages();
 
     #[cfg(unix)]
