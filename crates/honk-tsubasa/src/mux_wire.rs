@@ -156,7 +156,7 @@ pub(crate) fn stripe_reactive_repairs(tx_loss_rate: Option<f64>, missing: usize)
         return 0;
     }
     let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
-    let max_r = (missing * 2 + 2).min(8).max(missing.min(8));
+    let max_r = (missing * 2 + 2).clamp(missing.min(8), 8);
     for r in missing.min(max_r)..=max_r {
         if binomial_at_least(r, missing, 1.0 - p) >= 0.97 {
             return r;

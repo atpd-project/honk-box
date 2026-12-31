@@ -624,7 +624,7 @@ impl MuxDriver {
         }
 
         // 3. Drain §5.13 outer DATA datagrams and on-demand extra repairs within budget.
-        let extra_cap = max_data_packets.max(4).min(MAX_TX_BURST);
+        let extra_cap = max_data_packets.clamp(4, MAX_TX_BURST);
         while out.len() < extra_cap {
             let Some(dpkt) = self.pending_outer_dgrams.pop_front() else {
                 break;
