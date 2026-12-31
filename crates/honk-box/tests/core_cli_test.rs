@@ -172,6 +172,118 @@ fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     );
 }
 
+/// Holds start-up at its rule-set download, sends SIGHUP there, then lets start-up finish.
+fn assert_sighup_during_start_up_reloads(inbounds: serde_json::Value, reloaded: &str) {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.json");
+    let log = directory.path().join("log");
+    let rule_sets = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    rule_sets.set_nonblocking(true).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "inbounds": inbounds,
+            "route": {
+                "rule_set": [{
+                    "tag": "list", "type": "remote", "format": "source",
+                    "url": format!("http://{}/list.json", rule_sets.local_addr().unwrap())
+                }],
+                "rules": [{ "rule_set": ["list"], "outbound": "block" }],
+                "final": "direct"
+            },
+            "experimental": { "runtime": {
+                "data_dir": directory.path().join("data"),
+                "tcp_check_url": ["http://127.0.0.1:1/"],
+                "udp_check_dns": ["127.0.0.1:53"]
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let output = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&config)
+        .arg("--mock-ebpf")
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut wait_for = |description: &str, done: &mut dyn FnMut() -> bool| {
+        while !done() {
+            if let Some(status) = child.try_wait().unwrap() {
+                return Err(format!("{status} while waiting for {description}"));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!("timed out waiting for {description}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(child.id())
+    };
+    let mut download = None;
+    let result = wait_for("the rule-set download", &mut || {
+        download = rule_sets.accept().ok();
+        download.is_some()
+    })
+    .and_then(|pid| {
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid as libc::pid_t),
+            nix::sys::signal::Signal::SIGHUP,
+        )
+        .unwrap();
+        let (mut stream, _) = download.take().unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let body = r#"{"version":1,"rules":[{"domain":["blocked.example"]}]}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        wait_for("the reload", &mut || {
+            String::from_utf8_lossy(&std::fs::read(&log).unwrap()).contains(reloaded)
+        })
+    });
+    let _ = child.kill();
+    child.wait().unwrap();
+    if let Err(error) = result {
+        panic!("{error}\n{}", std::fs::read_to_string(&log).unwrap());
+    }
+}
+
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("[::]:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+#[test]
+fn sighup_during_gateway_start_up_reloads_once_it_is_running() {
+    assert_sighup_during_start_up_reloads(
+        serde_json::json!([{
+            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+        }]),
+        "SIGHUP reload request 1 applied",
+    );
+}
+
+#[test]
+fn sighup_during_userspace_start_up_reloads_once_it_is_running() {
+    assert_sighup_during_start_up_reloads(
+        serde_json::json!([{
+            "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": free_port()
+        }]),
+        "SIGHUP configuration reloaded",
+    );
+}
+
 #[test]
 fn test_mode_command_rejects_dae_without_rewriting() {
     let directory = tempfile::tempdir().expect("create temporary directory");

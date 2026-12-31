@@ -428,6 +428,8 @@ pub async fn run_with_apis(
 ) -> anyhow::Result<()> {
     let native_api_bridge: Option<Arc<dyn native_bridge::NativeApiBridge>> =
         native_api_bridge.map(Arc::from);
+    // Unhandled SIGHUP kills the process; one received during start-up waits for the task below.
+    let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
     let (started_at, started) = (std::time::SystemTime::now(), std::time::Instant::now());
     let mut diagnostics = Vec::new();
     let mut native_sources = None;
@@ -1156,7 +1158,6 @@ pub async fn run_with_apis(
     let (config_path, reload_tx) = (cli.config.clone(), cmd_tx.clone());
     let mut activation =
         configuration::Activation::new(reload_tx.clone(), reload_subscription_supervisor);
-    let sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup());
     let sighup_handle = tokio::spawn(async move {
         let Ok(mut sighup) = sighup else {
             warn!("failed to register SIGHUP handler");

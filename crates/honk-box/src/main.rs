@@ -522,6 +522,10 @@ async fn run_userspace_daemon(
     use crate::process::lookup_process_name;
     use crate::route::{StartupBypassSnapshot, collect_bypass_server_ips};
 
+    // Unhandled SIGHUP kills the process; one received during start-up waits for the loop below.
+    #[cfg(unix)]
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+
     let log_file_path = daemon
         .log_file
         .as_deref()
@@ -745,10 +749,7 @@ async fn run_userspace_daemon(
     purge_allocator_pages();
 
     #[cfg(unix)]
-    let (mut sighup, mut sigterm) = (
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?,
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
-    );
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
 
     info!(
         inbounds = cfg.inbounds.len(),
