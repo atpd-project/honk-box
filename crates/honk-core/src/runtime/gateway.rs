@@ -336,6 +336,7 @@ async fn prepare_control_plane_inputs(
 /// Runtime handles passed from `honk-core` into `honk-clash-api`.
 #[cfg(feature = "clash_api")]
 pub struct ClashApiLaunch {
+    pub core: Arc<crate::engine::EngineCore>,
     pub listen: Option<std::net::SocketAddr>,
     pub ready_rx: tokio::sync::oneshot::Receiver<()>,
     pub diagnostics: config_diagnostics::SharedDiagnostics,
@@ -1039,6 +1040,7 @@ pub async fn run_with_apis(
                 ));
             };
             let component = match factory(ClashApiLaunch {
+                core: Arc::clone(&core),
                 listen,
                 ready_rx: control_plane.subscribe_clash_api_ready(),
                 diagnostics: core.diagnostics(),

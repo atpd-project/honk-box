@@ -1,16 +1,9 @@
-//! The calls of sing-box's `daemon.StartedService`, answered from the engine's
-//! Clash routes and its connection tracker.
+//! The calls of sing-box's `daemon.StartedService`, answered from the engine.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(feature = "clash_api")]
-use axum::Router;
-#[cfg(feature = "clash_api")]
-use axum::body::Body;
-#[cfg(feature = "clash_api")]
-use axum::http::Request;
 use axum::http::{Method, StatusCode};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
@@ -18,65 +11,45 @@ use futures::stream;
 #[cfg(feature = "clash_api")]
 use honk_core::clash_log::{self, ClashLogHandle};
 use honk_core::connection_tracker::{CloseOutcome, ConnectionSnapshot};
+use honk_core::engine::EngineCore;
 use honk_provider::download_route::SharedOutbounds;
 use parking_lot::Mutex;
 use prost::Message;
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast;
-#[cfg(feature = "clash_api")]
-use tower::ServiceExt as _;
 
 use super::grpc::{Code, Messages, Status};
 use super::proto;
-use crate::streams::{StreamContext, rss_bytes, traffic_totals};
+use crate::traffic::{rss_bytes, traffic_totals};
 
 /// The outbounds as they are now; a reload replaces them.
-pub(crate) type OutboundsNow = Arc<dyn Fn() -> SharedOutbounds + Send + Sync>;
+pub(super) type OutboundsNow = Arc<dyn Fn() -> SharedOutbounds + Send + Sync>;
 
-/// Backend used by [`Service`] to query and mutate engine state.
+/// What the service reads and controls.
 #[derive(Clone)]
-pub(crate) enum EngineBackend {
-    /// The Clash routes without their authentication, called in-process.
+pub struct Engine {
+    pub(super) core: Arc<EngineCore>,
     #[cfg(feature = "clash_api")]
-    Routes(Router),
-    /// Direct [`honk_core::engine::EngineCore`] access (no `clash_api` feature or `ClashLogHandle` needed).
-    Core(Arc<honk_core::engine::EngineCore>),
-}
-
-/// What the service reads and controls, whichever engine runs it.
-#[derive(Clone)]
-pub(crate) struct Engine {
-    pub(crate) backend: EngineBackend,
-    pub(crate) streams: StreamContext,
-    #[cfg(feature = "clash_api")]
-    pub(crate) log_handle: Option<ClashLogHandle>,
-    pub(crate) outbounds: OutboundsNow,
+    pub(super) log_handle: Option<ClashLogHandle>,
+    pub(super) outbounds: OutboundsNow,
 }
 
 impl Engine {
-    pub(crate) fn from_core(core: Arc<honk_core::engine::EngineCore>) -> Self {
-        let outbounds = SharedOutbounds {
-            router: core.router_handle(),
-            config: core.config_handle(),
-            group_manager: core.group_manager(),
-            proxy_registry: core.proxy_registry(),
-            runtime_registry: core.runtime_registry(),
-        };
-        let streams = StreamContext {
-            tracker: core.connection_tracker(),
-            stats: Some(core.stats()),
-            #[cfg(feature = "clash_api")]
-            samplers: Arc::new(crate::streams::StreamSamplers::new()),
-            #[cfg(feature = "clash_api")]
-            log_handle: None,
-        };
+    pub fn from_core(core: Arc<EngineCore>) -> Self {
+        let outbounds = core.shared_outbounds();
         Self {
-            backend: EngineBackend::Core(core),
-            streams,
+            core,
             #[cfg(feature = "clash_api")]
             log_handle: None,
             outbounds: Arc::new(move || outbounds.clone()),
         }
+    }
+
+    /// Lets `SubscribeLog` report what the process logs.
+    #[cfg(feature = "clash_api")]
+    pub fn with_logs(mut self, log_handle: ClashLogHandle) -> Self {
+        self.log_handle = Some(log_handle);
+        self
     }
 }
 
@@ -363,28 +336,7 @@ impl Service {
         path: &[&str],
         body: Option<Value>,
     ) -> Result<Value, Status> {
-        match &self.engine.backend {
-            #[cfg(feature = "clash_api")]
-            EngineBackend::Routes(routes) => {
-                let mut uri = String::new();
-                for segment in path {
-                    uri.push('/');
-                    uri.extend(percent_encoding::utf8_percent_encode(
-                        segment,
-                        percent_encoding::NON_ALPHANUMERIC,
-                    ));
-                }
-                let unavailable = || Status::new(Code::Unavailable, "the engine did not answer");
-                let request = Request::builder()
-                    .method(method)
-                    .uri(uri)
-                    .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
-                    .map_err(|_| unavailable())?;
-                let Ok(response) = routes.clone().oneshot(request).await;
-                response_json(response).await
-            }
-            EngineBackend::Core(core) => call_core(core, method, path, body).await,
-        }
+        call_core(&self.engine.core, method, path, body).await
     }
 
     async fn proxies(&self) -> Result<Proxies, Status> {
@@ -504,8 +456,10 @@ impl Service {
     }
 
     fn status(&self) -> proto::Status {
-        let (uplink, downlink) = traffic_totals(&self.engine.streams);
-        let connections = self.engine.streams.tracker.snapshot().len() as i32;
+        let core = &self.engine.core;
+        let tracker = core.connection_tracker();
+        let (uplink, downlink) = traffic_totals(&tracker, Some(&core.stats()));
+        let connections = tracker.snapshot().len() as i32;
         proto::Status {
             memory: rss_bytes(),
             goroutines: tokio::runtime::Handle::current()
@@ -571,7 +525,7 @@ impl Service {
         stream::unfold(state, |(service, mut tick, mut reported)| async move {
             loop {
                 tick.tick().await;
-                let active = service.engine.streams.tracker.snapshot();
+                let active = service.engine.core.connection_tracker().snapshot();
                 let reset = reported.is_none();
                 let known = reported.get_or_insert_default();
                 let proxies = match active.iter().all(|entry| known.contains_key(&entry.id)) {
@@ -714,7 +668,7 @@ impl Service {
             }
             "CloseConnection" => {
                 let id = decode::<proto::Named>(message)?.name;
-                match self.engine.streams.tracker.close_id(&id).await {
+                match self.engine.core.connection_tracker().close_id(&id).await {
                     CloseOutcome::Closed | CloseOutcome::Gone => done(),
                     CloseOutcome::NotClosable | CloseOutcome::Failed => {
                         return Err(Status::new(
@@ -739,7 +693,7 @@ impl Service {
 }
 
 async fn call_core(
-    core: &Arc<honk_core::engine::EngineCore>,
+    core: &Arc<EngineCore>,
     method: Method,
     path: &[&str],
     body: Option<Value>,
@@ -865,7 +819,8 @@ async fn call_core(
                 core.set_clash_global_selection(name)
                     .await
                     .map_err(|error| match error {
-                        honk_core::mode::ModeMutationError::Unsupported(_) => {
+                        honk_core::mode::ModeMutationError::Unsupported(_)
+                        | honk_core::mode::ModeMutationError::NotFound(_) => {
                             Status::new(Code::InvalidArgument, "unknown proxy name")
                         }
                         _ => Status::new(

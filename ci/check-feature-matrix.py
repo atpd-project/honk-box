@@ -63,6 +63,7 @@ EMPTY_FORBIDDEN_DEPS = [
     "honk-proto-tsubasa",
     "honk-tsubasa",
     "honk-clash-api",
+    "honk-sing-api",
     "honk-mcp",
     "tikv-jemallocator",
     "instant-acme",
@@ -225,26 +226,22 @@ def check_dependency_trees() -> None:
         sys.exit(1)
     print("Tree OK (clash_api only): has honk-clash-api, no prost")
 
-    v2ray_lines = set(tree_lines("v2ray_api", "features"))
-    v2ray_pkgs = {line.split(" ", 1)[0] for line in v2ray_lines}
-    for dep in ("honk-clash-api", "prost"):
+    v2ray_pkgs = tree_packages("v2ray_api")
+    for dep in ("honk-sing-api", "prost"):
         if dep not in v2ray_pkgs:
             print(f"ERROR: --features v2ray_api missing {dep}", file=sys.stderr)
             sys.exit(1)
-    if 'honk-clash-api feature "clash_api"' in v2ray_lines:
-        print(
-            'ERROR: --features v2ray_api unexpectedly enabled honk-clash-api feature "clash_api"',
-            file=sys.stderr,
-        )
+    if "honk-clash-api" in v2ray_pkgs:
+        print("ERROR: --features v2ray_api unexpectedly pulled honk-clash-api", file=sys.stderr)
         sys.exit(1)
-    print('Tree OK (v2ray_api only): has honk-clash-api and prost, no clash_api feature')
+    print("Tree OK (v2ray_api only): has honk-sing-api and prost, no honk-clash-api")
 
     clash_v2ray = tree_packages("clash_api,v2ray_api")
-    for dep in ("honk-clash-api", "prost"):
+    for dep in ("honk-clash-api", "honk-sing-api", "prost"):
         if dep not in clash_v2ray:
             print(f"ERROR: --features clash_api,v2ray_api missing {dep}", file=sys.stderr)
             sys.exit(1)
-    print("Tree OK (clash_api,v2ray_api): has both honk-clash-api and prost")
+    print("Tree OK (clash_api,v2ray_api): has honk-clash-api, honk-sing-api and prost")
 
 
 def build_combos(features: list[str]) -> list[tuple[str, list[str]]]:

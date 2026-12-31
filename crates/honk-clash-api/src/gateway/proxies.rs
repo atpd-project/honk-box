@@ -1,14 +1,14 @@
-use super::{ClashState, error_response};
-use crate::proxies::{
-    DelayContext, DelayQuery, GroupDelayView, build_global_proxy_info, build_group_proxy_info,
-    build_node_proxy_info, build_proxies_map, group_delay, health_probe_error, proxy_delay,
-};
+use super::{ClashState, delay_context, error_response};
 use axum::{
-    extract::{FromRef, Path, Query, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Json, Response},
 };
 use bytes::Bytes;
+use honk_sing_api::proxies::{
+    DelayQuery, GroupDelayView, build_global_proxy_info, build_group_proxy_info,
+    build_node_proxy_info, build_proxies_map, group_delay, health_probe_error, proxy_delay,
+};
 use std::sync::Arc;
 
 /// GET /group — list all configured proxy groups (sing-box/mihomo parity).
@@ -220,7 +220,7 @@ pub(super) async fn get_proxy_delay(
     owner
         .run_external_probe(move |cancel| async move {
             let config = s.config.read().await;
-            proxy_delay(DelayContext::from_ref(&s), config, name, query, cancel).await
+            proxy_delay(delay_context(&s), config, name, query, cancel).await
         })
         .await
         .unwrap_or_else(health_probe_error)
@@ -240,7 +240,7 @@ pub(super) async fn get_group_delay(
     owner
         .run_external_probe(move |cancel| async move {
             let config = s.config.read().await;
-            let context = DelayContext::from_ref(&s);
+            let context = delay_context(&s);
             group_delay(
                 &context,
                 config,

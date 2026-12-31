@@ -33,9 +33,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, info};
 
-pub use crate::archive::extract_ui_zip;
 use honk_provider::download_route::{Outbounds, Route as UiRoute};
 use honk_router::Router;
+pub use honk_sing_api::archive::extract_ui_zip;
 
 /// Default dashboard archive (zashboard release `dist.zip`, latest).
 pub const DEFAULT_UI_DOWNLOAD_URL: &str =
@@ -719,7 +719,6 @@ mod tests {
     }
 
     use super::*;
-    use crate::archive::tests::make_zip;
     use honk_config::group::{Group, GroupPolicy};
     use honk_config::node::Node;
     use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
@@ -729,6 +728,18 @@ mod tests {
     use honk_outbound::proxy::{ProtocolEntry, ProxyStream, TcpOutbound};
     use std::io::Read as _;
     use tokio::io::AsyncReadExt;
+
+    /// Build an in-memory zip with the given (path, contents) entries.
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, contents) in entries {
+            writer.start_file(*name, options).unwrap();
+            std::io::Write::write_all(&mut writer, contents).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
 
     #[cfg(unix)]
     mod attribution;

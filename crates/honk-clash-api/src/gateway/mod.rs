@@ -17,9 +17,6 @@ mod dns_providers;
 mod proxies;
 mod stats;
 
-use crate::proxies::DelayContext;
-#[cfg(feature = "v2ray_api")]
-use crate::sing_api::{BoundListener, Engine, Listeners};
 pub use crate::streams::StreamSamplers;
 use crate::streams::{self, StreamContext};
 use crate::{Auth, auth_middleware, error_response, score, serve_ui};
@@ -35,8 +32,9 @@ use honk_core::mode::DatapathFlagsHandle;
 use honk_core::mode::SharedModeState;
 use honk_group::alive::AliveDialerSet;
 use honk_group::group::SharedGroupManager;
+use honk_sing_api::proxies::DelayContext;
 #[cfg(feature = "v2ray_api")]
-use honk_provider::download_route::SharedOutbounds;
+use honk_sing_api::{BoundListener, Engine, Listeners};
 use std::sync::Arc;
 
 #[cfg(not(feature = "v2ray_api"))]
@@ -100,20 +98,20 @@ impl FromRef<Arc<ClashState>> for StreamContext {
     }
 }
 
-impl FromRef<Arc<ClashState>> for DelayContext {
-    fn from_ref(state: &Arc<ClashState>) -> Self {
-        Self {
-            alive_set: Arc::clone(&state.alive_set),
-            group_manager: Arc::clone(&state.group_manager),
-            runtime_registry: Arc::clone(&state.runtime_registry),
-            proxy_registry: Arc::clone(&state.proxy_registry),
-        }
+fn delay_context(state: &ClashState) -> DelayContext {
+    DelayContext {
+        alive_set: Arc::clone(&state.alive_set),
+        group_manager: Arc::clone(&state.group_manager),
+        runtime_registry: Arc::clone(&state.runtime_registry),
+        proxy_registry: Arc::clone(&state.proxy_registry),
     }
 }
 
 /// Managed [`honk_adapter::Lifecycle`] component for the unified Clash API.
 pub struct GatewayClashApiComponent {
     state: Arc<ClashState>,
+    #[cfg(feature = "v2ray_api")]
+    sing_api: Engine,
     /// `None` runs only the `type: "api"` services.
     listen: Option<std::net::SocketAddr>,
     ready_rx: parking_lot::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -152,6 +150,8 @@ impl GatewayClashApiComponent {
         if listen.is_none() && cfg.api_services().next().is_none() {
             return Ok(None);
         }
+        #[cfg(feature = "v2ray_api")]
+        let sing_api = Engine::from_core(Arc::clone(&engine)).with_logs(log_handle.clone());
         let stream_samplers = Arc::new(StreamSamplers::new());
         let state = Arc::new(ClashState {
             diagnostics: engine.diagnostics(),
@@ -184,6 +184,8 @@ impl GatewayClashApiComponent {
         let _ = ready_tx.send(());
         Ok(Some(Self {
             state,
+            #[cfg(feature = "v2ray_api")]
+            sing_api,
             listen,
             ready_rx: parking_lot::Mutex::new(Some(ready_rx)),
             stop_tx: parking_lot::Mutex::new(None),
@@ -207,6 +209,8 @@ impl GatewayClashApiComponent {
         {
             anyhow::bail!("{V2RAY_API_DISABLED}");
         }
+        #[cfg(feature = "v2ray_api")]
+        let sing_api = Engine::from_core(launch.core).with_logs(launch.log_handle.clone());
         let stream_samplers = Arc::new(StreamSamplers::new());
         let state = Arc::new(ClashState {
             diagnostics: launch.diagnostics,
@@ -235,6 +239,8 @@ impl GatewayClashApiComponent {
         });
         Ok(Arc::new(Self {
             state,
+            #[cfg(feature = "v2ray_api")]
+            sing_api,
             listen: launch.listen,
             ready_rx: parking_lot::Mutex::new(Some(launch.ready_rx)),
             stop_tx: parking_lot::Mutex::new(None),
@@ -260,7 +266,7 @@ impl honk_adapter::Lifecycle for GatewayClashApiComponent {
         #[cfg(feature = "v2ray_api")]
         let sing_api = {
             let config = Arc::clone(&*state.config.read().await);
-            Listeners::bind(&config).await?
+            (Listeners::bind(&config).await?, self.sing_api.clone())
         };
         #[cfg(not(feature = "v2ray_api"))]
         if state.config.read().await.api_services().next().is_some() {
@@ -310,25 +316,6 @@ pub fn from_launch(
     launch: honk_core::ClashApiLaunch,
 ) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> {
     GatewayClashApiComponent::from_launch(launch)
-}
-
-/// What the `type: "api"` services run on.
-#[cfg(feature = "v2ray_api")]
-fn sing_api_engine(state: &Arc<ClashState>) -> Engine {
-    let outbounds = SharedOutbounds {
-        router: Arc::clone(&state.router),
-        config: Arc::clone(&state.config),
-        group_manager: Arc::clone(&state.group_manager),
-        proxy_registry: Arc::clone(&state.proxy_registry),
-        runtime_registry: Arc::clone(&state.runtime_registry),
-    };
-    let streams = StreamContext::from_ref(state);
-    Engine {
-        backend: crate::sing_api::EngineBackend::Routes(routes().with_state(Arc::clone(state))),
-        log_handle: Some(state.log_handle.clone()),
-        streams,
-        outbounds: Arc::new(move || outbounds.clone()),
-    }
 }
 
 fn routes() -> Router<Arc<ClashState>> {
@@ -453,7 +440,7 @@ pub async fn serve_when_ready(
 async fn serve_when_ready_with_shutdown(
     state: Arc<ClashState>,
     listener: Option<tokio::net::TcpListener>,
-    #[cfg(feature = "v2ray_api")] sing_api: Vec<BoundListener>,
+    #[cfg(feature = "v2ray_api")] (sing_api, engine): (Vec<BoundListener>, Engine),
     ready: tokio::sync::oneshot::Receiver<()>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
 ) {
@@ -475,11 +462,7 @@ async fn serve_when_ready_with_shutdown(
         None
     } else {
         let config = Arc::clone(&*state.config.read().await);
-        Some(Listeners::serve(
-            sing_api,
-            &config,
-            &sing_api_engine(&state),
-        ))
+        Some(Listeners::serve(sing_api, &config, &engine))
     };
     let Some(listener) = listener else {
         let _ = stop.await;
@@ -499,19 +482,6 @@ async fn serve_when_ready_with_shutdown(
     }
 }
 
-#[cfg(all(test, feature = "v2ray_api"))]
-pub(crate) fn test_sing_api_engine(config: &Config) -> Engine {
-    let core =
-        honk_core::engine::EngineCore::build_with_options(config, None, None, None, false, None)
-            .expect("build EngineCore for sing_api test");
-    let (reload, _rx) = honk_core::configuration::ReloadRequester::new(None);
-    let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
-    let component = GatewayClashApiComponent::from_engine(config, core, reload, log_handle)
-        .expect("build GatewayClashApiComponent")
-        .expect("api service enabled");
-    sing_api_engine(component.state())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +497,62 @@ mod tests {
                 .is_err()
         );
         assert!(!tracker.is_enabled());
+    }
+
+    #[cfg(feature = "v2ray_api")]
+    #[tokio::test]
+    async fn the_component_hosts_api_services_beside_the_clash_listener() {
+        use honk_adapter::{Lifecycle as _, StartStage};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let data = tempfile::tempdir().unwrap();
+        let config = serde_json::json!({
+            "services": [{ "type": "api", "listen": "127.0.0.1", "listen_port": port }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": data.path() } }
+        });
+        let config = Config::from_json_str(&config.to_string()).unwrap();
+        let core = honk_core::engine::EngineCore::build_with_options(
+            &config, None, None, None, false, None,
+        )
+        .unwrap();
+        let (reload, _requests) = honk_core::configuration::ReloadRequester::new(None);
+        let log_handle = logs::layer::<tracing_subscriber::Registry>().1;
+        let component = GatewayClashApiComponent::from_engine(&config, core, reload, log_handle)
+            .unwrap()
+            .expect("an api service needs the component");
+        component.start(StartStage::Start).await.unwrap();
+
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let head = "POST /daemon.StartedService/GetClashModeStatus HTTP/1.0\r\nhost: 127.0.0.1\r\ncontent-type: application/grpc-web+proto\r\ncontent-length: 5\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&[0; 5]).await.unwrap();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply).await.unwrap();
+        let reply = String::from_utf8_lossy(&reply);
+        assert!(
+            reply.contains("Rule") && reply.contains("grpc-status: 0"),
+            "{reply}"
+        );
+
+        component.close().await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("closing the component closes its api services");
     }
 }

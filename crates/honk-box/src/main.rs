@@ -349,7 +349,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                     #[cfg(feature = "clash_api")]
                     Some(Box::new(honk_clash_api::gateway::from_launch)),
                     #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-                    Some(Box::new(honk_clash_api::v2ray_api_component)),
+                    Some(Box::new(honk_sing_api::component)),
                     Some(Box::new(
                         honk_native_api::gateway::GatewayNativeApiBridge::new(),
                     )),
@@ -711,7 +711,7 @@ async fn run_userspace_daemon(
         }
     };
     #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-    if let Some(v2ray_api) = honk_clash_api::v2ray_api_component(&cfg, Arc::clone(&core))? {
+    if let Some(v2ray_api) = honk_sing_api::component(&cfg, Arc::clone(&core))? {
         box_rt.register_component(v2ray_api);
     }
     if let Some(obs) = native_observation
