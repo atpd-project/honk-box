@@ -72,7 +72,7 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
             -o "$dl_dir/tsubasa/$ts_sums" \
             "https://github.com/AFK-in-RL/tsubasa/releases/download/v${TSUBASA_VERSION}/${ts_sums}"
-          (cd "$dl_dir/tsubasa" && grep " ${ts_tar}\$" "$ts_sums" | sha256sum -c -)
+          (cd "$dl_dir/tsubasa" && grep -E "[ *]${ts_tar}\$" "$ts_sums" | sha256sum -c -)
           tar -xzf "$dl_dir/tsubasa/$ts_tar" -C "$dl_dir/tsubasa"
           ts_bin="$(find "$dl_dir/tsubasa" -type f -name tsubasa-tun | head -n 1)"
           if [ -z "$ts_bin" ]; then
@@ -89,7 +89,7 @@ jobs:
           curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 \
             -o "$dl_dir/yamabiko/$yb_sums" \
             "https://github.com/AFK-in-RL/yamabiko/releases/download/v${TSUBASA_VERSION}/${yb_sums}"
-          (cd "$dl_dir/yamabiko" && grep " ${yb_tar}\$" "$yb_sums" | sha256sum -c -)
+          (cd "$dl_dir/yamabiko" && grep -E "[ *]${yb_tar}\$" "$yb_sums" | sha256sum -c -)
           tar -xzf "$dl_dir/yamabiko/$yb_tar" -C "$dl_dir/yamabiko"
           yb_bin="$(find "$dl_dir/yamabiko" -type f -name yamabiko | head -n 1)"
           if [ -z "$yb_bin" ]; then
