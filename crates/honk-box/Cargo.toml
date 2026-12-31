@@ -37,6 +37,7 @@ reality = ["honk-core/reality"]
 clash_api = ["honk-core/clash_api", "dep:honk-clash-api", "honk-clash-api/clash_api", "honk-native-api/clash_api"]
 v2ray_api = ["honk-core/v2ray_api", "dep:honk-clash-api", "honk-clash-api/v2ray_api"]
 tailscale = ["honk-core/tailscale", "honk-native-api/tailscale"]
+tsubasa = ["honk-core/tsubasa"]
 mcp = ["honk-core/mcp", "honk-native-api/mcp"]
 acme = ["honk-core/acme"]
 

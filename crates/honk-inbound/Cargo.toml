@@ -12,6 +12,7 @@ grpc = []
 quic = ["honk-outbound/quic"]
 cloudflared = []
 reality = ["honk-transport/reality"]
+tsubasa = ["dep:honk-tsubasa", "honk-outbound/tsubasa"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -19,6 +20,7 @@ honk-config.workspace = true
 honk-outbound = { workspace = true, default-features = false }
 honk-proto-trusttunnel.workspace = true
 honk-transport.workspace = true
+honk-tsubasa = { workspace = true, optional = true }
 honk-tun.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
