@@ -411,6 +411,7 @@ pub(crate) struct BuiltGeneration {
 pub(crate) struct PrevGeneration<'a> {
     pub(crate) cfg: &'a Config,
     pub(crate) router: &'a Router,
+    pub(crate) dns_router: Arc<DnsRouter>,
     pub(crate) groups: Arc<GroupManager>,
     pub(crate) runtimes: Arc<OutboundRuntimeRegistry>,
     pub(crate) hosts: HostsSnapshot,
@@ -500,14 +501,20 @@ pub(crate) fn build_generation(
         Some(p) => reuse_or_parse_hosts(hosts_sources, &p.hosts)?,
         None => hosts_sources.parse()?,
     };
-    if let Some(p) = &prev
-        && (!p.rule_sets_unchanged || !super::reload::dns_routing_state_reusable(p.cfg, cfg))
-    {
-        shared.load_rule_sets(&cfg.routing.rule_set)?;
-    }
     let generation = prev.as_ref().map_or(1, |p| p.generation.saturating_add(1));
     let dns = servable_dns(cfg, has_ebpf_inbound);
-    let dns_router = Arc::new(DnsRouter::new_sharing(&dns, modes, &mut shared)?);
+    let dns_router = match &prev {
+        Some(p)
+            if p.rule_sets_unchanged && super::reload::dns_routing_state_reusable(p.cfg, cfg) =>
+        {
+            Arc::clone(&p.dns_router)
+        }
+        _ => {
+            // A reused traffic router leaves `shared` without the rule sets.
+            shared.load_rule_sets(&cfg.routing.rule_set)?;
+            Arc::new(DnsRouter::new_sharing(&dns, modes, &mut shared)?)
+        }
+    };
     #[cfg(feature = "tailscale")]
     let ts = prev.as_ref().and_then(|p| p.tailscale.as_ref());
     let (forwarder, dns_pool) = build_upstream_pool_and_forwarder(
