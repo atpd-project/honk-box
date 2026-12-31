@@ -32,6 +32,7 @@ EXPECTED_USER_FEATURES: list[str] = [
     "quic",
     "reality",
     "tailscale",
+    "tsubasa",
     "v2ray_api",
     "wireguard",
 ]
@@ -59,6 +60,8 @@ EMPTY_FORBIDDEN_DEPS = [
     "honk-proto-naive",
     "honk-proto-hysteria2",
     "honk-proto-tuic",
+    "honk-proto-tsubasa",
+    "honk-tsubasa",
     "honk-clash-api",
     "honk-mcp",
     "tikv-jemallocator",

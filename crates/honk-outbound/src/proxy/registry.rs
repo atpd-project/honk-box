@@ -17,6 +17,8 @@ use super::shadow_tls::ShadowTlsHandler;
 use super::shadowsocks::ShadowsocksHandler;
 use super::socks5::Socks5Handler;
 use super::trojan::TrojanHandler;
+#[cfg(feature = "tsubasa")]
+use super::tsubasa::TsubasaHandler;
 use super::tuic::TuicHandler;
 use super::vless::VLessHandler;
 use super::vmess::VmessHandler;
@@ -183,7 +185,8 @@ impl ProxyRegistry {
         let wg_ok = !matches!(protocol, NodeProtocol::WireGuard | NodeProtocol::Masque)
             || cfg!(feature = "wireguard");
         let ts_ok = !matches!(protocol, NodeProtocol::Tailscale) || cfg!(feature = "tailscale");
-        wg_ok && ts_ok
+        let tsubasa_ok = !matches!(protocol, NodeProtocol::Tsubasa) || cfg!(feature = "tsubasa");
+        wg_ok && ts_ok && tsubasa_ok
     }
 
     pub fn default_resolver() -> anyhow::Result<Self> {
@@ -326,6 +329,15 @@ impl ProxyRegistry {
                     .with_packet(masque.clone())
                     .with_warmable(masque.clone())
                     .with_probeable(masque),
+            );
+        }
+        #[cfg(feature = "tsubasa")]
+        {
+            let tsubasa = Arc::new(TsubasaHandler::new());
+            registry.register(
+                ProtocolEntry::new(NodeProtocol::Tsubasa, tsubasa.clone())
+                    .with_packet(tsubasa.clone())
+                    .with_probeable(tsubasa),
             );
         }
         let tailscale = Arc::new(super::tailscale::TailscaleHandler::new());

@@ -24,6 +24,8 @@ pub mod trojan;
 pub mod trusttunnel;
 mod trusttunnel_h3;
 mod trusttunnel_udp;
+#[cfg(feature = "tsubasa")]
+pub mod tsubasa;
 pub mod tuic;
 pub(crate) mod uot;
 pub mod vless;

@@ -24,6 +24,7 @@ honk-proto-tailscale = { workspace = true, optional = true }
 honk-proto-trojan.workspace = true
 honk-proto-trusttunnel.workspace = true
 honk-proto-tuic = { workspace = true, optional = true }
+honk-tsubasa = { workspace = true, optional = true }
 honk-proto-vless.workspace = true
 honk-proto-vmess.workspace = true
 honk-proto-wireguard = { workspace = true, optional = true }
@@ -78,6 +79,7 @@ tempfile.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tokio-util.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 stats_alloc = "0.1.10"
 # rustls: test-only — loopback TLS/QUIC servers prove wire interop with the
@@ -90,6 +92,7 @@ default = []
 naive_outbound = ["dep:honk-proto-naive"]
 quic = ["dep:honk-proto-hysteria2", "dep:honk-proto-tuic"]
 tailscale = ["dep:honk-proto-tailscale", "honk-proto-tailscale/tailscale"]
+tsubasa = ["dep:honk-tsubasa"]
 wireguard = ["dep:honk-proto-wireguard", "dep:honk-proto-masque"]
 grpc = ["honk-transport/grpc"]
 reality = ["honk-transport/reality"]

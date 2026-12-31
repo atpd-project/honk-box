@@ -73,6 +73,8 @@ libsystemd.workspace = true
 default = []
 # Enable pure-Rust Tailscale/Headscale tailnet support
 tailscale = ["honk-dns/tailscale", "honk-outbound/tailscale", "honk-endpoint/tailscale", "honk-provider/tailscale", "dep:honk-tailscale"]
+# Enable Tsubasa v2 UDP/FakeTCP outbound and inbound support
+tsubasa = ["honk-outbound/tsubasa", "honk-inbound/tsubasa"]
 # Enable built-in MCP stdio service (`service/mcp` and `mcp` CLI subcommand)
 mcp = ["dep:honk-mcp"]
 # Enable built-in RFC 8555 ACME client (`instant-acme` in `honk-service`)

@@ -77,6 +77,8 @@ mod trojan;
 mod trusttunnel;
 #[cfg(feature = "quic")]
 mod trusttunnel_h3;
+#[cfg(feature = "tsubasa")]
+mod tsubasa;
 #[cfg(feature = "quic")]
 mod tuic;
 pub mod tun;
@@ -403,8 +405,13 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
         InboundConfig::Snell(c) => {
             snell::prevalidate(c)?;
         }
+        #[cfg(feature = "tsubasa")]
+        InboundConfig::Tsubasa(c) => {
+            tsubasa::prevalidate(c)?;
+        }
+        #[cfg(not(feature = "tsubasa"))]
         InboundConfig::Tsubasa(_) => {
-            anyhow::bail!("tsubasa inbound runtime is not implemented yet");
+            anyhow::bail!("tsubasa is not included in this build, rebuild with --features tsubasa");
         }
         InboundConfig::ShadowTls(_) => {}
         InboundConfig::TProxy(_) => {
@@ -626,8 +633,17 @@ impl InboundEntry {
                         .tasks
                         .push(snell::spawn(*c, listen, router, tracker, shutdown).await?);
                 }
+                #[cfg(feature = "tsubasa")]
+                InboundConfig::Tsubasa(c) => {
+                    entry
+                        .tasks
+                        .push(tsubasa::spawn(*c, listen, router, tracker, shutdown).await?);
+                }
+                #[cfg(not(feature = "tsubasa"))]
                 InboundConfig::Tsubasa(_) => {
-                    anyhow::bail!("tsubasa inbound runtime is not implemented yet");
+                    anyhow::bail!(
+                        "tsubasa is not included in this build, rebuild with --features tsubasa"
+                    );
                 }
                 InboundConfig::ShadowTls(c) => {
                     entry.tasks.push(shadow_tls::spawn(*c, listen).await?);
