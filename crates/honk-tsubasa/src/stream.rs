@@ -22,6 +22,10 @@ pub(crate) struct StreamState {
     pub recv_next_offset: u64,
     pub recv_fin_offset: Option<u64>,
     pub recv_consumed: u64,
+    /// Highest offset received, including gaps.
+    pub recv_high: u64,
+    /// The connection window got everything back up to `recv_high`; reads give nothing more.
+    pub credit_released: bool,
     pub recv_window_sent: u64,
     pub recv_window_size: u64,
     pub send_next_offset: u64,
@@ -40,6 +44,8 @@ impl StreamState {
             recv_next_offset: 0,
             recv_fin_offset: None,
             recv_consumed: 0,
+            recv_high: 0,
+            credit_released: false,
             recv_window_sent: stream_window,
             recv_window_size: stream_window,
             send_next_offset: 0,
@@ -52,14 +58,20 @@ impl StreamState {
         }
     }
 
-    /// Insert an incoming `STREAM` frame segment (idempotent on duplicate offsets).
-    pub(crate) fn push_incoming(&mut self, offset: u64, data: Vec<u8>, fin: bool) {
+    /// Insert an incoming `STREAM` frame segment (idempotent on duplicate offsets). Returns the
+    /// bytes to give back to the connection window because nobody will read them.
+    pub(crate) fn push_incoming(&mut self, offset: u64, data: Vec<u8>, fin: bool) -> u64 {
         let end = offset.saturating_add(data.len() as u64);
+        let new = end.saturating_sub(self.recv_high);
+        self.recv_high += new;
         if fin {
             self.recv_fin_offset = Some(match self.recv_fin_offset {
                 Some(prev) => prev.min(end),
                 None => end,
             });
+        }
+        if self.credit_released {
+            return new;
         }
         if !data.is_empty() && end > self.recv_next_offset {
             let mut slice = Bytes::from(data);
@@ -80,6 +92,15 @@ impl StreamState {
         if let Some(w) = self.read_waker.take() {
             w.wake();
         }
+        0
+    }
+
+    /// Stop charging this stream to the connection window; returns the unread bytes.
+    pub(crate) fn release_credit(&mut self) -> u64 {
+        if std::mem::replace(&mut self.credit_released, true) {
+            return 0;
+        }
+        self.recv_high - self.recv_consumed
     }
 
     pub(crate) fn on_max_data(&mut self, max: u64) {
@@ -148,6 +169,11 @@ impl TsubasaStream {
         if st.reset_code.is_none() {
             st.reset_code = Some(code);
             st.closed = true;
+            let _ = self.cmd_tx.send(MuxCommand::Consumed {
+                id: self.id,
+                bytes: st.release_credit(),
+                stream_max: None,
+            });
             let _ = self.cmd_tx.send(MuxCommand::Reset { id: self.id, code });
             self.wake.notify_one();
             if let Some(w) = st.read_waker.take() {
@@ -212,6 +238,9 @@ impl AsyncRead for TsubasaStream {
             }
         }
 
+        if total_read > 0 && st.credit_released {
+            return Poll::Ready(Ok(()));
+        }
         if total_read > 0 {
             // Update stream and connection receive flow-control windows.
             let new_stream_max = st.recv_consumed + st.recv_window_size;
@@ -352,7 +381,21 @@ impl Drop for TsubasaStream {
                 data: Bytes::new(),
                 fin: true,
             });
-            self.wake.notify_one();
         }
+        st.recv_buf.clear();
+        if !st.credit_released {
+            let bytes = st.release_credit();
+            // A peer stopped by the stream window must move again to learn that nobody reads.
+            let stream_max = st
+                .recv_fin_offset
+                .is_none()
+                .then(|| st.recv_high.saturating_add(st.recv_window_size));
+            let _ = self.cmd_tx.send(MuxCommand::Consumed {
+                id: self.id,
+                bytes,
+                stream_max,
+            });
+        }
+        self.wake.notify_one();
     }
 }
