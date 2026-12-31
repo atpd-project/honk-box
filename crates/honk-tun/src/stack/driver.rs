@@ -39,6 +39,7 @@ use bridged::Bridging;
 use tx::{BlockedFrame, DeviceEgress, PoolEgress};
 
 const RX_BATCH: usize = 64;
+const RX_FULL_FRAME_BATCH: usize = 16;
 const RX_BATCH_START: usize = 8;
 const SWEEP_INTERVAL: u64 = 30_000_000;
 const RX_BUFFER: usize = 65_536 + 10;
@@ -222,6 +223,7 @@ struct Driver<D: Device> {
     /// from here when the batch ends.
     rx_buf: SparseBuf,
     rx_stride: usize,
+    rx_slots: usize,
     rx_extended: bool,
     rx_receive_epoch: u64,
     /// `recvmsg_x` walks every slot it is handed, so the batch follows what the device delivers.
@@ -254,6 +256,11 @@ impl<D: Device> Driver<D> {
             RX_BUFFER
         } else {
             mtu
+        };
+        let rx_slots = if D::RX_FULL_FRAME {
+            RX_FULL_FRAME_BATCH
+        } else {
+            RX_BATCH
         };
         let (checksum, segment_limit) = if dev.checksum_offload() {
             (L4Checksum::Pseudo, dev.segment_limit())
@@ -301,8 +308,9 @@ impl<D: Device> Driver<D> {
             reassembled: Vec::new(),
             inflight: VecDeque::with_capacity(device_batch),
             blocked_frame: None,
-            rx_buf: SparseBuf::zeroed(rx_stride * RX_BATCH),
+            rx_buf: SparseBuf::zeroed(rx_stride * rx_slots),
             rx_stride,
+            rx_slots,
             rx_extended: false,
             rx_receive_epoch: 0,
             rx_batch: device_batch.min(RX_BATCH_START),
@@ -384,6 +392,10 @@ impl<D: Device> Driver<D> {
                 queues.retain(*index, |(local, remote)| self.tcp.owns(*local, *remote));
             }
             self.next_sweep = now + SWEEP_INTERVAL;
+        }
+        if self.tcp_reported > 0 && self.tcp.is_empty() && self.inflight.is_empty() {
+            self.tcp.trim_pool();
+            self.pool.shrink_free();
         }
         report(
             &self.pool.stats.tcp_active,

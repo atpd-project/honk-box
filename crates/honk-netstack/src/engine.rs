@@ -231,6 +231,11 @@ impl TcpStack {
         self.live == 0
     }
 
+    /// Releases cached chunks held by the stack's `ChunkPool` when idle.
+    pub fn trim_pool(&self) {
+        self.pool.trim();
+    }
+
     pub fn take_accepted(&mut self) -> Option<Accepted> {
         self.accepted.pop_front()
     }
