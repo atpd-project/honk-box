@@ -362,6 +362,7 @@ pub async fn dial_h3_session_with_options(
     connect_timeout: Duration,
 ) -> anyhow::Result<Arc<H3Session>> {
     node.validate_protocol()?;
+    let endpoint_mtu = opts.max_udp_payload_size.unwrap_or(1452);
     let client_cfg = honk_transport::quic::client_config(node, &[b"h3"], opts).await?;
     let resolution = honk_transport::bootstrap::resolve(node.host());
     let (resolved, selection) =
@@ -388,18 +389,18 @@ pub async fn dial_h3_session_with_options(
                     honk_transport::dialer::OutboundDialer::from_node(node, connect_timeout);
                 #[cfg(windows)]
                 let endpoint = if dialer.has_custom_socket_options() {
-                    dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?
+                    dialer.quic_endpoint(server_addr.is_ipv6(), endpoint_mtu)?
                 } else {
                     honk_transport::quic::on_quic_thread(|runtime| {
                         honk_transport::quic::client_endpoint_with_runtime(
                             server_addr.is_ipv6(),
-                            1252,
+                            endpoint_mtu,
                             runtime,
                         )
                     })?
                 };
                 #[cfg(not(windows))]
-                let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), 1252)?;
+                let endpoint = dialer.quic_endpoint(server_addr.is_ipv6(), endpoint_mtu)?;
                 if let Some(selection) = selection {
                     selection.selected_ip(server_addr.ip());
                 }

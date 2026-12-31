@@ -25,6 +25,7 @@ use super::ProxyStream;
 struct NodeH3Pool {
     next: AtomicUsize,
     sessions: Mutex<Vec<Arc<H3Session>>>,
+    connect_lock: tokio::sync::Mutex<()>,
 }
 
 impl NodeH3Pool {
@@ -32,16 +33,17 @@ impl NodeH3Pool {
         Self {
             next: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
+            connect_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    fn pick(&self, max_conns: usize) -> Option<(Arc<H3Session>, usize)> {
+    fn pick(&self, max_conns: usize) -> Option<Arc<H3Session>> {
         let sessions = self.sessions.lock();
         if sessions.len() < max_conns || sessions.is_empty() {
             return None;
         }
         let idx = self.next.fetch_add(1, Ordering::Relaxed) % sessions.len();
-        Some((Arc::clone(&sessions[idx]), idx))
+        Some(Arc::clone(&sessions[idx]))
     }
 
     fn insert(&self, session: Arc<H3Session>, max_conns: usize) {
@@ -54,10 +56,10 @@ impl NodeH3Pool {
         }
     }
 
-    fn evict(&self, idx: usize) {
+    fn evict(&self, target: &Arc<H3Session>) {
         let mut sessions = self.sessions.lock();
-        if idx < sessions.len() {
-            sessions.swap_remove(idx);
+        if let Some(pos) = sessions.iter().position(|s| Arc::ptr_eq(s, target)) {
+            sessions.swap_remove(pos);
         }
     }
 }
@@ -86,14 +88,17 @@ async fn open_h3_session(
     connect_timeout: Duration,
 ) -> anyhow::Result<Arc<H3Session>> {
     let opts = honk_transport::quic::QuicClientOptions {
-        congestion: config
-            .congestion_controller
-            .as_deref()
-            .map(|c| honk_transport::quic::congestion_factory(Some(c))),
+        congestion: Some(
+            honk_transport::quic::congestion_factory_with_initial_window(
+                config.congestion_controller.as_deref().or(Some("bbr")),
+                Some(256 * 1024),
+            ),
+        ),
         keep_alive: Some(Duration::from_secs(10)),
         initial_rtt: Some(Duration::from_millis(20)),
-        stream_receive_window: Some(8 * 1024 * 1024),
-        conn_receive_window: Some(16 * 1024 * 1024),
+        max_udp_payload_size: Some(1452),
+        stream_receive_window: Some(16 * 1024 * 1024),
+        conn_receive_window: Some(32 * 1024 * 1024),
         ..Default::default()
     };
     let mut quic_node = node.clone();
@@ -157,9 +162,14 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
             "TrustTunnel outbound client_random_auth_key is not yet supported over HTTP/3 (QUIC)"
         );
     }
-    let max_conns = req.config.effective_max_connections() as usize;
+    // QUIC multiplexes streams without TCP head-of-line blocking; default to 1
+    // pooled QUIC session (like hy2/tuic) unless `max_connections` is explicitly set.
+    let max_conns = req
+        .config
+        .max_connections
+        .map_or(1, |n| (n as usize).clamp(1, 64));
     let node_pool = pool.pool_for(req.node.id);
-    if let Some((session, idx)) = node_pool.pick(max_conns) {
+    if let Some(session) = node_pool.pick(max_conns) {
         match connect_via_h3(
             &session,
             req.authority,
@@ -173,15 +183,26 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
         {
             Ok(stream) => return Ok(stream),
             Err(err) if err.is::<H3ConnectRejected>() => return Err(err),
-            Err(_) => node_pool.evict(idx),
+            Err(_) => node_pool.evict(&session),
         }
     }
 
-    let session = open_h3_session(req.node, req.config, req.connect_timeout)
-        .await
-        .inspect_err(|err| {
-            tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 session open failed");
-        })?;
+    // Singleflight session creation so concurrent streams (e.g. `iperf3 -P 8`)
+    // share one QUIC endpoint/connection instead of thundering-herding N endpoints.
+    let session = {
+        let _guard = node_pool.connect_lock.lock().await;
+        if let Some(existing) = node_pool.pick(max_conns) {
+            existing
+        } else {
+            let opened = open_h3_session(req.node, req.config, req.connect_timeout)
+                .await
+                .inspect_err(|err| {
+                    tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 session open failed");
+                })?;
+            node_pool.insert(Arc::clone(&opened), max_conns);
+            opened
+        }
+    };
     let stream = connect_via_h3(
         &session,
         req.authority,
@@ -195,8 +216,8 @@ pub(super) async fn dial(pool: &H3Pool, req: H3ConnectRequest<'_>) -> anyhow::Re
     .inspect_err(|err| {
         tracing::warn!(node = %req.node.name, error = %err, "TrustTunnel H3 CONNECT failed");
     });
-    if !matches!(&stream, Err(err) if !err.is::<H3ConnectRejected>()) {
-        node_pool.insert(session, max_conns);
+    if matches!(&stream, Err(err) if !err.is::<H3ConnectRejected>()) {
+        node_pool.evict(&session);
     }
     stream
 }
