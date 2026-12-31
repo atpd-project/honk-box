@@ -75,10 +75,32 @@ impl PacketTransport for TsubasaPacketTransport {
     }
 }
 
-/// Tsubasa v2 outbound handler sharing one [`TsubasaClient`] per `(node.id, server_addr)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClientCacheKey {
+    node_id: Uuid,
+    server_addr: SocketAddr,
+    config_fingerprint: [u8; 32],
+}
+
+fn client_config_fingerprint(cfg: &ClientConfig) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(cfg.password.len() as u64).to_be_bytes());
+    hasher.update(cfg.password.as_bytes());
+    let obfs_tag = match cfg.obfs {
+        ObfsMode::None => 0u8,
+        ObfsMode::Random => 1u8,
+        ObfsMode::Tls => 2u8,
+    };
+    hasher.update(&[obfs_tag, u8::from(cfg.fec)]);
+    hasher.update(&cfg.mtu.to_be_bytes());
+    *hasher.finalize().as_bytes()
+}
+
+/// Tsubasa v2 outbound handler sharing one [`TsubasaClient`] per
+/// `(node.id, server_addr, config_fingerprint)`.
 #[derive(Default)]
 pub struct TsubasaHandler {
-    clients: Mutex<HashMap<(Uuid, SocketAddr), Arc<TsubasaClient>>>,
+    clients: Mutex<HashMap<ClientCacheKey, Arc<TsubasaClient>>>,
 }
 
 impl TsubasaHandler {
@@ -95,14 +117,18 @@ impl TsubasaHandler {
             .tsubasa()
             .ok_or_else(|| anyhow::anyhow!("node '{}' is not configured as Tsubasa", node.name))?;
         let server_addr = resolve_server_addr(node, connect_timeout).await?;
-        let key = (node.id, server_addr);
+        let client_cfg = build_client_config(server_addr, cfg, connect_timeout)?;
+        let key = ClientCacheKey {
+            node_id: node.id,
+            server_addr,
+            config_fingerprint: client_config_fingerprint(&client_cfg),
+        };
 
         let mut guard = self.clients.lock();
         if let Some(existing) = guard.get(&key) {
             return Ok(Arc::clone(existing));
         }
 
-        let client_cfg = build_client_config(server_addr, cfg, connect_timeout);
         let client = Arc::new(TsubasaClient::new(
             client_cfg,
             Arc::new(MarkedUdpSocketFactory),
@@ -112,6 +138,7 @@ impl TsubasaHandler {
     }
 
     /// Gracefully close all cached client sessions.
+    #[cfg(test)]
     pub async fn close_all(&self) {
         let clients: Vec<Arc<TsubasaClient>> = {
             let mut guard = self.clients.lock();
@@ -127,7 +154,52 @@ fn build_client_config(
     server_addr: SocketAddr,
     cfg: &TsubasaConfig,
     connect_timeout: Duration,
-) -> ClientConfig {
+) -> anyhow::Result<ClientConfig> {
+    if let Some(transport) = cfg
+        .transport
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !transport.eq_ignore_ascii_case("udp")
+    {
+        anyhow::bail!(
+            "tsubasa outbound transport '{transport}' is not supported yet (only 'udp' is supported)"
+        );
+    }
+    if let Some(look) = cfg
+        .look
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    {
+        anyhow::bail!("tsubasa outbound option 'look' ('{look}') is not supported yet");
+    }
+    for (field, value) in [
+        ("sni", cfg.sni.as_deref()),
+        ("hello", cfg.hello.as_deref()),
+        ("via", cfg.via.as_deref()),
+        ("max_rate", cfg.max_rate.as_deref()),
+        ("ip", cfg.ip.as_deref()),
+    ] {
+        if value.map(str::trim).is_some_and(|v| !v.is_empty()) {
+            anyhow::bail!("tsubasa outbound option '{field}' is not supported yet");
+        }
+    }
+    if let Some(paths) = cfg.paths
+        && paths > 1
+    {
+        anyhow::bail!("tsubasa outbound multipath (paths={paths}) is not supported yet");
+    }
+    if !cfg.server_ports.is_empty() {
+        anyhow::bail!("tsubasa outbound 'server_ports' is not supported yet");
+    }
+    if !cfg.also.is_empty() {
+        anyhow::bail!("tsubasa outbound 'also' is not supported yet");
+    }
+    if cfg.streams == Some(false) {
+        anyhow::bail!("tsubasa outbound 'streams: false' is not supported yet");
+    }
+
     let mut client_cfg = ClientConfig::new(server_addr, cfg.password.clone());
     client_cfg.obfs = resolve_obfs_mode(cfg);
     if let Some(fec) = cfg.fec {
@@ -137,7 +209,7 @@ fn build_client_config(
         client_cfg.mtu = mtu;
     }
     client_cfg.handshake_timeout = connect_timeout;
-    client_cfg
+    Ok(client_cfg)
 }
 
 fn resolve_obfs_mode(cfg: &TsubasaConfig) -> ObfsMode {
@@ -232,15 +304,113 @@ impl PacketOutbound for TsubasaHandler {
 #[async_trait]
 impl ProbeableOutbound for TsubasaHandler {
     async fn test_connectivity(&self, node: &Node) -> bool {
-        match self.client_for(node, Duration::from_secs(3)).await {
-            Ok(_) => true,
+        let timeout = Duration::from_secs(3);
+        let client = match self.client_for(node, timeout).await {
+            Ok(c) => c,
             Err(err) => {
                 debug!(
                     "Tsubasa connectivity test failed for {}: {}",
                     node.name, err
                 );
+                return false;
+            }
+        };
+        match tokio::time::timeout(timeout, client.open_tcp("1.1.1.1:80")).await {
+            Ok(Ok(_stream)) => true,
+            Ok(Err(err)) => {
+                debug!(
+                    "Tsubasa connectivity handshake failed for {}: {}",
+                    node.name, err
+                );
+                false
+            }
+            Err(_) => {
+                debug!("Tsubasa connectivity test timed out for {}", node.name);
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_cfg() -> TsubasaConfig {
+        TsubasaConfig {
+            password: "secret".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn build_client_config_accepts_supported_m1_fields() {
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let mut cfg = base_cfg();
+        cfg.transport = Some("udp".to_owned());
+        cfg.look = Some("none".to_owned());
+        cfg.paths = Some(1);
+        cfg.streams = Some(true);
+        cfg.obfs = Some(true);
+        cfg.obfs_prefix = Some("tls".to_owned());
+        cfg.fec = Some(false);
+        cfg.mtu = Some(1280);
+
+        let built = build_client_config(addr, &cfg, Duration::from_secs(5)).unwrap();
+        assert_eq!(built.obfs, ObfsMode::Tls);
+        assert!(!built.fec);
+        assert_eq!(built.mtu, 1280);
+    }
+
+    #[test]
+    fn build_client_config_fails_closed_on_unsupported_fields() {
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        type Case = (&'static str, fn(&mut TsubasaConfig));
+        let cases: &[Case] = &[
+            ("transport=faketcp", |c| {
+                c.transport = Some("faketcp".to_owned())
+            }),
+            ("look=quic", |c| c.look = Some("quic".to_owned())),
+            ("sni", |c| c.sni = Some("cdn.example.com".to_owned())),
+            ("hello", |c| c.hello = Some("browser".to_owned())),
+            ("via", |c| c.via = Some("hop-secret".to_owned())),
+            ("max_rate", |c| c.max_rate = Some("100mbps".to_owned())),
+            ("ip", |c| c.ip = Some("10.0.0.2/24".to_owned())),
+            ("paths=4", |c| c.paths = Some(4)),
+            ("server_ports", |c| c.server_ports = vec![443, 8443]),
+            ("also", |c| c.also = vec!["a.example:443".to_owned()]),
+            ("streams=false", |c| c.streams = Some(false)),
+        ];
+
+        for &(label, mutate) in cases {
+            let mut cfg = base_cfg();
+            mutate(&mut cfg);
+            let err = build_client_config(addr, &cfg, Duration::from_secs(5))
+                .expect_err(&format!("expected fail-closed rejection for {label}"));
+            assert!(
+                err.to_string().contains("not supported"),
+                "unexpected error for {label}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn client_config_fingerprint_changes_with_credentials_and_options() {
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let a = build_client_config(addr, &base_cfg(), Duration::from_secs(5)).unwrap();
+        let mut b = a.clone();
+        b.password = "rotated-secret".to_owned();
+        let mut c = a.clone();
+        c.obfs = ObfsMode::Tls;
+        let mut d = a.clone();
+        d.fec = !a.fec;
+        let mut e = a.clone();
+        e.mtu = 1200;
+
+        let fa = client_config_fingerprint(&a);
+        assert_ne!(fa, client_config_fingerprint(&b));
+        assert_ne!(fa, client_config_fingerprint(&c));
+        assert_ne!(fa, client_config_fingerprint(&d));
+        assert_ne!(fa, client_config_fingerprint(&e));
     }
 }
