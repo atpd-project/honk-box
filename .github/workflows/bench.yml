@@ -92,8 +92,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: linux-unified-e2e
-          save-if: false
+          # Profile in the key: release and release-perf artifacts must not
+          # share (and evict) one cache entry.
+          key: linux-unified-e2e-${{ inputs.build_profile || 'release' }}
+          # Save on the long-lived branches so later dispatches restore a
+          # warm cache instead of cold-compiling every run; feature-branch
+          # dispatches restore only and do not pollute the shared cache.
+          save-if: ${{ github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
 
       - name: Install boring-sys build deps
         run: |
@@ -377,8 +382,13 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: bench-win-client-x86_64
-          save-if: false
+          # Profile in the key: release and release-perf artifacts must not
+          # share (and evict) one cache entry.
+          key: bench-win-client-x86_64-${{ inputs.build_profile || 'release' }}
+          # Save on the long-lived branches so later dispatches restore a
+          # warm cache instead of cold-compiling every run; feature-branch
+          # dispatches restore only and do not pollute the shared cache.
+          save-if: ${{ github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable' }}
 
       - name: Build the baseline honk-box.exe for the TUN benchmark
         if: ${{ inputs.tun_baseline }}
