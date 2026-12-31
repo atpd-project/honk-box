@@ -145,21 +145,42 @@ async fn run_client_session(
             recv_res = socket.recv_from(&mut recv_buf) => {
                 match recv_res {
                     Ok((n, from)) if from == peer => {
-                        if let Ok(outer) = link.open_outer(&recv_buf[..n]) {
-                            match outer.frame {
-                                OuterFrame::Kem { kind, n: kn, index, seed, data } => {
-                                    if let Ok(replies) = link.handle_kem_frame(kind, kn, index, seed, data) {
-                                        for r in replies {
-                                            let _ = socket.send_to(&r, peer).await;
+                        match link.open_outer(&recv_buf[..n]) {
+                            Ok(outer) => {
+                                match outer.frame {
+                                    OuterFrame::Kem { kind, n: kn, index, seed, data } => {
+                                        match link.handle_kem_frame(kind, kn, index, seed, data) {
+                                            Ok(replies) => {
+                                                for r in replies {
+                                                    let _ = socket.send_to(&r, peer).await;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                tracing::warn!(
+                                                    sid = link.session_id,
+                                                    peer = %peer,
+                                                    error = %err,
+                                                    "tsubasa client KEM frame error"
+                                                );
+                                            }
                                         }
                                     }
+                                    _ => {
+                                        let _ = mux.on_outer_packet(outer);
+                                    }
                                 }
-                                _ => {
-                                    let _ = mux.on_outer_packet(outer);
+                                if link.farewell_received || mux.is_closed() {
+                                    break;
                                 }
                             }
-                            if link.farewell_received || mux.is_closed() {
-                                break;
+                            Err(err) => {
+                                tracing::debug!(
+                                    sid = link.session_id,
+                                    peer = %peer,
+                                    len = n,
+                                    error = %err,
+                                    "tsubasa client open_outer error"
+                                );
                             }
                         }
                     }
@@ -172,7 +193,9 @@ async fn run_client_session(
 
             _ = tick.tick() => {
                 if link.last_activity.elapsed() >= idle_timeout {
-                    if let Ok(farewell) = link.build_farewell() {
+                    if link.is_ready()
+                        && let Ok(farewell) = link.build_farewell()
+                    {
                         let _ = socket.send_to(&farewell, peer).await;
                     }
                     break;
@@ -180,7 +203,8 @@ async fn run_client_session(
                 if let Ok(Some(kem_req)) = link.poll_kem_retry() {
                     let _ = socket.send_to(&kem_req, peer).await;
                 }
-                if link.last_tx.elapsed() >= keepalive
+                if link.is_ready()
+                    && link.last_tx.elapsed() >= keepalive
                     && let Ok(ka) = link.build_keepalive()
                 {
                     let _ = socket.send_to(&ka, peer).await;
@@ -188,20 +212,24 @@ async fn run_client_session(
             }
         }
 
-        // Flush any pending outbound mux packets.
-        match mux.poll_outbound() {
-            Ok(pkts) => {
-                for pkt in pkts {
-                    if let Ok(wire) = link.seal_outer(pkt) {
-                        let _ = socket.send_to(&wire, peer).await;
+        // §6: never send non-KEM frames (OPEN/STREAM/DATA) until ML-KEM-768 completes.
+        if link.is_ready() {
+            match mux.poll_outbound() {
+                Ok(pkts) => {
+                    for pkt in pkts {
+                        if let Ok(wire) = link.seal_outer(pkt) {
+                            let _ = socket.send_to(&wire, peer).await;
+                        }
                     }
                 }
+                Err(_) => break,
             }
-            Err(_) => break,
         }
 
         if mux.is_closed() {
-            if let Ok(farewell) = link.build_farewell() {
+            if link.is_ready()
+                && let Ok(farewell) = link.build_farewell()
+            {
                 let _ = socket.send_to(&farewell, peer).await;
             }
             break;

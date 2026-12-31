@@ -251,6 +251,12 @@ impl LinkSession {
         self.tx_phase1 && self.phase1.is_some()
     }
 
+    /// True when the session is ready to send non-KEM traffic frames (§6).
+    #[inline]
+    pub fn is_ready(&self) -> bool {
+        matches!(self.kem, KemState::Done | KemState::Disabled)
+    }
+
     /// True if peer negotiated `CAP_DATAGRAM_PACKET` (§5.13).
     #[inline]
     pub fn supports_datagram_packet(&self) -> bool {
@@ -354,6 +360,11 @@ impl LinkSession {
                             );
                             new_phase1 = Some((cipher, true));
                             transition = Some(KemState::Done);
+                            tracing::debug!(
+                                sid = self.session_id,
+                                peer = %self.peer_addr,
+                                "tsubasa client ML-KEM-768 completed; switching TX to phase 1"
+                            );
                             // Emit a phase-1 keepalive so responder immediately promotes TX too.
                             reply_frames.push(OuterFrame::Keepalive(KeepaliveBody::Empty));
                         }
@@ -408,6 +419,11 @@ impl LinkSession {
                             // Install phase-1 for RX immediately; keep TX on phase-0 until
                             // client sends its first phase-1 packet.
                             new_phase1 = Some((cipher, false));
+                            tracing::debug!(
+                                sid = self.session_id,
+                                peer = %self.peer_addr,
+                                "tsubasa server ML-KEM-768 encapsulated; sending CT pieces"
+                            );
 
                             let ct_pieces = split_kem_pieces(&ct);
                             let n = ct_pieces.len() as u8;
@@ -504,15 +520,30 @@ impl LinkSession {
             _ => None,
         };
         match req {
-            Some(frame) => Ok(Some(self.seal_outer(OuterPacket::new(frame))?)),
+            Some(frame) => {
+                tracing::debug!(
+                    sid = self.session_id,
+                    peer = %self.peer_addr,
+                    "tsubasa client sending ML-KEM-768 kind-5 retry request"
+                );
+                Ok(Some(self.seal_outer(OuterPacket::new(frame))?))
+            }
             None => Ok(None),
         }
     }
 
     /// Seal an [`OuterPacket`] into an obfuscation-wrapped wire datagram.
     pub fn seal_outer(&mut self, mut pkt: OuterPacket) -> Result<Vec<u8>, Error> {
-        self.decl.attach_outgoing(&mut pkt.fields);
-        let plain = pkt.encode(0)?;
+        let is_kem = matches!(pkt.frame, OuterFrame::Kem { .. });
+        let pad_to = if is_kem {
+            // §6: never attach declarations to KEM packets, and pad KEM datagrams
+            // into the 128..=280 byte range.
+            128
+        } else {
+            self.decl.attach_outgoing(&mut pkt.fields);
+            0
+        };
+        let plain = pkt.encode(pad_to)?;
         let cipher = if self.tx_phase1 {
             self.phase1.as_mut().unwrap_or(&mut self.phase0)
         } else {
@@ -539,6 +570,11 @@ impl LinkSession {
             if self.role == Role::Responder && !self.tx_phase1 {
                 self.tx_phase1 = true;
                 self.kem = KemState::Done;
+                tracing::debug!(
+                    sid = self.session_id,
+                    peer = %self.peer_addr,
+                    "tsubasa server received first phase-1 packet; switching TX to phase 1"
+                );
             }
             res
         } else {
@@ -722,6 +758,15 @@ pub async fn client_handshake(
                         keys.chain,
                         config.mtu,
                     )?;
+                    tracing::debug!(
+                        sid,
+                        peer = %config.server_addr,
+                        obfs = ?config.obfs,
+                        negotiated_caps = format_args!("{negotiated:#x}"),
+                        short_header = session.short_header,
+                        pq = keys.chain.is_some(),
+                        "tsubasa client handshake completed"
+                    );
                     // Kick off two-step ML-KEM-768 upgrade immediately if negotiated.
                     if let Ok(kem_pkts) = session.start_client_kem() {
                         for kp in kem_pkts {
@@ -911,6 +956,17 @@ impl ServerAuthTable {
             self.mtu,
         )
         .ok()?;
+
+        tracing::debug!(
+            sid,
+            user = %user.username,
+            peer = %peer,
+            obfs = ?obfs_mode,
+            negotiated_caps = format_args!("{negotiated:#x}"),
+            short_header = session.short_header,
+            pq = keys.chain.is_some(),
+            "tsubasa server accepted handshake"
+        );
 
         Some((session, wire_resp))
     }

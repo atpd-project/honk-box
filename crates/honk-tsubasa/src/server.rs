@@ -330,23 +330,44 @@ async fn run_server_session<F, Fut>(
                 let Some((wire, peer, sock)) = incoming else {
                     break;
                 };
-                if let Ok(outer) = link.open_outer(&wire) {
-                    link.peer_addr = peer;
-                    reply_socket = sock;
-                    match outer.frame {
-                        OuterFrame::Kem { kind, n, index, seed, data } => {
-                            if let Ok(replies) = link.handle_kem_frame(kind, n, index, seed, data) {
-                                for r in replies {
-                                    let _ = reply_socket.send_to(&r, link.peer_addr).await;
+                match link.open_outer(&wire) {
+                    Ok(outer) => {
+                        link.peer_addr = peer;
+                        reply_socket = sock;
+                        match outer.frame {
+                            OuterFrame::Kem { kind, n, index, seed, data } => {
+                                match link.handle_kem_frame(kind, n, index, seed, data) {
+                                    Ok(replies) => {
+                                        for r in replies {
+                                            let _ = reply_socket.send_to(&r, link.peer_addr).await;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            sid,
+                                            peer = %peer,
+                                            error = %err,
+                                            "tsubasa server KEM frame error"
+                                        );
+                                    }
                                 }
                             }
+                            _ => {
+                                let _ = mux.on_outer_packet(outer);
+                            }
                         }
-                        _ => {
-                            let _ = mux.on_outer_packet(outer);
+                        if link.farewell_received || mux.is_closed() {
+                            break;
                         }
                     }
-                    if link.farewell_received || mux.is_closed() {
-                        break;
+                    Err(err) => {
+                        tracing::debug!(
+                            sid,
+                            peer = %peer,
+                            len = wire.len(),
+                            error = %err,
+                            "tsubasa server open_outer error"
+                        );
                     }
                 }
             }
@@ -391,15 +412,18 @@ async fn run_server_session<F, Fut>(
             }
         }
 
-        match mux.poll_outbound() {
-            Ok(pkts) => {
-                for pkt in pkts {
-                    if let Ok(wire) = link.seal_outer(pkt) {
-                        let _ = reply_socket.send_to(&wire, link.peer_addr).await;
+        // §6: never send non-KEM frames until ML-KEM-768 completes.
+        if link.is_ready() {
+            match mux.poll_outbound() {
+                Ok(pkts) => {
+                    for pkt in pkts {
+                        if let Ok(wire) = link.seal_outer(pkt) {
+                            let _ = reply_socket.send_to(&wire, link.peer_addr).await;
+                        }
                     }
                 }
+                Err(_) => break,
             }
-            Err(_) => break,
         }
 
         if mux.is_closed() {

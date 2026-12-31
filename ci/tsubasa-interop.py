@@ -391,6 +391,12 @@ def write_yamabiko_config(
     path.write_text(content, encoding="utf-8")
 
 
+def honk_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["RUST_LOG"] = "info,honk_tsubasa=debug,honk_outbound=debug,honk_inbound=debug"
+    return env
+
+
 def start_logged(
     cmd: Sequence[str],
     log_path: Path,
@@ -460,6 +466,7 @@ def run_direction_1(
                 client_proc, client_log_f = start_logged(
                     [honk_bin, "--data-dir", str(client_data), "--config", str(client_cfg)],
                     client_log_path,
+                    env=honk_env(),
                 )
                 wait_tcp("127.0.0.1", socks_port, timeout=15.0)
                 verify_http_downloads(label, "127.0.0.1", socks_port, tun_ip, http_port)
@@ -511,6 +518,7 @@ def run_direction_2(
             server_proc, server_log_f = start_logged(
                 [honk_bin, "--data-dir", str(server_data), "--config", str(server_cfg)],
                 server_log_path,
+                env=honk_env(),
             )
             time.sleep(0.5)
             if server_proc.poll() is not None:
@@ -618,6 +626,7 @@ def run_direction_3(
         server_proc, server_log_f = start_logged(
             [honk_bin, "--data-dir", str(server_data), "--config", str(server_cfg)],
             server_log_path,
+            env=honk_env(),
         )
         time.sleep(0.5)
         if server_proc.poll() is not None:
@@ -626,6 +635,7 @@ def run_direction_3(
         client_proc, client_log_f = start_logged(
             [honk_bin, "--data-dir", str(client_data), "--config", str(client_cfg)],
             client_log_path,
+            env=honk_env(),
         )
         wait_tcp("127.0.0.1", socks_port, timeout=15.0)
         verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, timeout=60, check_64k=False)
