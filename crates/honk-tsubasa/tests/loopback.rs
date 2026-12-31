@@ -445,6 +445,37 @@ async fn server_mux_without_a_token_does_not_wake_itself() {
 }
 
 #[tokio::test]
+async fn stream_data_that_overtakes_its_open_is_delivered() {
+    let new_mux =
+        |role, accept_tx| StreamMux::new(role, 7, 1350, true, true, 1 << 20, 1 << 22, accept_tx);
+    let (accept_tx, mut accept_rx) = mpsc::unbounded_channel();
+    let (tx_mux, mut tx_driver) = new_mux(Role::Initiator, None);
+    let (_rx_mux, mut rx_driver) = new_mux(Role::Responder, Some(accept_tx));
+
+    let mut stream = tx_mux.open_tcp("echo.example:80").unwrap();
+    let mut packets = tx_driver.poll_outbound().unwrap();
+    assert_eq!(packets.len(), 1, "OPEN");
+    stream.write_all(b"request").await.unwrap();
+    let data = tx_driver.poll_outbound().unwrap();
+    assert!(!data.is_empty());
+    packets.splice(0..0, data);
+    for pkt in packets {
+        rx_driver.on_outer_packet(pkt).unwrap();
+    }
+
+    let honk_tsubasa::mux::AcceptedFlow::Tcp { mut stream, .. } = accept_rx.try_recv().unwrap()
+    else {
+        panic!("expected TCP flow");
+    };
+    let mut got = [0u8; 7];
+    tokio::time::timeout(Duration::from_secs(1), stream.read_exact(&mut got))
+        .await
+        .expect("the request must not be lost")
+        .unwrap();
+    assert_eq!(&got, b"request");
+}
+
+#[tokio::test]
 async fn datagram_inside_outer_fec_source_is_delivered() {
     use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 
