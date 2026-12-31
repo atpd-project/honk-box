@@ -245,7 +245,7 @@ Probe targets come only from accepted configuration. Resolution, IPv4-mapped IPv
 
 ## `clash_api`
 
-The `clash_api` section requires the `clash_api` Cargo feature, which the releases no longer include; use [`native_api`](#native_api) instead. In a build without `clash_api`, startup, reload and `honk-box check` refuse any non-default field under `experimental.clash_api`, and any `clash_mode` rule that names a mode other than `Rule`, `Global` or `Direct`, with `"clash_api is not included in this build: ..."`. A section that holds only default values enables nothing and is accepted.
+The `clash_api` section requires the `clash_api` Cargo feature, which the releases no longer include; use [`native_api`](#native_api) instead. In a build without `clash_api`, startup, reload and `honk-box check` refuse any non-default field under `experimental.clash_api` other than `default_mode` and `mode_list`, with `"clash_api is not included in this build: ..."`. Those two configure routing, so custom modes work in every build; switch between them with [`PUT /api/v1/x-honk/runtime/mode`](./api.md). A section that holds only default values enables nothing and is accepted.
 
 `--store db` does not run the Clash API. A non-empty `external_controller` refuses startup in that mode; see [Configuration db](./api.md#configuration-db---store-db).
 

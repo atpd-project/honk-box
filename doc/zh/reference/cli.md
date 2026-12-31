@@ -197,7 +197,7 @@ honk-box reload
 honk-box mode <rule|global|direct|CUSTOM>
 ```
 
-加载 `--config`，将参数按不区分大小写的方式与 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 对照，把声明时的写法写进 `experimental.clash_api.default_mode`，并在重写 JSON 文件之前完成校验。没有 `clash_api` 的构建（包括发布版本）会拒绝 `Rule` 以外的模式，并保持文件不变。
+加载 `--config`，将参数按不区分大小写的方式与 `Rule`、`Global`、`Direct` 和 `experimental.clash_api.mode_list` 对照，把声明时的写法写进 `experimental.clash_api.default_mode`，并在重写 JSON 文件之前完成校验。启用原生 API 时，无论文件中写的是什么，honk 都从 `Rule` 启动；参见 [`default_mode`](./experimental.md#clash_apidefault_mode)。
 
 只支持 JSON 配置文件；`.dae` 方言解析器已移除。
 

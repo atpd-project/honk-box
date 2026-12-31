@@ -1376,7 +1376,9 @@ jobs:
           box=(-p honk-box --no-default-features --features ebpf --test feature_acceptance_test)
           run_one legacy_clash_config_fails_closed_without_clash_api_feature "${box[@]}"
           run_one mode_command_does_not_write_a_config_this_build_refuses "${box[@]}"
+          run_one custom_clash_modes_switch_through_the_native_api_without_clash_api "${box[@]}"
           run_one runtime::startup_lifecycle_tests::operator_load_names_the_missing_clash_api_feature -p honk-core --no-default-features --features ebpf --lib
+          run_one runtime::startup_lifecycle_tests::operator_load_accepts_custom_modes_without_clash_api -p honk-core --no-default-features --features ebpf --lib
 
       # The `test` lane runs the whole suite with every feature on. Each build here
       # runs only the case that its own feature set changes.

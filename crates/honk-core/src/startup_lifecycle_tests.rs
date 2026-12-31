@@ -596,6 +596,34 @@ fn operator_load_names_the_missing_clash_api_feature() {
     );
 }
 
+#[cfg(not(feature = "clash_api"))]
+#[test]
+fn operator_load_accepts_custom_modes_without_clash_api() {
+    for clash_api in [
+        serde_json::json!({}),
+        serde_json::json!({ "default_mode": "Work", "mode_list": ["Work"] }),
+    ] {
+        let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
+        std::fs::write(
+            file.path(),
+            serde_json::json!({
+                "route": { "rules": [{ "clash_mode": "Work", "outbound": "direct" }] },
+                "experimental": { "clash_api": clash_api }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let config = load_operator_config(file.path().to_str().unwrap(), &mut Vec::new()).unwrap();
+        let controller = crate::mode::ModeController::new(&config, None);
+        let state = controller.shared_state();
+        assert_eq!(state.read().modes(), ["Rule", "Global", "Direct", "Work"]);
+        assert_eq!(
+            state.read().mode,
+            config.experimental.clash_api.default_mode
+        );
+    }
+}
+
 #[tokio::test]
 async fn delay_without_a_url_refuses_a_chain_or_a_detoured_node() {
     let front = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
