@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use honk_proto_tsubasa::crypto::Role;
+use honk_proto_tsubasa::crypto::{MAX_PATHS, Role};
 use honk_proto_tsubasa::wire::OuterFrame;
 use parking_lot::Mutex;
 use rand::RngExt as _;
@@ -17,9 +17,11 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::Error;
+use crate::cc::{OwdRateController, PathFeedback, SentPacket};
 use crate::config::{ServerConfig, is_blocked_metadata_target};
 use crate::datagram::TsubasaDatagram;
-use crate::link::{LinkSession, ServerAuthTable, select_eviction_victim};
+use crate::link::{IncomingReport, LinkSession, ServerAuthTable, select_eviction_victim};
+use crate::multipath::{PathId, PathManager, PathRole, PathStatus, WeightedBandwidthScheduler};
 use crate::mux::{AcceptedFlow, RESET_NOT_GIVEN, StreamMux};
 use crate::stream::TsubasaStream;
 
@@ -42,9 +44,9 @@ pub enum IncomingStream {
 
 struct SessionSlot {
     user: String,
-    peer: SocketAddr,
+    peers: Vec<SocketAddr>,
     last_activity: Instant,
-    pkt_tx: mpsc::Sender<(Vec<u8>, SocketAddr, Arc<UdpSocket>)>,
+    pkt_tx: mpsc::Sender<(Vec<u8>, SocketAddr, usize)>,
     shutdown: CancellationToken,
 }
 
@@ -52,6 +54,27 @@ struct ServerState {
     auth: ServerAuthTable,
     sessions: HashMap<u32, SessionSlot>,
     by_peer: HashMap<SocketAddr, u32>,
+}
+
+impl ServerState {
+    fn register_peer(&mut self, sid: u32, peer: SocketAddr) {
+        if let Some(slot) = self.sessions.get_mut(&sid) {
+            if !slot.peers.contains(&peer) {
+                slot.peers.push(peer);
+            }
+            self.by_peer.insert(peer, sid);
+        }
+    }
+
+    fn remove_session(&mut self, sid: u32) -> Option<SessionSlot> {
+        let slot = self.sessions.remove(&sid)?;
+        for peer in &slot.peers {
+            if self.by_peer.get(peer) == Some(&sid) {
+                self.by_peer.remove(peer);
+            }
+        }
+        Some(slot)
+    }
 }
 
 /// Asynchronous Tsubasa v2 server.
@@ -81,22 +104,38 @@ impl TsubasaServer {
             return Err(Error::Config("at least one UDP socket is required"));
         }
 
+        let mut effective_cfg = self.config.clone();
+        if effective_cfg.advertised_ports.is_empty() && sockets.len() > 1 {
+            let mut ports = Vec::with_capacity(sockets.len());
+            for sock in &sockets {
+                if let Ok(addr) = sock.local_addr()
+                    && addr.port() != 0
+                    && !ports.contains(&addr.port())
+                {
+                    ports.push(addr.port());
+                }
+            }
+            effective_cfg.advertised_ports = ports;
+        }
+
         let state = Arc::new(Mutex::new(ServerState {
-            auth: ServerAuthTable::from_config(&self.config),
+            auth: ServerAuthTable::from_config(&effective_cfg),
             sessions: HashMap::new(),
             by_peer: HashMap::new(),
         }));
         let handler = Arc::new(handler);
-        let config = Arc::new(self.config.clone());
+        let config = Arc::new(effective_cfg);
+        let sockets = Arc::new(sockets);
 
         let mut join_handles = Vec::with_capacity(sockets.len());
-        for socket in sockets {
+        for sock_idx in 0..sockets.len() {
+            let socks = Arc::clone(&sockets);
             let st = Arc::clone(&state);
             let h = Arc::clone(&handler);
             let cfg = Arc::clone(&config);
             let sd = shutdown.clone();
             join_handles.push(tokio::spawn(async move {
-                serve_socket(socket, st, cfg, h, sd).await;
+                serve_socket(sock_idx, socks, st, cfg, h, sd).await;
             }));
         }
 
@@ -119,7 +158,8 @@ impl TsubasaServer {
 }
 
 async fn serve_socket<F, Fut>(
-    socket: Arc<UdpSocket>,
+    sock_idx: usize,
+    sockets: Arc<Vec<Arc<UdpSocket>>>,
     state: Arc<Mutex<ServerState>>,
     config: Arc<ServerConfig>,
     handler: Arc<F>,
@@ -128,6 +168,7 @@ async fn serve_socket<F, Fut>(
     F: Fn(IncomingStream) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
+    let socket = Arc::clone(&sockets[sock_idx]);
     let mut buf = vec![0u8; 65536];
     let mut cleanup = tokio::time::interval(Duration::from_secs(10));
     cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -149,10 +190,7 @@ async fn serve_socket<F, Fut>(
                     .map(|(&sid, _)| sid)
                     .collect();
                 for sid in expired {
-                    if let Some(slot) = st.sessions.remove(&sid) {
-                        if st.by_peer.get(&slot.peer) == Some(&sid) {
-                            st.by_peer.remove(&slot.peer);
-                        }
+                    if let Some(slot) = st.remove_session(sid) {
                         slot.shutdown.cancel();
                     }
                 }
@@ -165,7 +203,7 @@ async fn serve_socket<F, Fut>(
                 };
                 let datagram = buf[..n].to_vec();
 
-                // 1. Fast-path: check if peer maps to an existing active session.
+                // 1. Fast-path: check if peer or packet session ID maps to an existing active session.
                 let existing_tx = {
                     let mut st = state.lock();
                     let sid_opt = st.by_peer.get(&peer).copied().or_else(|| {
@@ -177,13 +215,12 @@ async fn serve_socket<F, Fut>(
                                 datagram[3],
                             ]);
                             if cand != 0 && st.sessions.contains_key(&cand) {
-                                Some(cand)
-                            } else {
-                                None
+                                return Some(cand);
                             }
-                        } else {
-                            None
                         }
+                        st.auth.find_obfuscated_session_id(&datagram, |cand| {
+                            st.sessions.contains_key(&cand)
+                        })
                     });
                     if let Some(sid) = sid_opt
                         && let Some(slot) = st.sessions.get_mut(&sid)
@@ -196,15 +233,11 @@ async fn serve_socket<F, Fut>(
                     }
                 };
 
-                // Note: if the packet looks like a new handshake from the same peer
-                // (e.g., client reconnected on the same port), try handshake auth if
-                // existing_tx is None, OR let's check handshake first only when
-                // peer is unknown or datagram starts with 0x00000000.
                 let is_plain_init = datagram.len() >= 48 && datagram[..4] == [0, 0, 0, 0];
                 if let Some(tx) = existing_tx
                     && !is_plain_init
                 {
-                    let _ = tx.try_send((datagram, peer, Arc::clone(&socket)));
+                    let _ = tx.try_send((datagram, peer, sock_idx));
                     continue;
                 }
 
@@ -230,10 +263,7 @@ async fn serve_socket<F, Fut>(
                                     .map(|(&sid, s)| (sid, s.user.as_str(), s.last_activity)),
                             );
                             if let Some(vsid) = victim {
-                                if let Some(evicted) = st.sessions.remove(&vsid) {
-                                    if st.by_peer.get(&evicted.peer) == Some(&vsid) {
-                                        st.by_peer.remove(&evicted.peer);
-                                    }
+                                if let Some(evicted) = st.remove_session(vsid) {
                                     evicted.shutdown.cancel();
                                 }
                             } else {
@@ -249,7 +279,7 @@ async fn serve_socket<F, Fut>(
                             sid,
                             SessionSlot {
                                 user: user.clone(),
-                                peer,
+                                peers: vec![peer],
                                 last_activity: Instant::now(),
                                 pkt_tx,
                                 shutdown: sess_shutdown.clone(),
@@ -267,11 +297,12 @@ async fn serve_socket<F, Fut>(
                     let state_ref = Arc::clone(&state);
                     let cfg_ref = Arc::clone(&config);
                     let handler_ref = Arc::clone(&handler);
-                    let sock_ref = Arc::clone(&socket);
+                    let socks_ref = Arc::clone(&sockets);
                     tokio::spawn(run_server_session(
                         link,
                         user,
-                        sock_ref,
+                        sock_idx,
+                        socks_ref,
                         pkt_rx,
                         state_ref,
                         cfg_ref,
@@ -289,8 +320,9 @@ async fn serve_socket<F, Fut>(
 async fn run_server_session<F, Fut>(
     mut link: LinkSession,
     user: String,
-    mut reply_socket: Arc<UdpSocket>,
-    mut pkt_rx: mpsc::Receiver<(Vec<u8>, SocketAddr, Arc<UdpSocket>)>,
+    initial_sock_idx: usize,
+    sockets: Arc<Vec<Arc<UdpSocket>>>,
+    mut pkt_rx: mpsc::Receiver<(Vec<u8>, SocketAddr, usize)>,
     server_state: Arc<Mutex<ServerState>>,
     config: Arc<ServerConfig>,
     handler: Arc<F>,
@@ -311,6 +343,25 @@ async fn run_server_session<F, Fut>(
         config.conn_window,
         Some(accept_tx),
     );
+
+    let now = Instant::now();
+    let mut path_endpoints: [Option<(usize, SocketAddr)>; MAX_PATHS] = [None; MAX_PATHS];
+    let mut last_tx_counters = [0u64; MAX_PATHS];
+    let mut path_mgr = PathManager::new(Box::new(WeightedBandwidthScheduler::new()));
+    path_endpoints[0] = Some((initial_sock_idx, link.peer_addr));
+    let local_addr0 = sockets[initial_sock_idx]
+        .local_addr()
+        .unwrap_or(link.peer_addr);
+    let _ = path_mgr.add_path(
+        PathId(0),
+        PathRole::Primary,
+        local_addr0,
+        link.peer_addr,
+        Box::new(OwdRateController::default()),
+        now,
+    );
+    path_mgr.set_status(PathId(0), PathStatus::Active);
+
     let wake = mux.wake_notifier();
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -321,25 +372,89 @@ async fn run_server_session<F, Fut>(
 
             _ = shutdown.cancelled() => {
                 if let Ok(farewell) = link.build_farewell() {
-                    let _ = reply_socket.send_to(&farewell, link.peer_addr).await;
+                    let (tx_idx, tx_peer) =
+                        path_endpoints[0].unwrap_or((initial_sock_idx, link.peer_addr));
+                    let _ = sockets[tx_idx].send_to(&farewell, tx_peer).await;
                 }
                 break;
             }
 
             incoming = pkt_rx.recv() => {
-                let Some((wire, peer, sock)) = incoming else {
+                let Some((wire, peer, sock_idx)) = incoming else {
                     break;
                 };
                 match link.open_outer(&wire) {
                     Ok(outer) => {
-                        link.peer_addr = peer;
-                        reply_socket = sock;
+                        let rx_path = link.last_rx_path();
+                        let rx_idx = usize::from(rx_path);
+                        let now = Instant::now();
+                        if rx_idx < MAX_PATHS {
+                            let is_new_peer =
+                                path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
+                            path_endpoints[rx_idx] = Some((sock_idx, peer));
+                            if is_new_peer {
+                                server_state.lock().register_peer(sid, peer);
+                            }
+                            if rx_path == 0 {
+                                link.peer_addr = peer;
+                            }
+                            let pid = PathId(rx_path);
+                            if let Some(p) = path_mgr.get_path_mut(pid) {
+                                p.remote_addr = peer;
+                            } else {
+                                let local_addr =
+                                    sockets[sock_idx].local_addr().unwrap_or(peer);
+                                let role = if rx_path == 0 {
+                                    PathRole::Primary
+                                } else {
+                                    PathRole::Secondary
+                                };
+                                let _ = path_mgr.add_path(
+                                    pid,
+                                    role,
+                                    local_addr,
+                                    peer,
+                                    Box::new(OwdRateController::default()),
+                                    now,
+                                );
+                            }
+                            path_mgr.set_status(pid, PathStatus::Active);
+                            path_mgr.record_rx(pid, wire.len(), now);
+                        }
+
+                        let now_us = link.elapsed_us(now);
+                        for report in link.take_incoming_reports() {
+                            match report {
+                                IncomingReport::Full(r) => {
+                                    path_mgr.on_path_report(
+                                        PathId(r.path),
+                                        &PathFeedback::from_report(&r),
+                                        now,
+                                    );
+                                }
+                                IncomingReport::Short(sr) => {
+                                    let idx = usize::from(sr.path);
+                                    let last_sent = last_tx_counters
+                                        .get(idx)
+                                        .copied()
+                                        .unwrap_or(0);
+                                    path_mgr.on_short_report(
+                                        PathId(sr.path),
+                                        &sr,
+                                        last_sent,
+                                        now_us,
+                                        now,
+                                    );
+                                }
+                            }
+                        }
+
                         match outer.frame {
                             OuterFrame::Kem { kind, n, index, seed, data } => {
                                 match link.handle_kem_frame(kind, n, index, seed, data) {
                                     Ok(replies) => {
                                         for r in replies {
-                                            let _ = reply_socket.send_to(&r, link.peer_addr).await;
+                                            let _ = sockets[sock_idx].send_to(&r, peer).await;
                                         }
                                     }
                                     Err(err) => {
@@ -352,6 +467,30 @@ async fn run_server_session<F, Fut>(
                                     }
                                 }
                             }
+                            OuterFrame::ProbeReq { round, entries } => {
+                                if link.is_ready()
+                                    && let Ok(replies) =
+                                        link.build_probe_replies(rx_path, round, &entries)
+                                {
+                                    for (reply_wire, counter) in replies {
+                                        let len = reply_wire.len();
+                                        let _ = sockets[sock_idx].send_to(&reply_wire, peer).await;
+                                        if rx_idx < MAX_PATHS {
+                                            last_tx_counters[rx_idx] = counter;
+                                            path_mgr.record_tx(
+                                                PathId(rx_path),
+                                                SentPacket {
+                                                    counter,
+                                                    bytes: len,
+                                                    sent_at: now,
+                                                    app_limited: false,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            OuterFrame::Probe { .. } => {}
                             _ => {
                                 if let Err(err) = mux.on_outer_packet(outer) {
                                     tracing::warn!(
@@ -426,16 +565,69 @@ async fn run_server_session<F, Fut>(
                     if mux.take_tally_sent() {
                         link.owe_report();
                     }
+                    let est_len = usize::from(config.mtu);
                     for pkt in pkts {
-                        if let Ok(wire) = link.seal_outer(pkt) {
-                            let _ = reply_socket.send_to(&wire, link.peer_addr).await;
+                        let now = Instant::now();
+                        let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                        let (pid, tx_sock_idx, tx_peer) = match path_endpoints
+                            .get(usize::from(selected.0))
+                            .copied()
+                            .flatten()
+                        {
+                            Some((sidx, addr)) => (selected, sidx, addr),
+                            None => {
+                                let (sidx, addr) =
+                                    path_endpoints[0].unwrap_or((initial_sock_idx, link.peer_addr));
+                                (PathId(0), sidx, addr)
+                            }
+                        };
+                        if let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, pkt) {
+                            let len = wire.len();
+                            let _ = sockets[tx_sock_idx].send_to(&wire, tx_peer).await;
+                            last_tx_counters[usize::from(pid.0)] = counter;
+                            path_mgr.record_tx(
+                                pid,
+                                SentPacket {
+                                    counter,
+                                    bytes: len,
+                                    sent_at: now,
+                                    app_limited: false,
+                                },
+                            );
                         }
                     }
                 }
                 Err(_) => break,
             }
-            if let Ok(Some(wire)) = link.poll_standalone_report() {
-                let _ = reply_socket.send_to(&wire, link.peer_addr).await;
+            if link.should_send_report() {
+                let now = Instant::now();
+                let selected = path_mgr.select_path(64, now).unwrap_or(PathId(0));
+                let (pid, tx_sock_idx, tx_peer) = match path_endpoints
+                    .get(usize::from(selected.0))
+                    .copied()
+                    .flatten()
+                {
+                    Some((sidx, addr)) => (selected, sidx, addr),
+                    None => {
+                        let (sidx, addr) =
+                            path_endpoints[0].unwrap_or((initial_sock_idx, link.peer_addr));
+                        (PathId(0), sidx, addr)
+                    }
+                };
+                if let Ok(Some((wire, counter))) = link.poll_standalone_report_on_path(pid.0) {
+                    let len = wire.len();
+                    let _ = sockets[tx_sock_idx].send_to(&wire, tx_peer).await;
+                    last_tx_counters[usize::from(pid.0)] = counter;
+                    path_mgr.record_tx(
+                        pid,
+                        SentPacket {
+                            counter,
+                            bytes: len,
+                            sent_at: now,
+                            app_limited: false,
+                        },
+                    );
+                }
             }
         }
 
@@ -445,10 +637,5 @@ async fn run_server_session<F, Fut>(
     }
 
     mux.shutdown_all();
-    let mut st = server_state.lock();
-    if let Some(slot) = st.sessions.remove(&sid)
-        && st.by_peer.get(&slot.peer) == Some(&sid)
-    {
-        st.by_peer.remove(&slot.peer);
-    }
+    let _ = server_state.lock().remove_session(sid);
 }
