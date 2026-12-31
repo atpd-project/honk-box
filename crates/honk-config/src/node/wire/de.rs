@@ -14,8 +14,8 @@ use crate::node::{
     AnyTlsConfig, BridgeConfig, ChainConfig, HttpConfig, Hysteria2Config, MasqueConfig,
     NaiveConfig, Node, OutboundConfig, QuicOptions, ShadowTlsConfig, ShadowsocksConfig,
     SnellConfig, Socks5Config, SocksVersion, StreamTransportOptions, TrojanConfig,
-    TrustTunnelConfig, TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding, VmessConfig,
-    WireGuardConfig,
+    TrustTunnelConfig, TsubasaConfig, TuicConfig, VlessConfig, VlessMultiplex, VlessUdpEncoding,
+    VmessConfig, WireGuardConfig,
 };
 use crate::options::vocab::{coalesce_equal, optional_flow, packet_network};
 use crate::types::NodeProtocol;
@@ -688,6 +688,30 @@ impl OutboundWireDe {
                     iproute2_rule_index: c.iproute2_rule_index.filter(|&index| index != 0),
                 };
                 (meta, host, port, OutboundConfig::Bridge(bridge))
+            }
+            Self::Tsubasa(mut c) => {
+                let meta = c.take_meta();
+                let (host, port) = extract_host_port(&meta);
+                let mut config = TsubasaConfig {
+                    password: c.password.unwrap_or_default(),
+                    transport: c.transport,
+                    obfs: c.obfs,
+                    obfs_prefix: c.obfs_prefix,
+                    look: c.look,
+                    sni: c.sni,
+                    hello: c.hello,
+                    paths: c.paths,
+                    server_ports: c.server_ports,
+                    also: c.also,
+                    via: c.via,
+                    fec: c.fec,
+                    streams: c.streams,
+                    mtu: c.mtu,
+                    max_rate: c.max_rate,
+                    ip: c.ip,
+                };
+                config.normalize();
+                (meta, host, port, OutboundConfig::Tsubasa(config))
             }
         };
 

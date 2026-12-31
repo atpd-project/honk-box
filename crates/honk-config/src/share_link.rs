@@ -105,6 +105,9 @@ impl Node {
         if let Some(config) = node.vless_mut() {
             config.normalize();
         }
+        if let Some(config) = node.tsubasa_mut() {
+            config.normalize();
+        }
         node.validate_detailed().map_err(|mut error| {
             error.diagnostic.source = source.clone();
             error
@@ -236,13 +239,14 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
                 ..Default::default()
             })
         }
+        "tsubasa" => OutboundConfig::Tsubasa(Default::default()),
         _ => {
             return Err(DetailedConfigError::new(
                 ErrorCategory::UnknownProtocol,
                 "unknown-protocol",
                 source.clone(),
                 SettingPath::new("config").field("protocol"),
-                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https, tt, trusttunnel or masque",
+                "unknown node protocol; expected socks5, socks4, socks4a, ss, trojan, anytls, vmess, vless, hysteria2, hysteria, hy2, tuic, snell, http, https, naive, naive+https, tt, trusttunnel, masque or tsubasa",
             ));
         }
     };
@@ -294,6 +298,14 @@ fn node_from_url(url: &url::Url, source: &SourceRef) -> Result<Node, DetailedCon
             OutboundConfig::Masque(config) => {
                 config.username = username()?;
                 config.password = password()?;
+            }
+            OutboundConfig::Tsubasa(config) => {
+                config.password = match (username()?, password()?) {
+                    (Some(username), Some(password)) => format!("{username}:{password}"),
+                    (Some(username), None) => username,
+                    (None, Some(password)) => format!(":{password}"),
+                    (None, None) => String::new(),
+                };
             }
             OutboundConfig::Trojan(config) => config.password = single()?,
             OutboundConfig::Vless(config) => config.uuid = single()?,

@@ -131,6 +131,9 @@ fn parse_protocol(
                 "sing-box TrustTunnel subscription import is not implemented yet (Phase 3)",
             );
         }
+        OutboundConfig::Tsubasa(_) => {
+            return Err("sing-box Tsubasa subscription import is not implemented yet");
+        }
         OutboundConfig::ShadowTls(config) => parse_shadowtls(source, config)?,
         OutboundConfig::WireGuard(config) => parse_wireguard(source, server, port, config)?,
         OutboundConfig::Masque(config) => parse_masque(source, server, port, config)?,

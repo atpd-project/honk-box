@@ -20,6 +20,7 @@ pub enum NodeProtocol {
     ShadowTls,
     WireGuard,
     Masque,
+    Tsubasa,
     /// Built-in bypass outbound; reserved, not a configurable protocol.
     Direct,
     /// Built-in reject outbound; reserved, not a configurable protocol.
@@ -50,6 +51,7 @@ impl NodeProtocol {
             NodeProtocol::ShadowTls => "shadowtls",
             NodeProtocol::WireGuard => "wireguard",
             NodeProtocol::Masque => "masque",
+            NodeProtocol::Tsubasa => "tsubasa",
             NodeProtocol::Direct => "direct",
             NodeProtocol::Block => "block",
             NodeProtocol::Chain => "chain",
@@ -84,6 +86,7 @@ impl std::str::FromStr for NodeProtocol {
             "shadowtls" | "shadow-tls" => Ok(NodeProtocol::ShadowTls),
             "wireguard" | "wg" => Ok(NodeProtocol::WireGuard),
             "masque" => Ok(NodeProtocol::Masque),
+            "tsubasa" => Ok(NodeProtocol::Tsubasa),
             "direct" => Ok(NodeProtocol::Direct),
             "block" => Ok(NodeProtocol::Block),
             "chain" => Ok(NodeProtocol::Chain),

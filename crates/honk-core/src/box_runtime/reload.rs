@@ -138,7 +138,9 @@ fn inbound_binds_overlap(a: &InboundCfg, b: &InboundCfg) -> bool {
         }
         let addr = cfg.listen_addr().ok()?;
         let proto = match cfg {
-            InboundCfg::Hysteria2(_) | InboundCfg::Tuic(_) => BindProto::Udp,
+            InboundCfg::Hysteria2(_) | InboundCfg::Tuic(_) | InboundCfg::Tsubasa(_) => {
+                BindProto::Udp
+            }
             InboundCfg::Ss(c) => BindProto::from_pair(c.allows_tcp(), c.udp_enabled())?,
             InboundCfg::Direct(c) => BindProto::from_pair(c.allows_tcp(), c.allows_udp())?,
             InboundCfg::TProxy(c) => BindProto::from_pair(c.allows_tcp(), c.allows_udp())?,

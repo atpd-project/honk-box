@@ -226,6 +226,211 @@ impl TrustTunnelInboundConfig {
     }
 }
 
+/// Tsubasa server inbound (`tsubasa`).
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TsubasaInboundConfig {
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub listen_ports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub netns: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<InboundUser>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fec: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<bool>,
+    #[serde(
+        default,
+        alias = "obfs-prefix",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub obfs_prefix: Option<String>,
+    #[serde(default, alias = "look-site", skip_serializing_if = "Option::is_none")]
+    pub look_site: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
+    #[serde(default, alias = "max-rate", skip_serializing_if = "Option::is_none")]
+    pub max_rate: Option<String>,
+    #[serde(default, alias = "relay-to", skip_serializing_if = "Option::is_none")]
+    pub relay_to: Option<String>,
+}
+
+impl fmt::Debug for TsubasaInboundConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TsubasaInboundConfig")
+            .field("tag", &self.tag)
+            .field("listen", &self.listen)
+            .field("listen_port", &self.listen_port)
+            .field("listen_ports", &self.listen_ports)
+            .field("netns", &self.netns)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("users", &self.users)
+            .field("fec", &self.fec)
+            .field("streams", &self.streams)
+            .field("obfs_prefix", &self.obfs_prefix)
+            .field("look_site", &self.look_site)
+            .field("mtu", &self.mtu)
+            .field("max_rate", &self.max_rate)
+            .field("relay_to", &self.relay_to.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+impl TsubasaInboundConfig {
+    pub fn effective_users(&self) -> Vec<InboundUser> {
+        effective_users_from(&self.users, self.password.as_deref(), None, None)
+    }
+
+    pub fn listen_addrs(&self) -> Result<Vec<SocketAddr>, String> {
+        let mut addrs = Vec::new();
+        if let Some(raw_listen) = self
+            .listen
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if raw_listen.contains(',') {
+                for item in raw_listen
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    addrs.push(parse_tsubasa_listen_item(&self.tag, item)?);
+                }
+            } else if raw_listen.starts_with(':') {
+                addrs.push(parse_tsubasa_listen_item(&self.tag, raw_listen)?);
+            } else if self.listen_port.is_some() || raw_listen.parse::<SocketAddr>().is_ok() {
+                addrs.push(resolve_listen_addr(
+                    &self.tag,
+                    Some(raw_listen),
+                    self.listen_port,
+                )?);
+            } else if !self.listen_ports.is_empty() {
+                // `listen` is a bare host/IP paired with `listen_ports`.
+                for item in &self.listen_ports {
+                    let trimmed = item.trim();
+                    if let Ok(port) = trimmed.parse::<u16>() {
+                        addrs.push(resolve_listen_addr(
+                            &self.tag,
+                            Some(raw_listen),
+                            Some(port),
+                        )?);
+                    } else {
+                        addrs.push(parse_tsubasa_listen_item(&self.tag, trimmed)?);
+                    }
+                }
+                return Ok(addrs);
+            } else {
+                addrs.push(resolve_listen_addr(&self.tag, Some(raw_listen), None)?);
+            }
+        } else if let Some(port) = self.listen_port {
+            addrs.push(SocketAddr::from(([0, 0, 0, 0], port)));
+        }
+        for item in &self.listen_ports {
+            let trimmed = item.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(port) = trimmed.parse::<u16>() {
+                addrs.push(SocketAddr::from(([0, 0, 0, 0], port)));
+            } else {
+                addrs.push(parse_tsubasa_listen_item(&self.tag, trimmed)?);
+            }
+        }
+        if addrs.is_empty() {
+            return Err(format!("inbound '{}': missing listen address", self.tag));
+        }
+        Ok(addrs)
+    }
+
+    pub fn listen_addr(&self) -> Result<SocketAddr, String> {
+        self.listen_addrs()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("inbound '{}': missing listen address", self.tag))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_tag(&self.tag)?;
+        self.listen_addrs()?;
+        let users = self.effective_users();
+        if users.is_empty() {
+            return Err(format!(
+                "inbound '{}': tsubasa requires password or users",
+                self.tag
+            ));
+        }
+        validate_users(&self.tag, "tsubasa", &users, false)?;
+        if let Some(prefix) = self.obfs_prefix.as_deref() {
+            let normalized = prefix.trim().to_ascii_lowercase();
+            if !matches!(normalized.as_str(), "" | "none" | "tls") {
+                return Err(format!(
+                    "inbound '{}': tsubasa obfs_prefix must be none or tls",
+                    self.tag
+                ));
+            }
+        }
+        if let Some(site) = self.look_site.as_deref() {
+            let trimmed = site.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "" | "auto" | "none") && !is_valid_host_port(trimmed) {
+                return Err(format!(
+                    "inbound '{}': look_site must be empty, auto, none, or a valid host:port",
+                    self.tag
+                ));
+            }
+        }
+        if let Some(mtu) = self.mtu
+            && !(576..=9000).contains(&mtu)
+        {
+            return Err(format!(
+                "inbound '{}': tsubasa mtu must be between 576 and 9000",
+                self.tag
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_tsubasa_listen_item(tag: &str, item: &str) -> Result<SocketAddr, String> {
+    if let Some(port_str) = item.strip_prefix(':') {
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| format!("inbound '{tag}': invalid listen address '{item}'"))?;
+        return Ok(SocketAddr::from(([0, 0, 0, 0], port)));
+    }
+    item.parse::<SocketAddr>()
+        .map_err(|_| format!("inbound '{tag}': invalid listen address '{item}'"))
+}
+
+fn is_valid_host_port(raw: &str) -> bool {
+    if let Ok(addr) = raw.parse::<SocketAddr>() {
+        return addr.port() != 0;
+    }
+    let Some((host, port_str)) = raw.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    if port == 0 || host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+}
+
 /// NaiveProxy HTTP/2 CONNECT + Variant 1 padding server inbound (`naive`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

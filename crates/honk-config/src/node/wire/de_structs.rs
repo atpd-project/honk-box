@@ -570,6 +570,43 @@ outbound_de_struct! {
 }
 
 outbound_de_struct! {
+    struct TsubasaOutboundDe {
+        #[serde(default)]
+        password: Option<String>,
+        #[serde(default)]
+        transport: Option<String>,
+        #[serde(default)]
+        obfs: Option<bool>,
+        #[serde(default, alias = "obfs-prefix")]
+        obfs_prefix: Option<String>,
+        #[serde(default)]
+        look: Option<String>,
+        #[serde(default)]
+        sni: Option<String>,
+        #[serde(default)]
+        hello: Option<String>,
+        #[serde(default)]
+        paths: Option<u8>,
+        #[serde(default, alias = "ports", alias = "server-ports")]
+        server_ports: Vec<u16>,
+        #[serde(default)]
+        also: Vec<String>,
+        #[serde(default)]
+        via: Option<String>,
+        #[serde(default)]
+        fec: Option<bool>,
+        #[serde(default)]
+        streams: Option<bool>,
+        #[serde(default)]
+        mtu: Option<u16>,
+        #[serde(default, alias = "max-rate")]
+        max_rate: Option<String>,
+        #[serde(default)]
+        ip: Option<String>,
+    }
+}
+
+outbound_de_struct! {
     struct ChainOutboundDe {
         #[serde(default)]
         hops: Vec<String>,
@@ -616,6 +653,7 @@ pub(super) enum OutboundWireDe {
     WireGuard(WireGuardOutboundDe),
     #[serde(alias = "masque-client")]
     Masque(MasqueOutboundDe),
+    Tsubasa(TsubasaOutboundDe),
     Chain(ChainOutboundDe),
     Bridge(BridgeOutboundDe),
 }

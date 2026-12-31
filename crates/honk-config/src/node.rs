@@ -207,6 +207,7 @@ impl Node {
             | OutboundConfig::TrustTunnel(_)
             | OutboundConfig::WireGuard(_)
             | OutboundConfig::Masque(_)
+            | OutboundConfig::Tsubasa(_)
             | OutboundConfig::Direct
             | OutboundConfig::Block
             | OutboundConfig::Chain(_)
@@ -571,6 +572,20 @@ impl Node {
         }
     }
 
+    pub fn tsubasa(&self) -> Option<&TsubasaConfig> {
+        match &self.outbound {
+            OutboundConfig::Tsubasa(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn tsubasa_mut(&mut self) -> Option<&mut TsubasaConfig> {
+        match &mut self.outbound {
+            OutboundConfig::Tsubasa(config) => Some(config),
+            _ => None,
+        }
+    }
+
     pub fn tls(&self) -> Option<&TlsOptions> {
         self.outbound.tls()
     }
@@ -600,7 +615,7 @@ impl Node {
     /// Whether the server listens on TCP, so a plain connect can tell if it is up.
     pub fn accepts_tcp(&self) -> bool {
         match &self.outbound {
-            OutboundConfig::WireGuard(_) => false,
+            OutboundConfig::WireGuard(_) | OutboundConfig::Tsubasa(_) => false,
             OutboundConfig::Masque(config) => config.effective_version() != 3,
             OutboundConfig::Naive(config) => !config.quic,
             OutboundConfig::TrustTunnel(config) => !config.quic,

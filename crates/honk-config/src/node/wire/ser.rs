@@ -474,6 +474,43 @@ outbound_ser_struct! {
 }
 
 outbound_ser_struct! {
+    struct TsubasaOutboundSer<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        password: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        transport: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        obfs: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        obfs_prefix: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        look: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sni: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hello: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paths: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        server_ports: Option<&'a [u16]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        also: Option<&'a [String]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        via: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fec: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        streams: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mtu: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max_rate: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ip: Option<&'a str>,
+    }
+}
+
+outbound_ser_struct! {
     struct ChainOutboundSer<'a> {
         hops: &'a [String],
     }
@@ -512,6 +549,7 @@ pub(super) enum OutboundWireSer<'a> {
     ShadowTls(ShadowTlsOutboundSer<'a>),
     WireGuard(WireGuardOutboundSer<'a>),
     Masque(MasqueOutboundSer<'a>),
+    Tsubasa(TsubasaOutboundSer<'a>),
     Chain(ChainOutboundSer<'a>),
     Direct(BuiltinOutboundSer<'a>),
     Block(BuiltinOutboundSer<'a>),
@@ -759,6 +797,26 @@ impl<'a> OutboundWireSer<'a> {
                 ChainOutboundSer,
                 node,
                 hops: &c.hops,
+            )),
+            OutboundConfig::Tsubasa(c) => Self::Tsubasa(ser_outbound!(
+                TsubasaOutboundSer,
+                node,
+                password: (!c.password.is_empty()).then_some(c.password.as_str()),
+                transport: c.transport.as_deref(),
+                obfs: c.obfs,
+                obfs_prefix: c.obfs_prefix.as_deref(),
+                look: c.look.as_deref(),
+                sni: c.sni.as_deref(),
+                hello: c.hello.as_deref(),
+                paths: c.paths,
+                server_ports: (!c.server_ports.is_empty()).then_some(c.server_ports.as_slice()),
+                also: (!c.also.is_empty()).then_some(c.also.as_slice()),
+                via: c.via.as_deref(),
+                fec: c.fec,
+                streams: c.streams,
+                mtu: c.mtu,
+                max_rate: c.max_rate.as_deref(),
+                ip: c.ip.as_deref(),
             )),
             OutboundConfig::Direct => Self::Direct(ser_outbound!(BuiltinOutboundSer, node)),
             OutboundConfig::Block => Self::Block(ser_outbound!(BuiltinOutboundSer, node)),

@@ -266,6 +266,7 @@ pub enum OutboundConfig {
     ShadowTls(ShadowTlsConfig),
     WireGuard(WireGuardConfig),
     Masque(MasqueConfig),
+    Tsubasa(TsubasaConfig),
     Direct,
     Block,
     Chain(ChainConfig),
@@ -298,6 +299,7 @@ impl OutboundConfig {
             NodeProtocol::ShadowTls => Self::ShadowTls(ShadowTlsConfig::default()),
             NodeProtocol::WireGuard => Self::WireGuard(WireGuardConfig::default()),
             NodeProtocol::Masque => Self::Masque(MasqueConfig::default()),
+            NodeProtocol::Tsubasa => Self::Tsubasa(TsubasaConfig::default()),
             NodeProtocol::Direct => Self::Direct,
             NodeProtocol::Block => Self::Block,
             NodeProtocol::Chain => Self::Chain(ChainConfig::new(Vec::new())),
@@ -323,6 +325,7 @@ impl OutboundConfig {
             Self::ShadowTls(_) => NodeProtocol::ShadowTls,
             Self::WireGuard(_) => NodeProtocol::WireGuard,
             Self::Masque(_) => NodeProtocol::Masque,
+            Self::Tsubasa(_) => NodeProtocol::Tsubasa,
             Self::Direct => NodeProtocol::Direct,
             Self::Block => NodeProtocol::Block,
             Self::Chain(_) => NodeProtocol::Chain,
@@ -348,6 +351,7 @@ impl OutboundConfig {
             Self::Socks5(_)
             | Self::Snell(_)
             | Self::WireGuard(_)
+            | Self::Tsubasa(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
@@ -373,6 +377,7 @@ impl OutboundConfig {
             Self::Socks5(_)
             | Self::Snell(_)
             | Self::WireGuard(_)
+            | Self::Tsubasa(_)
             | Self::Direct
             | Self::Block
             | Self::Chain(_)
@@ -538,6 +543,9 @@ impl OutboundConfig {
                 config.username.as_deref().unwrap_or(""),
                 config.password.as_deref().unwrap_or(""),
             ]),
+            Self::Tsubasa(config) => {
+                identity_join(&[&config.password, config.via.as_deref().unwrap_or("")])
+            }
             Self::Snell(config) => {
                 let version_str = config.version.map_or(String::new(), |v| v.to_string());
                 let mut fp = identity_join(&[
@@ -930,6 +938,66 @@ impl OutboundConfig {
                 fingerprint.push_str(
                     &serde_json::to_string(&config.headers).expect("MASQUE headers serialize"),
                 );
+            }
+        }
+        if let Self::Tsubasa(config) = self {
+            fingerprint.push_str("|tsubasa-tr:");
+            fingerprint.push_str(config.effective_transport());
+            if let Some(obfs) = config.obfs {
+                fingerprint.push_str("|tsubasa-obfs:");
+                fingerprint.push_str(if obfs { "1" } else { "0" });
+            }
+            if let Some(prefix) = config.obfs_prefix.as_deref() {
+                fingerprint.push_str("|tsubasa-obfs-prefix:");
+                fingerprint.push_str(prefix);
+            }
+            if let Some(look) = config.look.as_deref() {
+                fingerprint.push_str("|tsubasa-look:");
+                fingerprint.push_str(look);
+            }
+            if let Some(sni) = config.sni.as_deref() {
+                fingerprint.push_str("|tsubasa-sni:");
+                fingerprint.push_str(&identity_field(sni));
+            }
+            if let Some(hello) = config.hello.as_deref() {
+                fingerprint.push_str("|tsubasa-hello:");
+                fingerprint.push_str(hello);
+            }
+            if let Some(paths) = config.paths {
+                fingerprint.push_str("|tsubasa-paths:");
+                fingerprint.push_str(&paths.to_string());
+            }
+            if !config.server_ports.is_empty() {
+                fingerprint.push_str("|tsubasa-ports:");
+                for (i, port) in config.server_ports.iter().enumerate() {
+                    if i != 0 {
+                        fingerprint.push(',');
+                    }
+                    fingerprint.push_str(&port.to_string());
+                }
+            }
+            if !config.also.is_empty() {
+                fingerprint.push_str("|tsubasa-also:");
+                fingerprint.push_str(&identity_field(&config.also.join(",")));
+            }
+            if let Some(fec) = config.fec {
+                fingerprint.push_str("|tsubasa-fec:");
+                fingerprint.push_str(if fec { "1" } else { "0" });
+            }
+            if !config.effective_streams() {
+                fingerprint.push_str("|tsubasa-streams:0");
+            }
+            if let Some(mtu) = config.mtu {
+                fingerprint.push_str("|tsubasa-mtu:");
+                fingerprint.push_str(&mtu.to_string());
+            }
+            if let Some(rate) = config.max_rate.as_deref() {
+                fingerprint.push_str("|tsubasa-rate:");
+                fingerprint.push_str(&identity_field(rate));
+            }
+            if let Some(ip) = config.ip.as_deref() {
+                fingerprint.push_str("|tsubasa-ip:");
+                fingerprint.push_str(&identity_field(ip));
             }
         }
         fingerprint

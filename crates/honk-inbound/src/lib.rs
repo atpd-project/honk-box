@@ -403,6 +403,9 @@ pub fn prevalidate(cfg: &InboundConfig) -> anyhow::Result<()> {
         InboundConfig::Snell(c) => {
             snell::prevalidate(c)?;
         }
+        InboundConfig::Tsubasa(_) => {
+            anyhow::bail!("tsubasa inbound runtime is not implemented yet");
+        }
         InboundConfig::ShadowTls(_) => {}
         InboundConfig::TProxy(_) => {
             anyhow::ensure!(
@@ -622,6 +625,9 @@ impl InboundEntry {
                     entry
                         .tasks
                         .push(snell::spawn(*c, listen, router, tracker, shutdown).await?);
+                }
+                InboundConfig::Tsubasa(_) => {
+                    anyhow::bail!("tsubasa inbound runtime is not implemented yet");
                 }
                 InboundConfig::ShadowTls(c) => {
                     entry.tasks.push(shadow_tls::spawn(*c, listen).await?);

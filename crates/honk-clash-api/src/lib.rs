@@ -343,6 +343,7 @@ pub(crate) fn clash_protocol_type(protocol: NodeProtocol) -> &'static str {
         NodeProtocol::ShadowTls => "ShadowTLS",
         NodeProtocol::WireGuard => "WireGuard",
         NodeProtocol::Masque => "MASQUE",
+        NodeProtocol::Tsubasa => "Tsubasa",
         NodeProtocol::Direct => "Direct",
         NodeProtocol::Block => "Reject",
         NodeProtocol::Chain => "Chain",
