@@ -13,12 +13,12 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use honk_proto_tsubasa::caps::{
-    CAP_DATAGRAM, CAP_DATAGRAM_PACKET, CAP_PQ, CAP_SHORT, CAP_STREAM, CAP_WIDE_TALLY, WIRE_VERSION,
-    negotiate_caps, negotiate_version,
+    CAP_DATAGRAM, CAP_DATAGRAM_PACKET, CAP_PQ, CAP_PROBED, CAP_SHORT, CAP_SHORT_REPORT, CAP_STREAM,
+    CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
 };
 use honk_proto_tsubasa::crypto::{
-    EphemeralKeyPair, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MlKem768KeyPair, NONCE_LEN, PSK_LEN,
-    PacketCipher, Role, SHORT_HEADER_LEN, derive_pq_keys, derive_session_keys,
+    EphemeralKeyPair, MAX_PATHS, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MlKem768KeyPair, NONCE_LEN,
+    PSK_LEN, PacketCipher, Role, SHORT_HEADER_LEN, derive_pq_keys, derive_session_keys,
     mlkem768_encapsulate, open_handshake_init, open_handshake_response, seal_handshake_init,
     seal_handshake_response,
 };
@@ -27,7 +27,7 @@ use honk_proto_tsubasa::obfs::{ObfsKey, ObfsPrefix, has_tls_prefix};
 use honk_proto_tsubasa::wire::{
     FIELD_CARRY, FIELD_FLOWS_CARRY, FIELD_IN_PLACE_OF, FIELD_PORTS, FIELD_REPAIRS,
     FIELD_REPORTS_WANTED, FIELD_SIZES, HelloPayload, KeepaliveBody, OuterField, OuterFrame,
-    OuterPacket, ReportField,
+    OuterPacket, ReportField, ShortReportField,
 };
 use rand::RngExt as _;
 use tokio::net::UdpSocket;
@@ -50,8 +50,51 @@ const KEM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Local capability set announced by `honk-tsubasa` endpoints.
 pub const fn local_caps(pq: bool) -> u64 {
-    let base = CAP_STREAM | CAP_DATAGRAM | CAP_WIDE_TALLY | CAP_SHORT | CAP_DATAGRAM_PACKET;
+    let base = CAP_STREAM
+        | CAP_DATAGRAM
+        | CAP_WIDE_TALLY
+        | CAP_SHORT
+        | CAP_DATAGRAM_PACKET
+        | CAP_PROBED
+        | CAP_SHORT_REPORT;
     if pq { base | CAP_PQ } else { base }
+}
+
+/// Incoming path report extracted from a peer's outer data packet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingReport {
+    /// Full path report (`0x01`).
+    Full(ReportField),
+    /// Compact path report (`0x05`, `CAP_SHORT_REPORT`).
+    Short(ShortReportField),
+}
+
+/// Per-path arrival statistics tracked for outgoing path reports (§5.3).
+#[derive(Debug, Clone, Copy)]
+struct PathRxStats {
+    highest_counter: u64,
+    highest_at: Instant,
+    packets: u64,
+    bytes: u64,
+    bytes_since_report: u64,
+    report_due_now: bool,
+    last_report_sent: Instant,
+}
+
+fn should_send_report_for(ready: bool, peer_reports_wanted_us: u32, stats: &PathRxStats) -> bool {
+    if !ready {
+        return false;
+    }
+    if stats.report_due_now {
+        return true;
+    }
+    if peer_reports_wanted_us == 0 || stats.bytes_since_report == 0 {
+        return false;
+    }
+    let elapsed = stats.last_report_sent.elapsed();
+    (stats.bytes_since_report >= 3200
+        && elapsed >= Duration::from_micros(u64::from(peer_reports_wanted_us)))
+        || elapsed >= Duration::from_millis(250)
 }
 
 /// Current Unix timestamp in seconds.
@@ -68,14 +111,22 @@ pub fn unix_now_secs() -> u64 {
 struct DeclarationSync {
     local_sizes: Option<(u16, u16)>, // (version, mtu)
     local_sizes_acked: bool,
+    local_carry: Option<(u16, u8)>, // (version, paths)
+    local_carry_acked: bool,
+    local_ports: Option<(u16, Vec<u16>)>, // (version, ports)
+    local_ports_acked: bool,
     peer_seen_to_echo: Vec<(u8, u16)>,
 }
 
 impl DeclarationSync {
-    fn new(mtu: u16) -> Self {
+    fn new(mtu: u16, carry_paths: u8, advertised_ports: Vec<u16>) -> Self {
         Self {
             local_sizes: Some((1, mtu)),
             local_sizes_acked: false,
+            local_carry: (carry_paths > 1).then_some((1, carry_paths)),
+            local_carry_acked: false,
+            local_ports: (advertised_ports.len() > 1).then_some((1, advertised_ports)),
+            local_ports_acked: false,
             peer_seen_to_echo: Vec::new(),
         }
     }
@@ -95,6 +146,19 @@ impl DeclarationSync {
                 largest: mtu,
             });
         }
+        if !self.local_carry_acked
+            && let Some((version, paths)) = self.local_carry
+        {
+            fields.push(OuterField::Carry { version, paths });
+        }
+        if !self.local_ports_acked
+            && let Some((version, ports)) = &self.local_ports
+        {
+            fields.push(OuterField::Ports {
+                version: *version,
+                ports: ports.clone(),
+            });
+        }
     }
 
     fn on_incoming_fields(&mut self, fields: &[OuterField]) {
@@ -105,6 +169,16 @@ impl DeclarationSync {
                         && entries.iter().any(|&(t, v)| t == FIELD_SIZES && v >= ver)
                     {
                         self.local_sizes_acked = true;
+                    }
+                    if let Some((ver, _)) = self.local_carry
+                        && entries.iter().any(|&(t, v)| t == FIELD_CARRY && v >= ver)
+                    {
+                        self.local_carry_acked = true;
+                    }
+                    if let Some((ver, _)) = &self.local_ports
+                        && entries.iter().any(|&(t, v)| t == FIELD_PORTS && v >= *ver)
+                    {
+                        self.local_ports_acked = true;
                     }
                 }
                 OuterField::Repairs { version, .. } => {
@@ -166,7 +240,7 @@ enum KemState {
     Done,
 }
 
-/// Authenticated single-path Tsubasa v2 UDP session.
+/// Authenticated Tsubasa v2 UDP session (single-path or multipath).
 pub struct LinkSession {
     pub session_id: u32,
     pub role: Role,
@@ -180,16 +254,14 @@ pub struct LinkSession {
     pub last_tx: Instant,
     pub farewell_received: bool,
     epoch: Instant,
-    rx_highest_counter: u64,
-    rx_highest_path: u8,
-    rx_highest_at: Option<Instant>,
-    rx_packets: u64,
-    rx_bytes: u64,
-    rx_bytes_since_report: u64,
+    rx_paths: [Option<PathRxStats>; MAX_PATHS],
+    last_rx_path: u8,
+    incoming_reports: Vec<IncomingReport>,
+    peer_ports_ver: u16,
+    peer_ports: Vec<u16>,
+    peer_ports_dirty: bool,
     peer_reports_wanted_ver: u16,
     peer_reports_wanted_us: u32,
-    report_due_now: bool,
-    last_report_sent: Instant,
     phase0: PacketCipher,
     phase1: Option<PacketCipher>,
     tx_phase1: bool,
@@ -211,6 +283,8 @@ impl LinkSession {
         key_s2c: &[u8; 32],
         chain: Option<[u8; 32]>,
         mtu: u16,
+        carry_paths: u8,
+        advertised_ports: Vec<u16>,
     ) -> Result<Self, Error> {
         let short_header = (negotiated_caps & CAP_SHORT) != 0;
         let phase0 = PacketCipher::new(session_id, key_c2s, key_s2c, role, false, short_header);
@@ -249,26 +323,58 @@ impl LinkSession {
             last_tx: now,
             farewell_received: false,
             epoch: now,
-            rx_highest_counter: 0,
-            rx_highest_path: 0,
-            rx_highest_at: None,
-            rx_packets: 0,
-            rx_bytes: 0,
-            rx_bytes_since_report: 0,
+            rx_paths: [None; MAX_PATHS],
+            last_rx_path: 0,
+            incoming_reports: Vec::new(),
+            peer_ports_ver: 0,
+            peer_ports: Vec::new(),
+            peer_ports_dirty: false,
             peer_reports_wanted_ver: 0,
             peer_reports_wanted_us: if (negotiated_caps & CAP_STREAM) != 0 {
                 20_000
             } else {
                 0
             },
-            report_due_now: false,
-            last_report_sent: now,
             phase0,
             phase1: None,
             tx_phase1: false,
             kem,
-            decl: DeclarationSync::new(mtu),
+            decl: DeclarationSync::new(mtu, carry_paths, advertised_ports),
         })
+    }
+
+    /// Path ID carried by the most recently decoded packet from [`Self::open_outer`].
+    #[inline]
+    pub fn last_rx_path(&self) -> u8 {
+        self.last_rx_path
+    }
+
+    /// Drain incoming `Report` / `ShortReport` fields collected by [`Self::open_outer`].
+    #[inline]
+    pub fn take_incoming_reports(&mut self) -> Vec<IncomingReport> {
+        std::mem::take(&mut self.incoming_reports)
+    }
+
+    /// Return peer-advertised ports from `OuterField::Ports` if updated since the last call.
+    pub fn take_new_peer_ports(&mut self) -> Option<Vec<u16>> {
+        if self.peer_ports_dirty {
+            self.peer_ports_dirty = false;
+            Some(self.peer_ports.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Most recently learned peer-advertised UDP ports (`OuterField::Ports`).
+    #[inline]
+    pub fn peer_ports(&self) -> &[u16] {
+        &self.peer_ports
+    }
+
+    /// Microseconds elapsed since this session's local monotonic epoch.
+    #[inline]
+    pub fn elapsed_us(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.epoch).as_micros() as u64
     }
 
     /// True once phase-1 post-quantum traffic keys are active for TX.
@@ -558,43 +664,107 @@ impl LinkSession {
         }
     }
 
-    /// True if an outer path `Report` (`0x01`, §5.3) should be sent now.
+    /// True if an outer path `Report` / `ShortReport` (`0x01`/`0x05`, §5.3) should be sent now.
     pub fn should_send_report(&self) -> bool {
-        if !self.is_ready() || self.rx_highest_at.is_none() {
-            return false;
-        }
-        if self.report_due_now {
-            return true;
-        }
-        if self.peer_reports_wanted_us == 0 || self.rx_bytes_since_report == 0 {
-            return false;
-        }
-        let elapsed = self.last_report_sent.elapsed();
-        (self.rx_bytes_since_report >= 3200
-            && elapsed >= Duration::from_micros(u64::from(self.peer_reports_wanted_us)))
-            || elapsed >= Duration::from_millis(250)
+        let ready = self.is_ready();
+        let wanted = self.peer_reports_wanted_us;
+        self.rx_paths
+            .iter()
+            .flatten()
+            .any(|stats| should_send_report_for(ready, wanted, stats))
     }
 
-    /// Owe the peer a path `Report` now if packets arrived since the last one.
+    /// Owe the peer a path `Report` now on every path where packets arrived since the last report.
     ///
     /// Called when a stream `TALLY` goes out: a v314 sender's congestion window
     /// opens on path reports only, so the 250 ms interval alone keeps it shut.
     pub fn owe_report(&mut self) {
-        self.report_due_now |= self.peer_reports_wanted_us > 0 && self.rx_bytes_since_report > 0;
+        if self.peer_reports_wanted_us == 0 {
+            return;
+        }
+        for stats in self.rx_paths.iter_mut().flatten() {
+            stats.report_due_now |= stats.bytes_since_report > 0;
+        }
     }
 
-    /// Emit a standalone `OuterFrame::None` packet carrying an outer path
-    /// `Report` (`0x01`, §5.3) when due and not already piggybacked on TX traffic.
-    pub fn poll_standalone_report(&mut self) -> Result<Option<Vec<u8>>, Error> {
+    /// Emit a standalone `OuterFrame::None` packet carrying due path reports on `path_id`.
+    pub fn poll_standalone_report_on_path(
+        &mut self,
+        path_id: u8,
+    ) -> Result<Option<(Vec<u8>, u64)>, Error> {
         if self.should_send_report() {
-            Ok(Some(self.seal_outer(OuterPacket::new(OuterFrame::None))?))
+            Ok(Some(self.seal_outer_on_path(
+                path_id,
+                OuterPacket::new(OuterFrame::None),
+            )?))
         } else {
             Ok(None)
         }
     }
 
-    /// Seal an [`OuterPacket`] into an obfuscation-wrapped wire datagram.
-    pub fn seal_outer(&mut self, mut pkt: OuterPacket) -> Result<Vec<u8>, Error> {
+    /// Emit a standalone `OuterFrame::None` packet carrying due path reports on path 0.
+    pub fn poll_standalone_report(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        self.poll_standalone_report_on_path(0)
+            .map(|opt| opt.map(|(wire, _)| wire))
+    }
+
+    fn attach_due_reports(&mut self, fields: &mut Vec<OuterField>) {
+        let now = Instant::now();
+        let ready = self.is_ready();
+        let wanted = self.peer_reports_wanted_us;
+        let use_short = (self.negotiated_caps & CAP_SHORT_REPORT) != 0;
+        for (path_idx, slot) in self.rx_paths.iter_mut().enumerate() {
+            let Some(stats) = slot.as_mut() else {
+                continue;
+            };
+            if !should_send_report_for(ready, wanted, stats) {
+                continue;
+            }
+            let received_at_us = stats
+                .highest_at
+                .saturating_duration_since(self.epoch)
+                .as_micros() as u64;
+            let held_us = now
+                .saturating_duration_since(stats.highest_at)
+                .as_micros()
+                .min(u128::from(u32::MAX)) as u32;
+            let report = ReportField {
+                path: path_idx as u8,
+                counter: stats.highest_counter,
+                packets: stats.packets,
+                bytes: stats.bytes,
+                received_at_us,
+                held_us,
+                came: None,
+            };
+            if use_short {
+                fields.push(OuterField::ShortReport(ShortReportField::from_report(
+                    &report,
+                )));
+            } else {
+                fields.push(OuterField::Report(report));
+            }
+            tracing::debug!(
+                sid = self.session_id,
+                path = path_idx,
+                short = use_short,
+                packets = stats.packets,
+                held_us,
+                "tsubasa link tx Report"
+            );
+            stats.report_due_now = false;
+            stats.bytes_since_report = 0;
+            stats.last_report_sent = now;
+        }
+    }
+
+    /// Seal an [`OuterPacket`] on `path_id` into an obfuscation-wrapped wire
+    /// datagram, returning `(wire_bytes, full_counter)`.
+    pub fn seal_outer_on_path(
+        &mut self,
+        path_id: u8,
+        mut pkt: OuterPacket,
+    ) -> Result<(Vec<u8>, u64), Error> {
         let is_kem = matches!(pkt.frame, OuterFrame::Kem { .. });
         let pad_to = if is_kem {
             // §6: never attach declarations to KEM packets, and pad KEM datagrams
@@ -602,36 +772,11 @@ impl LinkSession {
             128
         } else {
             self.decl.attach_outgoing(&mut pkt.fields);
-            if self.should_send_report()
-                && let Some(highest_at) = self.rx_highest_at
-            {
-                let now = Instant::now();
-                let received_at_us =
-                    highest_at.saturating_duration_since(self.epoch).as_micros() as u64;
-                let held_us = now
-                    .saturating_duration_since(highest_at)
-                    .as_micros()
-                    .min(u128::from(u32::MAX)) as u32;
-                pkt.fields.push(OuterField::Report(ReportField {
-                    path: self.rx_highest_path,
-                    counter: self.rx_highest_counter,
-                    packets: self.rx_packets,
-                    bytes: self.rx_bytes,
-                    received_at_us,
-                    held_us,
-                    came: None,
-                }));
-                tracing::debug!(
-                    sid = self.session_id,
-                    packets = self.rx_packets,
-                    held_us,
-                    "tsubasa link tx Report"
-                );
-                self.report_due_now = false;
-                self.rx_bytes_since_report = 0;
-                self.last_report_sent = now;
+            self.attach_due_reports(&mut pkt.fields);
+            match pkt.frame {
+                OuterFrame::Probe { size, .. } => usize::from(size).min(2048),
+                _ => 0,
             }
-            0
         };
         let plain = pkt.encode(pad_to)?;
         let cipher = if self.tx_phase1 {
@@ -639,9 +784,36 @@ impl LinkSession {
         } else {
             &mut self.phase0
         };
-        let (raw, _counter) = cipher.seal_packet(0, &plain)?;
+        let (raw, counter) = cipher.seal_packet(path_id, &plain)?;
         self.last_tx = Instant::now();
-        self.wrap_data_packet(&raw)
+        let wire = self.wrap_data_packet(&raw)?;
+        Ok((wire, counter))
+    }
+
+    /// Seal an [`OuterPacket`] on path 0 into an obfuscation-wrapped wire datagram.
+    pub fn seal_outer(&mut self, pkt: OuterPacket) -> Result<Vec<u8>, Error> {
+        self.seal_outer_on_path(0, pkt).map(|(wire, _)| wire)
+    }
+
+    /// Build padded `OuterFrame::Probe` replies for an incoming `OuterFrame::ProbeReq` (§5.4).
+    pub fn build_probe_replies(
+        &mut self,
+        path_id: u8,
+        round: u32,
+        entries: &[(u16, u8)],
+    ) -> Result<Vec<(Vec<u8>, u64)>, Error> {
+        const MAX_PROBE_REPLIES: usize = 16;
+        let mut out = Vec::new();
+        for &(size, count) in entries {
+            for _ in 0..count {
+                if out.len() >= MAX_PROBE_REPLIES {
+                    return Ok(out);
+                }
+                let pkt = OuterPacket::new(OuterFrame::Probe { round, size });
+                out.push(self.seal_outer_on_path(path_id, pkt)?);
+            }
+        }
+        Ok(out)
     }
 
     /// Unwrap, authenticate, replay-check, and decode an incoming data datagram.
@@ -674,39 +846,69 @@ impl LinkSession {
         let pkt = OuterPacket::decode(&opened.plaintext)?;
         let now = Instant::now();
         self.last_activity = now;
-        if self.is_ready() && pkt_phase == self.tx_phase1 {
-            self.rx_packets = self.rx_packets.saturating_add(1);
-            self.rx_bytes = self.rx_bytes.saturating_add(raw.len() as u64);
-            if self.rx_highest_at.is_none()
-                || opened.path != self.rx_highest_path
-                || opened.counter > self.rx_highest_counter
-            {
-                self.rx_highest_counter = opened.counter;
-                self.rx_highest_path = opened.path;
-                self.rx_highest_at = Some(now);
-            }
-            if !matches!(pkt.frame, OuterFrame::None) {
-                self.rx_bytes_since_report =
-                    self.rx_bytes_since_report.saturating_add(raw.len() as u64);
-            }
-            if pkt.report_requested {
-                self.report_due_now = true;
+        self.last_rx_path = opened.path;
+        let path_idx = usize::from(opened.path);
+        if self.is_ready() && pkt_phase == self.tx_phase1 && path_idx < MAX_PATHS {
+            let payload_bytes = if matches!(pkt.frame, OuterFrame::None) {
+                0
+            } else {
+                raw.len() as u64
+            };
+            match self.rx_paths[path_idx].as_mut() {
+                Some(stats) => {
+                    stats.packets = stats.packets.saturating_add(1);
+                    stats.bytes = stats.bytes.saturating_add(raw.len() as u64);
+                    if opened.counter > stats.highest_counter {
+                        stats.highest_counter = opened.counter;
+                        stats.highest_at = now;
+                    }
+                    stats.bytes_since_report =
+                        stats.bytes_since_report.saturating_add(payload_bytes);
+                    if pkt.report_requested {
+                        stats.report_due_now = true;
+                    }
+                }
+                None => {
+                    self.rx_paths[path_idx] = Some(PathRxStats {
+                        highest_counter: opened.counter,
+                        highest_at: now,
+                        packets: 1,
+                        bytes: raw.len() as u64,
+                        bytes_since_report: payload_bytes,
+                        report_due_now: pkt.report_requested,
+                        last_report_sent: now,
+                    });
+                }
             }
         }
         for field in &pkt.fields {
-            if let OuterField::ReportsWanted {
-                version,
-                interval_us,
-            } = *field
-                && version >= self.peer_reports_wanted_ver
-            {
-                self.peer_reports_wanted_ver = version;
-                self.peer_reports_wanted_us = interval_us;
-                tracing::debug!(
-                    sid = self.session_id,
+            match field {
+                OuterField::ReportsWanted {
+                    version,
                     interval_us,
-                    "tsubasa link rx ReportsWanted"
-                );
+                } if *version >= self.peer_reports_wanted_ver => {
+                    self.peer_reports_wanted_ver = *version;
+                    self.peer_reports_wanted_us = *interval_us;
+                    tracing::debug!(
+                        sid = self.session_id,
+                        interval_us = *interval_us,
+                        "tsubasa link rx ReportsWanted"
+                    );
+                }
+                OuterField::Report(report) => {
+                    self.incoming_reports.push(IncomingReport::Full(*report));
+                }
+                OuterField::ShortReport(short) => {
+                    self.incoming_reports.push(IncomingReport::Short(*short));
+                }
+                OuterField::Ports { version, ports } if *version >= self.peer_ports_ver => {
+                    if *version > self.peer_ports_ver || self.peer_ports != *ports {
+                        self.peer_ports_ver = *version;
+                        self.peer_ports = ports.clone();
+                        self.peer_ports_dirty = true;
+                    }
+                }
+                _ => {}
             }
         }
         self.decl.on_incoming_fields(&pkt.fields);
@@ -719,7 +921,18 @@ impl LinkSession {
         Ok(pkt)
     }
 
-    /// Seal a keepalive packet.
+    /// Seal a keepalive packet on `path_id`, optionally requesting an immediate report.
+    pub fn build_keepalive_on_path(
+        &mut self,
+        path_id: u8,
+        report_requested: bool,
+    ) -> Result<(Vec<u8>, u64), Error> {
+        let mut pkt = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
+        pkt.report_requested = report_requested;
+        self.seal_outer_on_path(path_id, pkt)
+    }
+
+    /// Seal a keepalive packet on path 0.
     pub fn build_keepalive(&mut self) -> Result<Vec<u8>, Error> {
         self.seal_outer(OuterPacket::new(OuterFrame::Keepalive(
             KeepaliveBody::Empty,
@@ -883,6 +1096,8 @@ pub async fn client_handshake(
                         &keys.key_s2c,
                         keys.chain,
                         config.mtu,
+                        config.effective_paths(),
+                        Vec::new(),
                     )?;
                     tracing::debug!(
                         sid,
@@ -927,6 +1142,7 @@ pub struct ServerAuthTable {
     preferred_obfs_prefix: Option<ObfsPrefix>,
     mtu: u16,
     pq: bool,
+    advertised_ports: Vec<u16>,
     max_pending_handshakes: usize,
     eph_c_replay: HashMap<[u8; 32], Instant>,
 }
@@ -951,9 +1167,39 @@ impl ServerAuthTable {
             preferred_obfs_prefix: config.obfs_prefix,
             mtu: config.mtu,
             pq: config.pq,
+            advertised_ports: config.advertised_ports.clone(),
             max_pending_handshakes: config.max_pending_handshakes.max(1),
             eph_c_replay: HashMap::new(),
         }
+    }
+
+    /// Extract a candidate active session ID from an obfuscated data packet
+    /// arriving from a previously unseen client socket (e.g., secondary multipath leg).
+    pub fn find_obfuscated_session_id<F>(&self, wire: &[u8], is_active: F) -> Option<u32>
+    where
+        F: Fn(u32) -> bool,
+    {
+        for user in &self.users {
+            if let Ok(unwrapped) = user.obfs_key.unwrap_short(wire)
+                && unwrapped.len() >= 4
+            {
+                let cand =
+                    u32::from_be_bytes([unwrapped[0], unwrapped[1], unwrapped[2], unwrapped[3]]);
+                if cand != 0 && is_active(cand) {
+                    return Some(cand);
+                }
+            }
+            if let Ok(unwrapped) = user.obfs_key.unwrap_long(wire)
+                && unwrapped.len() >= 4
+            {
+                let cand =
+                    u32::from_be_bytes([unwrapped[0], unwrapped[1], unwrapped[2], unwrapped[3]]);
+                if cand != 0 && is_active(cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        None
     }
 
     /// Prune expired `ephC` replay cache entries older than 240 s.
@@ -1080,6 +1326,8 @@ impl ServerAuthTable {
             &keys.key_s2c,
             keys.chain,
             self.mtu,
+            1,
+            self.advertised_ports.clone(),
         )
         .ok()?;
 
@@ -1147,7 +1395,7 @@ mod tests {
     fn phase1_report_excludes_kem_packets_and_sets_phase_bit() {
         let peer: SocketAddr = "127.0.0.1:39900".parse().unwrap();
         let (_, obfs_key) = derive_obfs_key_cached(b"report-phase-test-pw");
-        let caps = local_caps(true);
+        let caps = local_caps(true) & !CAP_SHORT_REPORT;
         let key_c2s = [0x11u8; 32];
         let key_s2c = [0x22u8; 32];
         let chain = [0x33u8; 32];
@@ -1164,6 +1412,8 @@ mod tests {
             &key_s2c,
             Some(chain),
             1400,
+            1,
+            Vec::new(),
         )
         .unwrap();
         let mut server = LinkSession::new(
@@ -1178,6 +1428,8 @@ mod tests {
             &key_s2c,
             Some(chain),
             1400,
+            1,
+            Vec::new(),
         )
         .unwrap();
 
@@ -1217,8 +1469,7 @@ mod tests {
         }
         assert!(client.is_ready() && client.is_pq_active());
         // Phase-0 KEM CT packets must NOT have incremented client rx_packets / rx_bytes.
-        assert_eq!(client.rx_packets, 0);
-        assert_eq!(client.rx_bytes, 0);
+        assert!(client.rx_paths[0].is_none());
 
         // Deliver client's phase-1 keepalive so server switches TX to phase 1.
         assert!(!client_phase1_pkts.is_empty());
@@ -1226,7 +1477,7 @@ mod tests {
             let _ = server.open_outer(&wire).unwrap();
         }
         assert!(server.is_ready() && server.is_pq_active());
-        assert_eq!(server.rx_packets, 1);
+        assert_eq!(server.rx_paths[0].unwrap().packets, 1);
 
         // Server sends first phase-1 packet (counter = 0) requesting a report.
         let mut s_pkt = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
@@ -1262,9 +1513,9 @@ mod tests {
         };
         let (older, newer) = (keepalive(), keepalive());
         client.open_outer(&newer).unwrap();
-        let highest = client.rx_highest_counter;
+        let highest = client.rx_paths[0].unwrap().highest_counter;
         client.open_outer(&older).unwrap();
-        assert_eq!(client.rx_highest_counter, highest);
+        assert_eq!(client.rx_paths[0].unwrap().highest_counter, highest);
     }
 
     #[test]
@@ -1283,6 +1534,8 @@ mod tests {
                 &[0x22; 32],
                 None,
                 1400,
+                1,
+                Vec::new(),
             )
             .unwrap()
         };
@@ -1306,5 +1559,95 @@ mod tests {
             .unwrap();
         client.owe_report();
         assert!(!client.should_send_report(), "the peer wants no reports");
+    }
+
+    #[test]
+    fn short_report_carry_ports_and_probe_replies() {
+        let peer: SocketAddr = "127.0.0.1:39901".parse().unwrap();
+        let (_, obfs_key) = derive_obfs_key_cached(b"m2b-link-test-pw");
+        let caps = local_caps(false);
+        assert_ne!(caps & CAP_SHORT_REPORT, 0);
+        assert_ne!(caps & CAP_PROBED, 0);
+
+        let mut client = LinkSession::new(
+            9,
+            Role::Initiator,
+            None,
+            peer,
+            ObfsMode::None,
+            obfs_key.clone(),
+            caps,
+            &[0x44; 32],
+            &[0x55; 32],
+            None,
+            1350,
+            4,
+            Vec::new(),
+        )
+        .unwrap();
+        let mut server = LinkSession::new(
+            9,
+            Role::Responder,
+            Some("alice".into()),
+            peer,
+            ObfsMode::None,
+            obfs_key,
+            caps,
+            &[0x44; 32],
+            &[0x55; 32],
+            None,
+            1350,
+            1,
+            vec![443, 8443],
+        )
+        .unwrap();
+
+        // Client sends keepalive on path 1 requesting a report; carries Carry { paths: 4 }.
+        let (c_wire, _) = client.build_keepalive_on_path(1, true).unwrap();
+        let c_decoded = server.open_outer(&c_wire).unwrap();
+        assert_eq!(server.last_rx_path(), 1);
+        assert!(
+            c_decoded
+                .fields
+                .iter()
+                .any(|f| matches!(f, OuterField::Carry { paths: 4, .. }))
+        );
+
+        // Server replies with standalone report on path 1; carries ShortReport(path=1) and Ports.
+        let (s_wire, _) = server
+            .poll_standalone_report_on_path(1)
+            .unwrap()
+            .expect("server must emit short report for path 1");
+        let s_decoded = client.open_outer(&s_wire).unwrap();
+        assert_eq!(client.last_rx_path(), 1);
+        assert_eq!(client.take_new_peer_ports(), Some(vec![443, 8443]));
+        assert_eq!(client.take_new_peer_ports(), None);
+        assert!(
+            s_decoded
+                .fields
+                .iter()
+                .any(|f| matches!(f, OuterField::ShortReport(sr) if sr.path == 1))
+        );
+        let reports = client.take_incoming_reports();
+        assert!(
+            reports
+                .iter()
+                .any(|r| matches!(r, IncomingReport::Short(sr) if sr.path == 1))
+        );
+
+        // ProbeReq -> padded Probe replies.
+        let replies = server.build_probe_replies(1, 42, &[(256, 2)]).unwrap();
+        assert_eq!(replies.len(), 2);
+        for (wire, _) in replies {
+            assert!(wire.len() >= 256);
+            let pkt = client.open_outer(&wire).unwrap();
+            assert_eq!(
+                pkt.frame,
+                OuterFrame::Probe {
+                    round: 42,
+                    size: 256
+                }
+            );
+        }
     }
 }

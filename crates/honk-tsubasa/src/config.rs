@@ -3,6 +3,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use honk_proto_tsubasa::crypto::MAX_PATHS;
 use honk_proto_tsubasa::obfs::ObfsPrefix;
 
 /// Default MTU used when calculating payload budgets.
@@ -75,6 +76,12 @@ pub struct ClientConfig {
     pub conn_window: u64,
     /// Enable two-step ML-KEM-768 post-quantum key upgrade (§6). Defaults to `true`.
     pub pq: bool,
+    /// Number of concurrent multipath UDP legs (`1..=MAX_PATHS`). Defaults to `1`.
+    pub paths: u8,
+    /// Additional server UDP ports on `server_addr.ip()`. Defaults to empty.
+    pub server_ports: Vec<u16>,
+    /// Additional server UDP endpoints (`ip:port`). Defaults to empty.
+    pub also: Vec<SocketAddr>,
 }
 
 impl ClientConfig {
@@ -92,7 +99,16 @@ impl ClientConfig {
             stream_window: DEFAULT_STREAM_WINDOW,
             conn_window: DEFAULT_CONN_WINDOW,
             pq: true,
+            paths: 1,
+            server_ports: Vec::new(),
+            also: Vec::new(),
         }
+    }
+
+    /// Configured multipath leg count clamped to `1..=MAX_PATHS`.
+    #[inline]
+    pub fn effective_paths(&self) -> u8 {
+        self.paths.clamp(1, MAX_PATHS as u8)
     }
 }
 
@@ -115,6 +131,8 @@ pub struct ServerConfig {
     pub conn_window: u64,
     /// Enable two-step ML-KEM-768 post-quantum key upgrade (§6). Defaults to `true`.
     pub pq: bool,
+    /// Server UDP ports advertised to clients via `OuterField::Ports` when more than one.
+    pub advertised_ports: Vec<u16>,
 }
 
 impl ServerConfig {
@@ -132,6 +150,7 @@ impl ServerConfig {
             stream_window: DEFAULT_STREAM_WINDOW,
             conn_window: DEFAULT_CONN_WINDOW,
             pq: true,
+            advertised_ports: Vec::new(),
         }
     }
 }
