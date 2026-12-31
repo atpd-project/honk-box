@@ -1820,7 +1820,7 @@ fn test_transport_host_array_rejects_malformed_entries() {
 
 #[test]
 fn tsubasa_json_serde_validation_redaction_and_derive_id() {
-    let mut node: Node = serde_json::from_str(
+    let node: Node = serde_json::from_str(
         r#"{
             "tag": "tsubasa-edge",
             "type": "tsubasa",
