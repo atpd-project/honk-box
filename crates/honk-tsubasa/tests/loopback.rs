@@ -349,6 +349,9 @@ async fn stripe_fec_recovers_simulated_packet_loss_without_retransmit() {
         dropped as u64,
         "expected FEC to recover all {dropped} dropped source packets"
     );
+    assert!(!rx_driver.take_tally_sent());
+    rx_driver.poll_outbound().unwrap();
+    assert!(rx_driver.take_tally_sent());
 
     // Read all bytes from the accepted server stream and verify byte-for-byte equality.
     let flow = accept_rx.recv().await.unwrap();

@@ -223,6 +223,9 @@ async fn run_client_session(
         if link.is_ready() {
             match mux.poll_outbound() {
                 Ok(pkts) => {
+                    if mux.take_tally_sent() {
+                        link.owe_report();
+                    }
                     for pkt in pkts {
                         if let Ok(wire) = link.seal_outer(pkt) {
                             let _ = socket.send_to(&wire, peer).await;

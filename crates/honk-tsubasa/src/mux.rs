@@ -261,6 +261,7 @@ impl StreamMux {
             rx_stripes: BTreeMap::new(),
             rx_dirty_count: 0,
             last_tally_sent: Instant::now(),
+            tally_sent: false,
             fec_recovered_packets: 0,
             gone_sent: false,
         };
@@ -436,6 +437,7 @@ pub struct MuxDriver {
     rx_stripes: BTreeMap<u64, RxStripe>,
     rx_dirty_count: usize,
     last_tally_sent: Instant,
+    tally_sent: bool,
     fec_recovered_packets: u64,
     gone_sent: bool,
 }
@@ -703,6 +705,11 @@ impl MuxDriver {
         }
 
         Ok(out)
+    }
+
+    /// True once after a `TALLY` was built: the path report must go with it.
+    pub fn take_tally_sent(&mut self) -> bool {
+        std::mem::take(&mut self.tally_sent)
     }
 
     /// Tear down the mux and wake all waiting streams/datagrams.
@@ -1423,6 +1430,7 @@ impl MuxDriver {
         self.expire_rx_settled();
         self.rx_dirty_count = 0;
         self.last_tally_sent = Instant::now();
+        self.tally_sent = true;
 
         let mut stripes = Vec::new();
         let mut more = false;
