@@ -445,6 +445,40 @@ async fn server_mux_without_a_token_does_not_wake_itself() {
 }
 
 #[tokio::test]
+async fn a_slow_peer_is_not_sent_everything_twice() {
+    const ONE_WAY: Duration = Duration::from_millis(200);
+    let new_mux =
+        |role, accept_tx| StreamMux::new(role, 7, 1350, false, true, 1 << 20, 1 << 22, accept_tx);
+    let (accept_tx, _accept_rx) = mpsc::unbounded_channel();
+    let (tx_mux, mut tx_driver) = new_mux(Role::Initiator, None);
+    let (_rx_mux, mut rx_driver) = new_mux(Role::Responder, Some(accept_tx));
+
+    let mut stream = tx_mux.open_tcp("echo.example:80").unwrap();
+    let open = tx_driver.poll_outbound().unwrap();
+    tokio::time::sleep(ONE_WAY).await;
+    // The report comes back after the first RTO, so OPEN has been resent by now.
+    assert!(!tx_driver.poll_outbound().unwrap().is_empty());
+    for pkt in open {
+        rx_driver.on_outer_packet(pkt).unwrap();
+    }
+    for pkt in rx_driver.poll_outbound().unwrap() {
+        tx_driver.on_outer_packet(pkt).unwrap();
+    }
+
+    stream.write_all(b"request").await.unwrap();
+    let sent = tx_driver.poll_outbound().unwrap();
+    assert!(!sent.is_empty());
+    for pkt in sent {
+        rx_driver.on_outer_packet(pkt).unwrap();
+    }
+    tokio::time::sleep(ONE_WAY).await;
+    assert!(
+        tx_driver.poll_outbound().unwrap().is_empty(),
+        "the round trip is known to be longer than this"
+    );
+}
+
+#[tokio::test]
 async fn stream_data_that_overtakes_its_open_is_delivered() {
     let new_mux =
         |role, accept_tx| StreamMux::new(role, 7, 1350, true, true, 1 << 20, 1 << 22, accept_tx);
