@@ -533,7 +533,8 @@ where
     R: AsyncReadExt + Unpin,
     W: AsyncWriteExt + Unpin,
 {
-    const RX_MAX: usize = 256 * 1024;
+    // Fit 4 full SS-2022 chunks (4 × 65,569 = 262,276 B) without 132 B carry compaction.
+    const RX_MAX: usize = 4 * (2 + TAG_LEN + 0xFFFF + TAG_LEN);
     let chunk_max = 2 + TAG_LEN + len_mask + TAG_LEN;
     let mut rx_buf = Vec::with_capacity(chunk_max);
     let mut rx_head = 0usize;

@@ -378,31 +378,31 @@ fn boring_seal_into(
     out.reserve(need);
     let old_len = out.len();
     let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
-    let mut out_tag_len = need;
+    let mut out_tag_len = 16usize;
     // SAFETY: `dst` points to `need` writable bytes reserved in `out`, `plaintext`
-    // and `aad` never alias `out`, and `set_len` commits only the `out_tag_len`
-    // bytes initialized by `EVP_AEAD_CTX_seal_scatter`.
+    // and `aad` never alias `out`, and `set_len` commits `plaintext.len() + out_tag_len`
+    // bytes initialized by `EVP_AEAD_CTX_seal_scatter` via BoringSSL's stitched fast path.
     let ok = unsafe {
         boring_sys::EVP_AEAD_CTX_seal_scatter(
             ctx.as_ptr(),
-            std::ptr::null_mut(),
             dst,
+            dst.add(plaintext.len()),
             &mut out_tag_len,
-            need,
+            16,
             nonce.as_ptr(),
             nonce.len(),
-            std::ptr::null(),
-            0,
             plaintext.as_ptr(),
             plaintext.len(),
+            std::ptr::null(),
+            0,
             aad.as_ptr(),
             aad.len(),
         )
     };
-    if ok != 1 || out_tag_len != need {
+    if ok != 1 || out_tag_len != 16 {
         return Err(aes_gcm::aead::Error);
     }
-    unsafe { out.set_len(old_len + out_tag_len) };
+    unsafe { out.set_len(old_len + need) };
     Ok(())
 }
 
