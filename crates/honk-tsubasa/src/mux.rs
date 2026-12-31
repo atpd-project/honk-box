@@ -597,6 +597,21 @@ impl MuxDriver {
                 }
                 Ok(())
             }
+            // shortcut: FECREPAIR and FRAG are ignored, so a lost source stays lost; decode
+            // them when outer datagram recovery is needed.
+            OuterFrame::FecData { inner, .. } | OuterFrame::ShortFecData { inner, .. } => {
+                match OuterPacket::decode(&inner) {
+                    Ok(source)
+                        if matches!(
+                            source.frame,
+                            OuterFrame::Data { .. } | OuterFrame::ShortData { .. }
+                        ) =>
+                    {
+                        self.on_outer_packet(source)
+                    }
+                    _ => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }

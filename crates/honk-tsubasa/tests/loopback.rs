@@ -364,6 +364,68 @@ async fn stripe_fec_recovers_simulated_packet_loss_without_retransmit() {
     assert_eq!(received, payload);
 }
 
+#[tokio::test]
+async fn datagram_inside_outer_fec_source_is_delivered() {
+    use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
+
+    let new_mux = |role, accept_tx| {
+        StreamMux::new(
+            role,
+            0x1234_5678,
+            1350,
+            true,
+            true,
+            4 * 1024 * 1024,
+            16 * 1024 * 1024,
+            accept_tx,
+        )
+    };
+    let (accept_tx, mut accept_rx) = mpsc::unbounded_channel();
+    let (tx_mux, mut tx_driver) = new_mux(Role::Initiator, None);
+    let (_rx_mux, mut rx_driver) = new_mux(Role::Responder, Some(accept_tx));
+
+    let datagram = tx_mux.open_udp("echo.example:7").unwrap();
+    datagram.send(b"short").await.unwrap();
+    datagram.send(b"long").await.unwrap();
+
+    let mut wrapped = 0u8;
+    for pkt in tx_driver.poll_outbound().unwrap() {
+        let pkt = if matches!(pkt.frame, OuterFrame::Data { .. }) {
+            let inner = pkt.encode(0).unwrap();
+            wrapped += 1;
+            OuterPacket::new(if wrapped == 1 {
+                OuterFrame::ShortFecData {
+                    generation_lo: 0,
+                    index: 0,
+                    inner,
+                }
+            } else {
+                OuterFrame::FecData {
+                    generation: 0,
+                    index: 1,
+                    inner,
+                }
+            })
+        } else {
+            pkt
+        };
+        rx_driver.on_outer_packet(pkt).unwrap();
+    }
+    assert_eq!(wrapped, 2);
+
+    let honk_tsubasa::mux::AcceptedFlow::Udp { datagram, .. } = accept_rx.try_recv().unwrap()
+    else {
+        panic!("expected UDP flow");
+    };
+    for expected in [&b"short"[..], b"long"] {
+        let got = tokio::time::timeout(Duration::from_secs(1), datagram.recv())
+            .await
+            .expect("datagram must be delivered")
+            .unwrap();
+        assert_eq!(&got[..], expected);
+    }
+}
+
 trait OpenSyncExt {
     fn await_or_sync_open(self) -> honk_tsubasa::TsubasaStream;
 }
