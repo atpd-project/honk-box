@@ -8,7 +8,14 @@
 pub mod cache;
 pub mod import;
 pub mod startup;
+pub mod tailscale_identity;
 pub use cache::CacheDb;
+pub use tailscale_identity::{
+    BackupRecoveryResult, PriorDbEvidence, TAILSCALE_DIR, TailscaleIdentityFileError,
+    TailscaleIdentityRecord, has_prior_db_evidence, load_tailscale_identity_file,
+    recover_tailscale_identity_from_backups, save_tailscale_identity_file,
+    tailscale_identity_filename, tailscale_identity_path,
+};
 
 use std::path::{Path, PathBuf};
 
@@ -124,6 +131,8 @@ pub struct Refusal {
 pub enum Target {
     StateDir,
     Database,
+    TailscaleDir,
+    TailscaleIdentity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,11 +152,13 @@ impl Target {
         match self {
             Self::StateDir => STATE_DIR,
             Self::Database => "state/honk.db",
+            Self::TailscaleDir => "state/tailscale",
+            Self::TailscaleIdentity => "state/tailscale/<identity>.identity.json",
         }
     }
 
     fn directory(self) -> bool {
-        matches!(self, Self::StateDir)
+        matches!(self, Self::StateDir | Self::TailscaleDir)
     }
 }
 
@@ -390,11 +401,24 @@ pub fn clear_inactive(state: &StateDb, owners: ActiveOwners) -> Result<(), State
 /// Loads persisted Tailscale node identity bytes for `name`, or `Ok(None)` if absent.
 #[allow(dead_code)]
 pub fn load_tailscale_identity(db: &StateDb, name: &str) -> Result<Option<Vec<u8>>, StateError> {
+    Ok(load_tailscale_identity_record(db, name)?.map(|rec| rec.record))
+}
+
+/// Loads persisted Tailscale node identity bytes and `updated_at` timestamp from `honk.db`.
+pub fn load_tailscale_identity_record(
+    db: &StateDb,
+    name: &str,
+) -> Result<Option<TailscaleIdentityRecord>, StateError> {
     db.strict()
         .query_row(
-            "SELECT record FROM tailscale_state WHERE name = ?1",
+            "SELECT updated_at, record FROM tailscale_state WHERE name = ?1",
             [name],
-            |row| row.get(0),
+            |row| {
+                Ok(TailscaleIdentityRecord {
+                    updated_at: row.get(0)?,
+                    record: row.get(1)?,
+                })
+            },
         )
         .optional()
         .map_err(sql)
@@ -407,11 +431,21 @@ pub fn save_tailscale_identity(db: &StateDb, name: &str, payload: &[u8]) -> Resu
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
+    save_tailscale_identity_with_timestamp(db, name, now, payload)
+}
+
+/// Persists serialized Tailscale node identity bytes for `name` with an explicit `updated_at`.
+pub fn save_tailscale_identity_with_timestamp(
+    db: &StateDb,
+    name: &str,
+    updated_at: i64,
+    payload: &[u8],
+) -> Result<(), StateError> {
     db.strict()
         .execute(
             "INSERT INTO tailscale_state (name, updated_at, record) VALUES (?1, ?2, ?3)
              ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at, record = excluded.record",
-            rusqlite::params![name, now, payload],
+            rusqlite::params![name, updated_at, payload],
         )
         .map(|_| ())
         .map_err(sql)
@@ -453,14 +487,40 @@ fn format_prefixed_hex(prefix: &str, key: &[u8; 32]) -> String {
     out
 }
 
-/// Inspects persisted Tailscale identities read-only without exposing private key scalars.
-/// Returns `Ok(Vec::new())` when `<data_dir>/state/honk.db` does not exist yet.
+pub(crate) fn summarize_identity_record(
+    name: String,
+    updated_at: i64,
+    record: &[u8],
+) -> TailscalePublicKeySummary {
+    let parsed = serde_json::from_slice::<PersistedPublicIdentity>(record).ok();
+    TailscalePublicKeySummary {
+        name,
+        updated_at,
+        node_id: parsed.as_ref().and_then(|id| id.node_id),
+        machine_public: parsed
+            .as_ref()
+            .map(|id| format_prefixed_hex("mkey:", &id.machine.public)),
+        node_public: parsed
+            .as_ref()
+            .map(|id| format_prefixed_hex("nodekey:", &id.node.public)),
+        disco_public: parsed
+            .as_ref()
+            .map(|id| format_prefixed_hex("discokey:", &id.disco.public)),
+    }
+}
+
+/// Inspects persisted Tailscale identities read-only without exposing private key scalars,
+/// merging dedicated `<data_dir>/state/tailscale/*.identity.json` files with legacy
+/// `<data_dir>/state/honk.db` `tailscale_state` rows (newer `updated_at` wins; ties go to file).
+/// Returns `Ok(Vec::new())` when no persisted state exists yet.
 pub fn inspect_tailscale_state(
     data_dir: &Path,
 ) -> Result<Vec<TailscalePublicKeySummary>, StateError> {
+    let mut merged = tailscale_identity::inspect_tailscale_identity_files(data_dir)?;
+
     let directory = match SecureDir::open_child(data_dir, STATE_DIR, false, false) {
         Ok(dir) => dir,
-        Err(SecureFsError::NotFound) => return Ok(Vec::new()),
+        Err(SecureFsError::NotFound) => return Ok(merged.into_values().collect()),
         Err(error) => return Err(map_fs_err(Target::StateDir, error)),
     };
     let _lock = directory
@@ -471,51 +531,59 @@ pub fn inspect_tailscale_state(
         })?;
     let identity = match directory.inspect_file(DB_FILE, false) {
         Ok(id) => id,
-        Err(SecureFsError::NotFound) => return Ok(Vec::new()),
+        Err(SecureFsError::NotFound) => return Ok(merged.into_values().collect()),
         Err(error) => return Err(map_fs_err(Target::Database, error)),
     };
     let path = directory
         .resolved_path()
         .map_err(|_| StateError::Unavailable)?
         .join(DB_FILE);
-    let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    connection.busy_timeout(BUSY_TIMEOUT).map_err(sql)?;
-    if pragma(&connection, "application_id")? != APPLICATION_ID
-        || pragma(&connection, "user_version")? < 4
-    {
-        return Ok(Vec::new());
-    }
-
-    let mut stmt = connection
-        .prepare("SELECT name, updated_at, record FROM tailscale_state ORDER BY name")
-        .map_err(sql)?;
-    let rows = stmt
-        .query_map([], |row| {
-            let name: String = row.get(0)?;
-            let updated_at: i64 = row.get(1)?;
-            let record: Vec<u8> = row.get(2)?;
-            let parsed = serde_json::from_slice::<PersistedPublicIdentity>(&record).ok();
-            Ok(TailscalePublicKeySummary {
-                name,
-                updated_at,
-                node_id: parsed.as_ref().and_then(|id| id.node_id),
-                machine_public: parsed
-                    .as_ref()
-                    .map(|id| format_prefixed_hex("mkey:", &id.machine.public)),
-                node_public: parsed
-                    .as_ref()
-                    .map(|id| format_prefixed_hex("nodekey:", &id.node.public)),
-                disco_public: parsed
-                    .as_ref()
-                    .map(|id| format_prefixed_hex("discokey:", &id.disco.public)),
+    let read_db = (|| -> Result<Vec<TailscalePublicKeySummary>, StateError> {
+        let connection = open_checked(&path, identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.busy_timeout(BUSY_TIMEOUT).map_err(sql)?;
+        if pragma(&connection, "application_id")? != APPLICATION_ID
+            || pragma(&connection, "user_version")? < 4
+        {
+            return Ok(Vec::new());
+        }
+        let mut stmt = connection
+            .prepare("SELECT name, updated_at, record FROM tailscale_state ORDER BY name")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |row| {
+                let name: String = row.get(0)?;
+                let updated_at: i64 = row.get(1)?;
+                let record: Vec<u8> = row.get(2)?;
+                Ok(summarize_identity_record(name, updated_at, &record))
             })
-        })
-        .map_err(sql)?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row.map_err(sql)?);
+            .map_err(sql)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(sql)?);
+        }
+        Ok(out)
+    })();
+    let db_summaries = match read_db {
+        Ok(rows) => rows,
+        Err(error @ (StateError::Corrupt | StateError::Unsupported)) if !merged.is_empty() => {
+            tracing::warn!(
+                %error,
+                "legacy state database unreadable during Tailscale inspection; using identity files"
+            );
+            return Ok(merged.into_values().collect());
+        }
+        Err(error) => return Err(error),
+    };
+    for summary in db_summaries {
+        match merged.get(&summary.name) {
+            // Ties go to the dedicated identity file; strictly newer DB timestamp wins.
+            Some(existing) if existing.updated_at >= summary.updated_at => {}
+            _ => {
+                merged.insert(summary.name.clone(), summary);
+            }
+        }
     }
-    Ok(out)
+    Ok(merged.into_values().collect())
 }
 
 /// Returns up to `VACUUM_PAGES` free pages to the filesystem. The pragma
@@ -733,7 +801,7 @@ impl Drop for BackupTempGuard {
 }
 
 /// Parses `<version>` from a pre-migration backup filename `honk.db.v<version>.bak`.
-fn parse_schema_backup_version(name: &str) -> Option<i64> {
+pub(crate) fn parse_schema_backup_version(name: &str) -> Option<i64> {
     let inner = name.strip_prefix("honk.db.v")?.strip_suffix(".bak")?;
     if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
         return None;
