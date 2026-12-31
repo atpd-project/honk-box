@@ -231,17 +231,15 @@ impl PathScheduler for WeightedBandwidthScheduler {
             .collect();
         let total_weight: f64 = weights.iter().sum();
         let cost = packet_bytes.max(1) as f64;
-        let round_quantum = cost * (candidates.len() as f64);
+        let round_quantum = cost;
+        let cap = cost * 4.0;
 
         let mut chosen: Option<(PathId, f64)> = None;
         for (p, &w) in candidates.iter().zip(&weights) {
             let credit = self.deficits.entry(p.id).or_insert(0.0);
-            *credit += round_quantum * (w / total_weight);
-            // Cap accumulated deficit so idle paths cannot monopolize bursts.
-            let cap = round_quantum * 4.0;
-            if *credit > cap {
-                *credit = cap;
-            }
+            // Smooth Weighted Round-Robin: total added credit equals `cost`,
+            // conserving the sum of deficits when `cost` is deducted below.
+            *credit = (*credit + round_quantum * (w / total_weight)).clamp(-cap, cap);
             let better = match chosen {
                 None => true,
                 Some((best_id, best_credit)) => {
@@ -256,7 +254,7 @@ impl PathScheduler for WeightedBandwidthScheduler {
 
         if let Some((selected_id, _)) = chosen {
             if let Some(credit) = self.deficits.get_mut(&selected_id) {
-                *credit -= cost;
+                *credit = (*credit - cost).clamp(-cap, cap);
             }
             Some(selected_id)
         } else {
