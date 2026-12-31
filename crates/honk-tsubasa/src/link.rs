@@ -901,12 +901,13 @@ impl LinkSession {
                 OuterField::ShortReport(short) => {
                     self.incoming_reports.push(IncomingReport::Short(*short));
                 }
-                OuterField::Ports { version, ports } if *version >= self.peer_ports_ver => {
-                    if *version > self.peer_ports_ver || self.peer_ports != *ports {
-                        self.peer_ports_ver = *version;
-                        self.peer_ports = ports.clone();
-                        self.peer_ports_dirty = true;
-                    }
+                OuterField::Ports { version, ports }
+                    if *version >= self.peer_ports_ver
+                        && (*version > self.peer_ports_ver || self.peer_ports != *ports) =>
+                {
+                    self.peer_ports_ver = *version;
+                    self.peer_ports = ports.clone();
+                    self.peer_ports_dirty = true;
                 }
                 _ => {}
             }

@@ -121,6 +121,41 @@ async fn run_multipath_roundtrip(obfs: ObfsMode) {
         assert_eq!(reply, msg);
     }
 
+    let snaps = client.path_snapshots().await;
+    assert_eq!(
+        snaps.len(),
+        4,
+        "expected all 4 configured multipath legs: {snaps:?}"
+    );
+
+    let active_both_ways: Vec<_> = snaps
+        .iter()
+        .filter(|s| s.tx_packets > 0 && s.rx_packets > 0)
+        .collect();
+    assert!(
+        active_both_ways.len() >= 2,
+        "expected at least 2 paths with bidirectional traffic, got: {snaps:?}"
+    );
+
+    let total_tx: u64 = snaps.iter().map(|s| s.tx_packets).sum();
+    let max_single_tx = snaps.iter().map(|s| s.tx_packets).max().unwrap_or(0);
+    assert!(
+        max_single_tx < total_tx,
+        "expected traffic distributed across multiple paths (max={max_single_tx}, total={total_tx}): {snaps:?}"
+    );
+
+    let used_ports: std::collections::HashSet<u16> = active_both_ways
+        .iter()
+        .map(|s| s.remote_addr.port())
+        .collect();
+    assert!(
+        used_ports.contains(&addr0.port()) && used_ports.contains(&addr1.port()),
+        "expected both server ports ({}, {}) to carry bidirectional traffic, got {:?} in {snaps:?}",
+        addr0.port(),
+        addr1.port(),
+        used_ports
+    );
+
     client.close().await;
     shutdown.cancel();
 }

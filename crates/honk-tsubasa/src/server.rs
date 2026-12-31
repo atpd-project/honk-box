@@ -44,7 +44,7 @@ pub enum IncomingStream {
 
 struct SessionSlot {
     user: String,
-    peers: Vec<SocketAddr>,
+    path_peers: [Option<SocketAddr>; MAX_PATHS],
     last_activity: Instant,
     pkt_tx: mpsc::Sender<(Vec<u8>, SocketAddr, usize)>,
     shutdown: CancellationToken,
@@ -57,20 +57,40 @@ struct ServerState {
 }
 
 impl ServerState {
-    fn register_peer(&mut self, sid: u32, peer: SocketAddr) {
-        if let Some(slot) = self.sessions.get_mut(&sid) {
-            if !slot.peers.contains(&peer) {
-                slot.peers.push(peer);
-            }
-            self.by_peer.insert(peer, sid);
+    fn register_peer(&mut self, sid: u32, path_idx: usize, peer: SocketAddr) -> bool {
+        if path_idx >= MAX_PATHS {
+            return false;
         }
+        if let Some(&owner_sid) = self.by_peer.get(&peer)
+            && owner_sid != sid
+            && self
+                .sessions
+                .get(&owner_sid)
+                .is_some_and(|s| !s.shutdown.is_cancelled())
+        {
+            return false;
+        }
+        let Some(slot) = self.sessions.get_mut(&sid) else {
+            return false;
+        };
+        let old_peer = slot.path_peers[path_idx];
+        slot.path_peers[path_idx] = Some(peer);
+        if let Some(old) = old_peer
+            && old != peer
+            && !slot.path_peers.contains(&Some(old))
+            && self.by_peer.get(&old) == Some(&sid)
+        {
+            self.by_peer.remove(&old);
+        }
+        self.by_peer.insert(peer, sid);
+        true
     }
 
     fn remove_session(&mut self, sid: u32) -> Option<SessionSlot> {
         let slot = self.sessions.remove(&sid)?;
-        for peer in &slot.peers {
-            if self.by_peer.get(peer) == Some(&sid) {
-                self.by_peer.remove(peer);
+        for peer in slot.path_peers.into_iter().flatten() {
+            if self.by_peer.get(&peer) == Some(&sid) {
+                self.by_peer.remove(&peer);
             }
         }
         Some(slot)
@@ -275,11 +295,13 @@ async fn serve_socket<F, Fut>(
                         let user = link.user.clone().unwrap_or_default();
                         let (pkt_tx, pkt_rx) = mpsc::channel(512);
                         let sess_shutdown = shutdown.child_token();
+                        let mut path_peers = [None; MAX_PATHS];
+                        path_peers[0] = Some(peer);
                         st.sessions.insert(
                             sid,
                             SessionSlot {
                                 user: user.clone(),
-                                peers: vec![peer],
+                                path_peers,
                                 last_activity: Instant::now(),
                                 pkt_tx,
                                 shutdown: sess_shutdown.clone(),
@@ -391,35 +413,39 @@ async fn run_server_session<F, Fut>(
                         if rx_idx < MAX_PATHS {
                             let is_new_peer =
                                 path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
-                            path_endpoints[rx_idx] = Some((sock_idx, peer));
-                            if is_new_peer {
-                                server_state.lock().register_peer(sid, peer);
-                            }
-                            if rx_path == 0 {
-                                link.peer_addr = peer;
-                            }
-                            let pid = PathId(rx_path);
-                            if let Some(p) = path_mgr.get_path_mut(pid) {
-                                p.remote_addr = peer;
+                            let peer_allowed = if is_new_peer {
+                                server_state.lock().register_peer(sid, rx_idx, peer)
                             } else {
-                                let local_addr =
-                                    sockets[sock_idx].local_addr().unwrap_or(peer);
-                                let role = if rx_path == 0 {
-                                    PathRole::Primary
+                                true
+                            };
+                            if peer_allowed {
+                                path_endpoints[rx_idx] = Some((sock_idx, peer));
+                                if rx_path == 0 {
+                                    link.peer_addr = peer;
+                                }
+                                let pid = PathId(rx_path);
+                                if let Some(p) = path_mgr.get_path_mut(pid) {
+                                    p.remote_addr = peer;
                                 } else {
-                                    PathRole::Secondary
-                                };
-                                let _ = path_mgr.add_path(
-                                    pid,
-                                    role,
-                                    local_addr,
-                                    peer,
-                                    Box::new(OwdRateController::default()),
-                                    now,
-                                );
+                                    let local_addr =
+                                        sockets[sock_idx].local_addr().unwrap_or(peer);
+                                    let role = if rx_path == 0 {
+                                        PathRole::Primary
+                                    } else {
+                                        PathRole::Secondary
+                                    };
+                                    let _ = path_mgr.add_path(
+                                        pid,
+                                        role,
+                                        local_addr,
+                                        peer,
+                                        Box::new(OwdRateController::default()),
+                                        now,
+                                    );
+                                }
+                                path_mgr.set_status(pid, PathStatus::Active);
+                                path_mgr.record_rx(pid, wire.len(), now);
                             }
-                            path_mgr.set_status(pid, PathStatus::Active);
-                            path_mgr.record_rx(pid, wire.len(), now);
                         }
 
                         let now_us = link.elapsed_us(now);
@@ -638,4 +664,78 @@ async fn run_server_session<F, Fut>(
 
     mux.shutdown_all();
     let _ = server_state.lock().remove_session(sid);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_state_with_sessions(entries: &[(u32, SocketAddr)]) -> ServerState {
+        let cfg = ServerConfig::new(vec![("alice".into(), "test-pw".into())]);
+        let mut st = ServerState {
+            auth: ServerAuthTable::from_config(&cfg),
+            sessions: HashMap::new(),
+            by_peer: HashMap::new(),
+        };
+        for &(sid, peer) in entries {
+            let (pkt_tx, _pkt_rx) = mpsc::channel(8);
+            let mut path_peers = [None; MAX_PATHS];
+            path_peers[0] = Some(peer);
+            st.sessions.insert(
+                sid,
+                SessionSlot {
+                    user: "alice".to_owned(),
+                    path_peers,
+                    last_activity: Instant::now(),
+                    pkt_tx,
+                    shutdown: CancellationToken::new(),
+                },
+            );
+            st.by_peer.insert(peer, sid);
+        }
+        st
+    }
+
+    #[test]
+    fn register_peer_prevents_cross_session_hijack() {
+        let p1: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let p2: SocketAddr = "127.0.0.1:40002".parse().unwrap();
+        let mut st = make_state_with_sessions(&[(1, p1), (2, p2)]);
+
+        assert!(!st.register_peer(2, 1, p1));
+        assert_eq!(st.by_peer.get(&p1), Some(&1));
+        assert_eq!(st.sessions[&2].path_peers[1], None);
+
+        // Once session 1 is cancelled, session 2 may claim the address.
+        st.sessions[&1].shutdown.cancel();
+        assert!(st.register_peer(2, 1, p1));
+        assert_eq!(st.by_peer.get(&p1), Some(&2));
+        assert_eq!(st.sessions[&2].path_peers[1], Some(p1));
+    }
+
+    #[test]
+    fn register_peer_is_bounded_and_evicts_stale_migrated_addresses() {
+        let p0: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+        let mut st = make_state_with_sessions(&[(1, p0)]);
+
+        for i in 1..50u16 {
+            let addr: SocketAddr = format!("127.0.0.1:{}", 50000 + i).parse().unwrap();
+            assert!(st.register_peer(1, 1, addr));
+            assert!(st.by_peer.len() <= 2);
+            if i > 1 {
+                let prev: SocketAddr = format!("127.0.0.1:{}", 50000 + i - 1).parse().unwrap();
+                assert!(!st.by_peer.contains_key(&prev));
+            }
+        }
+
+        for path_idx in 0..MAX_PATHS {
+            let addr: SocketAddr = format!("127.0.0.1:{}", 51000 + path_idx).parse().unwrap();
+            assert!(st.register_peer(1, path_idx, addr));
+        }
+        assert_eq!(st.by_peer.len(), MAX_PATHS);
+        assert!(!st.register_peer(1, MAX_PATHS, "127.0.0.1:52000".parse().unwrap()));
+
+        assert!(st.remove_session(1).is_some());
+        assert!(st.by_peer.is_empty());
+    }
 }
