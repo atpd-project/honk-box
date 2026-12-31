@@ -403,6 +403,11 @@ impl EngineCore {
         diagnostics: Vec<DetailedDiagnostic>,
     ) -> SubscriptionMergeReply {
         let _reload = self.reload_lock.lock().await;
+        let rejected = |error: DetailedConfigError| {
+            let code = error.diagnostic.code;
+            warn!(%subscription_id, code, %error, "Subscription merge rejected; keeping active nodes");
+            reject_merge(code)
+        };
         if !self
             .authorizations
             .lock()
@@ -414,7 +419,7 @@ impl EngineCore {
         let current_cfg = Arc::clone(&*self.state.config.read().await);
         let nodes = match prepare_subscription_nodes(&current_cfg, subscription_id, nodes) {
             Ok(n) => n,
-            Err(e) => return reject_merge(e.diagnostic.code),
+            Err(e) => return rejected(e),
         };
         let node_count = nodes.len();
         let authorized = || self.committed_subscriptions(&current_cfg.subscriptions);
@@ -431,7 +436,7 @@ impl EngineCore {
         let (mut next_cfg, update, unchanged) =
             match stage_subscription_merge(&current_cfg, subscription_id, nodes, diagnostics) {
                 Ok(staged) => staged,
-                Err(e) => return reject_merge(e.diagnostic.code),
+                Err(e) => return rejected(e),
             };
         if unchanged && !self.has_reload_degradation() {
             self.delivered_subscriptions.lock().insert(subscription_id);
@@ -464,7 +469,7 @@ impl EngineCore {
                     .committed_subscriptions(&self.state.config.read().await.subscriptions),
                 rejection: None,
             },
-            Err(err) => reject_merge(err.diagnostic.code),
+            Err(err) => rejected(err),
         }
     }
     async fn commit_candidate_locked(
