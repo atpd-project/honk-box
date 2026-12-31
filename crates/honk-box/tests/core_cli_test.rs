@@ -309,6 +309,96 @@ fn sighup_during_userspace_start_up_reloads_once_it_is_running() {
 }
 
 #[test]
+fn ctrl_c_during_a_userspace_reload_stops_honk() {
+    use std::io::Write as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config = directory.path().join("config.json");
+    let log = directory.path().join("log");
+    let rule_sets = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    rule_sets.set_nonblocking(true).unwrap();
+    let write_config = |route: serde_json::Value| {
+        let source = serde_json::json!({
+            "route": route,
+            "experimental": { "runtime": {
+                "data_dir": directory.path().join("data"),
+                "tcp_check_url": ["http://127.0.0.1:1/"],
+                "udp_check_dns": ["127.0.0.1:53"]
+            }}
+        });
+        std::fs::write(&config, source.to_string()).unwrap();
+    };
+    write_config(serde_json::json!({ "final": "direct" }));
+    let output = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&config)
+        .env("RUST_LOG", "info")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+    let pid = nix::unistd::Pid::from_raw(child.id() as libc::pid_t);
+    let signal = |signal| nix::sys::signal::kill(pid, signal).map_err(|error| error.to_string());
+    let wait_for = |description: &str, done: &mut dyn FnMut() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done() {
+            if Instant::now() >= deadline {
+                return Err(format!("timed out waiting for {description}"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    let result = (|| -> Result<std::process::ExitStatus, String> {
+        wait_for("start-up", &mut || {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("BoxRuntime started")
+        })?;
+        write_config(serde_json::json!({
+            "rule_set": [{
+                "tag": "list", "type": "remote", "format": "source",
+                "url": format!("http://{}/list.json", rule_sets.local_addr().unwrap())
+            }],
+            "rules": [{ "rule_set": ["list"], "outbound": "block" }],
+            "final": "direct"
+        }));
+        signal(nix::sys::signal::Signal::SIGHUP)?;
+        let mut download = None;
+        wait_for("the rule-set download", &mut || {
+            download = rule_sets.accept().ok();
+            download.is_some()
+        })?;
+        signal(nix::sys::signal::Signal::SIGINT)?;
+        let (mut stream, _) = download.unwrap();
+        stream.set_nonblocking(false).unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let body = r#"{"version":1,"rules":[{"domain":["blocked.example"]}]}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut status = None;
+        wait_for("honk-box to stop", &mut || {
+            status = child.try_wait().unwrap();
+            status.is_some()
+        })?;
+        Ok(status.unwrap())
+    })();
+    let _ = child.kill();
+    child.wait().unwrap();
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        result.as_ref().is_ok_and(|status| status.success()),
+        "{result:?}\n{log}"
+    );
+}
+
+#[test]
 fn test_mode_command_rejects_dae_without_rewriting() {
     let directory = tempfile::tempdir().expect("create temporary directory");
     let path = directory.path().join("config.dae");
