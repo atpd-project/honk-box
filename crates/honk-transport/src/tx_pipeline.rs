@@ -24,9 +24,9 @@ use tokio::io::AsyncWriteExt as _;
 const MAX_IN_FLIGHT: usize = 4;
 
 /// Maximum concurrent TX pipelines across the process so 8-stream workloads do
-/// not oversubscribe cores with extra writer tasks.
+/// not oversubscribe cores or thrash L2/L3 cache with extra writer tasks.
 #[cfg(unix)]
-const MAX_CONCURRENT_PIPELINES: usize = 4;
+const MAX_CONCURRENT_PIPELINES: usize = 2;
 
 static ACTIVE_PIPELINES: AtomicUsize = AtomicUsize::new(0);
 

@@ -14,10 +14,9 @@ pub(super) const RELAY_BUF_SIZE: usize = 288 * 1024;
 // Idle and chatty flows keep this small buffer; one saturated read marks a
 // bulk flow, which uses the full frame size until an idle check window passes.
 pub(super) const RELAY_BUF_MIN: usize = 4 * 1024;
-// Cap bytes relayed per poll at 1 MiB (8 × 128 KiB frames) so a single bulk
-// stream yields before overflowing sibling veth queues without hurting peak
-// single- or 8-stream throughput.
-const RELAY_POLL_BUDGET_BYTES: usize = 1024 * 1024;
+// Cap bytes relayed per poll at 4 MiB (matching `honk-inbound/src/relay.rs`)
+// so bulk streams keep saturating available CPU without premature scheduler yields.
+const RELAY_POLL_BUDGET_BYTES: usize = 4 * 1024 * 1024;
 // Idle check window before shrinking back to RELAY_BUF_MIN (60-120 s without
 // reads, avoiding churn across 30 s keepalives).
 pub(super) const RELAY_BUF_IDLE_SHRINK: std::time::Duration = std::time::Duration::from_secs(60);
@@ -616,7 +615,7 @@ where
     // A pending codec can exhaust the copy task's budget before the timer is polled.
     tokio::select! {
         biased;
-        result = copy => result?,
+        result = tokio::task::coop::unconstrained(copy) => result?,
         () = tokio::task::unconstrained(cutoff) => (),
     }
     Ok((
