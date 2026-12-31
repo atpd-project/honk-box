@@ -750,7 +750,10 @@ async fn run_userspace_daemon(
     purge_allocator_pages();
 
     #[cfg(unix)]
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let (mut sigint, mut sigterm) = (
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?,
+    );
 
     info!(
         inbounds = cfg.inbounds.len(),
@@ -762,7 +765,7 @@ async fn run_userspace_daemon(
     {
         loop {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
+                _ = sigint.recv() => break,
                 _ = sigterm.recv() => break,
                 _ = sighup.recv() => {
                     match honk_core::configuration::load_and_prepare_file_reload(
