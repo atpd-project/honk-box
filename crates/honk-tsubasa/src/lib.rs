@@ -4,24 +4,36 @@
 //! This crate is cleanly layered with zero dependency on `honk-outbound`,
 //! `honk-inbound`, or `honk-core`.
 
+pub mod cc;
 pub mod client;
 pub mod config;
 pub mod datagram;
 pub mod link;
+pub mod multipath;
 pub mod mux;
 pub mod psk_cache;
 pub mod server;
+pub mod sliding_fec;
 pub mod socket;
 pub mod stream;
 
+pub use cc::{
+    CcPhase, CcStats, CongestionController, DelayMin, OwdEstimator, OwdRateConfig,
+    OwdRateController, Pacer, PathFeedback, SentPacket,
+};
 pub use client::TsubasaClient;
 pub use config::{
     ClientConfig, ObfsMode, ServerConfig, is_blocked_metadata_ip, is_blocked_metadata_target,
 };
 pub use datagram::TsubasaDatagram;
+pub use multipath::{
+    LowestRttScheduler, PathId, PathManager, PathRole, PathScheduler, PathSnapshot, PathState,
+    PathStatus, PrimaryFailoverScheduler, WeightedBandwidthScheduler,
+};
 pub use mux::{RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, StreamMux};
 pub use psk_cache::{derive_obfs_key_cached, derive_psk_cached};
 pub use server::{IncomingStream, TsubasaServer};
+pub use sliding_fec::{SlidingFecConfig, SlidingFecReceiver, SlidingFecSender};
 pub use socket::{DefaultUdpSocketFactory, UdpSocketFactory};
 pub use stream::TsubasaStream;
 
