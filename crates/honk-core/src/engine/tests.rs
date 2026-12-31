@@ -317,6 +317,10 @@ async fn a_rejected_subscription_merge_logs_its_cause() {
         "{log}"
     );
     assert!(log.contains("reload-build-failed"), "{log}");
+    assert!(
+        log.contains("failed to parse source rule-set JSON"),
+        "{log}"
+    );
 }
 
 #[tokio::test]
