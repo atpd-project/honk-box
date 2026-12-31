@@ -6,9 +6,11 @@
 //! short-header obfuscation, GF(256) generational FEC, outer frames/fields, and
 //! inner `-streams` packet/frame codecs.
 
+pub mod along;
 pub mod caps;
 pub mod crypto;
 pub mod fec;
+pub mod fec_simd;
 pub mod obfs;
 pub mod stream_wire;
 pub mod wire;
