@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::crypto::{MAX_PATHS, Role};
 use honk_proto_tsubasa::wire::OuterFrame;
+use parking_lot::Mutex as SyncMutex;
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio_util::sync::CancellationToken;
@@ -16,7 +17,9 @@ use crate::cc::{OwdRateController, PathFeedback, SentPacket};
 use crate::config::ClientConfig;
 use crate::datagram::TsubasaDatagram;
 use crate::link::{IncomingReport, LinkSession, client_handshake};
-use crate::multipath::{PathId, PathManager, PathRole, PathStatus, WeightedBandwidthScheduler};
+use crate::multipath::{
+    PathId, PathManager, PathRole, PathSnapshot, PathStatus, WeightedBandwidthScheduler,
+};
 use crate::mux::{MuxDriver, StreamMux, random_token};
 use crate::socket::UdpSocketFactory;
 use crate::stream::TsubasaStream;
@@ -24,6 +27,7 @@ use crate::stream::TsubasaStream;
 struct ActiveSession {
     mux: StreamMux,
     shutdown: CancellationToken,
+    path_snapshots: Arc<SyncMutex<Vec<PathSnapshot>>>,
 }
 
 /// Asynchronous Tsubasa v2 client managing a shared UDP session & [`StreamMux`].
@@ -56,6 +60,16 @@ impl TsubasaClient {
     pub async fn open_udp(&self, target: &str) -> Result<TsubasaDatagram, Error> {
         let mux = self.ensure_session().await?;
         mux.open_udp(target)
+    }
+
+    /// Return a snapshot of the active session's multipath legs (empty if no
+    /// session is currently active).
+    pub async fn path_snapshots(&self) -> Vec<PathSnapshot> {
+        let guard = self.active.lock().await;
+        guard
+            .as_ref()
+            .map(|sess| sess.path_snapshots.lock().clone())
+            .unwrap_or_default()
     }
 
     /// Gracefully close the active session (sending a Tsubasa farewell frame).
@@ -100,6 +114,8 @@ impl TsubasaClient {
 
         let shutdown = CancellationToken::new();
         let task_shutdown = shutdown.clone();
+        let path_snapshots = Arc::new(SyncMutex::new(Vec::new()));
+        let task_snapshots = Arc::clone(&path_snapshots);
         let socket_factory = Arc::clone(&self.socket_factory);
         let config = self.config.clone();
         tokio::spawn(run_client_session(
@@ -108,12 +124,14 @@ impl TsubasaClient {
             config,
             link,
             driver,
+            task_snapshots,
             task_shutdown,
         ));
 
         *guard = Some(ActiveSession {
             mux: mux.clone(),
             shutdown,
+            path_snapshots,
         });
         Ok(mux)
     }
@@ -263,6 +281,7 @@ async fn run_client_session(
     config: ClientConfig,
     mut link: LinkSession,
     mut mux: MuxDriver,
+    path_snapshots: Arc<SyncMutex<Vec<PathSnapshot>>>,
     shutdown: CancellationToken,
 ) {
     let peer = link.peer_addr;
@@ -296,6 +315,7 @@ async fn run_client_session(
         remote_addr: peer,
         last_tx_counter: 0,
     });
+    *path_snapshots.lock() = path_mgr.snapshots(0, now);
     let mut secondary_paths_spawned = false;
 
     let wake = mux.wake_notifier();
@@ -604,6 +624,8 @@ async fn run_client_session(
                 }
             }
         }
+
+        *path_snapshots.lock() = path_mgr.snapshots(0, Instant::now());
 
         if mux.is_closed() {
             if link.is_ready()
