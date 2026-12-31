@@ -244,7 +244,10 @@ impl StreamMux {
             tx_next_pn: 1,
             tx_dgram_seq: 0,
             unacked: BTreeMap::new(),
-            pending_control: VecDeque::new(),
+            pending_control: VecDeque::from([StreamFrame::Windows {
+                id: stream_window,
+                window: conn_window_size,
+            }]),
             pending_data: VecDeque::new(),
             pending_outer_dgrams: VecDeque::new(),
             current_stripe: None,
@@ -631,7 +634,7 @@ impl MuxDriver {
         self.check_retransmits();
 
         // 2. Emit queued control frames first (OPEN/MAXDATA/RESET must precede datagrams/data).
-        while !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
+        while self.token != 0 && !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
             let mut batch = Vec::new();
             let mut approx_bytes = 0usize;
             while let Some(frame) = self.pending_control.front() {
