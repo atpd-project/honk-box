@@ -848,6 +848,152 @@ pub(super) fn apply_protocol(
                 query_error(source, &[field], "invalid-config-value", message)
             })?;
         }
+        OutboundConfig::Tsubasa(config) => {
+            for raw_ports in query
+                .values("ports")
+                .chain(query.values("server_ports"))
+                .chain(query.values("server-ports"))
+            {
+                for part in raw_ports
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let port = part.parse::<u16>().map_err(|_| {
+                        query_error(
+                            source,
+                            &["server_ports"],
+                            "invalid-config-value",
+                            "tsubasa ports must be comma-separated 1..=65535 integers",
+                        )
+                    })?;
+                    if port == 0 {
+                        return Err(query_error(
+                            source,
+                            &["server_ports"],
+                            "invalid-config-value",
+                            "tsubasa server_ports must not contain 0",
+                        ));
+                    }
+                    config.server_ports.push(port);
+                }
+            }
+            if let Some(raw_transport) = query.get("transport") {
+                let normalized = raw_transport.trim().to_ascii_lowercase();
+                if normalized == "tcp" {
+                    config.transport = Some("udp".to_owned());
+                } else if !normalized.is_empty() {
+                    config.transport = Some(normalized);
+                }
+            }
+            if let Some(raw_obfs) = query.get("obfs") {
+                match raw_obfs.trim().to_ascii_lowercase().as_str() {
+                    "tls" => {
+                        config.obfs = Some(true);
+                        config.obfs_prefix = Some("tls".to_owned());
+                    }
+                    "none" => {
+                        config.obfs = Some(false);
+                        config.obfs_prefix = Some("none".to_owned());
+                    }
+                    "1" | "true" | "yes" => {
+                        config.obfs = Some(true);
+                    }
+                    "0" | "false" | "no" => {
+                        config.obfs = Some(false);
+                    }
+                    "" => {}
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["obfs"],
+                            "invalid-config-value",
+                            "tsubasa obfs must be tls, none, true, or false",
+                        ));
+                    }
+                }
+            }
+            if let Some(raw_prefix) = query
+                .get("obfs_prefix")
+                .or_else(|| query.get("obfs-prefix"))
+            {
+                config.obfs_prefix = Some(raw_prefix.trim().to_ascii_lowercase());
+            }
+            if let Some(raw_look) = query.get("look") {
+                config.look = Some(raw_look.trim().to_ascii_lowercase());
+            }
+            if let Some(raw_sni) = query.get("sni") {
+                config.sni = Some(raw_sni.trim().to_owned());
+            }
+            if let Some(raw_hello) = query.get("hello") {
+                config.hello = Some(raw_hello.trim().to_ascii_lowercase());
+            }
+            if let Some(raw_paths) = query.get("paths") {
+                let paths = raw_paths.trim().parse::<u8>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["paths"],
+                        "invalid-config-value",
+                        "tsubasa paths must be an integer between 1 and 16",
+                    )
+                })?;
+                config.paths = Some(paths);
+            }
+            for raw_also in query.values("also") {
+                for entry in raw_also.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    config.also.push(entry.to_owned());
+                }
+            }
+            if let Some(raw_via) = query.get("via") {
+                config.via = Some(raw_via.trim().to_owned());
+            }
+            if let Some(raw_fec) = query.get("fec") {
+                config.fec = match raw_fec.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => Some(true),
+                    "0" | "false" | "no" => Some(false),
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["fec"],
+                            "invalid-config-value",
+                            "tsubasa fec must be a boolean",
+                        ));
+                    }
+                };
+            }
+            if let Some(raw_streams) = query.get("streams") {
+                config.streams = match raw_streams.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => Some(true),
+                    "0" | "false" | "no" => Some(false),
+                    _ => {
+                        return Err(query_error(
+                            source,
+                            &["streams"],
+                            "invalid-config-value",
+                            "tsubasa streams must be a boolean",
+                        ));
+                    }
+                };
+            }
+            if let Some(raw_mtu) = query.get("mtu") {
+                let mtu = raw_mtu.trim().parse::<u16>().map_err(|_| {
+                    query_error(
+                        source,
+                        &["mtu"],
+                        "invalid-config-value",
+                        "tsubasa mtu must be an integer between 576 and 9000",
+                    )
+                })?;
+                config.mtu = Some(mtu);
+            }
+            if let Some(raw_rate) = query.get("max_rate").or_else(|| query.get("max-rate")) {
+                config.max_rate = Some(raw_rate.trim().to_owned());
+            }
+            if let Some(raw_ip) = query.get("ip") {
+                config.ip = Some(raw_ip.trim().to_owned());
+            }
+            config.normalize();
+        }
         OutboundConfig::Snell(config) => {
             if let Some(psk) = query.get("psk").filter(|v| !v.is_empty()) {
                 config.psk = Some(psk.clone());

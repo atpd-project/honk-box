@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose;
@@ -706,4 +708,188 @@ pub fn is_valid_obfs_host(host: &str) -> bool {
 /// Validates an HTTP simple-obfs request target path.
 pub fn is_valid_obfs_uri(uri: &str) -> bool {
     uri.starts_with('/') && uri.len() <= 2048 && !uri.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+/// Tsubasa outbound configuration (aligned to v314.03 & MetaCubeX/mihomo Alpha).
+#[derive(Clone, PartialEq, Default)]
+pub struct TsubasaConfig {
+    pub password: String,
+    pub transport: Option<String>,
+    pub obfs: Option<bool>,
+    pub obfs_prefix: Option<String>,
+    pub look: Option<String>,
+    pub sni: Option<String>,
+    pub hello: Option<String>,
+    pub paths: Option<u8>,
+    pub server_ports: Vec<u16>,
+    pub also: Vec<String>,
+    pub via: Option<String>,
+    pub fec: Option<bool>,
+    pub streams: Option<bool>,
+    pub mtu: Option<u16>,
+    pub max_rate: Option<String>,
+    pub ip: Option<String>,
+}
+
+impl fmt::Debug for TsubasaConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TsubasaConfig")
+            .field(
+                "password",
+                if self.password.is_empty() {
+                    &""
+                } else {
+                    &"<redacted>"
+                },
+            )
+            .field("transport", &self.transport)
+            .field("obfs", &self.obfs)
+            .field("obfs_prefix", &self.obfs_prefix)
+            .field("look", &self.look)
+            .field("sni", &self.sni)
+            .field("hello", &self.hello)
+            .field("paths", &self.paths)
+            .field("server_ports", &self.server_ports)
+            .field("also", &self.also)
+            .field("via", &self.via.as_ref().map(|_| "<redacted>"))
+            .field("fec", &self.fec)
+            .field("streams", &self.streams)
+            .field("mtu", &self.mtu)
+            .field("max_rate", &self.max_rate)
+            .field("ip", &self.ip)
+            .finish()
+    }
+}
+
+impl TsubasaConfig {
+    pub fn effective_transport(&self) -> &str {
+        self.transport.as_deref().unwrap_or("udp")
+    }
+
+    pub fn effective_streams(&self) -> bool {
+        self.streams.unwrap_or(true)
+    }
+
+    pub fn normalize(&mut self) {
+        if let Some(transport) = &mut self.transport {
+            let normalized = transport.trim().to_ascii_lowercase();
+            if normalized.is_empty() {
+                self.transport = None;
+            } else {
+                *transport = normalized;
+            }
+        }
+        if let Some(prefix) = &mut self.obfs_prefix {
+            let normalized = prefix.trim().to_ascii_lowercase();
+            if normalized.is_empty() {
+                self.obfs_prefix = None;
+            } else {
+                *prefix = normalized;
+            }
+        }
+        if let Some(look) = &mut self.look {
+            let normalized = look.trim().to_ascii_lowercase();
+            if normalized.is_empty() || normalized == "none" {
+                self.look = None;
+            } else {
+                *look = normalized;
+            }
+        }
+        if let Some(sni) = &mut self.sni {
+            let trimmed = sni.trim();
+            if trimmed.is_empty() {
+                self.sni = None;
+            } else {
+                *sni = trimmed.to_owned();
+            }
+        }
+        if let Some(hello) = &mut self.hello {
+            let normalized = hello.trim().to_ascii_lowercase();
+            if normalized.is_empty() {
+                self.hello = None;
+            } else {
+                *hello = normalized;
+            }
+        }
+        self.also = self
+            .also
+            .iter()
+            .map(|entry| entry.trim())
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if let Some(via) = &mut self.via {
+            let trimmed = via.trim();
+            if trimmed.is_empty() {
+                self.via = None;
+            } else {
+                *via = trimmed.to_owned();
+            }
+        }
+        if let Some(rate) = &mut self.max_rate {
+            let trimmed = rate.trim();
+            if trimmed.is_empty() {
+                self.max_rate = None;
+            } else {
+                *rate = trimmed.to_owned();
+            }
+        }
+        if let Some(ip) = &mut self.ip {
+            let trimmed = ip.trim();
+            if trimmed.is_empty() {
+                self.ip = None;
+            } else {
+                *ip = trimmed.to_owned();
+            }
+        }
+    }
+
+    pub(in crate::node) fn check(&self) -> Result<(), (&'static str, &'static str)> {
+        if self.password.is_empty() {
+            return Err(("password", "tsubasa requires non-empty password"));
+        }
+        if let Some(transport) = self.transport.as_deref()
+            && !matches!(transport, "udp" | "faketcp" | "faketcp-auto")
+        {
+            return Err((
+                "transport",
+                "tsubasa transport must be udp, faketcp, or faketcp-auto",
+            ));
+        }
+        if let Some(prefix) = self.obfs_prefix.as_deref()
+            && !matches!(prefix, "none" | "tls")
+        {
+            return Err(("obfs_prefix", "tsubasa obfs_prefix must be none or tls"));
+        }
+        if let Some(look) = self.look.as_deref()
+            && !matches!(look, "" | "none" | "quic" | "tls")
+        {
+            return Err(("look", "tsubasa look must be none, quic, or tls"));
+        }
+        if let Some(hello) = self.hello.as_deref()
+            && hello != "browser"
+        {
+            return Err(("hello", "tsubasa hello must be browser"));
+        }
+        if let Some(paths) = self.paths
+            && !(1..=16).contains(&paths)
+        {
+            return Err(("paths", "tsubasa paths must be between 1 and 16"));
+        }
+        if self.server_ports.contains(&0) {
+            return Err(("server_ports", "tsubasa server_ports must not contain 0"));
+        }
+        if let Some(mtu) = self.mtu
+            && !(576..=9000).contains(&mtu)
+        {
+            return Err(("mtu", "tsubasa mtu must be between 576 and 9000"));
+        }
+        if let Some(ip) = self.ip.as_deref()
+            && ip.parse::<IpAddr>().is_err()
+            && ip.parse::<ipnet::IpNet>().is_err()
+        {
+            return Err(("ip", "tsubasa ip must be a valid IP address or CIDR"));
+        }
+        Ok(())
+    }
 }

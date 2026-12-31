@@ -273,6 +273,15 @@ static DESCRIPTORS: &[ProtocolDescriptor] = &[
         generation_runtime: GenerationRuntime::Masque,
         share_link_schemes: &["masque"],
     },
+    ProtocolDescriptor {
+        protocol: NodeProtocol::Tsubasa,
+        supports_udp: always,
+        pool_ready_streams: never,
+        pool_bare_tcp: never,
+        supports_warm: no_warm,
+        generation_runtime: GenerationRuntime::None,
+        share_link_schemes: &["tsubasa"],
+    },
     // Each direct flow owns a socket carrying its own rule or global mark; a
     // pooled socket would hand one flow another flow's mark.
     ProtocolDescriptor {
@@ -440,6 +449,7 @@ mod tests {
             NodeProtocol::ShadowTls,
             NodeProtocol::WireGuard,
             NodeProtocol::Masque,
+            NodeProtocol::Tsubasa,
             NodeProtocol::Direct,
             NodeProtocol::Block,
             NodeProtocol::Chain,

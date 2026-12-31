@@ -1817,3 +1817,206 @@ fn test_transport_host_array_rejects_malformed_entries() {
         );
     }
 }
+
+#[test]
+fn tsubasa_json_serde_validation_redaction_and_derive_id() {
+    let mut node: Node = serde_json::from_str(
+        r#"{
+            "tag": "tsubasa-edge",
+            "type": "tsubasa",
+            "server": "edge.example.com",
+            "server_port": 443,
+            "password": "top-secret-tsubasa-pass",
+            "transport": "FakeTCP",
+            "obfs": true,
+            "obfs_prefix": "TLS",
+            "look": "QUIC",
+            "sni": "cdn.example.com",
+            "hello": "Browser",
+            "paths": 4,
+            "server_ports": [443, 8443],
+            "also": ["backup1.example.com:443", " backup2.example.com:8443 "],
+            "via": "super-secret-relay-hop",
+            "fec": true,
+            "streams": false,
+            "mtu": 1380,
+            "max_rate": "200mbps",
+            "ip": "10.0.0.2/24"
+        }"#,
+    )
+    .expect("parse tsubasa json");
+    node.validate().expect("valid tsubasa node");
+    assert_eq!(node.protocol(), NodeProtocol::Tsubasa);
+    assert!(!node.supports_tunneled_dial());
+    assert!(!node.accepts_tcp());
+    assert!(!node.uses_tls());
+
+    let cfg = node.tsubasa().expect("tsubasa config");
+    assert_eq!(cfg.password, "top-secret-tsubasa-pass");
+    assert_eq!(cfg.transport.as_deref(), Some("faketcp"));
+    assert_eq!(cfg.obfs, Some(true));
+    assert_eq!(cfg.obfs_prefix.as_deref(), Some("tls"));
+    assert_eq!(cfg.look.as_deref(), Some("quic"));
+    assert_eq!(cfg.sni.as_deref(), Some("cdn.example.com"));
+    assert_eq!(cfg.hello.as_deref(), Some("browser"));
+    assert_eq!(cfg.paths, Some(4));
+    assert_eq!(cfg.server_ports, vec![443, 8443]);
+    assert_eq!(
+        cfg.also,
+        vec!["backup1.example.com:443", "backup2.example.com:8443"]
+    );
+    assert_eq!(cfg.via.as_deref(), Some("super-secret-relay-hop"));
+    assert_eq!(cfg.fec, Some(true));
+    assert_eq!(cfg.streams, Some(false));
+    assert!(!cfg.effective_streams());
+    assert_eq!(cfg.mtu, Some(1380));
+    assert_eq!(cfg.max_rate.as_deref(), Some("200mbps"));
+    assert_eq!(cfg.ip.as_deref(), Some("10.0.0.2/24"));
+
+    // Debug output must redact password and via.
+    let dbg = format!("{node:?}");
+    assert!(!dbg.contains("top-secret-tsubasa-pass"));
+    assert!(!dbg.contains("super-secret-relay-hop"));
+    assert!(dbg.contains("<redacted>"));
+
+    // Roundtrip serde preserves derive_id.
+    let id = node.derive_id();
+    let wire = serde_json::to_string(&node).expect("serialize tsubasa");
+    let roundtrip: Node = serde_json::from_str(&wire).expect("reparse tsubasa");
+    assert_eq!(roundtrip.derive_id(), id);
+
+    // Canonical defaults produce identical IDs.
+    let default_a: Node = serde_json::from_str(
+        r#"{
+            "tag": "a",
+            "type": "tsubasa",
+            "server": "edge.example.com",
+            "server_port": 443,
+            "password": "pw"
+        }"#,
+    )
+    .unwrap();
+    let default_b: Node = serde_json::from_str(
+        r#"{
+            "tag": "b",
+            "type": "tsubasa",
+            "server": "edge.example.com",
+            "server_port": 443,
+            "password": "pw",
+            "transport": "udp",
+            "look": "none",
+            "streams": true
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(default_a.derive_id(), default_b.derive_id());
+
+    // Changing ports changes derive_id.
+    let mut changed = default_a.clone();
+    changed.tsubasa_mut().unwrap().server_ports = vec![443, 8443];
+    assert_ne!(default_a.derive_id(), changed.derive_id());
+
+    // Validation rejections.
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().password.clear();
+    assert!(bad.validate().is_err());
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().transport = Some("quic".into());
+    assert!(bad.validate().is_err());
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().obfs_prefix = Some("http".into());
+    assert!(bad.validate().is_err());
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().look = Some("http".into());
+    assert!(bad.validate().is_err());
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().hello = Some("custom".into());
+    assert!(bad.validate().is_err());
+
+    for invalid_paths in [0u8, 17u8] {
+        let mut bad = node.clone();
+        bad.tsubasa_mut().unwrap().paths = Some(invalid_paths);
+        assert!(bad.validate().is_err(), "paths={invalid_paths} must fail");
+    }
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().server_ports = vec![443, 0];
+    assert!(bad.validate().is_err());
+
+    for invalid_mtu in [500u16, 9001u16] {
+        let mut bad = node.clone();
+        bad.tsubasa_mut().unwrap().mtu = Some(invalid_mtu);
+        assert!(bad.validate().is_err(), "mtu={invalid_mtu} must fail");
+    }
+
+    let mut bad = node.clone();
+    bad.tsubasa_mut().unwrap().ip = Some("not-an-ip".into());
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn tsubasa_share_link_parsing_and_redacted_errors() {
+    let link = Node::from_share_link(
+        "tsubasa://my%20secret%40pw@edge.example.com:443?ports=443,8443&transport=udp&obfs=tls&look=quic&sni=cdn.example.com&hello=browser&paths=3&also=a.example:443,b.example:8443&via=hop-secret&fec=true&streams=false&mtu=1400&max_rate=100mbps&ip=10.0.0.2/24#Tokyo%20Tsubasa",
+    )
+    .expect("parse tsubasa share link");
+    assert_eq!(link.name, "Tokyo Tsubasa");
+    assert_eq!(link.protocol(), NodeProtocol::Tsubasa);
+    assert_eq!(link.host, "edge.example.com");
+    assert_eq!(link.port, 443);
+    let cfg = link.tsubasa().expect("tsubasa config");
+    assert_eq!(cfg.password, "my secret@pw");
+    assert_eq!(cfg.server_ports, vec![443, 8443]);
+    assert_eq!(cfg.transport.as_deref(), Some("udp"));
+    assert_eq!(cfg.obfs, Some(true));
+    assert_eq!(cfg.obfs_prefix.as_deref(), Some("tls"));
+    assert_eq!(cfg.look.as_deref(), Some("quic"));
+    assert_eq!(cfg.sni.as_deref(), Some("cdn.example.com"));
+    assert_eq!(cfg.hello.as_deref(), Some("browser"));
+    assert_eq!(cfg.paths, Some(3));
+    assert_eq!(cfg.also, vec!["a.example:443", "b.example:8443"]);
+    assert_eq!(cfg.via.as_deref(), Some("hop-secret"));
+    assert_eq!(cfg.fec, Some(true));
+    assert_eq!(cfg.streams, Some(false));
+    assert_eq!(cfg.mtu, Some(1400));
+    assert_eq!(cfg.max_rate.as_deref(), Some("100mbps"));
+    assert_eq!(cfg.ip.as_deref(), Some("10.0.0.2/24"));
+
+    // user:pass joined with ':' and legacy transport=tcp mapped to udp, obfs=none.
+    let legacy = Node::from_share_link(
+        "tsubasa://alice:s3cr3t@198.51.100.1:443?transport=tcp&obfs=none#Legacy",
+    )
+    .expect("parse user:pass tsubasa link");
+    let lcfg = legacy.tsubasa().unwrap();
+    assert_eq!(lcfg.password, "alice:s3cr3t");
+    assert_eq!(lcfg.transport.as_deref(), Some("udp"));
+    assert_eq!(lcfg.obfs, Some(false));
+    assert_eq!(lcfg.obfs_prefix.as_deref(), Some("none"));
+
+    // Error messages must NEVER echo the password or URI verbatim.
+    let secret = "ULTRA_SECRET_TSUBASA_TOKEN_999";
+    for bad_uri in [
+        format!("tsubasa://{secret}@edge.example.com:443?transport=invalid"),
+        format!("tsubasa://{secret}@edge.example.com:443?paths=99"),
+        format!("tsubasa://{secret}@edge.example.com:443?ports=443,0"),
+        format!("tsubasa://{secret}@edge.example.com:443?ports=notaport"),
+        format!("tsubasa://{secret}@edge.example.com:443?obfs=bogus"),
+        "tsubasa://edge.example.com:443?transport=udp".to_owned(),
+    ] {
+        let err = Node::from_share_link(&bad_uri).expect_err("invalid tsubasa link must fail");
+        let display = format!("{err}");
+        let debug = format!("{err:?}");
+        assert!(
+            !display.contains(secret) && !debug.contains(secret),
+            "error leaked secret for {bad_uri}: display={display} debug={debug}"
+        );
+        assert!(
+            !display.contains("tsubasa://") && !debug.contains("tsubasa://"),
+            "error echoed URI verbatim: display={display} debug={debug}"
+        );
+    }
+}

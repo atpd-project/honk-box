@@ -22,7 +22,7 @@ pub use cli_tun::{
 
 pub use protocols::{
     AnyTlsInboundConfig, NaiveInboundConfig, ShadowTlsHandshakeConfig, ShadowTlsInboundConfig,
-    SnellInboundConfig, TrustTunnelInboundConfig, WildcardSni,
+    SnellInboundConfig, TrustTunnelInboundConfig, TsubasaInboundConfig, WildcardSni,
 };
 pub use proxy::{
     MixedInboundConfig, SsInboundConfig, TrojanInboundConfig, VlessInboundConfig,
@@ -71,6 +71,8 @@ pub enum InboundType {
     Naive,
     /// TrustTunnel HTTP/2 (+ optional HTTP/3) CONNECT server.
     TrustTunnel,
+    /// Tsubasa UDP / FakeTCP server.
+    Tsubasa,
     /// Snell v4 / v6 TCP server.
     Snell,
     /// ShadowTLS v3 handshake-relay wrapper server.
@@ -104,6 +106,7 @@ impl InboundType {
             "tuic" => Some(Self::Tuic),
             "naive" => Some(Self::Naive),
             "trusttunnel" | "trust-tunnel" | "tt" => Some(Self::TrustTunnel),
+            "tsubasa" => Some(Self::Tsubasa),
             "snell" => Some(Self::Snell),
             "shadowtls" | "shadow-tls" => Some(Self::ShadowTls),
             "tun" => Some(Self::Tun),
@@ -130,6 +133,7 @@ impl InboundType {
             Self::Tuic => "tuic",
             Self::Naive => "naive",
             Self::TrustTunnel => "trusttunnel",
+            Self::Tsubasa => "tsubasa",
             Self::Snell => "snell",
             Self::ShadowTls => "shadowtls",
             Self::Tun => "tun",
@@ -295,6 +299,8 @@ pub enum InboundConfig {
     Naive(Box<NaiveInboundConfig>),
     #[serde(rename = "trusttunnel", alias = "trust-tunnel", alias = "tt")]
     TrustTunnel(Box<TrustTunnelInboundConfig>),
+    #[serde(rename = "tsubasa")]
+    Tsubasa(Box<TsubasaInboundConfig>),
     #[serde(rename = "snell")]
     Snell(Box<SnellInboundConfig>),
     #[serde(rename = "shadowtls", alias = "shadow-tls")]
@@ -336,6 +342,7 @@ impl InboundConfig {
             Self::Tuic(c) => &c.tag,
             Self::Naive(c) => &c.tag,
             Self::TrustTunnel(c) => &c.tag,
+            Self::Tsubasa(c) => &c.tag,
             Self::Snell(c) => &c.tag,
             Self::ShadowTls(c) => &c.tag,
             Self::Tun(c) => &c.tag,
@@ -391,6 +398,7 @@ impl InboundConfig {
             Self::Tuic(_) => InboundType::Tuic,
             Self::Naive(_) => InboundType::Naive,
             Self::TrustTunnel(_) => InboundType::TrustTunnel,
+            Self::Tsubasa(_) => InboundType::Tsubasa,
             Self::Snell(_) => InboundType::Snell,
             Self::ShadowTls(_) => InboundType::ShadowTls,
             Self::Tun(_) => InboundType::Tun,
@@ -414,6 +422,7 @@ impl InboundConfig {
             Self::Tuic(c) => c.listen_addr(),
             Self::Naive(c) => c.listen_addr(),
             Self::TrustTunnel(c) => c.listen_addr(),
+            Self::Tsubasa(c) => c.listen_addr(),
             Self::Snell(c) => c.listen_addr(),
             Self::ShadowTls(c) => c.listen_addr(),
             Self::Redirect(c) => c.listen_addr(),
@@ -444,6 +453,7 @@ impl InboundConfig {
             Self::Tuic(c) => &c.netns,
             Self::Naive(c) => &c.netns,
             Self::TrustTunnel(c) => &c.netns,
+            Self::Tsubasa(c) => &c.netns,
             Self::Snell(c) => &c.netns,
             Self::ShadowTls(c) => &c.netns,
             Self::Redirect(c) => &c.netns,
@@ -579,6 +589,7 @@ impl InboundConfig {
             Self::Tuic(c) => c.validate(),
             Self::Naive(c) => c.validate(),
             Self::TrustTunnel(c) => c.validate(),
+            Self::Tsubasa(c) => c.validate(),
             Self::Snell(c) => c.validate(),
             Self::ShadowTls(c) => c.validate(),
             Self::Tun(c) => c.validate(),

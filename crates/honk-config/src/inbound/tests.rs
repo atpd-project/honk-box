@@ -773,3 +773,116 @@ fn proxy_protocol_trusted_takes_addresses_and_networks() {
         assert_eq!(trusted.contains(ip.parse().unwrap()), expected, "{ip}");
     }
 }
+
+#[test]
+fn tsubasa_inbound_serde_validation_and_redaction() {
+    let json = r#"{
+        "inbounds": [
+            {
+                "type": "tsubasa",
+                "tag": "tsubasa-in",
+                "listen": ":443,:8443",
+                "password": "super-secret-inbound-pw",
+                "fec": true,
+                "streams": true,
+                "obfs_prefix": "tls",
+                "look_site": "example.com:443",
+                "mtu": 1400,
+                "max_rate": "500mbps",
+                "relay_to": "relay-secret-target:443"
+            }
+        ]
+    }"#;
+    let cfg = crate::Config::from_json_str(json).expect("parse tsubasa inbound");
+    assert_eq!(cfg.inbounds.len(), 1);
+    assert_eq!(cfg.inbounds[0].kind(), InboundType::Tsubasa);
+    cfg.inbounds[0].validate().expect("valid tsubasa inbound");
+    assert_eq!(
+        cfg.inbounds[0].listen_addr().unwrap(),
+        "0.0.0.0:443".parse().unwrap()
+    );
+    let InboundConfig::Tsubasa(t) = &cfg.inbounds[0] else {
+        panic!("expected tsubasa inbound");
+    };
+    assert_eq!(
+        t.listen_addrs().unwrap(),
+        vec![
+            "0.0.0.0:443".parse().unwrap(),
+            "0.0.0.0:8443".parse().unwrap(),
+        ]
+    );
+
+    // Debug output must redact password and relay_to.
+    let dbg = format!("{:?}", cfg.inbounds[0]);
+    assert!(!dbg.contains("super-secret-inbound-pw"));
+    assert!(!dbg.contains("relay-secret-target"));
+
+    // Multi-user + listen_ports + valid look_site variants ("", "auto", "none", ip:port).
+    for look_site in ["", "auto", "none", "127.0.0.1:443", "cdn.example.com:8443"] {
+        let inbound: InboundConfig = serde_json::from_value(serde_json::json!({
+            "type": "tsubasa",
+            "tag": "tsubasa-multi",
+            "listen": "0.0.0.0",
+            "listen_ports": ["443", "8443"],
+            "users": [
+                { "name": "alice", "password": "pw1" },
+                { "name": "bob", "password": "pw2" }
+            ],
+            "look_site": look_site
+        }))
+        .expect("parse multi-user tsubasa inbound");
+        inbound
+            .validate()
+            .unwrap_or_else(|e| panic!("look_site={look_site:?} should pass: {e}"));
+    }
+
+    // Missing password and users fails closed.
+    let no_creds: InboundConfig = serde_json::from_value(serde_json::json!({
+        "type": "tsubasa",
+        "tag": "tsubasa-nocred",
+        "listen": "0.0.0.0:443"
+    }))
+    .unwrap();
+    assert!(no_creds.validate().is_err());
+
+    // Invalid look_site fails closed.
+    for bad_site in [
+        "not-a-host-port",
+        "example.com:0",
+        "https://example.com:443",
+    ] {
+        let bad: InboundConfig = serde_json::from_value(serde_json::json!({
+            "type": "tsubasa",
+            "tag": "tsubasa-bad-site",
+            "listen": "0.0.0.0:443",
+            "password": "pw",
+            "look_site": bad_site
+        }))
+        .unwrap();
+        assert!(
+            bad.validate().is_err(),
+            "bad look_site={bad_site:?} must fail"
+        );
+    }
+
+    // Invalid obfs_prefix or mtu fails closed.
+    let bad_obfs: InboundConfig = serde_json::from_value(serde_json::json!({
+        "type": "tsubasa",
+        "tag": "tsubasa-bad-obfs",
+        "listen": "0.0.0.0:443",
+        "password": "pw",
+        "obfs_prefix": "http"
+    }))
+    .unwrap();
+    assert!(bad_obfs.validate().is_err());
+
+    let bad_mtu: InboundConfig = serde_json::from_value(serde_json::json!({
+        "type": "tsubasa",
+        "tag": "tsubasa-bad-mtu",
+        "listen": "0.0.0.0:443",
+        "password": "pw",
+        "mtu": 200
+    }))
+    .unwrap();
+    assert!(bad_mtu.validate().is_err());
+}
