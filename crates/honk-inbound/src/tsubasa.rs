@@ -47,6 +47,35 @@ fn build_server_config(cfg: &TsubasaInboundConfig) -> anyhow::Result<ServerConfi
         users.push((name, u.credential));
     }
 
+    if cfg.streams == Some(false) {
+        anyhow::bail!(
+            "tsubasa inbound '{}': 'streams: false' is not supported yet",
+            cfg.tag
+        );
+    }
+    if let Some(look_site) = cfg
+        .look_site
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+    {
+        anyhow::bail!(
+            "tsubasa inbound '{}': 'look_site' ('{look_site}') is not supported yet",
+            cfg.tag
+        );
+    }
+    for (field, value) in [
+        ("max_rate", cfg.max_rate.as_deref()),
+        ("relay_to", cfg.relay_to.as_deref()),
+    ] {
+        if value.map(str::trim).is_some_and(|v| !v.is_empty()) {
+            anyhow::bail!(
+                "tsubasa inbound '{}': option '{field}' is not supported yet",
+                cfg.tag
+            );
+        }
+    }
+
     let mut server_cfg = ServerConfig::new(users);
     if let Some(raw) = cfg.obfs_prefix.as_deref() {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -266,30 +295,21 @@ async fn handle_udp_datagram(
     };
 
     let uplink = async {
-        loop {
-            match tokio::time::timeout(UDP_BRIDGE_IDLE_TIMEOUT, datagram.recv()).await {
-                Ok(Ok(pkt)) => {
-                    if transport.send_packet(&pkt).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Err(_)) | Err(_) => break,
+        while let Ok(Ok(pkt)) = tokio::time::timeout(UDP_BRIDGE_IDLE_TIMEOUT, datagram.recv()).await
+        {
+            if transport.send_packet(&pkt).await.is_err() {
+                break;
             }
         }
     };
 
     let downlink = async {
         let mut buf = vec![0u8; 65536];
-        loop {
-            match tokio::time::timeout(UDP_BRIDGE_IDLE_TIMEOUT, transport.recv_packet(&mut buf))
-                .await
-            {
-                Ok(Ok((n, _src))) => {
-                    if datagram.send(&buf[..n]).await.is_err() {
-                        break;
-                    }
-                }
-                Ok(Err(_)) | Err(_) => break,
+        while let Ok(Ok((n, _src))) =
+            tokio::time::timeout(UDP_BRIDGE_IDLE_TIMEOUT, transport.recv_packet(&mut buf)).await
+        {
+            if datagram.send(&buf[..n]).await.is_err() {
+                break;
             }
         }
     };
@@ -465,8 +485,47 @@ mod tests {
         assert_eq!(&ubuf[..n], udp_payload);
         assert_eq!(src, udp_echo_addr);
 
-        handler.close_all().await;
+        drop(handler);
         shutdown_tx.trigger();
         let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    }
+
+    #[test]
+    fn prevalidate_fails_closed_on_unsupported_fields() {
+        let base = || TsubasaInboundConfig {
+            tag: "tsubasa-in".to_owned(),
+            listen: Some("127.0.0.1:443".to_owned()),
+            password: Some("secret".to_owned()),
+            ..Default::default()
+        };
+
+        assert!(prevalidate(&base()).is_ok());
+
+        let mut ok_none_look = base();
+        ok_none_look.look_site = Some("none".to_owned());
+        ok_none_look.streams = Some(true);
+        assert!(prevalidate(&ok_none_look).is_ok());
+
+        type Case = (&'static str, fn(&mut TsubasaInboundConfig));
+        let cases: &[Case] = &[
+            ("streams=false", |c| c.streams = Some(false)),
+            ("look_site=example.com:443", |c| {
+                c.look_site = Some("example.com:443".to_owned())
+            }),
+            ("look_site=auto", |c| c.look_site = Some("auto".to_owned())),
+            ("max_rate", |c| c.max_rate = Some("100mbps".to_owned())),
+            ("relay_to", |c| c.relay_to = Some("1.2.3.4:443".to_owned())),
+        ];
+
+        for &(label, mutate) in cases {
+            let mut cfg = base();
+            mutate(&mut cfg);
+            let err = prevalidate(&cfg)
+                .expect_err(&format!("expected fail-closed rejection for {label}"));
+            assert!(
+                err.to_string().contains("not supported"),
+                "unexpected error for {label}: {err}"
+            );
+        }
     }
 }

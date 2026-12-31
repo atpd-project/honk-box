@@ -190,6 +190,31 @@ async fn udp_datagram_echo_and_oversized_fragmentation() {
 }
 
 #[tokio::test]
+async fn tcp_then_udp_on_same_session() {
+    let server_cfg = ServerConfig::new(vec![("alice".into(), "shared-tcp-udp".into())]);
+    let (addr, shutdown, _obs_rx) = spawn_echo_server(server_cfg).await;
+    let client_cfg = ClientConfig::new(addr, "shared-tcp-udp");
+    let client = TsubasaClient::new(client_cfg, Arc::new(DefaultUdpSocketFactory));
+
+    let mut s = client.open_tcp("198.51.100.10:443").await.unwrap();
+    s.write_all(b"tcp-first").await.unwrap();
+    let mut buf = [0u8; 9];
+    s.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"tcp-first");
+
+    let dgram = client.open_udp("198.51.100.10:53").await.unwrap();
+    dgram.send(b"udp-second").await.unwrap();
+    let reply = tokio::time::timeout(Duration::from_secs(5), dgram.recv())
+        .await
+        .expect("udp recv timeout")
+        .expect("udp recv ok");
+    assert_eq!(&reply[..], b"udp-second");
+
+    client.close().await;
+    shutdown.cancel();
+}
+
+#[tokio::test]
 async fn multi_user_auth_wrong_password_silent_drop_and_metadata_ssrf_guard() {
     assert!(is_blocked_metadata_ip("169.254.169.254".parse().unwrap()));
     assert!(!is_blocked_metadata_ip("8.8.8.8".parse().unwrap()));

@@ -42,6 +42,8 @@ const MAX_IN_FLIGHT: usize = 64;
 const MAX_TX_BURST: usize = 24;
 const MAX_RECENT_TX_STRIPES: usize = 64;
 const MAX_RX_STRIPES: usize = 128;
+const MAX_EARLY_DGRAM_STREAMS: usize = 16;
+const MAX_EARLY_DGRAMS_PER_STREAM: usize = 8;
 
 /// Shared connection-wide send flow-control window (`id = 0` `MAXDATA`).
 pub(crate) struct ConnSendWindow {
@@ -236,6 +238,7 @@ impl StreamMux {
             accept_tx,
             tcp_streams: HashMap::new(),
             udp_streams: HashMap::new(),
+            pending_early_dgrams: HashMap::new(),
             tx_next_pn: 1,
             tx_dgram_seq: 0,
             unacked: BTreeMap::new(),
@@ -404,6 +407,8 @@ pub struct MuxDriver {
     accept_tx: Option<mpsc::UnboundedSender<AcceptedFlow>>,
     tcp_streams: HashMap<u64, Arc<Mutex<StreamState>>>,
     udp_streams: HashMap<u64, UdpStreamEntry>,
+    /// Bounded buffer for §5.13 `OuterFrame::Data` datagrams arriving before their `OPEN` frame.
+    pending_early_dgrams: HashMap<u64, Vec<Vec<u8>>>,
     tx_next_pn: u64,
     tx_dgram_seq: u32,
     unacked: BTreeMap<u64, UnackedPacket>,
@@ -697,6 +702,7 @@ impl MuxDriver {
             u.closed.store(true, Ordering::Release);
             let _ = u.tx.send(Err(Error::Closed));
         }
+        self.pending_early_dgrams.clear();
     }
 
     fn on_stream_packet(&mut self, raw: &[u8]) -> Result<(), Error> {
@@ -877,6 +883,11 @@ impl MuxDriver {
                             rx: tokio::sync::Mutex::new(rx_rx),
                             closed,
                         };
+                        if let Some(early) = self.pending_early_dgrams.remove(&id) {
+                            for raw in early {
+                                self.deliver_datagram(id, &raw);
+                            }
+                        }
                         if let Some(accept_tx) = &self.accept_tx {
                             let _ = accept_tx.send(AcceptedFlow::Udp {
                                 target: udp_target.to_string(),
@@ -954,10 +965,18 @@ impl MuxDriver {
     }
 
     fn deliver_datagram(&mut self, stream_id: u64, raw: &[u8]) {
-        if let Some(entry) = self.udp_streams.get_mut(&stream_id)
-            && let Some(complete) = entry.reassembler.push(raw)
+        if let Some(entry) = self.udp_streams.get_mut(&stream_id) {
+            if let Some(complete) = entry.reassembler.push(raw) {
+                let _ = entry.tx.send(Ok(complete));
+            }
+        } else if !self.tcp_streams.contains_key(&stream_id)
+            && (self.pending_early_dgrams.contains_key(&stream_id)
+                || self.pending_early_dgrams.len() < MAX_EARLY_DGRAM_STREAMS)
         {
-            let _ = entry.tx.send(Ok(complete));
+            let queue = self.pending_early_dgrams.entry(stream_id).or_default();
+            if queue.len() < MAX_EARLY_DGRAMS_PER_STREAM {
+                queue.push(raw.to_vec());
+            }
         }
     }
 
