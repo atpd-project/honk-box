@@ -442,7 +442,7 @@ jobs:
           echo "CARGO_TARGET_${arch_upper}_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all --all-targets --features honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-box/tsubasa,honk-native-api/mcp,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-core/tsubasa -- -D warnings
-      - run: cargo clippy --locked -p honk-box -p honk-core -p honk-clash-api --no-deps --all-targets --features honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-box/tsubasa,honk-core/ebpf,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-core/tsubasa,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api -- -D warnings
+      - run: cargo clippy --locked -p honk-box -p honk-core -p honk-sing-api -p honk-clash-api --no-deps --all-targets --features honk-box/ebpf,honk-box/clash_api,honk-box/v2ray_api,honk-box/jemalloc,honk-box/mcp,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-box/tailscale,honk-box/tsubasa,honk-core/ebpf,honk-core/udp_bench,honk-core/dns_bench,honk-core/quic,honk-core/naive_outbound,honk-core/wireguard,honk-core/cloudflared,honk-core/grpc,honk-core/reality,honk-core/acme,honk-core/tailscale,honk-core/tsubasa,honk-clash-api/clash_api,honk-clash-api/ebpf,honk-clash-api/v2ray_api -- -D warnings
       - name: Write lint CI report
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -1380,6 +1380,15 @@ jobs:
       - if: ${{ matrix.lane == 'boundaries' }}
         name: Test minimal feature acceptance (issue #362)
         run: cargo test --locked -p honk-box --no-default-features --test feature_acceptance_test
+      # The workspace run unifies clash_api into honk-sing-api; here it is off.
+      - if: ${{ matrix.lane == 'boundaries' }}
+        name: Test services[type=api] without the Clash API (issue #364)
+        run: |
+          set -euo pipefail
+          cargo test --locked -p honk-sing-api --no-default-features --features v2ray_api
+          name=an_api_service_alone_serves_grpc_and_dashboard_without_clash_api
+          test "$(cargo test --locked -p honk-box --no-default-features --features v2ray_api --test feature_acceptance_test "$name" -- --exact --list --format terse)" = "$name: test"
+          cargo test --locked -p honk-box --no-default-features --features v2ray_api --test feature_acceptance_test "$name" -- --exact
       - if: ${{ matrix.lane == 'boundaries' }}
         uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
@@ -1508,11 +1517,11 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci `
             -p honk-box -p honk-config -p honk-platform -p honk-netstack -p honk-tun `
-            -p honk-transport -p honk-router -p honk-core -p honk-native-api -p honk-clash-api `
+            -p honk-transport -p honk-router -p honk-core -p honk-native-api -p honk-sing-api -p honk-clash-api `
             --no-default-features `
             --features honk-box/clash_api,honk-box/tailscale,honk-box/quic,honk-box/naive_outbound,honk-box/wireguard,honk-box/cloudflared,honk-box/grpc,honk-box/reality,honk-box/acme,honk-native-api/mcp `
             --lib --bins --tests `
-            -E 'package(honk-box) | package(honk-native-api) | package(honk-clash-api) | ((package(honk-config) | package(honk-platform) | package(honk-netstack) | package(honk-tun) | package(honk-core)) & kind(lib)) | (package(honk-transport) & kind(lib) & test(system_dns::)) | (package(honk-router) & kind(lib) & test(srs_mmap::))'
+            -E 'package(honk-box) | package(honk-native-api) | package(honk-sing-api) | package(honk-clash-api) | ((package(honk-config) | package(honk-platform) | package(honk-netstack) | package(honk-tun) | package(honk-core)) & kind(lib)) | (package(honk-transport) & kind(lib) & test(system_dns::)) | (package(honk-router) & kind(lib) & test(srs_mmap::))'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # Deliberately separate unification: the no-features portable surface.

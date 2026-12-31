@@ -428,3 +428,71 @@ fn clash_api_non_controller_field_fails_closed_without_clash_api_feature() {
         "clash_api error must mention 'rebuild with --features clash_api': {text}"
     );
 }
+
+#[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+#[test]
+fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
+    let port = free_port();
+    let directory = tempfile::tempdir().unwrap();
+    let dashboard = directory.path().join("data/dashboard");
+    let config = directory.path().join("config.json");
+    let log = directory.path().join("log");
+    std::fs::write(
+        &config,
+        serde_json::json!({
+            "services": [{
+                "type": "api",
+                "listen": "127.0.0.1",
+                "listen_port": port,
+                "dashboard": { "enabled": true }
+            }],
+            "route": { "final": "direct" },
+            "experimental": { "runtime": { "data_dir": directory.path().join("data") } }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&dashboard).unwrap();
+    std::fs::write(dashboard.join("index.html"), "honk-dashboard-page").unwrap();
+    let output = std::fs::File::create(&log).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
+        .arg("--config")
+        .arg(&config)
+        .env("HONK_RUNTIME_DIR", directory.path())
+        .stdin(Stdio::null())
+        .stderr(output.try_clone().unwrap())
+        .stdout(output)
+        .spawn()
+        .unwrap();
+    let call = |request: &[u8]| -> std::io::Result<String> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.write_all(request)?;
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply)?;
+        Ok(String::from_utf8_lossy(&reply).into_owned())
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut version = None;
+    while version.is_none() && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        // The five trailing zero bytes are an empty gRPC message.
+        version = call(b"POST /daemon.StartedService/GetVersion HTTP/1.0\r\nhost: 127.0.0.1\r\ncontent-type: application/grpc-web+proto\r\ncontent-length: 5\r\n\r\n\0\0\0\0\0").ok();
+        if version.is_none() {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let page = call(b"GET /dashboard/ HTTP/1.0\r\nhost: 127.0.0.1\r\n\r\n");
+    let proxies = call(b"GET /proxies HTTP/1.0\r\nhost: 127.0.0.1\r\n\r\n");
+    let _ = child.kill();
+    child.wait().unwrap();
+    let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
+    let version = version.unwrap_or_else(|| panic!("the api service did not answer: {log}"));
+    assert!(
+        version.contains("honk ") && version.contains("grpc-status: 0"),
+        "{version}\n{log}"
+    );
+    let page = page.unwrap();
+    assert!(page.contains("honk-dashboard-page"), "{page}\n{log}");
+    let proxies = proxies.unwrap();
+    assert!(!proxies.contains("\"proxies\""), "{proxies}\n{log}");
+}
