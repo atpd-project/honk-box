@@ -8,6 +8,7 @@ mod dashboard;
 mod grpc;
 mod proto;
 mod service;
+mod websocket;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -227,6 +228,11 @@ async fn to_dashboard() -> Response {
 }
 
 async fn handle(State(api): State<Arc<Api>>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    if let Some(response) = websocket::open(&api, &mut parts).await {
+        return response;
+    }
+    let request = Request::from_parts(parts, body);
     let wire = Wire::of(request.headers()).filter(|_| request.method() == Method::POST);
     match wire {
         Some(wire) => wire.respond(api.answer(wire, request).await),
@@ -245,20 +251,24 @@ impl Api {
             parts.headers.entry(header::HOST).or_insert(host);
         }
         self.admit(&parts.headers)?;
+        let body = axum::body::to_bytes(body, MAX_REQUEST)
+            .await
+            .map_err(|_| Status::new(Code::InvalidArgument, "invalid request body"))?;
+        self.call(parts.uri.path(), &wire.message(body)?).await
+    }
+
+    async fn call(&self, path: &str, message: &[u8]) -> Result<grpc::Messages, Status> {
         // Open connections outlive the listener.
         if self.stopped.has_changed().is_err() {
             return Err(Status::new(Code::Unavailable, "the api service stopped"));
         }
-        let body = axum::body::to_bytes(body, MAX_REQUEST)
-            .await
-            .map_err(|_| Status::new(Code::InvalidArgument, "invalid request body"))?;
-        let messages = self
-            .service
-            .answer(parts.uri.path(), &wire.message(body)?)
-            .await?;
+        let messages = self.service.answer(path, message).await?;
+        Ok(messages.take_until(self.stopped().boxed()).boxed())
+    }
+
+    fn stopped(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut stopped = self.stopped.clone();
-        let stopped = async move { while stopped.changed().await.is_ok() {} };
-        Ok(messages.take_until(stopped.boxed()).boxed())
+        async move { while stopped.changed().await.is_ok() {} }
     }
 
     fn admit(&self, headers: &HeaderMap) -> Result<(), Status> {
@@ -272,18 +282,22 @@ impl Api {
                 "an api service without a secret answers only this machine; to use it from another site, set its secret or list the site in access_control_allow_origin",
             ));
         }
+        self.check_secret(
+            headers
+                .get(header::AUTHORIZATION)
+                .map(HeaderValue::as_bytes),
+        )
+    }
+
+    fn check_secret(&self, authorization: Option<&[u8]>) -> Result<(), Status> {
         if self.secret.is_empty() {
             return Ok(());
         }
         let refused = |message| Status::new(Code::Unauthenticated, message);
-        let authorization = headers
-            .get(header::AUTHORIZATION)
-            .ok_or_else(|| refused("missing authorization"))?;
         authorization
-            .to_str()
-            .ok()
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .filter(|token| constant_time_eq(token.as_bytes(), self.secret.as_bytes()))
+            .ok_or_else(|| refused("missing authorization"))?
+            .strip_prefix(b"Bearer ")
+            .filter(|token| constant_time_eq(token, self.secret.as_bytes()))
             .map(|_| ())
             .ok_or_else(|| refused("invalid authorization"))
     }

@@ -5,11 +5,14 @@ use tokio::net::TcpStream;
 
 use super::*;
 
+mod websocket;
+
 const SERVICE: &str = "/daemon.StartedService";
 
 struct Running {
     addr: SocketAddr,
     listeners: Listeners,
+    engine: Engine,
     _data: tempfile::TempDir,
 }
 
@@ -41,6 +44,7 @@ async fn start(mut service: Value) -> Running {
     Running {
         addr,
         listeners,
+        engine,
         _data: data,
     }
 }

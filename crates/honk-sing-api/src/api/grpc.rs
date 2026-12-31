@@ -41,7 +41,7 @@ impl Status {
         }
     }
 
-    fn headers(&self) -> HeaderMap {
+    pub fn headers(&self) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert("grpc-status", HeaderValue::from(self.code as u16));
         if !self.message.is_empty() {
@@ -107,7 +107,7 @@ impl Wire {
         Ok(message)
     }
 
-    fn frame(self, flag: u8, content: &[u8]) -> Bytes {
+    pub fn frame(self, flag: u8, content: &[u8]) -> Bytes {
         let mut frame = Vec::with_capacity(5 + content.len());
         frame.push(flag);
         frame.extend_from_slice(&(content.len() as u32).to_be_bytes());
@@ -123,14 +123,19 @@ impl Wire {
         if self == Self::Grpc {
             return Frame::trailers(headers);
         }
+        Frame::data(self.metadata(&headers))
+    }
+
+    /// The frame in which gRPC-Web carries headers or trailers.
+    pub fn metadata(self, headers: &HeaderMap) -> Bytes {
         let mut lines = Vec::new();
-        for (name, value) in &headers {
+        for (name, value) in headers {
             lines.extend_from_slice(name.as_str().as_bytes());
             lines.extend_from_slice(b": ");
             lines.extend_from_slice(value.as_bytes());
             lines.extend_from_slice(b"\r\n");
         }
-        Frame::data(self.frame(0x80, &lines))
+        self.frame(0x80, &lines)
     }
 
     pub fn respond(self, answer: Result<Messages, Status>) -> Response {
