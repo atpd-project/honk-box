@@ -25,6 +25,10 @@ use crate::multipath::{PathId, PathManager, PathRole, PathStatus, WeightedBandwi
 use crate::mux::{AcceptedFlow, RESET_NOT_GIVEN, StreamMux};
 use crate::stream::TsubasaStream;
 
+/// Each handshake retry leaves a session the client never uses. Four default keepalive intervals
+/// are enough for a client that did pick the session but has nothing to send yet.
+const UNCONFIRMED_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// An incoming stream or datagram flow accepted by [`TsubasaServer`].
 #[derive(Debug)]
 pub enum IncomingStream {
@@ -45,6 +49,8 @@ pub enum IncomingStream {
 struct SessionSlot {
     user: String,
     path_peers: [Option<SocketAddr>; MAX_PATHS],
+    /// A packet under this session's keys has arrived, so the client has our handshake response.
+    confirmed: bool,
     last_activity: Instant,
     pkt_tx: mpsc::Sender<(Vec<u8>, SocketAddr, usize)>,
     shutdown: CancellationToken,
@@ -63,16 +69,16 @@ impl ServerState {
         }
         if let Some(&owner_sid) = self.by_peer.get(&peer)
             && owner_sid != sid
-            && self
-                .sessions
-                .get(&owner_sid)
-                .is_some_and(|s| !s.shutdown.is_cancelled())
+            && let Some(owner) = self.sessions.get(&owner_sid)
+            && !owner.shutdown.is_cancelled()
+            && (owner.confirmed || self.sessions.get(&sid).is_none_or(|s| s.user != owner.user))
         {
             return false;
         }
         let Some(slot) = self.sessions.get_mut(&sid) else {
             return false;
         };
+        slot.confirmed = true;
         let old_peer = slot.path_peers[path_idx];
         slot.path_peers[path_idx] = Some(peer);
         if let Some(old) = old_peer
@@ -224,9 +230,14 @@ async fn serve_socket<F, Fut>(
                 let datagram = buf[..n].to_vec();
 
                 // 1. Fast-path: check if peer or packet session ID maps to an existing active session.
+                // Until a session is confirmed its peer may still be retrying the handshake, and
+                // may pick any of our responses, so only the packet's own session ID counts.
                 let existing_tx = {
                     let mut st = state.lock();
-                    let sid_opt = st.by_peer.get(&peer).copied().or_else(|| {
+                    let peer_sid = st.by_peer.get(&peer).copied();
+                    let peer_sid = peer_sid
+                        .filter(|sid| st.sessions.get(sid).is_some_and(|s| s.confirmed));
+                    let sid_opt = peer_sid.or_else(|| {
                         if datagram.len() >= 4 {
                             let cand = u32::from_be_bytes([
                                 datagram[0],
@@ -302,6 +313,7 @@ async fn serve_socket<F, Fut>(
                             SessionSlot {
                                 user: user.clone(),
                                 path_peers,
+                                confirmed: false,
                                 last_activity: Instant::now(),
                                 pkt_tx,
                                 shutdown: sess_shutdown.clone(),
@@ -368,6 +380,7 @@ async fn run_server_session<F, Fut>(
 
     let now = Instant::now();
     let mut path_endpoints: [Option<(usize, SocketAddr)>; MAX_PATHS] = [None; MAX_PATHS];
+    let mut confirmed = false;
     let mut last_tx_counters = [0u64; MAX_PATHS];
     let mut path_mgr = PathManager::new(Box::new(WeightedBandwidthScheduler::new()));
     path_endpoints[0] = Some((initial_sock_idx, link.peer_addr));
@@ -411,14 +424,15 @@ async fn run_server_session<F, Fut>(
                         let rx_idx = usize::from(rx_path);
                         let now = Instant::now();
                         if rx_idx < MAX_PATHS {
-                            let is_new_peer =
-                                path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
+                            let is_new_peer = !confirmed
+                                || path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
                             let peer_allowed = if is_new_peer {
                                 server_state.lock().register_peer(sid, rx_idx, peer)
                             } else {
                                 true
                             };
                             if peer_allowed {
+                                confirmed = true;
                                 path_endpoints[rx_idx] = Some((sock_idx, peer));
                                 if rx_path == 0 {
                                     link.peer_addr = peer;
@@ -578,7 +592,12 @@ async fn run_server_session<F, Fut>(
             _ = wake.notified() => {}
 
             _ = tick.tick() => {
-                if link.last_activity.elapsed() >= config.idle_timeout {
+                let idle_timeout = if confirmed {
+                    config.idle_timeout
+                } else {
+                    config.idle_timeout.min(UNCONFIRMED_TIMEOUT)
+                };
+                if link.last_activity.elapsed() >= idle_timeout {
                     break;
                 }
             }
@@ -686,6 +705,7 @@ mod tests {
                 SessionSlot {
                     user: "alice".to_owned(),
                     path_peers,
+                    confirmed: true,
                     last_activity: Instant::now(),
                     pkt_tx,
                     shutdown: CancellationToken::new(),
@@ -711,6 +731,20 @@ mod tests {
         assert!(st.register_peer(2, 1, p1));
         assert_eq!(st.by_peer.get(&p1), Some(&2));
         assert_eq!(st.sessions[&2].path_peers[1], Some(p1));
+    }
+
+    #[test]
+    fn unconfirmed_session_yields_its_peer_to_the_same_user_only() {
+        let p1: SocketAddr = "127.0.0.1:40001".parse().unwrap();
+        let p2: SocketAddr = "127.0.0.1:40002".parse().unwrap();
+        let mut st = make_state_with_sessions(&[(1, p2), (2, p1)]);
+        st.sessions.get_mut(&2).unwrap().confirmed = false;
+
+        st.sessions.get_mut(&1).unwrap().user = "bob".to_owned();
+        assert!(!st.register_peer(1, 0, p1));
+        st.sessions.get_mut(&1).unwrap().user = "alice".to_owned();
+        assert!(st.register_peer(1, 0, p1));
+        assert_eq!(st.by_peer.get(&p1), Some(&1));
     }
 
     #[test]
