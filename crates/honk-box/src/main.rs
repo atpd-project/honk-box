@@ -718,6 +718,8 @@ async fn run_userspace_daemon(
     if let Some(v2ray_api) = honk_sing_api::component(&cfg, Arc::clone(&core))? {
         box_rt.register_component(v2ray_api);
     }
+    #[cfg(unix)]
+    let mut native_reload = None;
     if let Some(obs) = native_observation
         && let Some(native_api) = honk_native_api::gateway::UnifiedNativeApiComponent::from_engine(
             &cfg,
@@ -733,7 +735,12 @@ async fn run_userspace_daemon(
             Some(db) => native_api.with_db(db),
             None => native_api,
         };
-        box_rt.register_component(Arc::new(native_api.with_cli_tun(daemon.cli_tun.clone())));
+        let native_api = Arc::new(native_api.with_cli_tun(daemon.cli_tun.clone()));
+        #[cfg(unix)]
+        {
+            native_reload = Some(Arc::clone(&native_api));
+        }
+        box_rt.register_component(native_api);
     }
     let bypass_snapshot = StartupBypassSnapshot::new();
     if daemon.tun && daemon.auto_route {
@@ -768,6 +775,16 @@ async fn run_userspace_daemon(
                 _ = sigint.recv() => break,
                 _ = sigterm.recv() => break,
                 _ = sighup.recv() => {
+                    if let Some(native_api) = &native_reload {
+                        if !native_api.request_sighup() {
+                            tracing::warn!("SIGHUP reload refused: the configuration service is unavailable or busy");
+                        }
+                        continue;
+                    }
+                    if daemon.store == launch::ConfigStoreArg::Db {
+                        tracing::warn!("SIGHUP reload refused: the configuration db needs the native API");
+                        continue;
+                    }
                     match honk_core::configuration::load_and_prepare_file_reload(
                         &daemon.config_path,
                         daemon.cli_tun.as_ref(),

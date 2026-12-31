@@ -49,7 +49,7 @@ In file mode on Unix, omitting `-c`/`-C` defaults to `/etc/honk/config.json`. On
 
 With `--store db` on all platforms, a single explicit `-c`/`--config <file>` path is required (`-C`/`--config-directory`, `-D`/`--directory` alone, multiple `-c` paths, and `stdin` are rejected). The file is read only while the db is empty, or by an API import. `mode`, `proxy`, and `delay` also read this path in file mode.
 
-`reload` reads it only to find the running instance. That instance reloads its own startup path.
+`reload` reads it only to find the running instance. That instance reloads [what it runs from](#reload).
 
 ### --log-file
 
@@ -194,6 +194,8 @@ Finds the running instance through its lock file, reads the PID from it and send
 | Without it: no `ebpf` inbound, or `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
 `<data-dir>` is `--data-dir` if given, otherwise `data_dir` of the `-c` file. Pass `reload` the same `--data-dir` and `-c` as the instance. Give each instance without the kernel datapath its own data directory: of two that share one, `reload` finds only the first. If no such instance holds the lock, `reload` tries `/run/honk-core.lock` too, unless `--mock-ebpf` is given. It prints the lock file it used. If the lock file cannot be created, the instance logs a warning and runs without it.
+
+The instance reloads its own `-c` file, or the active revision with `--store db`.
 
 It reports successful signal delivery only. The running process later logs `applied` or `rejected`. An applied reload that changes routing rules, groups or nodes [closes the affected connections](../design/control-plane.md#connections-after-a-reload).
 

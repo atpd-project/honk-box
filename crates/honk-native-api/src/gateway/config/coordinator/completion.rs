@@ -84,7 +84,7 @@ pub(super) fn record_failure(completion: &ActivationCompletion) -> (&'static str
     }
 }
 
-#[cfg(all(unix, feature = "ebpf"))]
+#[cfg(unix)]
 pub(super) fn log_sighup(completion: ActivationCompletion) {
     match completion {
         Ok(outcome) => tracing::info!(generation = outcome.generation(), "SIGHUP reload applied"),

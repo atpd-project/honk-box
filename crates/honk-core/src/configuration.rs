@@ -150,9 +150,23 @@ impl Activation {
                 let (tx, rx) = oneshot::channel();
                 tokio::spawn(async move {
                     let sources = request.sources;
-                    let res = core
-                        .reload_config(request.candidate, request.diagnostics)
-                        .await;
+                    let mut candidate = request.candidate;
+                    let prepared = async {
+                        crate::box_runtime::admit_compiled_features(&candidate)?;
+                        honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut candidate)
+                            .await
+                    }
+                    .await;
+                    let res = match prepared {
+                        Ok(()) => core
+                            .reload_config(candidate, request.diagnostics)
+                            .await
+                            .inspect_err(|error| tracing::warn!(%error, "reload rejected")),
+                        Err(error) => {
+                            tracing::warn!(%error, "reload rejected: failed to prepare");
+                            Ok(ReloadOutcome::Rejected)
+                        }
+                    };
                     if let Ok(outcome) = res
                         && let Some(generation) = outcome.generation()
                         && let Some(obs) = core.observation()

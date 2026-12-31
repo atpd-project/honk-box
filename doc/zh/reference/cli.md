@@ -49,7 +49,7 @@ Unix 文件模式下，省略 `-c`/`-C` 时默认读取 `/etc/honk/config.json`�
 
 所有平台的 `--store db` 模式都必须传递单个显式 `-c`/`--config <file>` 路径（拒绝 `-C`/`--config-directory`、仅传 `-D`/`--directory`、多个 `-c` 路径以及 `stdin`）。该文件只在数据库为空或由 API 导入配置时读取。文件模式下，`mode`、`proxy` 和 `delay` 也读这个路径。
 
-`reload` 只用它来查找运行中的实例；该实例按启动时用的路径执行 reload。
+`reload` 只用它来查找运行中的实例；该实例重载的内容见 [`reload`](#reload)。
 
 ### --log-file
 
@@ -186,6 +186,8 @@ honk-box reload
 | 没有内核数据面：没有 `ebpf` 入站，或使用 `--mock-ebpf` | `<data-dir>/run/honk-userspace.lock` |
 
 指定了 `--data-dir` 时，`<data-dir>` 取其值，否则取 `-c` 文件中的 `data_dir`。执行 `reload` 时，`--data-dir` 和 `-c` 要与该实例相同。没有内核数据面的实例应各用自己的数据目录：两个实例共用一个目录时，`reload` 只能找到先启动的那个。如果没有这样的实例持有锁，`reload` 还会尝试 `/run/honk-core.lock`，除非指定了 `--mock-ebpf`。命令会输出所用的锁文件。无法创建锁文件时，实例记录一条 warning，并在没有锁的情况下运行。
+
+实例重载自己的 `-c` 文件；使用 `--store db` 时重载当前生效的修订。
 
 只报告信号送达成功；运行中的进程随后记录 `applied` 或 `rejected`。改动了路由规则、组或节点的 reload 生效后，会[关闭受影响的连接](../design/control-plane.md#reload-之后的连接)。
 

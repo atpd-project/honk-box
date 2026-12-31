@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::*;
 use honk_config::sources::LoadedConfig;
-#[cfg(all(unix, feature = "ebpf"))]
+#[cfg(unix)]
 use honk_core::configuration::ActivationFailure;
 use honk_core::configuration::{Activation, ActivationRequest};
 #[cfg(all(unix, feature = "ebpf"))]
@@ -210,7 +210,7 @@ impl Worker {
                 | Work::ActivateRevision { reservation, .. } => {
                     self.service.operations.reject(&reservation.id, error);
                 }
-                #[cfg(all(unix, feature = "ebpf"))]
+                #[cfg(unix)]
                 Work::Sighup { .. } => tracing::warn!("SIGHUP refused while engine is not running"),
                 _ => unreachable!("excluded non-activation work"),
             }
@@ -390,7 +390,7 @@ impl Worker {
                     }
                 }
             }
-            #[cfg(all(unix, feature = "ebpf"))]
+            #[cfg(unix)]
             Work::Sighup { answer } => match self.load().await {
                 Ok((candidate, sources, diagnostics)) => {
                     honk_config::diagnostic::report_detailed_diagnostics(&diagnostics);
