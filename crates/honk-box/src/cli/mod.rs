@@ -687,7 +687,7 @@ mod tests {
 
     #[test]
     fn protocol_crate_versions_are_populated() {
-        assert_eq!(protocol_versions::PROTOCOL_CRATES.len(), 17);
+        assert_eq!(protocol_versions::PROTOCOL_CRATES.len(), 18);
         for p in protocol_versions::PROTOCOL_CRATES {
             assert!(
                 p.name.starts_with("honk-proto-"),
