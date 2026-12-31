@@ -119,6 +119,7 @@ pub async fn spawn(
                 cfg.tag
             )
         })?;
+        honk_tsubasa::tune_udp_socket(&sock);
         bound_addrs.push(sock.local_addr().unwrap_or(addr));
         sockets.push(Arc::new(sock));
     }

@@ -27,20 +27,20 @@ pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
 use crate::mux_wire::{
-    RESET_STOPPED, encode_report_only, frame_approx_len, queue_udp_reset, remove_sending,
+    RESET_STOPPED, RxStripe, encode_report_only, frame_approx_len, queue_udp_reset, remove_sending,
+    stripe_proactive_repairs, stripe_reactive_repairs,
 };
-use crate::resend::ResendTimer;
+use crate::resend::{MAX_RTO, ResendTimer};
 use crate::stream::{StreamState, TsubasaStream};
 
-const STRIPE_MAX_PACKETS: usize = 8;
+const STRIPE_MAX_PACKETS: usize = 24;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
-const TALLY_INTERVAL: Duration = Duration::from_millis(20);
-const GAP_SETTLE_WAIT: Duration = Duration::from_millis(25);
+const TALLY_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HIGH_MARKS: usize = 4096;
-const MAX_IN_FLIGHT: usize = 64;
-const MAX_TX_BURST: usize = 24;
-const MAX_RECENT_TX_STRIPES: usize = 64;
-const MAX_RX_STRIPES: usize = 128;
+const MAX_IN_FLIGHT: usize = 2048;
+const MAX_TX_BURST: usize = 64;
+const MAX_RECENT_TX_STRIPES: usize = 512;
+const MAX_RX_STRIPES: usize = 512;
 const MAX_EARLY_TCP_STREAMS: usize = 64;
 const MAX_EARLY_DGRAM_STREAMS: usize = 16;
 const MAX_EARLY_DGRAMS_PER_STREAM: usize = 8;
@@ -187,6 +187,8 @@ impl StreamMux {
             tally_sent: false,
             fec_recovered_packets: 0,
             gone_sent: false,
+            tx_srtt: Duration::from_millis(200),
+            tx_loss_rate: None,
         };
 
         (handle, driver)
@@ -301,16 +303,6 @@ struct TxStripe {
     last_extra_repair: Instant,
 }
 
-struct RxStripe {
-    sources: HashMap<usize, Vec<u8>>,
-    repairs: Vec<(u32, Vec<u8>)>,
-    count: Option<usize>,
-    span: u64,
-    whole_coding: bool,
-    complete: bool,
-    created: Instant,
-}
-
 /// State machine driving a [`StreamMux`] inside a client or server session loop.
 pub struct MuxDriver {
     token: u32,
@@ -360,9 +352,43 @@ pub struct MuxDriver {
     tally_sent: bool,
     fec_recovered_packets: u64,
     gone_sent: bool,
+    tx_srtt: Duration,
+    tx_loss_rate: Option<f64>,
 }
 
 impl MuxDriver {
+    /// Update smoothed RTT estimate used for dynamic RTO and gap-settle timers.
+    pub fn set_rtt(&mut self, srtt: Duration) {
+        if !srtt.is_zero() {
+            let clamped = srtt.clamp(Duration::from_millis(10), Duration::from_secs(2));
+            self.tx_srtt = clamped;
+            self.resend.seed_rtt(clamped);
+        }
+    }
+
+    /// Update observed path loss rate (`0.0..=1.0`) used for adaptive stripe FEC.
+    pub fn set_loss_rate(&mut self, loss: f64) {
+        if loss.is_finite() {
+            self.tx_loss_rate = Some(loss.clamp(0.0, 1.0));
+        }
+    }
+
+    /// True if queued stream/datagram data is ready to transmit within `MAX_IN_FLIGHT`.
+    #[inline]
+    pub fn has_pending_data(&self) -> bool {
+        !self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT
+    }
+
+    /// Number of currently unacknowledged reliable stream packets in flight.
+    #[inline]
+    pub fn unacked_len(&self) -> usize {
+        self.unacked.len()
+    }
+
+    #[inline]
+    fn use_stripe_fec(&self) -> bool {
+        self.fec && !self.tx_loss_rate.is_some_and(|l| l < 0.005)
+    }
     /// Wakeup notifier triggered whenever a stream/datagram queues a command.
     pub fn wake_notifier(&self) -> Arc<Notify> {
         Arc::clone(&self.wake)
@@ -549,9 +575,16 @@ impl MuxDriver {
         }
     }
 
-    /// Produce all ready outgoing [`OuterPacket`]s (data, FEC repairs, retransmits,
-    /// `TALLY` reports, and §5.13 UDP datagrams).
+    /// Produce all ready outgoing [`OuterPacket`]s (up to `MAX_TX_BURST` data packets).
     pub fn poll_outbound(&mut self) -> Result<Vec<OuterPacket>, Error> {
+        self.poll_outbound_budget(MAX_TX_BURST)
+    }
+
+    /// Produce ready outgoing [`OuterPacket`]s with a caller-supplied data-packet budget.
+    pub fn poll_outbound_budget(
+        &mut self,
+        max_data_packets: usize,
+    ) -> Result<Vec<OuterPacket>, Error> {
         self.drain_commands();
 
         let mut out = Vec::new();
@@ -560,15 +593,13 @@ impl MuxDriver {
         if self.is_closed() {
             if !self.gone_sent && self.token != 0 {
                 self.gone_sent = true;
-                out.push(encode_report_only(
-                    self.token,
-                    StreamReportHeader {
-                        tally: None,
-                        seen: None,
-                        gone: true,
-                        copied: false,
-                    },
-                )?);
+                let report = StreamReportHeader {
+                    tally: None,
+                    seen: None,
+                    gone: true,
+                    copied: false,
+                };
+                out.push(encode_report_only(self.token, report)?);
             }
             return Ok(out);
         }
@@ -592,29 +623,32 @@ impl MuxDriver {
             self.emit_numbered_packet(batch, true, &mut out)?;
         }
 
-        // 3. Drain §5.13 outer DATA datagrams (after control frames so OPEN arrives first).
-        while out.len() < MAX_TX_BURST {
+        // 3. Drain §5.13 outer DATA datagrams and on-demand extra repairs within budget.
+        let extra_cap = max_data_packets.max(4).min(MAX_TX_BURST);
+        while out.len() < extra_cap {
             let Some(dpkt) = self.pending_outer_dgrams.pop_front() else {
                 break;
             };
             out.push(dpkt);
         }
 
-        // 4. Emit queued data frames within in-flight & burst windows.
+        // 4. Emit queued data frames (counting stripe flush repairs inside max_data_packets).
+        let data_cap = max_data_packets.min(MAX_TX_BURST);
         while !self.pending_data.is_empty()
             && self.unacked.len() < MAX_IN_FLIGHT
-            && out.len() < MAX_TX_BURST
+            && out.len() < data_cap
         {
             let frame = self.pending_data.pop_front().expect("front");
             let reliable = !matches!(frame, StreamFrame::Datagram { .. });
             self.emit_numbered_packet(vec![frame], reliable, &mut out)?;
         }
 
-        // If more ready work remains, re-notify wake so the event loop interleaves recv & send.
-        // Control frames wait for the token; waking for them earlier spins the loop.
+        // Re-notify wake only for immediately actionable work (avoid busy-spin when paced).
         if (self.token != 0 && !self.pending_control.is_empty())
             || !self.pending_outer_dgrams.is_empty()
-            || (!self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT)
+            || (max_data_packets > 0
+                && !self.pending_data.is_empty()
+                && self.unacked.len() < MAX_IN_FLIGHT)
         {
             self.wake.notify_one();
         }
@@ -708,15 +742,10 @@ impl MuxDriver {
         if let Some(m) = pkt.membership {
             let raw_body = strip_report_prefix(raw)?;
             self.prune_rx_stripes();
-            let entry = self.rx_stripes.entry(m.first).or_insert_with(|| RxStripe {
-                sources: HashMap::new(),
-                repairs: Vec::new(),
-                count: None,
-                span: 0,
-                whole_coding: true,
-                complete: false,
-                created: Instant::now(),
-            });
+            let entry = self
+                .rx_stripes
+                .entry(m.first)
+                .or_insert_with(|| RxStripe::new(None, 0, true));
             entry
                 .sources
                 .entry(m.index)
@@ -727,15 +756,10 @@ impl MuxDriver {
         // Record parity repair and attempt stripe recovery.
         if let Some(p) = pkt.parity {
             self.prune_rx_stripes();
-            let entry = self.rx_stripes.entry(p.first).or_insert_with(|| RxStripe {
-                sources: HashMap::new(),
-                repairs: Vec::new(),
-                count: Some(p.count),
-                span: p.span,
-                whole_coding: p.whole,
-                complete: false,
-                created: Instant::now(),
-            });
+            let entry = self
+                .rx_stripes
+                .entry(p.first)
+                .or_insert_with(|| RxStripe::new(Some(p.count), p.span, p.whole));
             if entry.whole_coding
                 && !p.whole
                 && !p.brief
@@ -914,10 +938,12 @@ impl MuxDriver {
     fn expire_rx_settled(&mut self) {
         let now = Instant::now();
         let prev = self.rx_settled;
+        let gap_settle_wait =
+            (self.tx_srtt / 2).clamp(Duration::from_millis(25), Duration::from_millis(120));
         while let Some(&(mark_pn, at)) = self.rx_high_marks.front() {
             if mark_pn < self.rx_settled {
                 self.rx_high_marks.pop_front();
-            } else if now.saturating_duration_since(at) >= GAP_SETTLE_WAIT {
+            } else if now.saturating_duration_since(at) >= gap_settle_wait {
                 self.rx_settled = self.rx_settled.max(mark_pn + 1);
                 self.rx_high_marks.pop_front();
             } else {
@@ -1116,6 +1142,13 @@ impl MuxDriver {
             self.shutdown_all();
             return;
         }
+        if let Some(seen) = report.seen {
+            self.unacked.retain(|&pn, _| {
+                !(pn <= seen.top
+                    && seen.top - pn < 64
+                    && (seen.mask & (1u64 << (seen.top - pn))) != 0)
+            });
+        }
         if let Some(tally) = report.tally {
             tracing::debug!(
                 largest = tally.largest,
@@ -1137,16 +1170,41 @@ impl MuxDriver {
                 if st.whole {
                     self.unacked.retain(|_, u| u.stripe_first != Some(st.first));
                     self.recent_tx_stripes.remove(&st.first);
-                } else if self.fec
-                    && let Some(tx_stripe) = self.recent_tx_stripes.get_mut(&st.first)
-                    && st.packets + st.repairs < tx_stripe.sources.len()
-                    && tx_stripe.last_extra_repair.elapsed() >= Duration::from_millis(30)
-                {
-                    tx_stripe.last_extra_repair = Instant::now();
-                    // On-demand repair emission happens on next poll_outbound via pending_outer_dgrams
-                    // (encoded as OuterFrame::Stream carrying LREPAIR).
-                    let _ = self.emit_extra_stripe_repair(st.first);
+                } else if self.fec {
+                    let burst = self
+                        .recent_tx_stripes
+                        .get_mut(&st.first)
+                        .and_then(|tx_stripe| {
+                            let missing = tx_stripe
+                                .sources
+                                .len()
+                                .saturating_sub(st.packets + st.repairs);
+                            if missing > 0
+                                && tx_stripe.last_extra_repair.elapsed()
+                                    >= Duration::from_millis(15)
+                            {
+                                tx_stripe.last_extra_repair = Instant::now();
+                                Some(stripe_reactive_repairs(self.tx_loss_rate, missing))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(count) = burst {
+                        for _ in 0..count {
+                            let _ = self.emit_extra_stripe_repair(st.first);
+                        }
+                    }
                 }
+            }
+            if tally.next < tally.settled && self.tx_loss_rate.is_some_and(|l| l < 0.01) {
+                let min_age = self.tx_srtt.max(Duration::from_millis(20));
+                let fast: Vec<u64> = self
+                    .unacked
+                    .range(tally.next..tally.settled)
+                    .filter(|(_, u)| u.sent_at.elapsed() >= min_age)
+                    .map(|(&pn, _)| pn)
+                    .collect();
+                self.requeue_unacked(fast);
             }
         }
     }
@@ -1159,12 +1217,43 @@ impl MuxDriver {
         base.min(pn)
     }
 
+    fn build_repair_packet(
+        token: u32,
+        pn: u64,
+        base: u64,
+        stripe: &TxStripe,
+        idx: u16,
+        refs: &[&[u8]],
+    ) -> Result<OuterPacket, Error> {
+        let seed = repair_seed(0, u32::from(idx));
+        let pkt = StreamPacket {
+            report: None,
+            number: Some(pn),
+            base,
+            frames: Vec::new(),
+            membership: None,
+            parity: Some(StreamParity {
+                first: stripe.first_pn,
+                span: stripe.last_pn.saturating_sub(stripe.first_pn),
+                count: stripe.sources.len(),
+                seed,
+                coded: encode_repair(refs, seed, CoeffMode::Splitmix),
+                whole: true,
+                brief: false,
+                compact_index: Some(idx),
+            }),
+        };
+        Ok(OuterPacket::new(OuterFrame::Stream {
+            token,
+            packet: pkt.encode(false)?,
+        }))
+    }
+
     fn emit_extra_stripe_repair(&mut self, stripe_first: u64) -> Result<(), Error> {
         let Some(stripe) = self.recent_tx_stripes.get_mut(&stripe_first) else {
             return Ok(());
         };
-        let count = stripe.sources.len();
-        if count == 0 || self.token == 0 {
+        if stripe.sources.is_empty() || self.token == 0 {
             return Ok(());
         }
         let pn = self.tx_next_pn;
@@ -1178,39 +1267,14 @@ impl MuxDriver {
             .unwrap_or(pn)
             .min(stripe.first_pn)
             .min(pn);
-        let span = stripe.last_pn.saturating_sub(stripe.first_pn);
-        if stripe.first_pn + span >= pn {
+        if stripe.last_pn >= pn {
             return Ok(());
         }
         let idx = stripe.next_repair_idx;
-        stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
-        let seed = repair_seed(0, u32::from(idx));
+        stripe.next_repair_idx = idx.wrapping_add(1);
         let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
-        let coded = encode_repair(&refs, seed, CoeffMode::Splitmix);
-
-        let pkt = StreamPacket {
-            report: None,
-            number: Some(pn),
-            base,
-            frames: Vec::new(),
-            membership: None,
-            parity: Some(StreamParity {
-                first: stripe.first_pn,
-                span,
-                count,
-                seed,
-                coded,
-                whole: true,
-                brief: false,
-                compact_index: Some(idx),
-            }),
-        };
-        let encoded = pkt.encode(false)?;
-        self.pending_outer_dgrams
-            .push_back(OuterPacket::new(OuterFrame::Stream {
-                token: self.token,
-                packet: encoded,
-            }));
+        let out_pkt = Self::build_repair_packet(self.token, pn, base, stripe, idx, &refs)?;
+        self.pending_outer_dgrams.push_back(out_pkt);
         Ok(())
     }
 
@@ -1237,7 +1301,7 @@ impl MuxDriver {
         let mut stripe_first = None;
         let mut should_flush_stripe = false;
 
-        let encoded = if self.fec && reliable {
+        let encoded = if self.use_stripe_fec() && reliable {
             let stripe = self.current_stripe.get_or_insert_with(|| TxStripe {
                 first_pn: pn,
                 last_pn: pn,
@@ -1315,43 +1379,20 @@ impl MuxDriver {
         if count == 0 || self.token == 0 {
             return Ok(());
         }
-        // Emit 2 proactive repairs for stripes of >=4 packets, 1 repair for smaller stripes.
-        let repair_count: usize = if count >= 4 { 2 } else { 1 };
-        let span = stripe.last_pn.saturating_sub(stripe.first_pn);
+        let repair_count =
+            stripe_proactive_repairs(self.tx_loss_rate, count, count < STRIPE_MAX_PACKETS);
+        let start_idx = stripe.next_repair_idx;
+        stripe.next_repair_idx = start_idx.wrapping_add(repair_count as u16);
         let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
-
-        for _ in 0..repair_count {
+        for offset in 0..repair_count {
             let pn = self.tx_next_pn;
             self.tx_next_pn += 1;
             self.resend.on_sent(pn);
             let base = self.tx_base(pn).min(stripe.first_pn);
-            let idx = stripe.next_repair_idx;
-            stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
-            let seed = repair_seed(0, u32::from(idx));
-            let coded = encode_repair(&refs, seed, CoeffMode::Splitmix);
-
-            let pkt = StreamPacket {
-                report: None,
-                number: Some(pn),
-                base,
-                frames: Vec::new(),
-                membership: None,
-                parity: Some(StreamParity {
-                    first: stripe.first_pn,
-                    span,
-                    count,
-                    seed,
-                    coded,
-                    whole: true,
-                    brief: false,
-                    compact_index: Some(idx),
-                }),
-            };
-            let encoded = pkt.encode(false)?;
-            out.push(OuterPacket::new(OuterFrame::Stream {
-                token: self.token,
-                packet: encoded,
-            }));
+            let idx = start_idx.wrapping_add(offset as u16);
+            out.push(Self::build_repair_packet(
+                self.token, pn, base, &stripe, idx, &refs,
+            )?);
         }
 
         while self.recent_tx_stripes.len() >= MAX_RECENT_TX_STRIPES {
@@ -1404,13 +1445,27 @@ impl MuxDriver {
         let expired: Vec<u64> = self
             .unacked
             .iter()
-            .filter(|(_, u)| now.saturating_duration_since(u.sent_at) >= wait)
+            .filter(|(_, u)| {
+                let covered = u
+                    .stripe_first
+                    .is_some_and(|f| self.recent_tx_stripes.contains_key(&f));
+                let wait = if covered {
+                    (wait * 2).min(MAX_RTO)
+                } else {
+                    wait
+                };
+                now.saturating_duration_since(u.sent_at) >= wait
+            })
             .map(|(&pn, _)| pn)
             .collect();
         if let Some(newest) = expired.last() {
             self.resend.on_expired(self.unacked[newest].sent_at);
         }
-        for pn in expired {
+        self.requeue_unacked(expired);
+    }
+
+    fn requeue_unacked(&mut self, pns: Vec<u64>) {
+        for pn in pns {
             if let Some(u) = self.unacked.remove(&pn) {
                 for f in u.frames.into_iter().rev() {
                     match f {
@@ -1441,13 +1496,20 @@ impl MuxDriver {
 
         let mut stripes = Vec::new();
         let mut more = false;
-        for (&first, s) in &self.rx_stripes {
-            if first == 0 || first < self.rx_peer_base || first > self.rx_largest {
+        for (&first, s) in &mut self.rx_stripes {
+            if first == 0
+                || first < self.rx_peer_base
+                || first > self.rx_largest
+                || (s.complete && s.reported_complete >= 8)
+            {
                 continue;
             }
             if stripes.len() >= 200 {
                 more = true;
                 break;
+            }
+            if s.complete {
+                s.reported_complete = s.reported_complete.saturating_add(1);
             }
             stripes.push(StripeStatus {
                 first,
@@ -1496,5 +1558,79 @@ impl MuxDriver {
                 self.rx_stripes.remove(&oldest);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn tcp_stream_frame_arriving_before_open_is_buffered_and_delivered() {
+        let (accept_tx, mut accept_rx) = mpsc::unbounded_channel();
+        let (_mux, mut driver) = StreamMux::new(
+            Role::Responder,
+            0x1234_5678,
+            1350,
+            false,
+            false,
+            64 * 1024,
+            256 * 1024,
+            Some(accept_tx),
+        );
+
+        // Deliver Stream(id=1, offset=0, data="hello", fin=true) BEFORE Open(id=1).
+        let early_pkt = StreamPacket {
+            report: None,
+            number: Some(2),
+            base: 1,
+            frames: vec![StreamFrame::Stream {
+                id: 1,
+                offset: 0,
+                fin: true,
+                data: b"hello-before-open".to_vec(),
+            }],
+            membership: None,
+            parity: None,
+        }
+        .encode(true)
+        .expect("encode early stream");
+        driver
+            .on_outer_packet(OuterPacket::new(OuterFrame::Stream {
+                token: 0x1234_5678,
+                packet: early_pkt,
+            }))
+            .expect("deliver early stream");
+        assert!(accept_rx.try_recv().is_err());
+
+        // Now deliver Open(id=1).
+        let open_pkt = StreamPacket {
+            report: None,
+            number: Some(1),
+            base: 1,
+            frames: vec![StreamFrame::Open {
+                id: 1,
+                target: b"example.com:80".to_vec(),
+            }],
+            membership: None,
+            parity: None,
+        }
+        .encode(true)
+        .expect("encode open");
+        driver
+            .on_outer_packet(OuterPacket::new(OuterFrame::Stream {
+                token: 0x1234_5678,
+                packet: open_pkt,
+            }))
+            .expect("deliver open");
+
+        let AcceptedFlow::Tcp { mut stream, .. } = accept_rx.recv().await.expect("accepted flow")
+        else {
+            panic!("expected TCP flow");
+        };
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.expect("read buffered");
+        assert_eq!(buf, b"hello-before-open");
     }
 }

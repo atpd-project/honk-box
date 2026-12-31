@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::crypto::{MAX_PATHS, Role};
-use honk_proto_tsubasa::wire::OuterFrame;
+use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use parking_lot::Mutex as SyncMutex;
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
@@ -21,6 +21,10 @@ use crate::multipath::{
     PathId, PathManager, PathRole, PathSnapshot, PathStatus, WeightedBandwidthScheduler,
 };
 use crate::mux::{MuxDriver, StreamMux, random_token};
+use crate::sliding_fec::{
+    SlidingFecConfig, SlidingFecReceiver, SlidingFecSender, deliver_along_inner,
+    wrap_outbound_along,
+};
 use crate::socket::UdpSocketFactory;
 use crate::stream::TsubasaStream;
 
@@ -28,6 +32,7 @@ struct ActiveSession {
     mux: StreamMux,
     shutdown: CancellationToken,
     path_snapshots: Arc<SyncMutex<Vec<PathSnapshot>>>,
+    along_negotiated: bool,
 }
 
 /// Asynchronous Tsubasa v2 client managing a shared UDP session & [`StreamMux`].
@@ -72,6 +77,12 @@ impl TsubasaClient {
             .unwrap_or_default()
     }
 
+    /// True if the active session negotiated `CAP_ALONG` (bit 17, sliding-window FEC).
+    pub async fn supports_along(&self) -> bool {
+        let guard = self.active.lock().await;
+        guard.as_ref().is_some_and(|sess| sess.along_negotiated)
+    }
+
     /// Gracefully close the active session (sending a Tsubasa farewell frame).
     pub async fn close(&self) {
         let mut guard = self.active.lock().await;
@@ -100,6 +111,7 @@ impl TsubasaClient {
             .await?;
 
         let link = client_handshake(&socket, &self.config).await?;
+        let along_negotiated = link.supports_along();
         let token = random_token();
         let (mux, driver) = StreamMux::new(
             Role::Initiator,
@@ -132,6 +144,7 @@ impl TsubasaClient {
             mux: mux.clone(),
             shutdown,
             path_snapshots,
+            along_negotiated,
         });
         Ok(mux)
     }
@@ -242,11 +255,17 @@ fn feed_incoming_reports(
     link: &mut LinkSession,
     path_mgr: &mut PathManager,
     paths: &[Option<ClientPathSlot>; MAX_PATHS],
+    along_tx: &mut Option<SlidingFecSender>,
+    mux: &mut MuxDriver,
     now: Instant,
 ) {
     let now_us = link.elapsed_us(now);
-    for report in link.take_incoming_reports() {
-        match report {
+    let reports = link.take_incoming_reports();
+    if reports.is_empty() {
+        return;
+    }
+    for report in reports {
+        let (pid, came) = match report {
             IncomingReport::Full(r) => {
                 let pid = PathId(r.path);
                 if path_mgr
@@ -256,6 +275,7 @@ fn feed_incoming_reports(
                     path_mgr.set_status(pid, PathStatus::Active);
                 }
                 path_mgr.on_path_report(pid, &PathFeedback::from_report(&r), now);
+                (pid, r.came)
             }
             IncomingReport::Short(sr) => {
                 let pid = PathId(sr.path);
@@ -270,9 +290,21 @@ fn feed_incoming_reports(
                     .and_then(Option::as_ref)
                     .map_or(0, |s| s.last_tx_counter);
                 path_mgr.on_short_report(pid, &sr, last_sent, now_us, now);
+                (pid, sr.came)
             }
+        };
+        if let Some(tx) = along_tx.as_mut() {
+            let loss = path_mgr
+                .get_path(pid)
+                .map_or(0.0, |p| p.cc.stats().loss_rate);
+            tx.apply_path_feedback(loss, came);
         }
     }
+    let (srtt, loss) = path_mgr.aggregate_rtt_and_loss();
+    if let Some(rtt) = srtt {
+        mux.set_rtt(rtt);
+    }
+    mux.set_loss_rate(loss);
 }
 
 async fn run_client_session(
@@ -291,7 +323,7 @@ async fn run_client_session(
         config.paths > 1 || !config.server_ports.is_empty() || !config.also.is_empty();
 
     let rx_cancel = shutdown.child_token();
-    let (rx_tx, mut rx_rx) = mpsc::channel::<(u8, Vec<u8>, SocketAddr)>(512);
+    let (rx_tx, mut rx_rx) = mpsc::channel::<(u8, Vec<u8>, SocketAddr)>(2048);
     spawn_udp_reader(0, Arc::clone(&socket), rx_tx.clone(), rx_cancel.clone());
 
     let now = Instant::now();
@@ -318,14 +350,25 @@ async fn run_client_session(
     *path_snapshots.lock() = path_mgr.snapshots(0, now);
     let mut secondary_paths_spawned = false;
 
+    let along_enabled = link.supports_along() && config.fec;
+    let mut along_tx = along_enabled.then(|| SlidingFecSender::new(SlidingFecConfig::default()));
+    let mut along_rx = along_enabled.then(|| SlidingFecReceiver::new(128));
+
     let wake = mux.wake_notifier();
-    let mut tick = tokio::time::interval(Duration::from_millis(5));
+    let mut tick = tokio::time::interval(Duration::from_millis(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_probe_retry = Instant::now();
+    let mut last_stats_log = Instant::now();
 
     loop {
+        let pacing_sleep = if link.is_ready() && mux.has_pending_data() {
+            path_mgr
+                .next_pacing_deadline(Instant::now())
+                .map(|dl| tokio::time::sleep_until(tokio::time::Instant::from_std(dl)))
+        } else {
+            None
+        };
         tokio::select! {
-            biased;
-
             _ = shutdown.cancelled() => {
                 if let Ok(farewell) = link.build_farewell() {
                     let _ = socket.send_to(&farewell, peer).await;
@@ -334,144 +377,244 @@ async fn run_client_session(
             }
 
             incoming = rx_rx.recv() => {
-                let Some((slot_idx, wire, from)) = incoming else {
+                let Some(first) = incoming else {
                     break;
                 };
-                let expected_remote = paths
-                    .get(usize::from(slot_idx))
-                    .and_then(Option::as_ref)
-                    .map(|s| s.remote_addr);
-                if expected_remote != Some(from) {
-                    continue;
+                let mut rx_batch = Vec::with_capacity(32);
+                rx_batch.push(first);
+                while rx_batch.len() < 32 {
+                    match rx_rx.try_recv() {
+                        Ok(next) => rx_batch.push(next),
+                        Err(_) => break,
+                    }
                 }
-                match link.open_outer(&wire) {
-                    Ok(outer) => {
-                        let rx_path = link.last_rx_path();
-                        let now = Instant::now();
-                        if usize::from(rx_path) < MAX_PATHS {
-                            let pid = PathId(rx_path);
-                            if path_mgr
-                                .get_path(pid)
-                                .is_some_and(|p| p.status == PathStatus::Probing)
-                            {
-                                path_mgr.set_status(pid, PathStatus::Active);
+                let mut should_break = false;
+                for (slot_idx, wire, from) in rx_batch {
+                    let expected_remote = paths
+                        .get(usize::from(slot_idx))
+                        .and_then(Option::as_ref)
+                        .map(|s| s.remote_addr);
+                    if expected_remote != Some(from) {
+                        continue;
+                    }
+                    match link.open_outer(&wire) {
+                        Ok(outer) => {
+                            let rx_path = link.last_rx_path();
+                            let now = Instant::now();
+                            if usize::from(rx_path) < MAX_PATHS {
+                                let pid = PathId(rx_path);
+                                if path_mgr
+                                    .get_path(pid)
+                                    .is_some_and(|p| p.status == PathStatus::Probing)
+                                {
+                                    path_mgr.set_status(pid, PathStatus::Active);
+                                }
+                                path_mgr.record_rx(pid, wire.len(), now);
                             }
-                            path_mgr.record_rx(pid, wire.len(), now);
-                        }
-                        feed_incoming_reports(&mut link, &mut path_mgr, &paths, now);
-
-                        if multipath_requested
-                            && secondary_paths_spawned
-                            && let Some(new_ports) = link.take_new_peer_ports()
-                        {
-                            let remotes = build_candidate_remotes(
-                                peer,
-                                &config.server_ports,
-                                &config.also,
-                                &new_ports,
+                            feed_incoming_reports(
+                                &mut link,
+                                &mut path_mgr,
+                                &paths,
+                                &mut along_tx,
+                                &mut mux,
+                                now,
                             );
-                            if remotes.len() > 1 {
-                                for (idx, slot_opt) in paths.iter_mut().enumerate().skip(1) {
-                                    let Some(slot) = slot_opt.as_mut() else {
-                                        continue;
-                                    };
-                                    let target = remotes[idx % remotes.len()];
-                                    if slot.remote_addr == peer && target != peer {
-                                        slot.remote_addr = target;
-                                        let pid = PathId(idx as u8);
-                                        if let Some(p) = path_mgr.get_path_mut(pid) {
-                                            p.remote_addr = target;
-                                        }
-                                        if let Ok((ka, counter)) =
-                                            link.build_keepalive_on_path(idx as u8, true)
-                                        {
-                                            send_on_path(slot, pid, ka, counter, &mut path_mgr, now)
+
+                            if multipath_requested
+                                && secondary_paths_spawned
+                                && let Some(new_ports) = link.take_new_peer_ports()
+                            {
+                                let remotes = build_candidate_remotes(
+                                    peer,
+                                    &config.server_ports,
+                                    &config.also,
+                                    &new_ports,
+                                );
+                                if remotes.len() > 1 {
+                                    for (idx, slot_opt) in paths.iter_mut().enumerate().skip(1) {
+                                        let Some(slot) = slot_opt.as_mut() else {
+                                            continue;
+                                        };
+                                        let target = remotes[idx % remotes.len()];
+                                        if slot.remote_addr == peer && target != peer {
+                                            slot.remote_addr = target;
+                                            let pid = PathId(idx as u8);
+                                            if let Some(p) = path_mgr.get_path_mut(pid) {
+                                                p.remote_addr = target;
+                                            }
+                                            if let Ok((ka, counter)) =
+                                                link.build_keepalive_on_path(idx as u8, true)
+                                            {
+                                                send_on_path(
+                                                    slot,
+                                                    pid,
+                                                    ka,
+                                                    counter,
+                                                    &mut path_mgr,
+                                                    now,
+                                                )
                                                 .await;
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        match outer.frame {
-                            OuterFrame::Kem { kind, n: kn, index, seed, data } => {
-                                match link.handle_kem_frame(kind, kn, index, seed, data) {
-                                    Ok(replies) => {
-                                        for r in replies {
-                                            let _ = socket.send_to(&r, peer).await;
+                            match outer.frame {
+                                OuterFrame::Kem { kind, n: kn, index, seed, data } => {
+                                    match link.handle_kem_frame(kind, kn, index, seed, data) {
+                                        Ok(replies) => {
+                                            for r in replies {
+                                                let _ = socket.send_to(&r, peer).await;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                sid = link.session_id,
+                                                peer = %peer,
+                                                error = %err,
+                                                "tsubasa client KEM frame error"
+                                            );
                                         }
                                     }
-                                    Err(err) => {
+                                }
+                                OuterFrame::ProbeReq { round, entries } => {
+                                    if link.is_ready()
+                                        && let Ok(replies) =
+                                            link.build_probe_replies(rx_path, round, &entries)
+                                    {
+                                        let tx_idx = if paths
+                                            .get(usize::from(rx_path))
+                                            .and_then(Option::as_ref)
+                                            .is_some()
+                                        {
+                                            usize::from(rx_path)
+                                        } else {
+                                            0
+                                        };
+                                        if let Some(slot) = paths[tx_idx].as_mut() {
+                                            let pid = PathId(tx_idx as u8);
+                                            for (reply_wire, counter) in replies {
+                                                send_on_path(
+                                                    slot,
+                                                    pid,
+                                                    reply_wire,
+                                                    counter,
+                                                    &mut path_mgr,
+                                                    now,
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+                                }
+                                OuterFrame::Probe { .. } => {}
+                                OuterFrame::Source { n_lo, inner } => {
+                                    if let Some(rx) = along_rx.as_mut() {
+                                        let (_, recovered) = rx.on_source(n_lo, inner.clone());
+                                        link.set_path_came(
+                                            rx_path,
+                                            rx.build_came_bitmap().map(|(_, b)| b),
+                                        );
+                                        deliver_along_inner(
+                                            &mut mux,
+                                            &inner,
+                                            link.session_id,
+                                            peer,
+                                        );
+                                        for (_, rec_inner) in recovered {
+                                            deliver_along_inner(
+                                                &mut mux,
+                                                &rec_inner,
+                                                link.session_id,
+                                                peer,
+                                            );
+                                        }
+                                    } else {
+                                        deliver_along_inner(
+                                            &mut mux,
+                                            &inner,
+                                            link.session_id,
+                                            peer,
+                                        );
+                                    }
+                                }
+                                OuterFrame::Repair {
+                                    last_lo,
+                                    how,
+                                    coded,
+                                } => {
+                                    if let Some(rx) = along_rx.as_mut() {
+                                        match rx.on_repair(last_lo, how, coded) {
+                                            Ok(recovered) => {
+                                                link.set_path_came(
+                                                    rx_path,
+                                                    rx.build_came_bitmap().map(|(_, b)| b),
+                                                );
+                                                for (_, rec_inner) in recovered {
+                                                    deliver_along_inner(
+                                                        &mut mux,
+                                                        &rec_inner,
+                                                        link.session_id,
+                                                        peer,
+                                                    );
+                                                }
+                                            }
+                                            Err(err) => {
+                                                tracing::debug!(
+                                                    sid = link.session_id,
+                                                    peer = %peer,
+                                                    error = %err,
+                                                    "tsubasa client ALONG repair decode error"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    if let Err(err) = mux.on_outer_packet(outer) {
                                         tracing::warn!(
                                             sid = link.session_id,
                                             peer = %peer,
-                                            error = %err,
-                                            "tsubasa client KEM frame error"
+                                            %err,
+                                            "tsubasa client mux on_outer_packet failed"
                                         );
                                     }
                                 }
                             }
-                            OuterFrame::ProbeReq { round, entries } => {
-                                if link.is_ready()
-                                    && let Ok(replies) =
-                                        link.build_probe_replies(rx_path, round, &entries)
-                                {
-                                    let tx_idx = if paths
-                                        .get(usize::from(rx_path))
-                                        .and_then(Option::as_ref)
-                                        .is_some()
-                                    {
-                                        usize::from(rx_path)
-                                    } else {
-                                        0
-                                    };
-                                    if let Some(slot) = paths[tx_idx].as_mut() {
-                                        let pid = PathId(tx_idx as u8);
-                                        for (reply_wire, counter) in replies {
-                                            send_on_path(
-                                                slot,
-                                                pid,
-                                                reply_wire,
-                                                counter,
-                                                &mut path_mgr,
-                                                now,
-                                            )
-                                            .await;
-                                        }
-                                    }
-                                }
-                            }
-                            OuterFrame::Probe { .. } => {}
-                            _ => {
-                                if let Err(err) = mux.on_outer_packet(outer) {
-                                    tracing::warn!(
-                                        sid = link.session_id,
-                                        peer = %peer,
-                                        %err,
-                                        "tsubasa client mux on_outer_packet failed"
-                                    );
-                                }
+                            if link.farewell_received || mux.is_closed() {
+                                should_break = true;
+                                break;
                             }
                         }
-                        if link.farewell_received || mux.is_closed() {
-                            break;
+                        Err(err) => {
+                            tracing::debug!(
+                                sid = link.session_id,
+                                peer = %from,
+                                len = wire.len(),
+                                error = %err,
+                                "tsubasa client open_outer error"
+                            );
                         }
                     }
-                    Err(err) => {
-                        tracing::debug!(
-                            sid = link.session_id,
-                            peer = %from,
-                            len = wire.len(),
-                            error = %err,
-                            "tsubasa client open_outer error"
-                        );
-                    }
+                }
+                if should_break {
+                    break;
                 }
             }
 
             _ = wake.notified() => {}
 
+            _ = async {
+                if let Some(sleep) = pacing_sleep {
+                    sleep.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+
             _ = tick.tick() => {
+                path_mgr.expire_stale_inflight(Instant::now());
                 if link.last_activity.elapsed() >= idle_timeout {
                     if link.is_ready()
                         && let Ok(farewell) = link.build_farewell()
@@ -480,16 +623,14 @@ async fn run_client_session(
                     }
                     break;
                 }
-                if let Ok(Some(kem_req)) = link.poll_kem_retry() {
-                    let _ = socket.send_to(&kem_req, peer).await;
-                }
-                if link.is_ready() && link.last_tx.elapsed() >= keepalive {
-                    let now = Instant::now();
-                    if let Some(slot) = paths[0].as_mut()
-                        && let Ok((ka, counter)) = link.build_keepalive_on_path(0, false)
-                    {
-                        send_on_path(slot, PathId(0), ka, counter, &mut path_mgr, now).await;
+                if let Ok(kem_reqs) = link.poll_kem_retry() {
+                    for kem_req in kem_reqs {
+                        let _ = socket.send_to(&kem_req, peer).await;
                     }
+                }
+                if link.is_ready() && last_probe_retry.elapsed() >= Duration::from_millis(250) {
+                    let now = Instant::now();
+                    last_probe_retry = now;
                     for (idx, slot_opt) in paths.iter_mut().enumerate().skip(1) {
                         let Some(slot) = slot_opt.as_mut() else {
                             continue;
@@ -504,6 +645,30 @@ async fn run_client_session(
                             send_on_path(slot, pid, ka, counter, &mut path_mgr, now).await;
                         }
                     }
+                }
+                if link.is_ready() && link.last_tx.elapsed() >= keepalive {
+                    let now = Instant::now();
+                    if let Some(slot) = paths[0].as_mut()
+                        && let Ok((ka, counter)) = link.build_keepalive_on_path(0, false)
+                    {
+                        send_on_path(slot, PathId(0), ka, counter, &mut path_mgr, now).await;
+                    }
+                }
+                if link.is_ready() && last_stats_log.elapsed() >= Duration::from_secs(2) {
+                    last_stats_log = Instant::now();
+                    let t = path_mgr.telemetry_summary();
+                    tracing::info!(
+                        sid = link.session_id,
+                        active_paths = t.active_paths,
+                        probing_paths = t.probing_paths,
+                        total_bw_mbps = format_args!("{:.1}", t.total_bw_mbps),
+                        total_inflight_kb = t.total_inflight_kb,
+                        max_loss_pct = format_args!("{:.1}", t.max_loss_pct),
+                        min_srtt_ms = t.min_srtt_ms,
+                        unacked = mux.unacked_len(),
+                        fec_rec = mux.fec_recovered_packets(),
+                        "tsubasa client telemetry"
+                    );
                 }
             }
         }
@@ -576,33 +741,58 @@ async fn run_client_session(
 
         // §6: never send non-KEM frames (OPEN/STREAM/DATA) until ML-KEM-768 completes.
         if link.is_ready() {
-            match mux.poll_outbound() {
+            let est_len = usize::from(config.mtu);
+            let data_budget = path_mgr.sendable_packet_budget(est_len, Instant::now(), 32);
+            match mux.poll_outbound_budget(data_budget) {
                 Ok(pkts) => {
                     if mux.take_tally_sent() {
                         link.owe_report();
                     }
-                    let est_len = usize::from(config.mtu);
                     for pkt in pkts {
-                        let now = Instant::now();
-                        let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
-                        let tx_idx = if paths
-                            .get(usize::from(selected.0))
-                            .and_then(Option::as_ref)
-                            .is_some()
-                        {
-                            usize::from(selected.0)
-                        } else {
-                            0
-                        };
-                        let pid = PathId(tx_idx as u8);
-                        if let Some(slot) = paths[tx_idx].as_mut()
-                            && let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, pkt)
-                        {
-                            send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                        for out_pkt in wrap_outbound_along(&mut along_tx, pkt) {
+                            let now = Instant::now();
+                            let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                            let tx_idx = if paths
+                                .get(usize::from(selected.0))
+                                .and_then(Option::as_ref)
+                                .is_some()
+                            {
+                                usize::from(selected.0)
+                            } else {
+                                0
+                            };
+                            let pid = PathId(tx_idx as u8);
+                            if let Some(slot) = paths[tx_idx].as_mut()
+                                && let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, out_pkt)
+                            {
+                                send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                            }
                         }
                     }
                 }
                 Err(_) => break,
+            }
+            if let Some(tx) = along_tx.as_mut() {
+                for repair_frame in tx.poll_repairs() {
+                    let now = Instant::now();
+                    let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                    let tx_idx = if paths
+                        .get(usize::from(selected.0))
+                        .and_then(Option::as_ref)
+                        .is_some()
+                    {
+                        usize::from(selected.0)
+                    } else {
+                        0
+                    };
+                    let pid = PathId(tx_idx as u8);
+                    if let Some(slot) = paths[tx_idx].as_mut()
+                        && let Ok((wire, counter)) =
+                            link.seal_outer_on_path(pid.0, OuterPacket::new(repair_frame))
+                    {
+                        send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                    }
+                }
             }
             if link.should_send_report() {
                 let now = Instant::now();

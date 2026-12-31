@@ -1,6 +1,7 @@
 //! Pure stream-mux wire encoding and length-estimation helpers.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Instant;
 
 use honk_proto_tsubasa::stream_wire::{StreamFrame, StreamPacket, StreamReportHeader};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
@@ -90,4 +91,126 @@ pub(crate) fn queue_udp_reset(queue: &mut VecDeque<StreamFrame>, id: u64, reset:
         .iter()
         .rposition(|f| matches!(f, StreamFrame::Datagram { id: sent, .. } if *sent == id));
     queue.insert(last.map_or(0, |at| at + 1), reset);
+}
+
+/// Numerically stable `P(X >= need)` for `X ~ Binomial(n, p_deliver)`.
+pub(crate) fn binomial_at_least(n: usize, need: usize, p_deliver: f64) -> f64 {
+    if need == 0 {
+        return 1.0;
+    }
+    if need > n || p_deliver <= 0.0 {
+        return 0.0;
+    }
+    if p_deliver >= 1.0 {
+        return 1.0;
+    }
+    let mode = ((((n + 1) as f64) * p_deliver).floor() as usize).min(n);
+    let mut row = vec![0.0f64; n + 1];
+    row[mode] = 1.0;
+    let odds = p_deliver / (1.0 - p_deliver);
+    for k in (mode + 1)..=n {
+        row[k] = row[k - 1] * ((n - k + 1) as f64 / k as f64) * odds;
+    }
+    for k in (0..mode).rev() {
+        row[k] = row[k + 1] * ((k + 1) as f64 / (n - k) as f64) / odds;
+    }
+    let total: f64 = row.iter().sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let good: f64 = row[need..=n].iter().sum();
+    (good / total).clamp(0.0, 1.0)
+}
+
+pub(crate) fn stripe_proactive_repairs(
+    tx_loss_rate: Option<f64>,
+    count: usize,
+    is_tail: bool,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    if let Some(loss) = tx_loss_rate
+        && loss < 0.005
+    {
+        return 1;
+    }
+    let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
+    let target = if is_tail { 0.995 } else { 0.55 };
+    let cap = if is_tail {
+        (count.max(4) * 2).min(8)
+    } else {
+        count.max(4)
+    };
+    let max_r = (count.max(4) * 2).min(32).min(cap);
+    for r in 1..=max_r {
+        if binomial_at_least(count + r, count, 1.0 - p) >= target {
+            return r;
+        }
+    }
+    max_r
+}
+
+pub(crate) fn stripe_reactive_repairs(tx_loss_rate: Option<f64>, missing: usize) -> usize {
+    if missing == 0 {
+        return 0;
+    }
+    let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
+    let max_r = (missing * 2 + 2).min(8).max(missing.min(8));
+    for r in missing.min(max_r)..=max_r {
+        if binomial_at_least(r, missing, 1.0 - p) >= 0.97 {
+            return r;
+        }
+    }
+    max_r
+}
+
+pub(crate) struct RxStripe {
+    pub(crate) sources: HashMap<usize, Vec<u8>>,
+    pub(crate) repairs: Vec<(u32, Vec<u8>)>,
+    pub(crate) count: Option<usize>,
+    pub(crate) span: u64,
+    pub(crate) whole_coding: bool,
+    pub(crate) complete: bool,
+    pub(crate) reported_complete: u8,
+    pub(crate) created: Instant,
+}
+
+impl RxStripe {
+    pub(crate) fn new(count: Option<usize>, span: u64, whole_coding: bool) -> Self {
+        Self {
+            sources: HashMap::new(),
+            repairs: Vec::new(),
+            count,
+            span,
+            whole_coding,
+            complete: false,
+            reported_complete: 0,
+            created: Instant::now(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binomial_proactive_and_tail_repair_counts() {
+        // Bulk 24-packet stripes targeting bulkChance = 0.55.
+        assert_eq!(stripe_proactive_repairs(Some(0.05), 24, false), 1);
+        assert_eq!(stripe_proactive_repairs(Some(0.10), 24, false), 3);
+        assert_eq!(stripe_proactive_repairs(Some(0.20), 24, false), 6);
+        assert_eq!(stripe_proactive_repairs(Some(0.30), 24, false), 10);
+
+        // Tail stripes (count 1 or 2) at 30% loss target tailChance = 0.995 (>= 3 repairs).
+        let r1 = stripe_proactive_repairs(Some(0.30), 1, true);
+        let r2 = stripe_proactive_repairs(Some(0.30), 2, true);
+        assert!(r1 >= 3 && binomial_at_least(1 + r1, 1, 0.70) >= 0.995);
+        assert!(r2 >= 3 && binomial_at_least(2 + r2, 2, 0.70) >= 0.995);
+
+        // Reactive top-up targets repairChance = 0.97.
+        let rr = stripe_reactive_repairs(Some(0.30), 2);
+        assert!(rr >= 4 && rr <= 8);
+    }
 }

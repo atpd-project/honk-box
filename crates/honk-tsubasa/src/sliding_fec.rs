@@ -6,14 +6,16 @@
 //! streams without duplicating the underlying GF(256) codec.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 
 use honk_proto_tsubasa::along::{
     ALONG_MAX_REACH, AlongDecoder, AlongEncoder, AlongHow, came_contains, pack_came_bitmap,
 };
-use honk_proto_tsubasa::wire::OuterFrame;
+use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 
 use crate::Error;
 use crate::cc::CcStats;
+use crate::mux::MuxDriver;
 
 /// Configuration for [`SlidingFecSender`].
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +168,21 @@ impl SlidingFecSender {
     pub fn next_seq(&self) -> u64 {
         self.encoder.next_seq()
     }
+
+    /// Most recently pushed source sequence number, or `None` before the first source.
+    #[inline]
+    pub fn last_source_seq(&self) -> Option<u64> {
+        self.encoder.next_seq().checked_sub(1)
+    }
+
+    /// Update loss rate from path CC stats and queue on-demand repairs from
+    /// an optional 128-bit `came` bitmap anchored at the latest pushed source.
+    pub fn apply_path_feedback(&mut self, loss_rate: f64, came: Option<[u64; 2]>) {
+        self.update_loss_rate(loss_rate);
+        if let (Some(came), Some(highest)) = (came, self.last_source_seq()) {
+            self.on_came_feedback(highest, came);
+        }
+    }
 }
 
 impl Default for SlidingFecSender {
@@ -263,11 +280,59 @@ impl SlidingFecReceiver {
     }
 }
 
+/// Wrap an outbound [`OuterPacket`] through [`SlidingFecSender`] when it carries
+/// `OuterFrame::Data` and ALONG is enabled, returning the packet(s) to transmit.
+pub(crate) fn wrap_outbound_along(
+    along_tx: &mut Option<SlidingFecSender>,
+    pkt: OuterPacket,
+) -> Vec<OuterPacket> {
+    if let Some(tx) = along_tx.as_mut()
+        && matches!(pkt.frame, OuterFrame::Data { .. })
+    {
+        match OuterPacket::new(pkt.frame).encode(0) {
+            Ok(inner) => {
+                let (_, source_frame) = tx.push_source(inner);
+                let mut out = vec![OuterPacket::new(source_frame)];
+                for repair_frame in tx.poll_repairs() {
+                    out.push(OuterPacket::new(repair_frame));
+                }
+                return out;
+            }
+            Err(_) => return Vec::new(),
+        }
+    }
+    vec![pkt]
+}
+
+/// Decode an inner [`OuterPacket`] payload carried inside `OuterFrame::Source`
+/// or recovered by `OuterFrame::Repair` and forward it to [`MuxDriver`].
+pub(crate) fn deliver_along_inner(mux: &mut MuxDriver, bytes: &[u8], sid: u32, peer: SocketAddr) {
+    match OuterPacket::decode(bytes) {
+        Ok(inner_pkt) => {
+            if let Err(err) = mux.on_outer_packet(inner_pkt) {
+                tracing::warn!(
+                    sid,
+                    peer = %peer,
+                    %err,
+                    "tsubasa ALONG inner mux delivery failed"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::debug!(
+                sid,
+                peer = %peer,
+                error = %err,
+                "tsubasa ALONG inner OuterPacket decode failed"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use honk_proto_tsubasa::along::unpack_came_bitmap;
-    use honk_proto_tsubasa::wire::OuterPacket;
 
     #[test]
     fn adaptive_repair_rate_scales_with_loss() {

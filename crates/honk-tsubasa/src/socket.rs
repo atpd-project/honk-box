@@ -14,6 +14,13 @@ use tokio::net::UdpSocket;
 
 const UDP_SOCKET_BUF_SIZE: usize = 4 * 1024 * 1024;
 
+/// Tune UDP socket receive and send buffers to 4 MiB for high-BDP WAN links.
+pub fn tune_udp_socket(sock: &UdpSocket) {
+    let sock_ref = SockRef::from(sock);
+    let _ = sock_ref.set_recv_buffer_size(UDP_SOCKET_BUF_SIZE);
+    let _ = sock_ref.set_send_buffer_size(UDP_SOCKET_BUF_SIZE);
+}
+
 /// Factory creating bound async UDP sockets for Tsubasa client sessions.
 #[async_trait]
 pub trait UdpSocketFactory: Send + Sync {
@@ -34,9 +41,7 @@ impl UdpSocketFactory for DefaultUdpSocketFactory {
         _peer: SocketAddr,
     ) -> io::Result<Arc<UdpSocket>> {
         let sock = UdpSocket::bind(bind_addr).await?;
-        let sock_ref = SockRef::from(&sock);
-        let _ = sock_ref.set_recv_buffer_size(UDP_SOCKET_BUF_SIZE);
-        let _ = sock_ref.set_send_buffer_size(UDP_SOCKET_BUF_SIZE);
+        tune_udp_socket(&sock);
         Ok(Arc::new(sock))
     }
 }

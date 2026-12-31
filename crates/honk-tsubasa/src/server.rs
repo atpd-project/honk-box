@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::crypto::{MAX_PATHS, Role};
-use honk_proto_tsubasa::wire::OuterFrame;
+use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use parking_lot::Mutex;
 use rand::RngExt as _;
 use tokio::net::UdpSocket;
@@ -23,6 +23,10 @@ use crate::datagram::TsubasaDatagram;
 use crate::link::{IncomingReport, LinkSession, ServerAuthTable, select_eviction_victim};
 use crate::multipath::{PathId, PathManager, PathRole, PathStatus, WeightedBandwidthScheduler};
 use crate::mux::{AcceptedFlow, RESET_NOT_GIVEN, StreamMux};
+use crate::sliding_fec::{
+    SlidingFecConfig, SlidingFecReceiver, SlidingFecSender, deliver_along_inner,
+    wrap_outbound_along,
+};
 use crate::stream::TsubasaStream;
 
 /// Each handshake retry leaves a session the client never uses. Four default keepalive intervals
@@ -246,8 +250,10 @@ async fn serve_socket<F, Fut>(
                 // may pick any of our responses, so only the packet's own session ID counts.
                 let existing_tx = {
                     let mut st = state.lock();
-                    let peer_sid = st.by_peer.get(&peer).copied();
-                    let peer_sid = peer_sid
+                    let peer_sid = st
+                        .by_peer
+                        .get(&peer)
+                        .copied()
                         .filter(|sid| st.sessions.get(sid).is_some_and(|s| s.confirmed));
                     let sid_opt = peer_sid.or_else(|| {
                         if datagram.len() >= 4 {
@@ -320,7 +326,7 @@ async fn serve_socket<F, Fut>(
 
                 let sid = link.session_id;
                 let user = link.user.clone().unwrap_or_default();
-                let (pkt_tx, pkt_rx) = mpsc::channel(512);
+                let (pkt_tx, pkt_rx) = mpsc::channel(2048);
                 let sess_shutdown = shutdown.child_token();
                 let mut path_peers = [None; MAX_PATHS];
                 path_peers[0] = Some(peer);
@@ -351,6 +357,7 @@ async fn serve_socket<F, Fut>(
             tokio::spawn(run_server_session(
                 link,
                 user,
+                resp_wire,
                 sock_idx,
                 socks_ref,
                 pkt_rx,
@@ -369,6 +376,7 @@ async fn serve_socket<F, Fut>(
 async fn run_server_session<F, Fut>(
     mut link: LinkSession,
     user: String,
+    server_hello_wire: Vec<u8>,
     initial_sock_idx: usize,
     sockets: Arc<Vec<Arc<UdpSocket>>>,
     mut pkt_rx: mpsc::Receiver<Received>,
@@ -413,14 +421,26 @@ async fn run_server_session<F, Fut>(
     );
     path_mgr.set_status(PathId(0), PathStatus::Active);
 
+    let along_enabled = link.supports_along() && config.fec;
+    let mut along_tx = along_enabled.then(|| SlidingFecSender::new(SlidingFecConfig::default()));
+    let mut along_rx = along_enabled.then(|| SlidingFecReceiver::new(128));
+
     let wake = mux.wake_notifier();
-    let mut tick = tokio::time::interval(Duration::from_millis(5));
+    let mut tick = tokio::time::interval(Duration::from_millis(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_stats_log = Instant::now();
+    let mut received_valid_outer = false;
+    let mut last_hello_resend = Instant::now();
 
     loop {
+        let pacing_sleep = if link.is_ready() && mux.has_pending_data() {
+            path_mgr
+                .next_pacing_deadline(Instant::now())
+                .map(|dl| tokio::time::sleep_until(tokio::time::Instant::from_std(dl)))
+        } else {
+            None
+        };
         tokio::select! {
-            biased;
-
             _ = shutdown.cancelled() => {
                 if let Ok(farewell) = link.build_farewell() {
                     let (tx_idx, tx_peer) =
@@ -431,149 +451,245 @@ async fn run_server_session<F, Fut>(
             }
 
             incoming = pkt_rx.recv() => {
-                let Some((wire, peer, sock_idx)) = incoming else {
+                let Some(first) = incoming else {
                     break;
                 };
-                match link.open_outer(&wire) {
-                    Ok(outer) => {
-                        let rx_path = link.last_rx_path();
-                        let rx_idx = usize::from(rx_path);
-                        let now = Instant::now();
-                        if rx_idx < MAX_PATHS {
-                            let is_new_peer = !confirmed
-                                || path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
-                            let peer_allowed = if is_new_peer {
-                                server_state.lock().register_peer(sid, rx_idx, peer)
-                            } else {
-                                true
-                            };
-                            if peer_allowed {
-                                confirmed = true;
-                                path_endpoints[rx_idx] = Some((sock_idx, peer));
-                                if rx_path == 0 {
-                                    link.peer_addr = peer;
-                                }
-                                let pid = PathId(rx_path);
-                                if let Some(p) = path_mgr.get_path_mut(pid) {
-                                    p.remote_addr = peer;
+                let mut rx_batch = Vec::with_capacity(32);
+                rx_batch.push(first);
+                while rx_batch.len() < 32 {
+                    match pkt_rx.try_recv() {
+                        Ok(next) => rx_batch.push(next),
+                        Err(_) => break,
+                    }
+                }
+                let mut should_break = false;
+                for (wire, peer, sock_idx) in rx_batch {
+                    match link.open_outer(&wire) {
+                        Ok(outer) => {
+                            received_valid_outer = true;
+                            let rx_path = link.last_rx_path();
+                            let rx_idx = usize::from(rx_path);
+                            let now = Instant::now();
+                            if rx_idx < MAX_PATHS {
+                                let is_new_peer = !confirmed
+                                    || path_endpoints[rx_idx].is_none_or(|(_, p)| p != peer);
+                                let peer_allowed = if is_new_peer {
+                                    server_state.lock().register_peer(sid, rx_idx, peer)
                                 } else {
-                                    let local_addr =
-                                        sockets[sock_idx].local_addr().unwrap_or(peer);
-                                    let role = if rx_path == 0 {
-                                        PathRole::Primary
-                                    } else {
-                                        PathRole::Secondary
-                                    };
-                                    let _ = path_mgr.add_path(
-                                        pid,
-                                        role,
-                                        local_addr,
-                                        peer,
-                                        Box::new(OwdRateController::default()),
-                                        now,
-                                    );
-                                }
-                                path_mgr.set_status(pid, PathStatus::Active);
-                                path_mgr.record_rx(pid, wire.len(), now);
-                            }
-                        }
-
-                        let now_us = link.elapsed_us(now);
-                        for report in link.take_incoming_reports() {
-                            match report {
-                                IncomingReport::Full(r) => {
-                                    path_mgr.on_path_report(
-                                        PathId(r.path),
-                                        &PathFeedback::from_report(&r),
-                                        now,
-                                    );
-                                }
-                                IncomingReport::Short(sr) => {
-                                    let idx = usize::from(sr.path);
-                                    let last_sent = last_tx_counters
-                                        .get(idx)
-                                        .copied()
-                                        .unwrap_or(0);
-                                    path_mgr.on_short_report(
-                                        PathId(sr.path),
-                                        &sr,
-                                        last_sent,
-                                        now_us,
-                                        now,
-                                    );
-                                }
-                            }
-                        }
-
-                        match outer.frame {
-                            OuterFrame::Kem { kind, n, index, seed, data } => {
-                                match link.handle_kem_frame(kind, n, index, seed, data) {
-                                    Ok(replies) => {
-                                        for r in replies {
-                                            let _ = sockets[sock_idx].send_to(&r, peer).await;
-                                        }
+                                    true
+                                };
+                                if peer_allowed {
+                                    confirmed = true;
+                                    path_endpoints[rx_idx] = Some((sock_idx, peer));
+                                    if rx_path == 0 {
+                                        link.peer_addr = peer;
                                     }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            sid,
-                                            peer = %peer,
-                                            error = %err,
-                                            "tsubasa server KEM frame error"
+                                    let pid = PathId(rx_path);
+                                    if let Some(p) = path_mgr.get_path_mut(pid) {
+                                        p.remote_addr = peer;
+                                    } else {
+                                        let local_addr =
+                                            sockets[sock_idx].local_addr().unwrap_or(peer);
+                                        let role = if rx_path == 0 {
+                                            PathRole::Primary
+                                        } else {
+                                            PathRole::Secondary
+                                        };
+                                        let _ = path_mgr.add_path(
+                                            pid,
+                                            role,
+                                            local_addr,
+                                            peer,
+                                            Box::new(OwdRateController::default()),
+                                            now,
                                         );
                                     }
+                                    path_mgr.set_status(pid, PathStatus::Active);
+                                    path_mgr.record_rx(pid, wire.len(), now);
                                 }
                             }
-                            OuterFrame::ProbeReq { round, entries } => {
-                                if link.is_ready()
-                                    && let Ok(replies) =
-                                        link.build_probe_replies(rx_path, round, &entries)
-                                {
-                                    for (reply_wire, counter) in replies {
-                                        let len = reply_wire.len();
-                                        let _ = sockets[sock_idx].send_to(&reply_wire, peer).await;
-                                        if rx_idx < MAX_PATHS {
-                                            last_tx_counters[rx_idx] = counter;
-                                            path_mgr.record_tx(
-                                                PathId(rx_path),
-                                                SentPacket {
-                                                    counter,
-                                                    bytes: len,
-                                                    sent_at: now,
-                                                    app_limited: false,
-                                                },
+
+                            let now_us = link.elapsed_us(now);
+                            let reports = link.take_incoming_reports();
+                            let had_reports = !reports.is_empty();
+                            for report in reports {
+                                let (pid, came) = match report {
+                                    IncomingReport::Full(r) => {
+                                        let pid = PathId(r.path);
+                                        path_mgr.on_path_report(
+                                            pid,
+                                            &PathFeedback::from_report(&r),
+                                            now,
+                                        );
+                                        (pid, r.came)
+                                    }
+                                    IncomingReport::Short(sr) => {
+                                        let pid = PathId(sr.path);
+                                        let idx = usize::from(sr.path);
+                                        let last_sent = last_tx_counters
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(0);
+                                        path_mgr.on_short_report(
+                                            pid,
+                                            &sr,
+                                            last_sent,
+                                            now_us,
+                                            now,
+                                        );
+                                        (pid, sr.came)
+                                    }
+                                };
+                                if let Some(tx) = along_tx.as_mut() {
+                                    let loss = path_mgr
+                                        .get_path(pid)
+                                        .map_or(0.0, |p| p.cc.stats().loss_rate);
+                                    tx.apply_path_feedback(loss, came);
+                                }
+                            }
+                            if had_reports {
+                                let (srtt, loss) = path_mgr.aggregate_rtt_and_loss();
+                                if let Some(rtt) = srtt {
+                                    mux.set_rtt(rtt);
+                                }
+                                mux.set_loss_rate(loss);
+                            }
+
+                            match outer.frame {
+                                OuterFrame::Kem { kind, n, index, seed, data } => {
+                                    match link.handle_kem_frame(kind, n, index, seed, data) {
+                                        Ok(replies) => {
+                                            for r in replies {
+                                                let _ = sockets[sock_idx].send_to(&r, peer).await;
+                                            }
+                                        }
+                                        Err(err) => {
+                                            tracing::warn!(
+                                                sid,
+                                                peer = %peer,
+                                                error = %err,
+                                                "tsubasa server KEM frame error"
                                             );
                                         }
                                     }
                                 }
-                            }
-                            OuterFrame::Probe { .. } => {}
-                            _ => {
-                                if let Err(err) = mux.on_outer_packet(outer) {
-                                    tracing::warn!(
-                                        sid,
-                                        peer = %peer,
-                                        %err,
-                                        "tsubasa server mux on_outer_packet failed"
-                                    );
+                                OuterFrame::ProbeReq { round, entries } => {
+                                    if link.is_ready()
+                                        && let Ok(replies) =
+                                            link.build_probe_replies(rx_path, round, &entries)
+                                    {
+                                        for (reply_wire, counter) in replies {
+                                            let len = reply_wire.len();
+                                            let _ =
+                                                sockets[sock_idx].send_to(&reply_wire, peer).await;
+                                            if rx_idx < MAX_PATHS {
+                                                last_tx_counters[rx_idx] = counter;
+                                                path_mgr.record_tx(
+                                                    PathId(rx_path),
+                                                    SentPacket {
+                                                        counter,
+                                                        bytes: len,
+                                                        sent_at: now,
+                                                        app_limited: false,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                OuterFrame::Probe { .. } => {}
+                                OuterFrame::Source { n_lo, inner } => {
+                                    if let Some(rx) = along_rx.as_mut() {
+                                        let (_, recovered) = rx.on_source(n_lo, inner.clone());
+                                        link.set_path_came(
+                                            rx_path,
+                                            rx.build_came_bitmap().map(|(_, b)| b),
+                                        );
+                                        deliver_along_inner(&mut mux, &inner, sid, peer);
+                                        for (_, rec_inner) in recovered {
+                                            deliver_along_inner(&mut mux, &rec_inner, sid, peer);
+                                        }
+                                    } else {
+                                        deliver_along_inner(&mut mux, &inner, sid, peer);
+                                    }
+                                }
+                                OuterFrame::Repair {
+                                    last_lo,
+                                    how,
+                                    coded,
+                                } => {
+                                    if let Some(rx) = along_rx.as_mut() {
+                                        match rx.on_repair(last_lo, how, coded) {
+                                            Ok(recovered) => {
+                                                link.set_path_came(
+                                                    rx_path,
+                                                    rx.build_came_bitmap().map(|(_, b)| b),
+                                                );
+                                                for (_, rec_inner) in recovered {
+                                                    deliver_along_inner(
+                                                        &mut mux,
+                                                        &rec_inner,
+                                                        sid,
+                                                        peer,
+                                                    );
+                                                }
+                                            }
+                                            Err(err) => {
+                                                tracing::debug!(
+                                                    sid,
+                                                    peer = %peer,
+                                                    error = %err,
+                                                    "tsubasa server ALONG repair decode error"
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    if let Err(err) = mux.on_outer_packet(outer) {
+                                        tracing::warn!(
+                                            sid,
+                                            peer = %peer,
+                                            %err,
+                                            "tsubasa server mux on_outer_packet failed"
+                                        );
+                                    }
                                 }
                             }
+                            if link.farewell_received || mux.is_closed() {
+                                should_break = true;
+                                break;
+                            }
                         }
-                        if link.farewell_received || mux.is_closed() {
-                            break;
+                        Err(err) => {
+                            if !received_valid_outer
+                                && last_hello_resend.elapsed() >= Duration::from_millis(100)
+                            {
+                                let _ = sockets[sock_idx].send_to(&server_hello_wire, peer).await;
+                                last_hello_resend = Instant::now();
+                                tracing::debug!(
+                                    sid,
+                                    peer = %peer,
+                                    len = wire.len(),
+                                    "tsubasa server resent ServerHello on pre-data mismatch"
+                                );
+                            } else {
+                                tracing::debug!(
+                                    sid,
+                                    peer = %peer,
+                                    len = wire.len(),
+                                    error = %err,
+                                    "tsubasa server open_outer error"
+                                );
+                            }
+                            if !matches!(err, Error::Proto(honk_proto_tsubasa::Error::Replay)) {
+                                let _ = unopened_tx.try_send((wire, peer, sock_idx));
+                            }
                         }
                     }
-                    Err(err) => {
-                        tracing::debug!(
-                            sid,
-                            peer = %peer,
-                            len = wire.len(),
-                            error = %err,
-                            "tsubasa server open_outer error"
-                        );
-                        if !matches!(err, Error::Proto(honk_proto_tsubasa::Error::Replay)) {
-                            let _ = unopened_tx.try_send((wire, peer, sock_idx));
-                        }
-                    }
+                }
+                if should_break {
+                    break;
                 }
             }
 
@@ -610,7 +726,16 @@ async fn run_server_session<F, Fut>(
 
             _ = wake.notified() => {}
 
+            _ = async {
+                if let Some(sleep) = pacing_sleep {
+                    sleep.await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+
             _ = tick.tick() => {
+                path_mgr.expire_stale_inflight(Instant::now());
                 let idle_timeout = if confirmed {
                     config.idle_timeout
                 } else {
@@ -619,49 +744,102 @@ async fn run_server_session<F, Fut>(
                 if link.last_activity.elapsed() >= idle_timeout {
                     break;
                 }
+                if link.is_ready() && last_stats_log.elapsed() >= Duration::from_secs(2) {
+                    last_stats_log = Instant::now();
+                    let t = path_mgr.telemetry_summary();
+                    tracing::info!(
+                        sid,
+                        active_paths = t.active_paths,
+                        probing_paths = t.probing_paths,
+                        total_bw_mbps = format_args!("{:.1}", t.total_bw_mbps),
+                        total_inflight_kb = t.total_inflight_kb,
+                        max_loss_pct = format_args!("{:.1}", t.max_loss_pct),
+                        min_srtt_ms = t.min_srtt_ms,
+                        unacked = mux.unacked_len(),
+                        fec_rec = mux.fec_recovered_packets(),
+                        "tsubasa server telemetry"
+                    );
+                }
             }
         }
 
         // §6: never send non-KEM frames until ML-KEM-768 completes.
         if link.is_ready() {
-            match mux.poll_outbound() {
+            let est_len = usize::from(config.mtu);
+            let data_budget = path_mgr.sendable_packet_budget(est_len, Instant::now(), 32);
+            match mux.poll_outbound_budget(data_budget) {
                 Ok(pkts) => {
                     if mux.take_tally_sent() {
                         link.owe_report();
                     }
-                    let est_len = usize::from(config.mtu);
                     for pkt in pkts {
-                        let now = Instant::now();
-                        let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
-                        let (pid, tx_sock_idx, tx_peer) = match path_endpoints
-                            .get(usize::from(selected.0))
-                            .copied()
-                            .flatten()
-                        {
-                            Some((sidx, addr)) => (selected, sidx, addr),
-                            None => {
-                                let (sidx, addr) =
-                                    path_endpoints[0].unwrap_or((initial_sock_idx, link.peer_addr));
-                                (PathId(0), sidx, addr)
+                        for out_pkt in wrap_outbound_along(&mut along_tx, pkt) {
+                            let now = Instant::now();
+                            let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                            let (pid, tx_sock_idx, tx_peer) = match path_endpoints
+                                .get(usize::from(selected.0))
+                                .copied()
+                                .flatten()
+                            {
+                                Some((sidx, addr)) => (selected, sidx, addr),
+                                None => {
+                                    let (sidx, addr) = path_endpoints[0]
+                                        .unwrap_or((initial_sock_idx, link.peer_addr));
+                                    (PathId(0), sidx, addr)
+                                }
+                            };
+                            if let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, out_pkt) {
+                                let len = wire.len();
+                                let _ = sockets[tx_sock_idx].send_to(&wire, tx_peer).await;
+                                last_tx_counters[usize::from(pid.0)] = counter;
+                                path_mgr.record_tx(
+                                    pid,
+                                    SentPacket {
+                                        counter,
+                                        bytes: len,
+                                        sent_at: now,
+                                        app_limited: false,
+                                    },
+                                );
                             }
-                        };
-                        if let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, pkt) {
-                            let len = wire.len();
-                            let _ = sockets[tx_sock_idx].send_to(&wire, tx_peer).await;
-                            last_tx_counters[usize::from(pid.0)] = counter;
-                            path_mgr.record_tx(
-                                pid,
-                                SentPacket {
-                                    counter,
-                                    bytes: len,
-                                    sent_at: now,
-                                    app_limited: false,
-                                },
-                            );
                         }
                     }
                 }
                 Err(_) => break,
+            }
+            if let Some(tx) = along_tx.as_mut() {
+                for repair_frame in tx.poll_repairs() {
+                    let now = Instant::now();
+                    let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                    let (pid, tx_sock_idx, tx_peer) = match path_endpoints
+                        .get(usize::from(selected.0))
+                        .copied()
+                        .flatten()
+                    {
+                        Some((sidx, addr)) => (selected, sidx, addr),
+                        None => {
+                            let (sidx, addr) =
+                                path_endpoints[0].unwrap_or((initial_sock_idx, link.peer_addr));
+                            (PathId(0), sidx, addr)
+                        }
+                    };
+                    if let Ok((wire, counter)) =
+                        link.seal_outer_on_path(pid.0, OuterPacket::new(repair_frame))
+                    {
+                        let len = wire.len();
+                        let _ = sockets[tx_sock_idx].send_to(&wire, tx_peer).await;
+                        last_tx_counters[usize::from(pid.0)] = counter;
+                        path_mgr.record_tx(
+                            pid,
+                            SentPacket {
+                                counter,
+                                bytes: len,
+                                sent_at: now,
+                                app_limited: false,
+                            },
+                        );
+                    }
+                }
             }
             if link.should_send_report() {
                 let now = Instant::now();

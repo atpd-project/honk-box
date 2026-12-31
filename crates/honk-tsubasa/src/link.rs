@@ -13,8 +13,8 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use honk_proto_tsubasa::caps::{
-    CAP_DATAGRAM, CAP_DATAGRAM_PACKET, CAP_PQ, CAP_PROBED, CAP_SHORT, CAP_SHORT_REPORT, CAP_STREAM,
-    CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
+    CAP_ALONG, CAP_DATAGRAM, CAP_DATAGRAM_PACKET, CAP_PQ, CAP_PROBED, CAP_SHORT, CAP_SHORT_REPORT,
+    CAP_STREAM, CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
 };
 use honk_proto_tsubasa::crypto::{
     EphemeralKeyPair, MAX_PATHS, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MlKem768KeyPair, NONCE_LEN,
@@ -45,8 +45,8 @@ const HANDSHAKE_INITIAL_RETRY: Duration = Duration::from_millis(250);
 const HANDSHAKE_MAX_RETRY: Duration = Duration::from_secs(5);
 const KEM_EK_PIECES: usize = 14;
 const KEM_CT_PIECES: usize = 13;
-const KEM_PROACTIVE_REPAIRS: u32 = 2;
-const KEM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+const KEM_PROACTIVE_REPAIRS: u32 = 6;
+const KEM_RETRY_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Local capability set announced by `honk-tsubasa` endpoints.
 pub const fn local_caps(pq: bool) -> u64 {
@@ -56,7 +56,8 @@ pub const fn local_caps(pq: bool) -> u64 {
         | CAP_SHORT
         | CAP_DATAGRAM_PACKET
         | CAP_PROBED
-        | CAP_SHORT_REPORT;
+        | CAP_SHORT_REPORT
+        | CAP_ALONG;
     if pq { base | CAP_PQ } else { base }
 }
 
@@ -79,6 +80,7 @@ struct PathRxStats {
     bytes_since_report: u64,
     report_due_now: bool,
     last_report_sent: Instant,
+    came: Option<[u64; 2]>,
 }
 
 fn should_send_report_for(ready: bool, peer_reports_wanted_us: u32, stats: &PathRxStats) -> bool {
@@ -255,6 +257,7 @@ pub struct LinkSession {
     pub farewell_received: bool,
     epoch: Instant,
     rx_paths: [Option<PathRxStats>; MAX_PATHS],
+    tx_since_report_req: [u8; MAX_PATHS],
     last_rx_path: u8,
     incoming_reports: Vec<IncomingReport>,
     peer_ports_ver: u16,
@@ -324,6 +327,7 @@ impl LinkSession {
             farewell_received: false,
             epoch: now,
             rx_paths: [None; MAX_PATHS],
+            tx_since_report_req: [0; MAX_PATHS],
             last_rx_path: 0,
             incoming_reports: Vec::new(),
             peer_ports_ver: 0,
@@ -331,7 +335,7 @@ impl LinkSession {
             peer_ports_dirty: false,
             peer_reports_wanted_ver: 0,
             peer_reports_wanted_us: if (negotiated_caps & CAP_STREAM) != 0 {
-                20_000
+                10_000
             } else {
                 0
             },
@@ -393,6 +397,19 @@ impl LinkSession {
     #[inline]
     pub fn supports_datagram_packet(&self) -> bool {
         (self.negotiated_caps & CAP_DATAGRAM_PACKET) != 0
+    }
+
+    /// True if peer negotiated `CAP_ALONG` (bit 17, sliding-window FEC, §5.12).
+    #[inline]
+    pub fn supports_along(&self) -> bool {
+        (self.negotiated_caps & CAP_ALONG) != 0
+    }
+
+    /// Update the 128-bit `came` arrival bitmap attached to the next path report on `path_id`.
+    pub fn set_path_came(&mut self, path_id: u8, came: Option<[u64; 2]>) {
+        if let Some(Some(stats)) = self.rx_paths.get_mut(usize::from(path_id)) {
+            stats.came = came;
+        }
     }
 
     /// Emit initial client ML-KEM-768 encapsulation key pieces + proactive repairs (§6).
@@ -492,7 +509,7 @@ impl LinkSession {
                             );
                             new_phase1 = Some((cipher, true));
                             transition = Some(KemState::Done);
-                            tracing::debug!(
+                            tracing::info!(
                                 sid = self.session_id,
                                 peer = %self.peer_addr,
                                 "tsubasa client ML-KEM-768 completed; switching TX to phase 1"
@@ -551,7 +568,7 @@ impl LinkSession {
                             // Install phase-1 for RX immediately; keep TX on phase-0 until
                             // client sends its first phase-1 packet.
                             new_phase1 = Some((cipher, false));
-                            tracing::debug!(
+                            tracing::info!(
                                 sid = self.session_id,
                                 peer = %self.peer_addr,
                                 "tsubasa server ML-KEM-768 encapsulated; sending CT pieces"
@@ -589,14 +606,15 @@ impl LinkSession {
                         }
                     }
                 }
-                // The client is waiting for CT, but too many EK pieces were lost to build it.
-                5 => reply_frames.push(OuterFrame::Kem {
-                    kind: 5,
-                    n: KEM_EK_PIECES as u8,
-                    index: ek_block.have_sources() as u8,
-                    seed: 0,
-                    data: Vec::new(),
-                }),
+                5 => {
+                    reply_frames.push(OuterFrame::Kem {
+                        kind: 5,
+                        n: KEM_EK_PIECES as u8,
+                        index: ek_block.have_sources() as u8,
+                        seed: 0,
+                        data: Vec::new(),
+                    });
+                }
                 _ => {}
             },
             KemState::ServerSentCt {
@@ -640,36 +658,55 @@ impl LinkSession {
         Ok(packets)
     }
 
-    /// Periodic client KEM retry: sends a kind-5 request if CT hasn't completed.
-    pub fn poll_kem_retry(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        let req = match &mut self.kem {
-            KemState::Client {
-                ct_block,
-                last_request,
-                ..
-            } if last_request.elapsed() >= KEM_RETRY_INTERVAL => {
-                *last_request = Instant::now();
-                Some(OuterFrame::Kem {
-                    kind: 5,
-                    n: KEM_CT_PIECES as u8,
-                    index: ct_block.have_sources() as u8,
-                    seed: 0,
-                    data: Vec::new(),
-                })
+    /// Periodic client KEM retry: resends EK repairs if no CT pieces arrived yet,
+    /// and sends a kind-5 request while CT hasn't completed.
+    pub fn poll_kem_retry(&mut self) -> Result<Vec<Vec<u8>>, Error> {
+        let mut frames = Vec::new();
+        if let KemState::Client {
+            ek_pieces,
+            ek_repair_seq,
+            ct_block,
+            last_request,
+            ..
+        } = &mut self.kem
+            && last_request.elapsed() >= KEM_RETRY_INTERVAL
+        {
+            *last_request = Instant::now();
+            if ct_block.have_sources() == 0 {
+                let refs: Vec<&[u8]> = ek_pieces.iter().map(Vec::as_slice).collect();
+                let n = ek_pieces.len() as u8;
+                for _ in 0..3 {
+                    let rseed = repair_seed(0, *ek_repair_seq);
+                    *ek_repair_seq = ek_repair_seq.wrapping_add(1);
+                    let coded = encode_repair(&refs, rseed, CoeffMode::Xorshift);
+                    frames.push(OuterFrame::Kem {
+                        kind: 2,
+                        n,
+                        index: 0,
+                        seed: rseed,
+                        data: coded,
+                    });
+                }
             }
-            _ => None,
-        };
-        match req {
-            Some(frame) => {
-                tracing::debug!(
-                    sid = self.session_id,
-                    peer = %self.peer_addr,
-                    "tsubasa client sending ML-KEM-768 kind-5 retry request"
-                );
-                Ok(Some(self.seal_outer(OuterPacket::new(frame))?))
-            }
-            None => Ok(None),
+            frames.push(OuterFrame::Kem {
+                kind: 5,
+                n: KEM_CT_PIECES as u8,
+                index: ct_block.have_sources() as u8,
+                seed: 0,
+                data: Vec::new(),
+            });
+            tracing::debug!(
+                sid = self.session_id,
+                peer = %self.peer_addr,
+                ct_have = ct_block.have_sources(),
+                "tsubasa client sending ML-KEM-768 retry"
+            );
         }
+        let mut out = Vec::with_capacity(frames.len());
+        for frame in frames {
+            out.push(self.seal_outer(OuterPacket::new(frame))?);
+        }
+        Ok(out)
     }
 
     /// True if an outer path `Report` / `ShortReport` (`0x01`/`0x05`, §5.3) should be sent now.
@@ -743,7 +780,7 @@ impl LinkSession {
                 bytes: stats.bytes,
                 received_at_us,
                 held_us,
-                came: None,
+                came: stats.came.take(),
             };
             if use_short {
                 fields.push(OuterField::ShortReport(ShortReportField::from_report(
@@ -781,6 +818,17 @@ impl LinkSession {
         } else {
             self.decl.attach_outgoing(&mut pkt.fields);
             self.attach_due_reports(&mut pkt.fields);
+            let pidx = usize::from(path_id);
+            if pidx < MAX_PATHS && !matches!(pkt.frame, OuterFrame::None | OuterFrame::Keepalive(_))
+            {
+                let cnt = self.tx_since_report_req[pidx].wrapping_add(1);
+                if cnt >= 6 {
+                    self.tx_since_report_req[pidx] = 0;
+                    pkt.report_requested = true;
+                } else {
+                    self.tx_since_report_req[pidx] = cnt;
+                }
+            }
             match pkt.frame {
                 OuterFrame::Probe { size, .. } => usize::from(size).min(2048),
                 _ => 0,
@@ -840,7 +888,7 @@ impl LinkSession {
             if self.role == Role::Responder && !self.tx_phase1 {
                 self.tx_phase1 = true;
                 self.kem = KemState::Done;
-                tracing::debug!(
+                tracing::info!(
                     sid = self.session_id,
                     peer = %self.peer_addr,
                     "tsubasa server received first phase-1 packet; switching TX to phase 1"
@@ -885,6 +933,7 @@ impl LinkSession {
                         bytes_since_report: payload_bytes,
                         report_due_now: pkt.report_requested,
                         last_report_sent: now,
+                        came: None,
                     });
                 }
             }
