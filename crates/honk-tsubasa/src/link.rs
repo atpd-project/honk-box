@@ -181,6 +181,7 @@ pub struct LinkSession {
     pub farewell_received: bool,
     epoch: Instant,
     rx_highest_counter: u64,
+    rx_highest_path: u8,
     rx_highest_at: Option<Instant>,
     rx_packets: u64,
     rx_bytes: u64,
@@ -249,13 +250,14 @@ impl LinkSession {
             farewell_received: false,
             epoch: now,
             rx_highest_counter: 0,
+            rx_highest_path: 0,
             rx_highest_at: None,
             rx_packets: 0,
             rx_bytes: 0,
             rx_bytes_since_report: 0,
             peer_reports_wanted_ver: 0,
             peer_reports_wanted_us: if (negotiated_caps & CAP_STREAM) != 0 {
-                250_000
+                20_000
             } else {
                 0
             },
@@ -603,7 +605,7 @@ impl LinkSession {
                     .as_micros()
                     .min(u128::from(u32::MAX)) as u32;
                 pkt.fields.push(OuterField::Report(ReportField {
-                    path: 0,
+                    path: self.rx_highest_path,
                     counter: self.rx_highest_counter,
                     packets: self.rx_packets,
                     bytes: self.rx_bytes,
@@ -658,18 +660,23 @@ impl LinkSession {
         let pkt = OuterPacket::decode(&opened.plaintext)?;
         let now = Instant::now();
         self.last_activity = now;
-        self.rx_packets = self.rx_packets.saturating_add(1);
-        self.rx_bytes = self.rx_bytes.saturating_add(raw.len() as u64);
-        if self.rx_highest_at.is_none() || opened.counter > self.rx_highest_counter {
-            self.rx_highest_counter = opened.counter;
-            self.rx_highest_at = Some(now);
-        }
-        if !matches!(pkt.frame, OuterFrame::None) {
-            self.rx_bytes_since_report =
-                self.rx_bytes_since_report.saturating_add(raw.len() as u64);
-        }
-        if pkt.report_requested {
-            self.report_due_now = true;
+        if self.is_ready() && pkt_phase == self.tx_phase1 {
+            self.rx_packets = self.rx_packets.saturating_add(1);
+            self.rx_bytes = self.rx_bytes.saturating_add(raw.len() as u64);
+            let prev_pn = self.rx_highest_counter & ((1u64 << 56) - 1);
+            if self.rx_highest_at.is_none() || opened.counter > prev_pn {
+                self.rx_highest_counter =
+                    (u64::from(pkt_phase) << 63) | (u64::from(opened.path) << 56) | opened.counter;
+                self.rx_highest_path = opened.path;
+                self.rx_highest_at = Some(now);
+            }
+            if !matches!(pkt.frame, OuterFrame::None) {
+                self.rx_bytes_since_report =
+                    self.rx_bytes_since_report.saturating_add(raw.len() as u64);
+            }
+            if pkt.report_requested {
+                self.report_due_now = true;
+            }
         }
         for field in &pkt.fields {
             if let OuterField::ReportsWanted {
@@ -1114,5 +1121,118 @@ mod tests {
             (6, "carol", now - Duration::from_secs(20)),
         ];
         assert_eq!(select_eviction_victim(sessions), Some(2));
+    }
+
+    #[test]
+    fn phase1_report_excludes_kem_packets_and_sets_phase_bit() {
+        let peer: SocketAddr = "127.0.0.1:39900".parse().unwrap();
+        let (_, obfs_key) = derive_obfs_key_cached(b"report-phase-test-pw");
+        let caps = local_caps(true);
+        let key_c2s = [0x11u8; 32];
+        let key_s2c = [0x22u8; 32];
+        let chain = [0x33u8; 32];
+
+        let mut client = LinkSession::new(
+            7,
+            Role::Initiator,
+            None,
+            peer,
+            ObfsMode::None,
+            obfs_key.clone(),
+            caps,
+            &key_c2s,
+            &key_s2c,
+            Some(chain),
+            1400,
+        )
+        .unwrap();
+        let mut server = LinkSession::new(
+            7,
+            Role::Responder,
+            Some("alice".into()),
+            peer,
+            ObfsMode::None,
+            obfs_key,
+            caps,
+            &key_c2s,
+            &key_s2c,
+            Some(chain),
+            1400,
+        )
+        .unwrap();
+
+        // Exchange ML-KEM-768 under phase 0.
+        let ek_pkts = client.start_client_kem().unwrap();
+        assert!(!ek_pkts.is_empty());
+        let mut ct_pkts = Vec::new();
+        for wire in ek_pkts {
+            let outer = server.open_outer(&wire).unwrap();
+            if let OuterFrame::Kem {
+                kind,
+                n,
+                index,
+                seed,
+                data,
+            } = outer.frame
+            {
+                ct_pkts.extend(server.handle_kem_frame(kind, n, index, seed, data).unwrap());
+            }
+        }
+        assert!(!ct_pkts.is_empty());
+
+        let mut client_phase1_pkts = Vec::new();
+        for wire in ct_pkts {
+            let outer = client.open_outer(&wire).unwrap();
+            if let OuterFrame::Kem {
+                kind,
+                n,
+                index,
+                seed,
+                data,
+            } = outer.frame
+            {
+                client_phase1_pkts
+                    .extend(client.handle_kem_frame(kind, n, index, seed, data).unwrap());
+            }
+        }
+        assert!(client.is_ready() && client.is_pq_active());
+        // Phase-0 KEM CT packets must NOT have incremented client rx_packets / rx_bytes.
+        assert_eq!(client.rx_packets, 0);
+        assert_eq!(client.rx_bytes, 0);
+
+        // Deliver client's phase-1 keepalive so server switches TX to phase 1.
+        assert!(!client_phase1_pkts.is_empty());
+        for wire in client_phase1_pkts {
+            let _ = server.open_outer(&wire).unwrap();
+        }
+        assert!(server.is_ready() && server.is_pq_active());
+        assert_eq!(server.rx_packets, 1);
+
+        // Server sends first phase-1 packet (counter = 0) requesting a report.
+        let mut s_pkt = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
+        s_pkt.report_requested = true;
+        let wire_from_server = server.seal_outer(s_pkt).unwrap();
+        let _ = client.open_outer(&wire_from_server).unwrap();
+
+        let report_wire = client
+            .poll_standalone_report()
+            .unwrap()
+            .expect("client must emit outer Report when report_requested is set");
+        let decoded = server.open_outer(&report_wire).unwrap();
+        let report = decoded
+            .fields
+            .iter()
+            .find_map(|f| match f {
+                OuterField::Report(r) => Some(*r),
+                _ => None,
+            })
+            .expect("decoded packet must contain OuterField::Report");
+
+        assert_eq!(report.path, 0);
+        assert_eq!(report.counter, (1u64 << 63) | 0);
+        let pn = report.counter & ((1u64 << 56) - 1);
+        assert_eq!(report.packets, 1);
+        assert!(report.packets <= pn + 1);
+        assert!(report.bytes > 0);
     }
 }
