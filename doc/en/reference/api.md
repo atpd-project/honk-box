@@ -8,8 +8,8 @@ honk provides a native HTTP API, a Clash-compatible HTTP API and a userspace sta
 
 | Release | Native API | Clash API |
 | --- | --- | --- |
-| `honk-box-linux-*`, `honk-box-android-arm64` | Yes | Yes |
-| `honk-box-windows-x86_64` | [Part](#userspace-engine) | [Part](#userspace-engine) |
+| `honk-box-linux-*`, `honk-box-android-arm64` | Yes | No |
+| `honk-box-windows-x86_64` | [Part](#userspace-engine) | No |
 
 The listener stays disabled until you enable [`experimental.native_api`](./experimental.md#native_api). The configuration format is JSON: source administration edits the `-c` files. With `--store db`, source administration records revisions in a SQLite configuration db instead; see [Configuration db](#configuration-db---store-db).
 
@@ -1530,7 +1530,7 @@ The API has no TLS. Bind it to localhost or place a TLS reverse proxy in front o
 
 With a `secret`, the Clash listener allows any origin unless [`access_control_allow_origin`](./experimental.md#clash_apiaccess_control_allow_origin) lists some, and it does not check the Host. Without one, it answers only [local requests and listed origins](./experimental.md#authentication-and-transport).
 
-The shipped `config.json` binds to `127.0.0.1:9090`. A non-loopback controller with an empty `secret` fails validation, so honk refuses to start or reload. This covers wildcard and assigned addresses, regardless of firewall configuration.
+The releases do not include `clash_api`, and the shipped `config.json` enables the Native API instead. A non-loopback controller with an empty `secret` fails validation, so honk refuses to start or reload. This covers wildcard and assigned addresses, regardless of firewall configuration.
 
 ## Endpoint map
 

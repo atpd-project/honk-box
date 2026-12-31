@@ -28,7 +28,7 @@ build-core-perf:
 # Build honk-core for VyOS/Debian (static musl, portable) inside Alpine 3.24.
 # Crate defaults are empty (default = []); passes --no-default-features for an
 # exact feature set. Requires docker or podman.
-build-musl features="ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme":
+build-musl features="ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ ",{{features}}," == *,ebpf,* ]]; then
@@ -134,7 +134,7 @@ clash-ci:
 
 # ── Run ──────────────────────────────────────────────────
 
-# Run honk-core with eBPF (clash API comes from config.json experimental section)
+# Run honk-core with eBPF (Native API comes from config.json experimental section)
 run-debug:
     cargo build --release -p honk-core --features "ebpf"
     @pkill honk-core 2>/dev/null || true
@@ -150,7 +150,7 @@ run-debug:
 run-mock:
     cargo run --release -p honk-core --features ebpf -- --config config.json --mock-ebpf
 
-# ── Debug (clash API on :9090) ─────────────────────────────
+# ── Debug (needs a clash_api build with experimental.clash_api on :9090) ──
 
 # Query clash API version/status
 debug-status:

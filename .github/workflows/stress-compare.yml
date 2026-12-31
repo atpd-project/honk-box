@@ -111,7 +111,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       # Unified Linux shipped recipe (matches .github/workflows/build.yml LINUX_FEATURES).
-      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,7 +187,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       # Unified Linux shipped recipe (matches .github/workflows/build.yml LINUX_FEATURES).
-      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
+      LINUX_SHIPPED_FEATURES: ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
     steps:
       - name: Check AWS runner
         id: cloud-gate

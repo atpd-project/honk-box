@@ -1486,7 +1486,7 @@ jobs:
         name: Run Windows clippy (-D warnings)
         shell: pwsh
         run: |
-          cargo clippy --locked -p honk-box --no-default-features --features clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
+          cargo clippy --locked -p honk-box --no-default-features --features tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo clippy --locked -p honk-box --all-targets -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1567,7 +1567,7 @@ jobs:
     env:
       ANDROID_NDK_VERSION: 29.0.14206865
       ANDROID_API_LEVEL: 29
-      HONK_ANDROID_FEATURES: ebpf,clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+      HONK_ANDROID_FEATURES: ebpf,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
       HONK_ANDROID_CLIPPY_ONLY: "1"
       CARGO_BUILD_JOBS: 4
     steps:

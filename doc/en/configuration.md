@@ -80,7 +80,7 @@ Replace `eth0` and the example node address before deployment. The comments give
 
 ## Fuller configuration
 
-This example combines a subscription, a static backup, a group over both, geo routing, proxied DoH, the Clash API, and persistent state.
+This example combines a subscription, a static backup, a group over both, geo routing, proxied DoH, the Native API, and persistent state.
 
 ```json
 {
@@ -129,11 +129,10 @@ This example combines a subscription, a static backup, a group over both, geo ro
       "data_dir": "/var/lib/honk",
       "store_subscribe": true
     },
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "external_ui": "ui",
-      "secret": "<a long random string>",
-      "default_mode": "Rule"
+    "native_api": {
+      "enabled": true,
+      "listen": "127.0.0.1:9080",
+      "secret": "<a long random string>"
     },
     "cache_file": { "enabled": true, "store_dns": true }
   }
@@ -255,7 +254,7 @@ For a captured JSON startup, source metadata, offline validation, and real reloa
 
 With `--store db`, honk runs the active db revision; at startup it imports the `-c` file only when the db is empty. See [configuration db](./reference/api.md#configuration-db---store-db).
 
-**Clash API.** A non-empty `experimental.clash_api.external_controller` enables the server. Keep it on loopback unless a firewall and non-empty `secret` protect it; honk refuses to start with an empty secret on any other address. A relative `external_ui` prefers an existing directory below `data_dir`, then `/var/share/honk`, then the working directory; if none exists, the dashboard is downloaded under `data_dir`. `assets.ui.url` selects the ZIP source, while `assets.ui.route` selects the download route, defaulting to `assets.route`. Without a configured URL or route, the built-in URL and normal traffic routing apply. `HONK_UI_DOWNLOAD_URL` overrides the ZIP URL.
+**Clash API.** The releases do not include it; see [`clash_api`](./reference/experimental.md#clash_api). In a build with `--features clash_api`, a non-empty `experimental.clash_api.external_controller` enables the server. Keep it on loopback unless a firewall and non-empty `secret` protect it; honk refuses to start with an empty secret on any other address. A relative `external_ui` prefers an existing directory below `data_dir`, then `/var/share/honk`, then the working directory; if none exists, the dashboard is downloaded under `data_dir`. `assets.ui.url` selects the ZIP source, while `assets.ui.route` selects the download route, defaulting to `assets.route`. Without a configured URL or route, the built-in URL and normal traffic routing apply. `HONK_UI_DOWNLOAD_URL` overrides the ZIP URL.
 
 **Cache file.** By default, Selector choices and delay samples persist in `<data_dir>/state/honk.db`. Setting `experimental.cache_file.enabled: true` also persists the Clash mode and GLOBAL selection when the native API is disabled; an enabled native API keeps them transient. With `store_dns: true`, it persists eligible DNS answers too. `enabled: false` persists none of them. `path`, `cache_id` and `store_fakeip` no longer have an effect; the first start imports and removes a legacy `cache.db` ([upgrade notes](./reference/experimental.md#upgrading-from-cachedb)).
 

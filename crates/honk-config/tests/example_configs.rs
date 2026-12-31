@@ -42,11 +42,17 @@ fn test_config_json_parses() {
 
     let controller = config
         .experimental
-        .clash_api
-        .external_controller
+        .native_api
+        .listen
         .parse::<std::net::SocketAddr>()
-        .expect("config.json controller must be a numeric socket address");
+        .expect("config.json native listener must be a numeric socket address");
+    assert!(config.experimental.native_api.enabled);
     assert!(controller.ip().is_loopback());
+    assert_eq!(
+        config.experimental.clash_api,
+        honk_config::experimental::ClashApiConfig::default(),
+        "shipped builds refuse clash_api"
+    );
     assert_eq!(config.experimental.cache_file.enabled, Some(true));
 }
 

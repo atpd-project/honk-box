@@ -47,7 +47,7 @@ Follow the [startup guide](doc/en/how-to-start.md) for kernel checks, installati
 
 ## Web interface
 
-honk works with Clash dashboards such as [zashboard](https://github.com/Zephyruso/zashboard) via `experimental.clash_api`. On Linux, honk downloads zashboard on first start when `external_ui` is configured (on Windows, unpack it into the `external_ui` folder yourself). External dashboards and automation clients can also connect directly to `experimental.native_api` (`/api/v1/*`) and MCP (`/mcp`). The [experimental settings](doc/en/reference/experimental.md) list every field of both APIs.
+Dashboards and automation clients connect to `experimental.native_api` (`/api/v1/*`) and MCP (`/mcp`). [zashboard](https://github.com/Zephyruso/zashboard) v3.30.0 or later connects to it with the backend type `dae`. The releases no longer include the Clash API, and refuse a configuration that sets `experimental.clash_api`; a source build with `--features clash_api` still has it. The [experimental settings](doc/en/reference/experimental.md) list every field of both APIs.
 
 ## Documentation
 

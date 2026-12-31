@@ -245,7 +245,7 @@ Probe targets come only from accepted configuration. Resolution, IPv4-mapped IPv
 
 ## `clash_api`
 
-The `clash_api` section requires the `clash_api` Cargo feature, which the Linux gateway, Linux server, Android, and Windows releases include. In a build without `clash_api`, any non-default field under `experimental.clash_api` fails closed with `"clash_api is not included in this build, rebuild with --features clash_api"`.
+The `clash_api` section requires the `clash_api` Cargo feature, which the releases no longer include; use [`native_api`](#native_api) instead. In a build without `clash_api`, startup, reload and `honk-box check` refuse any non-default field under `experimental.clash_api`, and any `clash_mode` rule that names a mode other than `Rule`, `Global` or `Direct`, with `"clash_api is not included in this build: ..."`. A section that holds only default values enables nothing and is accepted.
 
 `--store db` does not run the Clash API. A non-empty `external_controller` refuses startup in that mode; see [Configuration db](./api.md#configuration-db---store-db).
 

@@ -216,7 +216,7 @@ unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 
 readelf -S crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf \
   | grep -q '\.BTF'
-cargo build --release -p honk-box --features ebpf,clash_api,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
+cargo build --release -p honk-box --features ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme
 sudo install -m 0755 target/release/honk-box /usr/local/bin/honk-box
 ```
 
@@ -399,8 +399,9 @@ Add one of the following blocks to the configuration, then restart honk. These e
 - `enabled` starts the native API listener; `listen` sets its address and port.
 - `password_auth` enables password login (`POST /api/v1/auth/setup` creates the administrator account; honk stores it under `data_dir` in `state/honk.db`, not in the configuration file).
 - `config_write` permits authenticated configuration writes and reloads. Sources containing listener credentials remain read-only.
+- zashboard v3.30.0 or later connects with the backend type `dae`. honk does not host the page, so list its origin in [`allow_origins`](reference/experimental.md#native_apiallow_origins).
 
-**Clash API for Clash dashboards.** Use a build with `clash_api` enabled, such as the Linux release build. Replace the secret with a long random string:
+**Clash API for Clash dashboards.** The releases do not include it and refuse this configuration; build honk with `--features clash_api` added to the list above. Replace the secret with a long random string:
 
 ```json
 {
@@ -621,7 +622,7 @@ With an `ebpf`-feature build, run the read-only eBPF diagnosis:
 ```shell
 cargo build --release -p honk-box --features ebpf
 sudo ./target/release/honk-box api ebpf diagnose \
-  --api http://127.0.0.1:9090 --pin-root /sys/fs/bpf
+  --api http://127.0.0.1:9080 --pin-root /sys/fs/bpf
 ```
 
 Use a real client to exercise direct and proxied TCP, UDP, and DNS traffic, plus IPv4/IPv6 where required. The presence of `dae0` or a reachable API is not an end-to-end traffic check.
