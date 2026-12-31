@@ -1,14 +1,31 @@
 {
   "schema_version": 1,
-  "total_runs": 601,
+  "total_runs": 606,
   "counts_by_suite": {
-    "stress": 145,
+    "stress": 149,
     "server": 225,
-    "windows": 223,
+    "windows": 224,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "windows",
+      "run_id": "windows-52951134483",
+      "path": "runs/windows-52951134483",
+      "date": "2026-12-31",
+      "commit": "5442a998",
+      "honk_version": "31.36 MiB",
+      "competitors": {
+        "sing-box": "sing-box version 1.15.0-beta.6-reF1nd"
+      },
+      "runner": "windows",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/windows-52951134483/summary.md",
+      "report_path": "runs/windows-52951134483/report.json"
+    },
     {
       "suite": "stress",
       "run_id": "52876096218",
@@ -9689,6 +9706,78 @@
       "note": "",
       "summary_path": "runs/47845111369/summary.md",
       "report_path": "runs/47845111369/stress-report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "52917205093",
+      "path": "runs/52917205093",
+      "date": "",
+      "commit": "",
+      "honk_version": "45.22 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/52917205093/summary.md",
+      "report_path": "runs/52917205093/stress-report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "52905739126",
+      "path": "runs/52905739126",
+      "date": "",
+      "commit": "",
+      "honk_version": "46.65 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/52905739126/summary.md",
+      "report_path": "runs/52905739126/stress-report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "52894767104",
+      "path": "runs/52894767104",
+      "date": "",
+      "commit": "",
+      "honk_version": "46.64 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/52894767104/summary.md",
+      "report_path": "runs/52894767104/stress-report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "52876891818",
+      "path": "runs/52876891818",
+      "date": "",
+      "commit": "",
+      "honk_version": "45.81 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/52876891818/summary.md",
+      "report_path": "runs/52876891818/stress-report.json"
     },
     {
       "suite": "server",

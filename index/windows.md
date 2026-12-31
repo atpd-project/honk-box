@@ -1,10 +1,11 @@
 # Windows TUN / Server Bench (`bench-server.yml`)
 
-- **Runs**: `223` (valid: `194`)
+- **Runs**: `224` (valid: `195`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
 |---|---|---|---|---|---|---|
+| 2026-12-31 | [`windows-52951134483`](../runs/windows-52951134483/summary.md) | `5442a998` | 31.36 MiB | sing-box: `sing-box version 1.15.0-beta.6-reF1nd` | windows | yes |
 | 2026-12-31 | [`windows-52873171305`](../runs/windows-52873171305/summary.md) | `a9030361` | 31.82 MiB | sing-box: `sing-box version 1.15.0-beta.6-reF1nd` | windows | yes |
 | 2026-12-30 | [`windows-52849156334`](../runs/windows-52849156334/summary.md) | `73bd3d6a` | 31.83 MiB | sing-box: `sing-box version 1.15.0-beta.6-reF1nd` | windows | yes |
 | 2026-12-30 | [`windows-52690401148`](../runs/windows-52690401148/summary.md) | `b014d280` | 27.56 MiB | sing-box: `sing-box version 1.15.0-beta.6-reF1nd` | windows | yes |
