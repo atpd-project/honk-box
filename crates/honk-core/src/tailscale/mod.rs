@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,12 @@ use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
 use honk_outbound::proxy::ProxyRegistry;
 use honk_provider::download_route::SharedOutbounds;
-use honk_provider::state::{StateDb, load_tailscale_identity, save_tailscale_identity};
+use honk_provider::state::{
+    PriorDbEvidence, StateDb, StateError, TailscaleIdentityFileError, has_prior_db_evidence,
+    load_tailscale_identity_file, load_tailscale_identity_record,
+    recover_tailscale_identity_from_backups, save_tailscale_identity_file,
+    save_tailscale_identity_with_timestamp, tailscale_identity_path,
+};
 use honk_tailscale::control::ControlConfig;
 use honk_tailscale::disco::PeerRoute;
 use honk_tailscale::engine::{
@@ -177,29 +183,14 @@ impl TailscaleManager {
 
         // Load every identity before starting any engine, so a failure leaves none running.
         let data_dir = honk_config::paths::state_dir_for(&config.runtime().data_dir);
-        // Without the shared database a new identity could replace one that is only there.
-        let moves = tailscales.iter().any(|ts| ts.state_directory.is_some());
-        let (state, keep_new) = match state {
-            None if moves && data_dir.join("state/honk.db").exists() => {
-                match StateDb::open(&data_dir) {
-                    Ok(shared) => (Some(Arc::new(shared)), true),
-                    Err(error) => {
-                        warn!(%error, "cannot look for the keys Tailscale used before state_directory; new keys last until honk stops");
-                        (None, false)
-                    }
-                }
-            }
-            state => (state, true),
-        };
-        let states = instance_states(&tailscales, &data_dir, state.as_ref())?;
+        let shared = open_shared_root(&tailscales, &data_dir, state);
+        let instance_roots = instance_roots(&tailscales, &data_dir, &shared);
         let identities = tailscales
             .iter()
-            .zip(&states)
-            .map(|(ts, own)| {
-                load_or_create_identity(ts, own.as_deref(), state.as_deref(), keep_new)
-            })
+            .zip(&instance_roots)
+            .map(|(ts, own)| load_or_create_identity(ts, own, &shared))
             .collect::<anyhow::Result<Vec<_>>>()?;
-        for ((ts, identity), state) in tailscales.into_iter().zip(identities).zip(states) {
+        for ((ts, identity), own) in tailscales.into_iter().zip(identities).zip(instance_roots) {
             let hostname = ts
                 .hostname
                 .clone()
@@ -257,34 +248,9 @@ impl TailscaleManager {
                     .with_native_api_forward(native_api_forward),
                 ) as Arc<dyn TailscaleInboundHandler>
             });
-            let identity_cb: Option<IdentityRotationCallback> = (!ts.ephemeral)
-                .then(|| {
-                    state.as_ref().map(|db| {
-                        let db = Arc::clone(db);
-                        let instance_name = ts.name.clone();
-                        Arc::new(move |next: &NodeIdentity| match next.to_json_bytes() {
-                            Ok(encoded) => {
-                                if let Err(err) =
-                                    save_tailscale_identity(&db, &instance_name, &encoded)
-                                {
-                                    warn!(
-                                        tailscale = %instance_name,
-                                        error = %err,
-                                        "Failed to persist rotated Tailscale NodeIdentity"
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                warn!(
-                                    tailscale = %instance_name,
-                                    error = %err,
-                                    "Failed to serialize rotated Tailscale NodeIdentity"
-                                );
-                            }
-                        }) as IdentityRotationCallback
-                    })
-                })
-                .flatten();
+            let identity_cb: Option<IdentityRotationCallback> = (!ts.ephemeral).then(|| {
+                build_identity_rotation_cb(own.root.clone(), own.db.clone(), ts.name.clone())
+            });
             let engine_opts = honk_tailscale::engine::EngineOptions {
                 accept_routes: ctrl_cfg.accept_routes,
                 exit_node: ctrl_cfg.exit_node.clone(),
@@ -496,69 +462,566 @@ fn default_hostname(instance_name: &str) -> String {
     format!("honk-{instance_name}")
 }
 
-/// The database of each instance: the one in its `state_directory`, else `shared`.
-fn instance_states(
-    tailscales: &[&TailscaleConfig],
-    data_dir: &std::path::Path,
-    shared: Option<&Arc<StateDb>>,
-) -> anyhow::Result<Vec<Option<Arc<StateDb>>>> {
-    // One process must not open a database twice, so each directory is opened once.
-    let mut opened = HashMap::new();
-    if let Some(shared) = shared
-        && let Ok(dir) = data_dir.canonicalize()
-    {
-        opened.insert(dir, Arc::clone(shared));
-    }
-    let mut own = |ts: &TailscaleConfig| -> anyhow::Result<Option<Arc<StateDb>>> {
-        let Some(dir) = ts.own_state_dir(data_dir).filter(|_| !ts.ephemeral) else {
-            return Ok(shared.cloned());
-        };
-        std::fs::create_dir_all(&dir)?;
-        let same = dir.canonicalize()?;
-        if let Some(state) = opened.get(&same) {
-            return Ok(Some(Arc::clone(state)));
-        }
-        let state = Arc::new(StateDb::open(&dir)?);
-        opened.insert(same, Arc::clone(&state));
-        Ok(Some(state))
-    };
-    tailscales
-        .iter()
-        .map(|ts| own(ts).with_context(|| format!("state_directory of Tailscale '{}'", ts.name)))
-        .collect()
+#[derive(Clone)]
+struct InstanceRoot {
+    root: PathBuf,
+    db: Option<Arc<StateDb>>,
+    db_open_error: Option<StateError>,
 }
 
-/// `shared` holds the identity from before the instance had a `state_directory`.
+fn unix_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+fn same_root(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+/// Resolves the shared `data_dir` state root. When the caller did not pass an already-open
+/// `StateDb` and any non-ephemeral instance exists, opens `honk.db` only if it already exists on
+/// disk (recording any open error instead of silently downgrading to throwaway keys).
+fn open_shared_root(
+    tailscales: &[&TailscaleConfig],
+    data_dir: &Path,
+    state: Option<Arc<StateDb>>,
+) -> InstanceRoot {
+    if let Some(db) = state {
+        return InstanceRoot {
+            root: data_dir.to_path_buf(),
+            db: Some(db),
+            db_open_error: None,
+        };
+    }
+    let has_persistent = tailscales.iter().any(|ts| !ts.ephemeral);
+    if !has_persistent {
+        return InstanceRoot {
+            root: data_dir.to_path_buf(),
+            db: None,
+            db_open_error: None,
+        };
+    }
+    match has_prior_db_evidence(data_dir) {
+        Ok(evidence) if evidence.has_db_file => match StateDb::open(data_dir) {
+            Ok(db) => InstanceRoot {
+                root: data_dir.to_path_buf(),
+                db: Some(Arc::new(db)),
+                db_open_error: None,
+            },
+            Err(error) => InstanceRoot {
+                root: data_dir.to_path_buf(),
+                db: None,
+                db_open_error: Some(error),
+            },
+        },
+        Ok(_) => InstanceRoot {
+            root: data_dir.to_path_buf(),
+            db: None,
+            db_open_error: None,
+        },
+        Err(error) => InstanceRoot {
+            root: data_dir.to_path_buf(),
+            db: None,
+            db_open_error: Some(error),
+        },
+    }
+}
+
+/// The state root and optional database of each instance: its `state_directory`, else `shared`.
+///
+/// Database open failures are captured on [`InstanceRoot::db_open_error`] instead of aborting
+/// early, so an instance whose dedicated identity file is intact can still start independently
+/// when `honk.db` is unavailable or unsupported.
+fn instance_roots(
+    tailscales: &[&TailscaleConfig],
+    data_dir: &Path,
+    shared: &InstanceRoot,
+) -> Vec<InstanceRoot> {
+    // One process must not open a database twice, so each directory is opened once.
+    let mut opened: HashMap<PathBuf, (Option<Arc<StateDb>>, Option<StateError>)> = HashMap::new();
+    if let Ok(dir) = data_dir.canonicalize() {
+        opened.insert(dir, (shared.db.clone(), shared.db_open_error));
+    }
+    let mut own = |ts: &TailscaleConfig| -> InstanceRoot {
+        if ts.ephemeral {
+            return InstanceRoot {
+                root: data_dir.to_path_buf(),
+                db: None,
+                db_open_error: None,
+            };
+        }
+        let Some(dir) = ts.own_state_dir(data_dir) else {
+            return shared.clone();
+        };
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            warn!(
+                tailscale = %ts.name,
+                dir = %dir.display(),
+                error = %err,
+                "failed to create Tailscale state_directory"
+            );
+            return InstanceRoot {
+                root: dir,
+                db: None,
+                db_open_error: Some(StateError::Unavailable),
+            };
+        }
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+        if let Some((db, err)) = opened.get(&canonical) {
+            return InstanceRoot {
+                root: dir,
+                db: db.clone(),
+                db_open_error: *err,
+            };
+        }
+        let (db, open_error) = match StateDb::open(&dir) {
+            Ok(state) => (Some(Arc::new(state)), None),
+            Err(err) => (None, Some(err)),
+        };
+        opened.insert(canonical, (db.clone(), open_error));
+        InstanceRoot {
+            root: dir,
+            db,
+            db_open_error: open_error,
+        }
+    };
+    tailscales.iter().map(|ts| own(ts)).collect()
+}
+
+fn parse_identity(name: &str, raw: &[u8]) -> anyhow::Result<NodeIdentity> {
+    NodeIdentity::from_json_bytes(raw)
+        .map_err(|err| anyhow::anyhow!("corrupt persisted Tailscale identity for '{name}': {err}"))
+}
+
+fn mirror_identity_to_db(db: Option<&StateDb>, name: &str, updated_at: i64, encoded: &[u8]) {
+    if let Some(db) = db
+        && let Err(err) = save_tailscale_identity_with_timestamp(db, name, updated_at, encoded)
+    {
+        warn!(
+            tailscale = %name,
+            error = %err,
+            "Failed to mirror Tailscale NodeIdentity to honk.db"
+        );
+    }
+}
+
+fn build_identity_rotation_cb(
+    instance_root: PathBuf,
+    mirror_db: Option<Arc<StateDb>>,
+    instance_name: String,
+) -> IdentityRotationCallback {
+    Arc::new(move |next: &NodeIdentity| match next.to_json_bytes() {
+        Ok(encoded) => {
+            let now = unix_now_secs();
+            if let Err(err) =
+                save_tailscale_identity_file(&instance_root, &instance_name, now, &encoded)
+            {
+                warn!(
+                    tailscale = %instance_name,
+                    error = %err,
+                    "Failed to persist rotated Tailscale NodeIdentity to identity file"
+                );
+            }
+            mirror_identity_to_db(mirror_db.as_deref(), &instance_name, now, &encoded);
+        }
+        Err(err) => {
+            warn!(
+                tailscale = %instance_name,
+                error = %err,
+                "Failed to serialize rotated Tailscale NodeIdentity"
+            );
+        }
+    })
+}
+
+/// Loads or creates the persistent identity for `ts`:
+/// 1. Dedicated identity file in `own.root` (primary store; wins on ties, syncs rollback drift).
+/// 2. Legacy `tailscale_state` row in `own.db` (one-time migration to file, row retained).
+/// 3. Shared-root takeover (`shared` file / `shared.db` row) when `state_directory` is set.
+/// 4. Read-only `.bak` recovery (`honk.db.v*.bak`, newest version first, own root then shared).
+/// 5. Fail closed if any prior-state evidence or DB/file error exists; generate only on a genuinely
+///    fresh install.
 fn load_or_create_identity(
     ts: &TailscaleConfig,
-    state: Option<&StateDb>,
-    shared: Option<&StateDb>,
-    keep_new: bool,
+    own: &InstanceRoot,
+    shared: &InstanceRoot,
 ) -> anyhow::Result<NodeIdentity> {
-    let Some(db) = state.filter(|_| !ts.ephemeral) else {
+    if ts.ephemeral {
         return Ok(NodeIdentity::generate());
-    };
-    let parse = |raw: Vec<u8>| {
-        NodeIdentity::from_json_bytes(&raw).map_err(|err| {
-            anyhow::anyhow!(
-                "corrupt persisted Tailscale identity for '{}': {err}",
-                ts.name
-            )
-        })
-    };
-    if let Some(raw) = load_tailscale_identity(db, &ts.name)? {
-        return parse(raw);
     }
-    if let Some(shared) = shared.filter(|shared| !std::ptr::eq(*shared, db))
-        && let Some(raw) = load_tailscale_identity(shared, &ts.name)?
+
+    let distinct_shared = !same_root(&own.root, &shared.root);
+    let mut file_corrupt_reason: Option<String> = None;
+    let mut shared_file_corrupt_reason: Option<String> = None;
+
+    // 1. Primary store: dedicated identity file under <own.root>/state/tailscale/.
+    match load_tailscale_identity_file(&own.root, &ts.name) {
+        Ok(Some(file_rec)) => match parse_identity(&ts.name, &file_rec.record) {
+            Ok(file_identity) => {
+                if let Some(db) = own.db.as_deref() {
+                    match load_tailscale_identity_record(db, &ts.name) {
+                        Ok(Some(db_rec)) => match NodeIdentity::from_json_bytes(&db_rec.record) {
+                            Ok(db_identity) if db_identity != file_identity => {
+                                if db_rec.updated_at > file_rec.updated_at {
+                                    warn!(
+                                        tailscale = %ts.name,
+                                        file_updated_at = file_rec.updated_at,
+                                        db_updated_at = db_rec.updated_at,
+                                        "Tailscale identity in honk.db is newer than identity file; re-syncing identity file from honk.db"
+                                    );
+                                    save_tailscale_identity_file(
+                                        &own.root,
+                                        &ts.name,
+                                        db_rec.updated_at,
+                                        &db_rec.record,
+                                    )
+                                    .with_context(|| {
+                                        format!(
+                                            "failed to re-sync Tailscale identity file for '{}' from newer honk.db row",
+                                            ts.name
+                                        )
+                                    })?;
+                                    return Ok(db_identity);
+                                }
+                                warn!(
+                                    tailscale = %ts.name,
+                                    file_updated_at = file_rec.updated_at,
+                                    db_updated_at = db_rec.updated_at,
+                                    "Tailscale identity file differs from honk.db row; keeping identity file and re-syncing honk.db"
+                                );
+                                mirror_identity_to_db(
+                                    Some(db),
+                                    &ts.name,
+                                    file_rec.updated_at,
+                                    &file_rec.record,
+                                );
+                                return Ok(file_identity);
+                            }
+                            Ok(_) => return Ok(file_identity),
+                            Err(_) => {
+                                warn!(
+                                    tailscale = %ts.name,
+                                    "Legacy honk.db Tailscale row is corrupt; keeping valid identity file and re-syncing honk.db"
+                                );
+                                mirror_identity_to_db(
+                                    Some(db),
+                                    &ts.name,
+                                    file_rec.updated_at,
+                                    &file_rec.record,
+                                );
+                                return Ok(file_identity);
+                            }
+                        },
+                        Ok(None) => {
+                            // DB row missing (e.g. honk.db rebuilt empty): mirror file back for rollback parity.
+                            mirror_identity_to_db(
+                                Some(db),
+                                &ts.name,
+                                file_rec.updated_at,
+                                &file_rec.record,
+                            );
+                            return Ok(file_identity);
+                        }
+                        Err(err) => {
+                            warn!(
+                                tailscale = %ts.name,
+                                error = %err,
+                                "Failed to read legacy honk.db Tailscale row; proceeding with dedicated identity file"
+                            );
+                            return Ok(file_identity);
+                        }
+                    }
+                }
+                if let Some(err) = own.db_open_error {
+                    warn!(
+                        tailscale = %ts.name,
+                        error = %err,
+                        "State database is unavailable; proceeding independently with dedicated Tailscale identity file"
+                    );
+                }
+                return Ok(file_identity);
+            }
+            Err(err) => {
+                file_corrupt_reason = Some(err.to_string());
+            }
+        },
+        Ok(None) => {}
+        Err(TailscaleIdentityFileError::Unsafe(refusal)) => {
+            let path = tailscale_identity_path(&own.root, &ts.name);
+            anyhow::bail!(
+                "refusing to start Tailscale '{}': identity path {} failed security check ({refusal}); \
+                 not consuming auth_key or registering a duplicate node — fix permissions/remove symlink \
+                 or restore a valid private identity file",
+                ts.name,
+                path.display()
+            );
+        }
+        Err(TailscaleIdentityFileError::Corrupt(reason)) => {
+            file_corrupt_reason = Some(reason);
+        }
+        Err(TailscaleIdentityFileError::Io(reason)) => {
+            let path = tailscale_identity_path(&own.root, &ts.name);
+            anyhow::bail!(
+                "refusing to start Tailscale '{}': could not read identity file {} ({reason}); \
+                 not consuming auth_key or registering a duplicate node — restore access to the state directory \
+                 or explicitly wipe it to re-register",
+                ts.name,
+                path.display()
+            );
+        }
+    }
+
+    // 2. Legacy tailscale_state row in the instance's own DB (one-time migration; retain row).
+    if let Some(db) = own.db.as_deref()
+        && let Some(db_rec) = load_tailscale_identity_record(db, &ts.name)?
     {
-        save_tailscale_identity(db, &ts.name, &raw)?;
-        return parse(raw);
+        let identity = parse_identity(&ts.name, &db_rec.record)?;
+        save_tailscale_identity_file(&own.root, &ts.name, db_rec.updated_at, &db_rec.record)
+            .with_context(|| {
+                format!(
+                    "failed to migrate Tailscale '{}' identity from honk.db to dedicated identity file",
+                    ts.name
+                )
+            })?;
+        if file_corrupt_reason.is_some() {
+            warn!(
+                tailscale = %ts.name,
+                "Repaired corrupt Tailscale identity file from legacy honk.db row"
+            );
+        }
+        return Ok(identity);
     }
+
+    // 3. Shared-root takeover when state_directory points away from data_dir.
+    if distinct_shared {
+        let shared_file = match load_tailscale_identity_file(&shared.root, &ts.name) {
+            Ok(Some(rec)) => match parse_identity(&ts.name, &rec.record) {
+                Ok(id) => Some((rec, id)),
+                Err(err) => {
+                    shared_file_corrupt_reason = Some(err.to_string());
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(TailscaleIdentityFileError::Unsafe(refusal)) => {
+                let path = tailscale_identity_path(&shared.root, &ts.name);
+                anyhow::bail!(
+                    "refusing to start Tailscale '{}': shared identity path {} failed security check ({refusal}); \
+                     not consuming auth_key or registering a duplicate node",
+                    ts.name,
+                    path.display()
+                );
+            }
+            Err(TailscaleIdentityFileError::Corrupt(reason)) => {
+                shared_file_corrupt_reason = Some(reason);
+                None
+            }
+            Err(TailscaleIdentityFileError::Io(reason)) => {
+                let path = tailscale_identity_path(&shared.root, &ts.name);
+                anyhow::bail!(
+                    "refusing to start Tailscale '{}': could not read shared identity file {} ({reason}); \
+                     not consuming auth_key or registering a duplicate node",
+                    ts.name,
+                    path.display()
+                );
+            }
+        };
+        let shared_row = match shared.db.as_deref() {
+            Some(db) => match load_tailscale_identity_record(db, &ts.name)? {
+                Some(rec) => Some((rec.clone(), parse_identity(&ts.name, &rec.record)?)),
+                None => None,
+            },
+            None => None,
+        };
+        let chosen = match (shared_file, shared_row) {
+            (Some((f_rec, f_id)), Some((d_rec, d_id))) => {
+                if d_rec.updated_at > f_rec.updated_at {
+                    Some((d_rec, d_id))
+                } else {
+                    Some((f_rec, f_id))
+                }
+            }
+            (Some(f), None) => Some(f),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        };
+        if let Some((rec, identity)) = chosen {
+            save_tailscale_identity_file(&own.root, &ts.name, rec.updated_at, &rec.record)
+                .with_context(|| {
+                    format!(
+                        "failed to copy Tailscale '{}' identity into state_directory identity file",
+                        ts.name
+                    )
+                })?;
+            mirror_identity_to_db(own.db.as_deref(), &ts.name, rec.updated_at, &rec.record);
+            return Ok(identity);
+        }
+    }
+
+    // 4. Read-only recovery from honk.db.v*.bak (newest version first, own root then shared root).
+    let mut found_any_backup = false;
+    let mut backup_scan_error: Option<StateError> = None;
+    let search_roots: Vec<&Path> = if distinct_shared {
+        vec![own.root.as_path(), shared.root.as_path()]
+    } else {
+        vec![own.root.as_path()]
+    };
+    for root in &search_roots {
+        match recover_tailscale_identity_from_backups(root, &ts.name, |raw| {
+            NodeIdentity::from_json_bytes(raw).is_ok()
+        }) {
+            Ok(res) => {
+                found_any_backup |= res.found_any_backup;
+                if let Some((bak_name, rec)) = res.recovered {
+                    let identity = parse_identity(&ts.name, &rec.record)?;
+                    save_tailscale_identity_file(&own.root, &ts.name, rec.updated_at, &rec.record)
+                        .with_context(|| {
+                            format!(
+                                "failed to materialize recovered Tailscale '{}' identity from {bak_name}",
+                                ts.name
+                            )
+                        })?;
+                    mirror_identity_to_db(own.db.as_deref(), &ts.name, rec.updated_at, &rec.record);
+                    warn!(
+                        tailscale = %ts.name,
+                        backup = %bak_name,
+                        "Recovered Tailscale NodeIdentity from pre-migration backup and materialized identity file"
+                    );
+                    return Ok(identity);
+                }
+            }
+            Err(StateError::Unsafe(refusal)) => {
+                anyhow::bail!(
+                    "refusing to start Tailscale '{}': state directory {} failed security check during backup recovery ({refusal}); \
+                     not consuming auth_key or registering a duplicate node",
+                    ts.name,
+                    root.display()
+                );
+            }
+            Err(err) => {
+                backup_scan_error.get_or_insert(err);
+            }
+        }
+    }
+
+    // 5. Fail closed if there is any evidence of prior state or storage error.
+    let mut blockers: Vec<String> = Vec::new();
+    if let Some(reason) = file_corrupt_reason {
+        blockers.push(format!(
+            "corrupt identity file at {} ({reason}) with no usable DB or .bak fallback",
+            tailscale_identity_path(&own.root, &ts.name).display()
+        ));
+    }
+    if let Some(reason) = shared_file_corrupt_reason {
+        blockers.push(format!(
+            "corrupt shared identity file at {} ({reason}) with no usable DB or .bak fallback",
+            tailscale_identity_path(&shared.root, &ts.name).display()
+        ));
+    }
+    if let Some(err) = own.db_open_error {
+        blockers.push(format!(
+            "state database in {} could not be opened cleanly ({err})",
+            own.root.display()
+        ));
+    }
+    if distinct_shared && let Some(err) = shared.db_open_error {
+        blockers.push(format!(
+            "shared state database in {} could not be opened cleanly ({err})",
+            shared.root.display()
+        ));
+    }
+    if found_any_backup {
+        blockers.push(format!(
+            "pre-migration backup(s) (honk.db.v*.bak) exist but hold no usable identity row for '{}'",
+            ts.name
+        ));
+    }
+    if let Some(err) = backup_scan_error {
+        blockers.push(format!("failed to scan pre-migration backups ({err})"));
+    }
+
+    let check_evidence = |root: &Path,
+                          db_open: bool,
+                          db_open_error: Option<StateError>,
+                          blockers: &mut Vec<String>| {
+        match has_prior_db_evidence(root) {
+            Ok(PriorDbEvidence {
+                has_db_file,
+                has_corrupt_copy,
+                has_schema_backup,
+            }) => {
+                if has_corrupt_copy {
+                    blockers.push(format!(
+                        "corrupt database archive {}/state/honk.db.corrupt exists",
+                        root.display()
+                    ));
+                }
+                if has_schema_backup && !found_any_backup {
+                    blockers.push(format!(
+                        "pre-migration backup(s) exist in {}/state/ with no usable row",
+                        root.display()
+                    ));
+                }
+                if has_db_file && !db_open && db_open_error.is_none() {
+                    blockers.push(format!(
+                        "state database {}/state/honk.db exists on disk but is not open",
+                        root.display()
+                    ));
+                }
+            }
+            Err(err) => {
+                blockers.push(format!(
+                    "could not inspect state directory {} ({err})",
+                    root.display()
+                ));
+            }
+        }
+    };
+    check_evidence(
+        &own.root,
+        own.db.is_some(),
+        own.db_open_error,
+        &mut blockers,
+    );
+    if distinct_shared {
+        check_evidence(
+            &shared.root,
+            shared.db.is_some(),
+            shared.db_open_error,
+            &mut blockers,
+        );
+    }
+
+    if !blockers.is_empty() {
+        anyhow::bail!(
+            "refusing to generate a new Tailscale identity for '{}' (state root {}): {}; \
+             refusing to silently consume auth_key and register a duplicate node/IP — \
+             restore the identity file, honk.db, or a honk.db.v*.bak containing '{}', \
+             or explicitly wipe the state directory to re-register a new node",
+            ts.name,
+            own.root.display(),
+            blockers.join("; "),
+            ts.name
+        );
+    }
+
+    // 6. Genuinely fresh install: generate, persist primary identity file (verified), and mirror.
     let identity = NodeIdentity::generate();
-    if keep_new {
-        save_tailscale_identity(db, &ts.name, &identity.to_json_bytes()?)?;
-    }
+    let encoded = identity.to_json_bytes()?;
+    let now = unix_now_secs();
+    save_tailscale_identity_file(&own.root, &ts.name, now, &encoded).with_context(|| {
+        format!(
+            "failed to persist new Tailscale identity file for '{}' in {}",
+            ts.name,
+            own.root.display()
+        )
+    })?;
+    mirror_identity_to_db(own.db.as_deref(), &ts.name, now, &encoded);
     Ok(identity)
 }
 

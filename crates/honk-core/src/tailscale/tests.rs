@@ -20,10 +20,13 @@ fn a_state_directory_takes_over_the_identity_and_is_opened_once() {
         state_directory: state_directory.map(str::to_owned),
         ..Default::default()
     };
-    let shared = Arc::new(StateDb::open(data_dir).unwrap());
-    let before =
-        load_or_create_identity(&instance("a", None), Some(&*shared), Some(&*shared), true)
-            .unwrap();
+    let shared_db = Arc::new(StateDb::open(data_dir).unwrap());
+    let shared = InstanceRoot {
+        root: data_dir.to_path_buf(),
+        db: Some(Arc::clone(&shared_db)),
+        db_open_error: None,
+    };
+    let before = load_or_create_identity(&instance("a", None), &shared, &shared).unwrap();
 
     let configs = [
         instance("a", Some("own")),
@@ -32,29 +35,44 @@ fn a_state_directory_takes_over_the_identity_and_is_opened_once() {
         instance("d", None),
     ];
     let configs: Vec<_> = configs.iter().collect();
-    let states = instance_states(&configs, data_dir, Some(&shared)).unwrap();
-    let states: Vec<_> = states.into_iter().map(Option::unwrap).collect();
-    assert!(Arc::ptr_eq(&states[0], &states[1]));
-    assert!(!Arc::ptr_eq(&states[0], &shared));
-    assert!(Arc::ptr_eq(&states[2], &shared) && Arc::ptr_eq(&states[3], &shared));
+    let roots = instance_roots(&configs, data_dir, &shared);
+    assert!(Arc::ptr_eq(
+        roots[0].db.as_ref().unwrap(),
+        roots[1].db.as_ref().unwrap()
+    ));
+    assert!(!Arc::ptr_eq(roots[0].db.as_ref().unwrap(), &shared_db));
+    assert!(
+        Arc::ptr_eq(roots[2].db.as_ref().unwrap(), &shared_db)
+            && Arc::ptr_eq(roots[3].db.as_ref().unwrap(), &shared_db)
+    );
 
-    let moved =
-        load_or_create_identity(configs[0], Some(&*states[0]), Some(&*shared), true).unwrap();
+    let moved = load_or_create_identity(configs[0], &roots[0], &shared).unwrap();
     assert_eq!(moved, before);
-    drop(states);
-    let alone = instance_states(&configs[..1], data_dir, None).unwrap();
-    let alone = load_or_create_identity(configs[0], alone[0].as_deref(), None, true).unwrap();
+    drop(roots);
+
+    let empty_shared = InstanceRoot {
+        root: data_dir.to_path_buf(),
+        db: None,
+        db_open_error: None,
+    };
+    let alone_roots = instance_roots(&configs[..1], data_dir, &empty_shared);
+    let alone = load_or_create_identity(configs[0], &alone_roots[0], &empty_shared).unwrap();
     assert_eq!(alone, before, "the identity was not copied");
 
-    // Keys made while the shared database is unreadable do not take the place of its keys.
+    // When the shared database is unreadable and the instance has no identity yet, startup fails
+    // closed instead of silently generating a replacement identity.
     let named = instance("d", Some("later"));
-    let own = instance_states(&[&named], data_dir, None).unwrap();
-    let own = own[0].as_deref();
-    let unsaved = load_or_create_identity(&named, own, None, false).unwrap();
-    let kept = load_or_create_identity(&named, own, None, true).unwrap();
-    assert_ne!(unsaved, kept);
-    let again = load_or_create_identity(&named, own, None, true).unwrap();
-    assert_eq!(kept, again);
+    let broken_shared = InstanceRoot {
+        root: data_dir.to_path_buf(),
+        db: None,
+        db_open_error: Some(StateError::Corrupt),
+    };
+    let own = instance_roots(&[&named], data_dir, &broken_shared);
+    let err = load_or_create_identity(&named, &own[0], &broken_shared).unwrap_err();
+    assert!(
+        err.to_string().contains("refusing to generate"),
+        "expected fail-closed error, got: {err}"
+    );
 }
 
 #[tokio::test]
@@ -73,6 +91,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
         "route": { "final": "ts-home" }
     }"#;
     let mut cfg_v1 = Config::from_json_str(cfg_v1_str).unwrap();
+    cfg_v1.runtime_mut().data_dir = dir.path().to_string_lossy().into_owned();
     cfg_v1.ensure_builtin_nodes();
 
     let liveness_ticks = Arc::new(AtomicUsize::new(0));
@@ -136,6 +155,7 @@ async fn tailscale_manager_preserves_instance_across_routing_reload() {
         }
     }"#;
     let mut cfg_v2 = Config::from_json_str(cfg_v2_str).unwrap();
+    cfg_v2.runtime_mut().data_dir = dir.path().to_string_lossy().into_owned();
     cfg_v2.ensure_builtin_nodes();
     assert!(
         restart_required_fields(&cfg_v1, &cfg_v2, &Default::default(), &Default::default())
@@ -479,6 +499,7 @@ async fn detour_never_rides_a_tailscale_outbound() {
 
 #[tokio::test]
 async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
+    let dir = tempdir().unwrap();
     let mut cfg = Config::from_json_str(
         r#"{
             "endpoints": [
@@ -500,6 +521,7 @@ async fn tailscale_manager_runtime_exit_node_and_missing_instance_errors() {
         }"#,
     )
     .unwrap();
+    cfg.runtime_mut().data_dir = dir.path().to_string_lossy().into_owned();
     cfg.ensure_builtin_nodes();
     let manager = TailscaleManager::start_all_with_transport(
         &cfg,
@@ -556,4 +578,737 @@ fn routing_rules_naming_a_tailscale_instance_compile() {
         plan.fallback.outbound,
         honk_ebpf_common::OutboundIndex::ControlPlaneRouting as u8
     );
+}
+
+#[derive(Default)]
+struct TransportCounters {
+    builds: AtomicUsize,
+    tcp_connects: AtomicUsize,
+    udp_binds: AtomicUsize,
+}
+
+struct CountingTransport {
+    counters: Arc<TransportCounters>,
+}
+
+#[async_trait::async_trait]
+impl honk_tailscale::transport::TailscaleTransport for CountingTransport {
+    async fn connect_tcp(
+        &self,
+        _addr: SocketAddr,
+        _timeout: Duration,
+    ) -> io::Result<Box<dyn honk_tailscale::transport::AsyncReadWrite>> {
+        self.counters.tcp_connects.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "blocked by CountingTransport",
+        ))
+    }
+
+    async fn bind_udp(&self, _ipv6: bool) -> io::Result<Arc<tokio::net::UdpSocket>> {
+        self.counters.udp_binds.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            "blocked by CountingTransport",
+        ))
+    }
+}
+
+fn counting_transport_factory(counters: &Arc<TransportCounters>) -> TransportFactory {
+    let counters = Arc::clone(counters);
+    Arc::new(move |_| {
+        counters.builds.fetch_add(1, Ordering::SeqCst);
+        Arc::new(CountingTransport {
+            counters: Arc::clone(&counters),
+        })
+    })
+}
+
+fn tailscale_config_for(data_dir: &Path, endpoints_json: &str) -> Config {
+    let mut cfg = Config::from_json_str(&format!(
+        r#"{{
+            "endpoints": {endpoints_json},
+            "route": {{ "final": "direct" }}
+        }}"#
+    ))
+    .unwrap();
+    cfg.runtime_mut().data_dir = data_dir.to_string_lossy().into_owned();
+    cfg.ensure_builtin_nodes();
+    cfg
+}
+
+fn single_ts_config(
+    data_dir: &Path,
+    name: &str,
+    ephemeral: bool,
+    auth_key: Option<&str>,
+) -> Config {
+    let auth = match auth_key {
+        Some(k) => format!(r#", "auth_key": "{k}""#),
+        None => String::new(),
+    };
+    tailscale_config_for(
+        data_dir,
+        &format!(
+            r#"[{{
+                "type": "tailscale",
+                "tag": "{name}",
+                "control_url": "http://127.0.0.1:9",
+                "ephemeral": {ephemeral}{auth}
+            }}]"#
+        ),
+    )
+}
+
+/// Criterion 1: legacy `tailscale_state` row only -> dedicated identity file created, same keys
+/// loaded, legacy DB row retained, and second load reads from the dedicated file.
+#[tokio::test]
+async fn criterion1_migration_from_legacy_db_row_creates_file_retains_row_and_reloads_from_file() {
+    let dir = tempdir().unwrap();
+    let legacy = NodeIdentity::generate();
+    let legacy_bytes = legacy.to_json_bytes().unwrap();
+
+    let db = Arc::new(StateDb::open(dir.path()).unwrap());
+    save_tailscale_identity_with_timestamp(&db, "ts-mig", 1_700_000_100, &legacy_bytes).unwrap();
+    let id_path = tailscale_identity_path(dir.path(), "ts-mig");
+    assert!(!id_path.exists(), "no identity file before migration");
+
+    let cfg = single_ts_config(dir.path(), "ts-mig", false, Some("tskey-auth-mig"));
+    let counters = Arc::new(TransportCounters::default());
+    let mgr1 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        Some(Arc::clone(&db)),
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr1.identity("ts-mig"), Some(&legacy));
+    assert!(id_path.is_file(), "migration must create identity file");
+    // Legacy DB row must be retained for rollback compatibility.
+    let db_row = load_tailscale_identity_record(&db, "ts-mig")
+        .unwrap()
+        .expect("legacy DB row must be retained after migration");
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&db_row.record).unwrap(),
+        legacy
+    );
+    mgr1.shutdown().await;
+    drop(db);
+
+    // Second load reads directly from the dedicated file even without opening/needing honk.db.
+    std::fs::remove_file(dir.path().join("state/honk.db")).unwrap();
+    let mgr2 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr2.identity("ts-mig"), Some(&legacy));
+    mgr2.shutdown().await;
+}
+
+/// Criterion 2: dedicated identity file present + `honk.db` deleted, rebuilt empty, or upgraded to
+/// an unsupported newer schema -> same identity loaded with no new registration.
+#[tokio::test]
+async fn criterion2_decoupling_survives_deleted_rebuilt_and_unsupported_honk_db() {
+    let dir = tempdir().unwrap();
+    let cfg = single_ts_config(
+        dir.path(),
+        "ts-decouple",
+        false,
+        Some("tskey-auth-decouple"),
+    );
+    let counters = Arc::new(TransportCounters::default());
+
+    let db1 = Arc::new(StateDb::open(dir.path()).unwrap());
+    let mgr1 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        Some(Arc::clone(&db1)),
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    let original = mgr1.identity("ts-decouple").unwrap().clone();
+    mgr1.shutdown().await;
+    drop(db1);
+
+    // (a) Delete honk.db and rebuild it completely empty.
+    for f in ["honk.db", "honk.db-wal", "honk.db-shm"] {
+        let _ = std::fs::remove_file(dir.path().join("state").join(f));
+    }
+    let empty_db = Arc::new(StateDb::open(dir.path()).unwrap());
+    assert!(
+        load_tailscale_identity_record(&empty_db, "ts-decouple")
+            .unwrap()
+            .is_none()
+    );
+    let mgr2 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        Some(Arc::clone(&empty_db)),
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr2.identity("ts-decouple"), Some(&original));
+    // Rebuilt DB should also be re-mirrored for rollback parity.
+    assert!(
+        load_tailscale_identity_record(&empty_db, "ts-decouple")
+            .unwrap()
+            .is_some()
+    );
+    mgr2.shutdown().await;
+    drop(empty_db);
+
+    // (b) Bump honk.db user_version past SCHEMA_VERSION (rollback onto newer schema).
+    let db_path = dir.path().join("state/honk.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        let future = honk_provider::state::SCHEMA_VERSION + 1;
+        conn.execute_batch(&format!("PRAGMA user_version = {future};"))
+            .unwrap();
+    }
+    assert_eq!(
+        StateDb::open(dir.path()).unwrap_err(),
+        StateError::Unsupported
+    );
+    let mgr3 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr3.identity("ts-decouple"), Some(&original));
+    mgr3.shutdown().await;
+}
+
+/// Criterion 3: rollback mirror — when identity file and legacy DB row differ, newer `updated_at`
+/// wins, ties go to the file, the loser is re-synced, and rotation callback persists without DB.
+#[tokio::test]
+async fn criterion3_rollback_mirror_newer_updated_at_wins_ties_go_to_file_and_resyncs_loser() {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(StateDb::open(dir.path()).unwrap());
+    let id_a = NodeIdentity::generate();
+    let id_b = NodeIdentity::generate();
+    let id_c = NodeIdentity::generate();
+    assert_ne!(id_a, id_b);
+    let bytes_a = id_a.to_json_bytes().unwrap();
+    let bytes_b = id_b.to_json_bytes().unwrap();
+
+    let ts = TailscaleConfig {
+        name: "ts-mirror".into(),
+        ..Default::default()
+    };
+    let root = InstanceRoot {
+        root: dir.path().to_path_buf(),
+        db: Some(Arc::clone(&db)),
+        db_open_error: None,
+    };
+
+    // Case 1: DB row is strictly newer (e.g. rotated by an older binary during rollback).
+    save_tailscale_identity_file(dir.path(), "ts-mirror", 100, &bytes_a).unwrap();
+    save_tailscale_identity_with_timestamp(&db, "ts-mirror", 200, &bytes_b).unwrap();
+    let loaded = load_or_create_identity(&ts, &root, &root).unwrap();
+    assert_eq!(loaded, id_b, "newer DB row must win");
+    let synced_file = load_tailscale_identity_file(dir.path(), "ts-mirror")
+        .unwrap()
+        .unwrap();
+    assert_eq!(synced_file.updated_at, 200);
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&synced_file.record).unwrap(),
+        id_b
+    );
+
+    // Case 2: Identity file is strictly newer -> file wins and DB row is re-synced.
+    save_tailscale_identity_file(dir.path(), "ts-mirror", 300, &bytes_a).unwrap();
+    let loaded = load_or_create_identity(&ts, &root, &root).unwrap();
+    assert_eq!(loaded, id_a, "newer identity file must win");
+    let synced_db = load_tailscale_identity_record(&db, "ts-mirror")
+        .unwrap()
+        .unwrap();
+    assert_eq!(synced_db.updated_at, 300);
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&synced_db.record).unwrap(),
+        id_a
+    );
+
+    // Case 3: Equal timestamps (tie) -> identity file wins and DB row is re-synced.
+    save_tailscale_identity_file(dir.path(), "ts-mirror", 400, &bytes_a).unwrap();
+    save_tailscale_identity_with_timestamp(&db, "ts-mirror", 400, &bytes_b).unwrap();
+    let loaded = load_or_create_identity(&ts, &root, &root).unwrap();
+    assert_eq!(loaded, id_a, "tie must go to identity file");
+    let synced_db = load_tailscale_identity_record(&db, "ts-mirror")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&synced_db.record).unwrap(),
+        id_a
+    );
+
+    // Rotation callback works with DB = None (primary file updated) and DB = Some (dual-written).
+    let cb_no_db = build_identity_rotation_cb(dir.path().to_path_buf(), None, "ts-mirror".into());
+    cb_no_db(&id_c);
+    let after_rot_file = load_tailscale_identity_file(dir.path(), "ts-mirror")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&after_rot_file.record).unwrap(),
+        id_c
+    );
+
+    let cb_with_db = build_identity_rotation_cb(
+        dir.path().to_path_buf(),
+        Some(Arc::clone(&db)),
+        "ts-mirror".into(),
+    );
+    cb_with_db(&id_b);
+    let after_dual_file = load_tailscale_identity_file(dir.path(), "ts-mirror")
+        .unwrap()
+        .unwrap();
+    let after_dual_db = load_tailscale_identity_record(&db, "ts-mirror")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&after_dual_file.record).unwrap(),
+        id_b
+    );
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&after_dual_db.record).unwrap(),
+        id_b
+    );
+}
+
+/// Criterion 4: no identity file and no active DB row, but `honk.db.v<N>.bak` holds the row ->
+/// newest version is recovered read-only, identity file is materialized, and DB is mirrored.
+#[tokio::test]
+async fn criterion4_bak_recovery_uses_newest_version_and_materializes_identity_file() {
+    let dir = tempdir().unwrap();
+    let db = StateDb::open(dir.path()).unwrap();
+    drop(db);
+
+    let state_dir = dir.path().join("state");
+    let db_path = state_dir.join("honk.db");
+    let id_v4 = NodeIdentity::generate();
+    let id_v5 = NodeIdentity::generate();
+    assert_ne!(id_v4, id_v5);
+
+    let bak_v4 = state_dir.join("honk.db.v4.bak");
+    let bak_v5 = state_dir.join("honk.db.v5.bak");
+    std::fs::copy(&db_path, &bak_v4).unwrap();
+    std::fs::copy(&db_path, &bak_v5).unwrap();
+    {
+        let c4 = rusqlite::Connection::open(&bak_v4).unwrap();
+        c4.execute(
+            "INSERT INTO tailscale_state (name, updated_at, record) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["ts-bak", 400i64, id_v4.to_json_bytes().unwrap()],
+        )
+        .unwrap();
+        c4.execute_batch("PRAGMA user_version = 4;").unwrap();
+    }
+    {
+        let c5 = rusqlite::Connection::open(&bak_v5).unwrap();
+        c5.execute(
+            "INSERT INTO tailscale_state (name, updated_at, record) VALUES (?1, ?2, ?3)",
+            rusqlite::params!["ts-bak", 500i64, id_v5.to_json_bytes().unwrap()],
+        )
+        .unwrap();
+        c5.execute_batch("PRAGMA user_version = 5;").unwrap();
+    }
+
+    let empty_db = Arc::new(StateDb::open(dir.path()).unwrap());
+    let cfg = single_ts_config(dir.path(), "ts-bak", false, Some("tskey-auth-bak"));
+    let counters = Arc::new(TransportCounters::default());
+    let mgr = TailscaleManager::start_all_with_transport(
+        &cfg,
+        Some(Arc::clone(&empty_db)),
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(mgr.identity("ts-bak"), Some(&id_v5));
+    let materialized = load_tailscale_identity_file(dir.path(), "ts-bak")
+        .unwrap()
+        .expect("recovered identity must be materialized to identity file");
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&materialized.record).unwrap(),
+        id_v5
+    );
+    let mirrored = load_tailscale_identity_record(&empty_db, "ts-bak")
+        .unwrap()
+        .expect("recovered identity must be mirrored into open honk.db");
+    assert_eq!(
+        NodeIdentity::from_json_bytes(&mirrored.record).unwrap(),
+        id_v5
+    );
+    mgr.shutdown().await;
+}
+
+/// Criterion 5: non-ephemeral instance with missing/corrupt identity and no usable recovery fails
+/// closed with an explicit error, starts zero engines, and never sends `auth_key`.
+#[tokio::test]
+async fn criterion5_fail_closed_blocks_startup_and_never_sends_auth_key() {
+    // (a) Pre-migration backup exists without a row for this instance.
+    {
+        let dir = tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        drop(db);
+        let state_dir = dir.path().join("state");
+        std::fs::copy(state_dir.join("honk.db"), state_dir.join("honk.db.v5.bak")).unwrap();
+
+        let empty_db = Arc::new(StateDb::open(dir.path()).unwrap());
+        let cfg = single_ts_config(dir.path(), "ts-lost", false, Some("tskey-auth-never-send"));
+        let counters = Arc::new(TransportCounters::default());
+        let err = TailscaleManager::start_all_with_transport(
+            &cfg,
+            Some(empty_db),
+            None,
+            Arc::new(|_| {}),
+            counting_transport_factory(&counters),
+        )
+        .await
+        .err()
+        .expect("backup without row must fail closed");
+        let msg = err.to_string();
+        assert!(msg.contains("ts-lost"), "error must name instance: {msg}");
+        assert!(
+            msg.contains("honk.db.v*.bak"),
+            "error must describe backup evidence: {msg}"
+        );
+        assert_eq!(counters.builds.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.tcp_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.udp_binds.load(Ordering::SeqCst), 0);
+        assert!(!tailscale_identity_path(dir.path(), "ts-lost").exists());
+    }
+
+    // (b) Unsupported newer honk.db schema on rollback, no identity file.
+    {
+        let dir = tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        drop(db);
+        let conn = rusqlite::Connection::open(dir.path().join("state/honk.db")).unwrap();
+        let future = honk_provider::state::SCHEMA_VERSION + 1;
+        conn.execute_batch(&format!("PRAGMA user_version = {future};"))
+            .unwrap();
+        drop(conn);
+
+        let cfg = single_ts_config(
+            dir.path(),
+            "ts-unsupported",
+            false,
+            Some("tskey-auth-never-send"),
+        );
+        let counters = Arc::new(TransportCounters::default());
+        let err = TailscaleManager::start_all_with_transport(
+            &cfg,
+            None,
+            None,
+            Arc::new(|_| {}),
+            counting_transport_factory(&counters),
+        )
+        .await
+        .err()
+        .expect("unsupported honk.db with no identity file must fail closed");
+        assert!(err.to_string().contains("ts-unsupported"), "{err}");
+        assert_eq!(counters.builds.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.tcp_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.udp_binds.load(Ordering::SeqCst), 0);
+    }
+
+    // (c) Corrupt honk.db on disk, no identity file.
+    {
+        let dir = tempdir().unwrap();
+        let db = StateDb::open(dir.path()).unwrap();
+        drop(db);
+        std::fs::write(dir.path().join("state/honk.db"), b"not a sqlite database").unwrap();
+
+        let cfg = single_ts_config(
+            dir.path(),
+            "ts-corrupt-db",
+            false,
+            Some("tskey-auth-never-send"),
+        );
+        let counters = Arc::new(TransportCounters::default());
+        let err = TailscaleManager::start_all_with_transport(
+            &cfg,
+            None,
+            None,
+            Arc::new(|_| {}),
+            counting_transport_factory(&counters),
+        )
+        .await
+        .err()
+        .expect("corrupt honk.db with no identity file must fail closed");
+        assert!(err.to_string().contains("ts-corrupt-db"), "{err}");
+        assert_eq!(counters.builds.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.tcp_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.udp_binds.load(Ordering::SeqCst), 0);
+    }
+
+    // (d) Corrupt identity file with no DB or .bak fallback.
+    {
+        let dir = tempdir().unwrap();
+        let id = NodeIdentity::generate();
+        save_tailscale_identity_file(
+            dir.path(),
+            "ts-corrupt-file",
+            100,
+            &id.to_json_bytes().unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            tailscale_identity_path(dir.path(), "ts-corrupt-file"),
+            b"{broken-json",
+        )
+        .unwrap();
+
+        let cfg = single_ts_config(
+            dir.path(),
+            "ts-corrupt-file",
+            false,
+            Some("tskey-auth-never-send"),
+        );
+        let counters = Arc::new(TransportCounters::default());
+        let err = TailscaleManager::start_all_with_transport(
+            &cfg,
+            None,
+            None,
+            Arc::new(|_| {}),
+            counting_transport_factory(&counters),
+        )
+        .await
+        .err()
+        .expect("corrupt identity file with no fallback must fail closed");
+        let msg = err.to_string();
+        assert!(msg.contains("ts-corrupt-file"), "{msg}");
+        assert!(msg.contains("corrupt identity file"), "{msg}");
+        assert_eq!(counters.builds.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.tcp_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.udp_binds.load(Ordering::SeqCst), 0);
+    }
+
+    // (e) Multi-instance all-or-nothing: one valid instance + one broken instance -> zero engines started.
+    {
+        let dir = tempdir().unwrap();
+        let ok_id = NodeIdentity::generate();
+        save_tailscale_identity_file(dir.path(), "ts-ok", 100, &ok_id.to_json_bytes().unwrap())
+            .unwrap();
+        save_tailscale_identity_file(dir.path(), "ts-bad", 100, &ok_id.to_json_bytes().unwrap())
+            .unwrap();
+        std::fs::write(tailscale_identity_path(dir.path(), "ts-bad"), b"corrupt").unwrap();
+
+        let cfg = tailscale_config_for(
+            dir.path(),
+            r#"[
+                { "type": "tailscale", "tag": "ts-ok", "control_url": "http://127.0.0.1:9", "auth_key": "tskey-1" },
+                { "type": "tailscale", "tag": "ts-bad", "control_url": "http://127.0.0.1:9", "auth_key": "tskey-2" }
+            ]"#,
+        );
+        let counters = Arc::new(TransportCounters::default());
+        let err = TailscaleManager::start_all_with_transport(
+            &cfg,
+            None,
+            None,
+            Arc::new(|_| {}),
+            counting_transport_factory(&counters),
+        )
+        .await
+        .err()
+        .expect("any failing instance must block all engines from starting");
+        assert!(err.to_string().contains("ts-bad"), "{err}");
+        assert_eq!(counters.builds.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.tcp_connects.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.udp_binds.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// Criterion 6: fresh install on an empty data dir generates a new identity, writes & verifies the
+/// identity file BEFORE engine start, and reload returns the exact same identity.
+#[tokio::test]
+async fn criterion6_fresh_install_writes_identity_file_before_engine_start_and_reloads() {
+    let dir = tempdir().unwrap();
+    let cfg = single_ts_config(dir.path(), "ts-fresh", false, None);
+    let expected_path = tailscale_identity_path(dir.path(), "ts-fresh");
+    assert!(!expected_path.exists());
+
+    let seen_file_before_engine = Arc::new(AtomicUsize::new(0));
+    let seen_flag = Arc::clone(&seen_file_before_engine);
+    let check_root = dir.path().to_path_buf();
+    let counters = Arc::new(TransportCounters::default());
+    let factory_counters = Arc::clone(&counters);
+    let mgr1 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(move |_| {
+            // Transport factory runs immediately before TailscaleEngine::start_with_options.
+            if load_tailscale_identity_file(&check_root, "ts-fresh")
+                .unwrap()
+                .is_some()
+            {
+                seen_flag.fetch_add(1, Ordering::SeqCst);
+            }
+            factory_counters.builds.fetch_add(1, Ordering::SeqCst);
+            Arc::new(CountingTransport {
+                counters: Arc::clone(&factory_counters),
+            })
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        seen_file_before_engine.load(Ordering::SeqCst),
+        1,
+        "identity file must already be persisted before engine construction"
+    );
+    let id1 = mgr1.identity("ts-fresh").unwrap().clone();
+    mgr1.shutdown().await;
+
+    let mgr2 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_eq!(mgr2.identity("ts-fresh"), Some(&id1));
+    mgr2.shutdown().await;
+}
+
+/// Criterion 7: ephemeral instances create no identity file and keep existing in-memory behavior
+/// even when on-disk DB state is corrupt.
+#[tokio::test]
+async fn criterion7_ephemeral_creates_no_file_and_unaffected_by_state_loss() {
+    let dir = tempdir().unwrap();
+    let db = StateDb::open(dir.path()).unwrap();
+    drop(db);
+    std::fs::write(dir.path().join("state/honk.db"), b"corrupt-db-bytes").unwrap();
+
+    let cfg = single_ts_config(dir.path(), "ts-eph", true, Some("tskey-auth-eph"));
+    let counters = Arc::new(TransportCounters::default());
+    let mgr1 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    let id1 = mgr1.identity("ts-eph").unwrap().clone();
+    assert!(
+        !tailscale_identity_path(dir.path(), "ts-eph").exists(),
+        "ephemeral instance must never create an identity file"
+    );
+    mgr1.shutdown().await;
+
+    let mgr2 = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        mgr2.identity("ts-eph"),
+        Some(&id1),
+        "ephemeral instance generates a fresh in-memory identity per start"
+    );
+    assert!(!tailscale_identity_path(dir.path(), "ts-eph").exists());
+    mgr2.shutdown().await;
+}
+
+/// Criterion 8: identity directory and file are created with private permissions (0700 / 0600),
+/// and loose permissions or a symlinked identity path are refused fail-closed.
+#[tokio::test]
+async fn criterion8_private_permissions_and_symlink_or_loose_perms_refused() {
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let dir = tempdir().unwrap();
+    let cfg = single_ts_config(dir.path(), "ts-perm", false, Some("tskey-auth-perm"));
+    let counters = Arc::new(TransportCounters::default());
+
+    let mgr = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&counters),
+    )
+    .await
+    .unwrap();
+    mgr.shutdown().await;
+
+    let state_dir = dir.path().join("state");
+    let ts_dir = state_dir.join("tailscale");
+    let id_path = tailscale_identity_path(dir.path(), "ts-perm");
+    assert_eq!(
+        std::fs::metadata(&state_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&ts_dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&id_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // Loose permissions on identity file -> refused before starting any engine.
+    let loose_counters = Arc::new(TransportCounters::default());
+    std::fs::set_permissions(&id_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&loose_counters),
+    )
+    .await
+    .err()
+    .expect("loose permissions on identity file must be refused");
+    assert!(err.to_string().contains("ts-perm"), "{err}");
+    assert_eq!(loose_counters.builds.load(Ordering::SeqCst), 0);
+
+    // Symlinked identity path -> refused before starting any engine.
+    let symlink_counters = Arc::new(TransportCounters::default());
+    let decoy = dir.path().join("decoy.identity.json");
+    std::fs::copy(&id_path, &decoy).unwrap();
+    std::fs::set_permissions(&decoy, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::remove_file(&id_path).unwrap();
+    symlink(&decoy, &id_path).unwrap();
+
+    let err = TailscaleManager::start_all_with_transport(
+        &cfg,
+        None,
+        None,
+        Arc::new(|_| {}),
+        counting_transport_factory(&symlink_counters),
+    )
+    .await
+    .err()
+    .expect("symlinked identity path must be refused");
+    assert!(err.to_string().contains("ts-perm"), "{err}");
+    assert!(err.to_string().contains("symlink"), "{err}");
+    assert_eq!(symlink_counters.builds.load(Ordering::SeqCst), 0);
 }
