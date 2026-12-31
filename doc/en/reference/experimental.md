@@ -367,7 +367,7 @@ Without `mode_list`, the custom modes are the ones that `default_mode` and rules
 
 ## sing-box API service
 
-A `services` entry of type `api` serves sing-box's gRPC control API, which the [sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) and other sing-box clients use. It speaks gRPC and gRPC-Web, and serves the dashboard at `/dashboard/`. It is independent of `experimental.native_api` and `experimental.clash_api`, and needs the `v2ray_api` Cargo feature (decoupled from `clash_api` in both userspace and Unix eBPF gateway). A build without `v2ray_api` refuses to start with such an entry.
+A `services` entry of type `api` serves sing-box's gRPC control API, which the [sing-box dashboard](https://github.com/SagerNet/sing-box-dashboard) and other sing-box clients use. It speaks gRPC, gRPC-Web and gRPC-Web over WebSocket (the `grpc-websockets` subprotocol), and serves the dashboard at `/dashboard/`. It is independent of `experimental.native_api` and `experimental.clash_api`, and needs the `v2ray_api` Cargo feature (decoupled from `clash_api` in both userspace and Unix eBPF gateway). A build without `v2ray_api` refuses to start with such an entry.
 
 ```json
 {
@@ -394,6 +394,8 @@ A `services` entry of type `api` serves sing-box's gRPC control API, which the [
 | `dashboard` | off | `true`, a folder, or the object below. |
 
 Without a `secret`, only this machine may use the API, and only from a local page or one that `access_control_allow_origin` lists without `*`. sing-box answers every page there.
+
+A WebSocket from a page that may not use the API is refused at the upgrade. The `secret` goes in the first message, as in sing-box; honk closes a socket that does not send it within 10 seconds, and answers nothing before it is checked. A request may be up to 64 KiB, less than sing-box's 4 MiB.
 
 | `dashboard` key | Default | Meaning |
 | --- | --- | --- |

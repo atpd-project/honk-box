@@ -367,7 +367,7 @@ Chrome 还会询问公网网站能否访问私有地址或 loopback 地址。把
 
 ## sing-box API 服务
 
-类型为 `api` 的 `services` 条目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 客户端使用。它支持 gRPC 和 gRPC-Web，并在 `/dashboard/` 提供面板。它独立于 `experimental.native_api` 和 `experimental.clash_api`，需要 `v2ray_api` Cargo feature（在用户态与 Unix eBPF 网关中均已与 `clash_api` 解耦）；没有编译 `v2ray_api` 时，honk 遇到该条目会拒绝启动。
+类型为 `api` 的 `services` 条目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 客户端使用。它支持 gRPC、gRPC-Web 和基于 WebSocket 的 gRPC-Web（`grpc-websockets` 子协议），并在 `/dashboard/` 提供面板。它独立于 `experimental.native_api` 和 `experimental.clash_api`，需要 `v2ray_api` Cargo feature（在用户态与 Unix eBPF 网关中均已与 `clash_api` 解耦）；没有编译 `v2ray_api` 时，honk 遇到该条目会拒绝启动。
 
 ```json
 {
@@ -394,6 +394,8 @@ Chrome 还会询问公网网站能否访问私有地址或 loopback 地址。把
 | `dashboard` | 关闭 | `true`、一个目录，或下表的对象。 |
 
 没有 `secret` 时，只有本机可以使用该 API，并且只接受本地网页，或 `access_control_allow_origin` 中不带 `*` 列出的网页。sing-box 在这种情况下会响应所有网页。
+
+不允许使用该 API 的网页，其 WebSocket 会在升级时被拒绝。`secret` 与 sing-box 一样放在第一条消息中；10 秒内没有发送它的连接会被关闭，校验之前 honk 不作任何回应。单个请求最大 64 KiB，小于 sing-box 的 4 MiB。
 
 | `dashboard` 的 key | 默认值 | 含义 |
 | --- | --- | --- |
