@@ -44,6 +44,7 @@ const MAX_IN_FLIGHT: usize = 64;
 const MAX_TX_BURST: usize = 24;
 const MAX_RECENT_TX_STRIPES: usize = 64;
 const MAX_RX_STRIPES: usize = 128;
+const MAX_EARLY_TCP_STREAMS: usize = 64;
 const MAX_EARLY_DGRAM_STREAMS: usize = 16;
 const MAX_EARLY_DGRAMS_PER_STREAM: usize = 8;
 
@@ -173,6 +174,7 @@ impl StreamMux {
             closed,
             accept_tx,
             tcp_streams: HashMap::new(),
+            early_tcp_streams: BTreeMap::new(),
             udp_streams: HashMap::new(),
             pending_early_dgrams: HashMap::new(),
             tx_next_pn: 1,
@@ -352,6 +354,9 @@ pub struct MuxDriver {
     accept_tx: Option<mpsc::UnboundedSender<AcceptedFlow>>,
     tcp_streams: HashMap<u64, Arc<Mutex<StreamState>>>,
     udp_streams: HashMap<u64, UdpStreamEntry>,
+    /// TCP streams whose data overtook their `OPEN`. The data is already acknowledged, so the
+    /// peer will not send it again.
+    early_tcp_streams: BTreeMap<u64, StreamState>,
     /// Bounded buffer for §5.13 `OuterFrame::Data` datagrams arriving before their `OPEN` frame.
     pending_early_dgrams: HashMap<u64, Vec<Vec<u8>>>,
     tx_next_pn: u64,
@@ -674,6 +679,7 @@ impl MuxDriver {
             let _ = u.tx.send(Err(Error::Closed));
         }
         self.pending_early_dgrams.clear();
+        self.early_tcp_streams.clear();
     }
 
     fn on_stream_packet(&mut self, raw: &[u8]) -> Result<(), Error> {
@@ -996,7 +1002,11 @@ impl MuxDriver {
                             });
                         }
                     } else {
-                        let state = Arc::new(Mutex::new(StreamState::new(self.stream_window)));
+                        let state = self
+                            .early_tcp_streams
+                            .remove(&id)
+                            .unwrap_or_else(|| StreamState::new(self.stream_window));
+                        let state = Arc::new(Mutex::new(state));
                         self.tcp_streams.insert(id, Arc::clone(&state));
                         self.pending_control.push_back(StreamFrame::MaxData {
                             id: 0,
@@ -1030,6 +1040,15 @@ impl MuxDriver {
                 } => {
                     if let Some(st) = self.tcp_streams.get(&id) {
                         st.lock().push_incoming(offset, data, fin);
+                    } else if self.accept_tx.is_some() && !self.udp_streams.contains_key(&id) {
+                        self.early_tcp_streams
+                            .entry(id)
+                            .or_insert_with(|| StreamState::new(self.stream_window))
+                            .push_incoming(offset, data, fin);
+                        // Stream IDs grow, so the lowest is the likeliest to be reset already.
+                        if self.early_tcp_streams.len() > MAX_EARLY_TCP_STREAMS {
+                            self.early_tcp_streams.pop_first();
+                        }
                     }
                 }
                 StreamFrame::MaxData { id, max } => {
@@ -1056,6 +1075,7 @@ impl MuxDriver {
                 }
                 StreamFrame::Reset { id, code } => {
                     tracing::debug!(stream_id = id, code, "tsubasa mux rx RESET");
+                    self.early_tcp_streams.remove(&id);
                     if let Some(st) = self.tcp_streams.remove(&id) {
                         st.lock().on_reset(code);
                     }
