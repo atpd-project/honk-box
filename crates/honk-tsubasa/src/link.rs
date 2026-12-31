@@ -589,6 +589,14 @@ impl LinkSession {
                         }
                     }
                 }
+                // The client is waiting for CT, but too many EK pieces were lost to build it.
+                5 => reply_frames.push(OuterFrame::Kem {
+                    kind: 5,
+                    n: KEM_EK_PIECES as u8,
+                    index: ek_block.have_sources() as u8,
+                    seed: 0,
+                    data: Vec::new(),
+                }),
                 _ => {}
             },
             KemState::ServerSentCt {
@@ -1517,6 +1525,62 @@ mod tests {
         let highest = client.rx_paths[0].unwrap().highest_counter;
         client.open_outer(&older).unwrap();
         assert_eq!(client.rx_paths[0].unwrap().highest_counter, highest);
+    }
+
+    #[test]
+    fn kem_recovers_when_too_few_ek_pieces_arrive() {
+        let (_, obfs_key) = derive_obfs_key_cached(b"kem-loss-test-pw");
+        let session = |role| {
+            LinkSession::new(
+                7,
+                role,
+                None,
+                "127.0.0.1:39900".parse().unwrap(),
+                ObfsMode::Tls,
+                obfs_key.clone(),
+                local_caps(true),
+                &[0x11; 32],
+                &[0x22; 32],
+                Some([0x33; 32]),
+                1400,
+                1,
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        fn deliver(to: &mut LinkSession, wires: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+            let mut replies = Vec::new();
+            for wire in wires {
+                if let OuterFrame::Kem {
+                    kind,
+                    n,
+                    index,
+                    seed,
+                    data,
+                } = to.open_outer(&wire).unwrap().frame
+                {
+                    replies.extend(to.handle_kem_frame(kind, n, index, seed, data).unwrap());
+                }
+            }
+            replies
+        }
+        let (mut client, mut server) = (session(Role::Initiator), session(Role::Responder));
+
+        let mut ek = client.start_client_kem().unwrap();
+        ek.drain(..KEM_PROACTIVE_REPAIRS as usize + 1);
+        assert!(deliver(&mut server, ek).is_empty());
+
+        for _ in 0..5 {
+            if let KemState::Client { last_request, .. } = &mut client.kem {
+                *last_request = Instant::now() - KEM_RETRY_INTERVAL;
+            }
+            let mut to_server: Vec<_> = client.poll_kem_retry().unwrap().into_iter().collect();
+            while !to_server.is_empty() {
+                let to_client = deliver(&mut server, to_server);
+                to_server = deliver(&mut client, to_client);
+            }
+        }
+        assert!(client.is_ready() && server.is_ready());
     }
 
     #[test]
