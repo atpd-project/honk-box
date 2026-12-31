@@ -284,6 +284,42 @@ async fn dns_rule_sets_survive_reloads_that_reuse_the_traffic_router() {
 }
 
 #[tokio::test]
+async fn a_rejected_subscription_merge_logs_its_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ads.json");
+    std::fs::write(
+        &path,
+        r#"{"version":1,"rules":[{"domain_suffix":["ads.example"]}]}"#,
+    )
+    .unwrap();
+    let core = build_core(&dns_rule_set_config(
+        serde_json::json!({ "tag": "ads", "type": "local", "format": "source", "path": path }),
+        serde_json::json!([{ "rule_set": ["ads"], "action": "reject" }]),
+        1080,
+    ));
+    std::fs::write(&path, "broken").unwrap();
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Arc::new(log.reopen().unwrap()))
+        .finish();
+    let reply = {
+        let _subscriber = tracing::subscriber::set_default(subscriber);
+        merge_sub(&core, "socks5://192.0.2.9:1080#fetched").await
+    };
+    assert_eq!(reply.rejection, Some("reload-build-failed"));
+    let log = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(
+        log.matches("Subscription merge rejected").count(),
+        1,
+        "{log}"
+    );
+    assert!(log.contains("reload-build-failed"), "{log}");
+}
+
+#[tokio::test]
 async fn concurrent_reload_never_yields_torn_engine_flow_snapshot() {
     let make_cfg = |group: &str, port: u16| {
         Config::from_json_str(
