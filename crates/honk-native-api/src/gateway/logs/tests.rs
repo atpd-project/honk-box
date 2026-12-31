@@ -535,6 +535,15 @@ fn extracted_targets_admit_audited_events_and_withhold_security_domain_and_statu
         WITHHELD
     );
 
+    assert_eq!(
+        Projection {
+            message: audited_message("clash mode updated"),
+            ..Projection::default()
+        }
+        .finish("honk_sing_api::api::service")
+        .0,
+        "clash mode updated"
+    );
     let (clash_msg, clash_fields) = Projection {
         message: audited_message("clash mode updated"),
         mode: Some("global".into()),

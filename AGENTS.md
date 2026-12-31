@@ -64,6 +64,7 @@ Maintaining this guide: a rule that binds every change goes in this file; a subs
     ├── honk-endpoint         # WireGuard / MASQUE / Tailscale L3 endpoints
     ├── honk-provider         # Outbound/rule-set subscription providers
     ├── honk-service          # Pluggable system/ecosystem services (DERP, ACME, SSMAPI, resolved)
+    ├── honk-sing-api         # sing-box `services[type=api]`: gRPC/gRPC-Web control API and dashboard; control-API helpers shared with honk-clash-api
     ├── honk-clash-api        # Clash-compatible HTTP/WebSocket control API
     ├── honk-native-api       # Native HTTP/1.1 control API and Streamable HTTP MCP endpoint
     ├── honk-tun              # Cross-platform TUN devices (Linux/Android, Windows Wintun), routes, stack driver

@@ -23,6 +23,7 @@ members = [
     "crates/honk-tsubasa",
     "crates/honk-service",
     "crates/honk-core",
+    "crates/honk-sing-api",
     "crates/honk-clash-api",
     "crates/honk-native-api",
     "crates/honk-mcp",
@@ -45,6 +46,7 @@ authors = ["glassyiris <honk@catmint.cc> and honk contributors"]
 # Internal
 honk-adapter = { path = "crates/honk-adapter" }
 honk-clash-api = { path = "crates/honk-clash-api" }
+honk-sing-api = { path = "crates/honk-sing-api" }
 honk-native-api = { path = "crates/honk-native-api", default-features = false }
 honk-config = { path = "crates/honk-config" }
 honk-core = { path = "crates/honk-core" }
@@ -268,6 +270,7 @@ honk-tsubasa = { opt-level = 2 }
 # Cold workspace crates kept compact at `opt-level = "z"`:
 honk-adapter = { opt-level = "z" }
 honk-clash-api = { opt-level = "z" }
+honk-sing-api = { opt-level = "z" }
 honk-config = { opt-level = "z" }
 honk-ebpf-common = { opt-level = "z" }
 honk-ebpf-runtime = { opt-level = "z" }
@@ -357,6 +360,7 @@ opt-level = 3
 [profile.release-perf.package]
 honk-adapter = { opt-level = 3 }
 honk-clash-api = { opt-level = 3 }
+honk-sing-api = { opt-level = 3 }
 honk-config = { opt-level = 3 }
 honk-dns = { opt-level = 3 }
 honk-ebpf-common = { opt-level = 3 }

@@ -521,7 +521,9 @@ impl Projection {
                     | "failed to reopen NFQUEUE after reload"
             ),
             "honk_native_api::gateway" => message == "Runtime mode updated",
-            "honk_clash_api::gateway::config" => message == "clash mode updated",
+            "honk_clash_api::gateway::config" | "honk_sing_api::api::service" => {
+                message == "clash mode updated"
+            }
             "honk_provider::subscription::supervisor" => matches!(
                 message,
                 "Subscription runtime publication acknowledged"

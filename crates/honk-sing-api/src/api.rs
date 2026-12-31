@@ -1,5 +1,5 @@
 //! sing-box's `services[type="api"]`: its gRPC and gRPC-Web control API with the
-//! dashboard, on top of either engine.
+//! dashboard.
 //!
 //! Without a secret the same rules apply as for the Clash API: loopback only,
 //! and no page of another site unless it is listed.
@@ -16,24 +16,25 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::map_request;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{any_service, get};
 use futures::{FutureExt as _, StreamExt as _};
 use honk_adapter::constant_time_eq;
 use honk_config::Config;
 use honk_config::experimental::ApiServiceConfig;
 use tokio::sync::watch;
 
-use crate::AccessControl;
+use crate::access::AccessControl;
 use dashboard::Dashboard;
 use grpc::{Code, MAX_REQUEST, Status, Wire};
+pub use service::Engine;
 use service::Service;
-pub(crate) use service::{Engine, EngineBackend};
 
 /// Managed [`honk_adapter::Lifecycle`] component for `services: [{ type: "api" }]`
-/// running directly on [`honk_core::engine::EngineCore`] without Clash HTTP/WS or `ClashLogHandle`.
-pub(crate) fn component(
+/// running directly on [`honk_core::engine::EngineCore`].
+pub fn component(
     cfg: &Config,
     engine: Arc<honk_core::engine::EngineCore>,
 ) -> anyhow::Result<Option<Arc<dyn honk_adapter::Lifecycle>>> {
@@ -61,11 +62,7 @@ impl honk_adapter::Lifecycle for V2RayApiComponent {
         if stage != honk_adapter::StartStage::Start {
             return Ok(());
         }
-        let config = match &self.engine.backend {
-            EngineBackend::Core(core) => Arc::clone(&*core.config_handle().read().await),
-            #[cfg(feature = "clash_api")]
-            EngineBackend::Routes(_) => return Ok(()),
-        };
+        let config = Arc::clone(&*self.engine.core.config_handle().read().await);
         let listeners = Listeners::start(&config, &self.engine).await?;
         *self.listeners.lock().await = Some(listeners);
         Ok(())
@@ -80,12 +77,12 @@ impl honk_adapter::Lifecycle for V2RayApiComponent {
 
 /// The running listeners; dropping them ends their streams too.
 #[derive(Default)]
-pub(crate) struct Listeners {
+pub struct Listeners {
     tasks: tokio::task::JoinSet<()>,
     stops: Vec<watch::Sender<()>>,
 }
 
-pub(crate) type BoundListener = (ApiServiceConfig, tokio::net::TcpListener, SocketAddr);
+pub type BoundListener = (ApiServiceConfig, tokio::net::TcpListener, SocketAddr);
 
 async fn bind_one(api: &ApiServiceConfig) -> anyhow::Result<(tokio::net::TcpListener, SocketAddr)> {
     let listen: SocketAddr = api.listen.parse().context("listen address")?;
@@ -101,7 +98,7 @@ async fn bind_one(api: &ApiServiceConfig) -> anyhow::Result<(tokio::net::TcpList
 
 impl Listeners {
     /// Binds every `type: "api"` service listener without spawning tasks.
-    pub(crate) async fn bind(config: &Config) -> anyhow::Result<Vec<BoundListener>> {
+    pub async fn bind(config: &Config) -> anyhow::Result<Vec<BoundListener>> {
         let mut bound = Vec::new();
         for api in config.api_services() {
             let (listener, listen) = bind_one(api)
@@ -113,7 +110,7 @@ impl Listeners {
     }
 
     /// Starts serving already-bound `type: "api"` listeners.
-    pub(crate) fn serve(bound: Vec<BoundListener>, config: &Config, engine: &Engine) -> Self {
+    pub fn serve(bound: Vec<BoundListener>, config: &Config, engine: &Engine) -> Self {
         let mut listeners = Self::default();
         let data_dir = honk_config::paths::state_dir_for(&config.runtime().data_dir);
         let log_level = config.log.effective_level();
@@ -124,7 +121,7 @@ impl Listeners {
     }
 
     /// Starts every `type: "api"` service of `config`.
-    pub(crate) async fn start(config: &Config, engine: &Engine) -> anyhow::Result<Self> {
+    pub async fn start(config: &Config, engine: &Engine) -> anyhow::Result<Self> {
         let bound = Self::bind(config).await?;
         Ok(Self::serve(bound, config, engine))
     }
@@ -138,7 +135,7 @@ impl Listeners {
         log_level: &str,
         data_dir: &Path,
     ) {
-        engine.streams.tracker.enable();
+        engine.core.connection_tracker().enable();
 
         let service = Arc::new(Service::new(engine.clone(), log_level));
         #[cfg(feature = "clash_api")]
@@ -208,11 +205,21 @@ fn router(api: Arc<Api>, dashboard: Option<&Path>) -> Router {
         .max_age(std::time::Duration::from_secs(300));
     let mut app = Router::new().fallback(handle);
     if let Some(folder) = dashboard {
-        app = app
-            .route("/dashboard", get(to_dashboard))
-            .nest_service("/dashboard/", tower_http::services::ServeDir::new(folder));
+        app = app.route("/dashboard", get(to_dashboard)).nest_service(
+            "/dashboard/",
+            any_service(tower_http::services::ServeDir::new(folder)).layer(map_request(index_page)),
+        );
     }
     app.layer(cors).with_state(api)
+}
+
+/// `ServeDir` first looks whether the path is a folder, then opens it. A download
+/// that puts the folder there in between would be read as a file.
+async fn index_page(mut request: Request) -> Request {
+    if request.uri().path() == "/" {
+        *request.uri_mut() = Uri::from_static("/index.html");
+    }
+    request
 }
 
 async fn to_dashboard() -> Response {

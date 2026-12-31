@@ -62,7 +62,7 @@ The [documentation index](doc/README.md) links configuration guides, native and 
 
 ## Development
 
-The workspace contains 23 core crates (`honk-adapter`, `honk-config`, `honk-ebpf-common`, `honk-netstack`, `honk-tun`, `honk-nfqueue`, `honk-transport`, `honk-outbound`, `honk-group`, `honk-inbound`, `honk-endpoint`, `honk-platform`, `honk-router`, `honk-dns`, `honk-ebpf-runtime`, `honk-provider`, `honk-tailscale`, `honk-service`, `honk-core`, `honk-clash-api`, `honk-native-api`, `honk-mcp`, and `honk-box`) plus the protocol crates under `crates/protocol/*`; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
+The workspace contains 24 core crates (`honk-adapter`, `honk-config`, `honk-ebpf-common`, `honk-netstack`, `honk-tun`, `honk-nfqueue`, `honk-transport`, `honk-outbound`, `honk-group`, `honk-inbound`, `honk-endpoint`, `honk-platform`, `honk-router`, `honk-dns`, `honk-ebpf-runtime`, `honk-provider`, `honk-tailscale`, `honk-service`, `honk-core`, `honk-sing-api`, `honk-clash-api`, `honk-native-api`, `honk-mcp`, and `honk-box`) plus the protocol crates under `crates/protocol/*`; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
 
 Use [mock mode](doc/en/how-to-start.md#unprivileged-development) for unprivileged userspace development. `--mock-ebpf` does not intercept traffic or test the datapath.
 

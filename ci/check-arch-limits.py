@@ -4,7 +4,7 @@
 Enforces:
 - honk-core production LOC <= 55,000 (soft warning above 50,000)
 - honk-core/Cargo.toml contains no forbidden HTTP/UI/eBPF dependencies
-- API->core production `honk_core::` reference ceilings (honk-adapter, honk-mcp, honk-native-api, honk-clash-api)
+- API->core production `honk_core::` reference ceilings (honk-adapter, honk-mcp, honk-native-api, honk-clash-api, honk-sing-api)
 - Reports any production .rs file > 1,500 lines (hard fail only with --strict-files)
 """
 
@@ -25,7 +25,8 @@ API_CORE_EDGE_CEILINGS = {
     "honk-adapter": 0,
     "honk-mcp": 0,
     "honk-native-api": 107,
-    "honk-clash-api": 50,
+    "honk-clash-api": 36,
+    "honk-sing-api": 14,
 }
 HONK_CORE_REF_RE = re.compile(r"\bhonk_core::")
 FORBIDDEN_CORE_DEPS = {

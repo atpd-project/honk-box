@@ -1,0 +1,54 @@
+[package]
+name = "honk-sing-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "sing-box services[type=api] gRPC control API and dashboard layered above honk-core"
+
+[lib]
+name = "honk_sing_api"
+path = "src/lib.rs"
+
+[features]
+default = []
+v2ray_api = ["dep:prost", "honk-core/v2ray_api"]
+# Only compiles in the log capture behind `SubscribeLog`.
+clash_api = ["honk-core/clash_api"]
+
+[dependencies]
+honk-adapter.workspace = true
+honk-config.workspace = true
+honk-core = { workspace = true, default-features = false }
+honk-group.workspace = true
+honk-outbound = { workspace = true, default-features = false }
+honk-provider.workspace = true
+honk-transport.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum = { workspace = true, features = ["http2"] }
+base64.workspace = true
+futures.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+percent-encoding.workspace = true
+prost = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+h2.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
