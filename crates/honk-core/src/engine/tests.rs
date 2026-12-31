@@ -203,6 +203,86 @@ async fn stale_inflight_subscription_fetch_is_discarded_after_url_reload() {
     assert!(core.view().config.nodes().all(|n| n.name != "stale"));
 }
 
+fn dns_rule_set_config(
+    rule_set: serde_json::Value,
+    dns_rules: serde_json::Value,
+    node_port: u16,
+) -> Config {
+    Config::from_json_str(
+        &serde_json::json!({
+            "outbounds": [
+                { "tag": "front", "type": "socks", "server": "192.0.2.1", "server_port": node_port }
+            ],
+            "providers": [{ "type": "remote", "tag": "sub", "url": "https://sub.example/" }],
+            "dns": {
+                "servers": [{ "tag": "h", "type": "hosts", "predefined": { "keep.example": "127.0.0.1" } }],
+                "rules": dns_rules
+            },
+            "route": { "rule_set": [rule_set], "final": "direct" }
+        })
+        .to_string(),
+    )
+    .unwrap()
+}
+
+fn dns_router(core: &EngineCore) -> Arc<honk_dns::routing::DnsRouter> {
+    core.dns_provider.current().forwarder().routing_snapshot()
+}
+
+async fn merge_sub(
+    core: &Arc<EngineCore>,
+    link: &str,
+) -> honk_provider::subscription::SubscriptionMergeReply {
+    let sub = core.committed_subscriptions(&core.view().config.subscriptions)[0].clone();
+    let node = Node::from_share_link(link).unwrap();
+    core.merge_authorized_subscription(sub.subscription.id, sub.revision, vec![node], Vec::new())
+        .await
+}
+
+#[tokio::test]
+async fn dns_rule_sets_survive_reloads_that_reuse_the_traffic_router() {
+    use honk_dns::routing::DnsRequestDecision::Reject;
+    let ads = serde_json::json!({
+        "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["ads.example"] }]
+    });
+    let by_set = serde_json::json!({ "rule_set": ["ads"], "action": "reject" });
+    let config = |rules, port| dns_rule_set_config(ads.clone(), rules, port);
+    let core = build_core(&config(serde_json::json!([by_set]), 1080));
+    let original = dns_router(&core);
+
+    let reply = merge_sub(&core, "socks5://192.0.2.9:1080#fetched").await;
+    assert!(reply.outcome.accepted(), "{:?}", reply.rejection);
+    assert!(core.view().config.nodes().any(|n| n.name == "fetched"));
+    assert!(Arc::ptr_eq(&original, &dns_router(&core)));
+
+    let outcome = core
+        .reload_config(config(serde_json::json!([by_set]), 1081), Vec::new())
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
+    assert!(Arc::ptr_eq(&original, &dns_router(&core)));
+
+    // Changed DNS rules rebuild the DNS router while the traffic router is still reused.
+    let by_name = serde_json::json!({ "domain": ["new.example"], "action": "reject" });
+    let outcome = core
+        .reload_config(
+            config(serde_json::json!([by_set, by_name]), 1081),
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
+    let rebuilt = dns_router(&core);
+    for (name, rejected) in [
+        ("x.ads.example", true),
+        ("new.example", true),
+        ("keep.example", false),
+    ] {
+        let decision = rebuilt.select_request_normalized(name, 1, None);
+        assert_eq!(decision == Reject, rejected, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn concurrent_reload_never_yields_torn_engine_flow_snapshot() {
     let make_cfg = |group: &str, port: u16| {

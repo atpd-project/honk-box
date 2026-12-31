@@ -567,6 +567,7 @@ impl EngineCore {
             Some(PrevGeneration {
                 cfg: &current_cfg,
                 router: &current_router,
+                dns_router: current_dns_fwd.routing_snapshot(),
                 groups: Arc::clone(&self.state.group_manager.read()),
                 runtimes: Arc::clone(&self.state.runtime_registry.read()),
                 hosts: current_dns_fwd.hosts_snapshot(),
