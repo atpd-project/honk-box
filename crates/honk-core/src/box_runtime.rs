@@ -273,6 +273,9 @@ impl BoxRuntime {
 
     /// Register a platform or subsystem [`Lifecycle`] component (e.g. eBPF datapath,
     /// TUN inbound server, DNS router, or API listener).
+    ///
+    /// Register [`Reloadable`] components before any control API: a reload skips the
+    /// components that start after the API that accepted it.
     pub fn register_component(&mut self, component: Arc<dyn Lifecycle>) {
         self.components.push(component);
     }

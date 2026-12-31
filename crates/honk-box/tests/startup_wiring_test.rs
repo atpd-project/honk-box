@@ -139,19 +139,16 @@ fn a_provider_file_supplies_the_group_without_a_download() {
     }
 }
 
-fn api_call(port: u16, method: &str, path: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
+fn api_call(port: u16, method: &str, path: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     write!(
         stream,
         "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\nauthorization: Bearer native-secret-1234\r\ncontent-length: 0\r\n\r\n"
-    )
-    .unwrap();
+    )?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap();
-    reply
+    stream.read_to_string(&mut reply)?;
+    Ok(reply)
 }
 
 fn opens(port: u16) -> bool {
@@ -213,7 +210,7 @@ fn a_reload_during_start_up_reaches_the_inbounds() {
             .spawn()
             .unwrap();
         let served = opens(api);
-        let mut reply = String::new();
+        let mut reply = Ok(String::new());
         let mut opened = false;
         if served {
             write(&[first, second]);
@@ -223,6 +220,6 @@ fn a_reload_during_start_up_reaches_the_inbounds() {
         let _ = child.kill();
         child.wait().unwrap();
         let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
-        assert!(served && opened, "{reply}\n{log}");
+        assert!(served && opened, "{reply:?}\n{log}");
     }
 }

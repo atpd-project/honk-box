@@ -1396,7 +1396,7 @@ jobs:
 
       - if: ${{ matrix.lane == 'boundaries' }}
         name: Test minimal feature acceptance (issue #362)
-        run: cargo test --locked -p honk-box --no-default-features --test feature_acceptance_test
+        run: cargo test --locked -p honk-box --no-default-features --test feature_acceptance_test --test startup_wiring_test
       # The workspace run unifies clash_api into honk-sing-api; here it is off.
       - if: ${{ matrix.lane == 'boundaries' }}
         name: Test services[type=api] without the Clash API (issue #364)
