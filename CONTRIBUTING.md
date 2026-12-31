@@ -19,10 +19,10 @@ The project cares more about authors **understanding** what the code does, **pla
 The following carry honk's core invariants — generation ownership, lock ordering, eBPF two-phase commit semantics, failure-direction guarantees. Changes here must be originated by a human who can defend the design line by line, unless the domain-expert exception in §11 applies. Outside that exception, LLMs may analyze, review, and suggest, but must not create the change:
 
 - `crates/honk-ebpf/` (kernel programs, datapath state transitions, token semantics)
-- `crates/honk-core/src/ebpf/` (real backend, map lifecycle, routing push plans)
+- `crates/honk-ebpf-runtime/` (real backend, map lifecycle, routing push plans)
 - `crates/honk-ebpf-common/` (shared kernel/userspace ABI, aya `Pod` implementations)
 - `crates/honk-core/src/control/reload/` (transaction, fingerprints, retention decisions)
-- `crates/honk-core/src/control/routing_matcher.rs` and the eBPF publication pipeline
+- `crates/honk-ebpf-runtime/src/routing_matcher.rs` and the eBPF publication pipeline
 - Lock acquisition order across `config`, `router`, `datapath_flags` publication, `ebpf`, `group_manager`, `outbound_id_map`, `active_routing_plan`, `runtime_registry`, `reload_lock` (the actual publication sequence is documented in [`doc/en/design/control-plane.md`](doc/en/design/control-plane.md#reload-and-runtime-generations))
 - `unsafe` code anywhere in the repository
 - Failure/replay/degradation paths (datapath health, drain, NFQUEUE fencing)
