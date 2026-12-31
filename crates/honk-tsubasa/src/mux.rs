@@ -255,6 +255,7 @@ impl StreamMux {
             rx_largest: 0,
             rx_next: 1,
             rx_settled: 1,
+            rx_peer_base: 1,
             rx_high_marks: VecDeque::new(),
             rx_received: BTreeSet::new(),
             rx_stripes: BTreeMap::new(),
@@ -429,6 +430,7 @@ pub struct MuxDriver {
     rx_largest: u64,
     rx_next: u64,
     rx_settled: u64,
+    rx_peer_base: u64,
     rx_high_marks: VecDeque<(u64, Instant)>,
     rx_received: BTreeSet<u64>,
     rx_stripes: BTreeMap<u64, RxStripe>,
@@ -731,6 +733,14 @@ impl MuxDriver {
         // Explicit v314.03 DoS guard (also enforced in StreamPacket::decode).
         if pn == 0 || pn == u64::MAX || pn >= PACKET_NUMBER_LIMIT {
             return Err(honk_proto_tsubasa::Error::Malformed("invalid stream pn").into());
+        }
+
+        // Track peer watermark (first packet of the oldest stripe peer still keeps)
+        // and prune retired RX stripes so TALLY reports always reflect active stripes.
+        if pkt.base > self.rx_peer_base {
+            self.rx_peer_base = pkt.base;
+            self.rx_stripes
+                .retain(|&first, _| first >= self.rx_peer_base);
         }
 
         // Advance rx_next / rx_settled to at least pkt.base (the sender's watermark:
@@ -1415,9 +1425,14 @@ impl MuxDriver {
         self.last_tally_sent = Instant::now();
 
         let mut stripes = Vec::new();
+        let mut more = false;
         for (&first, s) in &self.rx_stripes {
-            if first == 0 || first > self.rx_largest {
+            if first == 0 || first < self.rx_peer_base || first > self.rx_largest {
                 continue;
+            }
+            if stripes.len() >= 200 {
+                more = true;
+                break;
             }
             stripes.push(StripeStatus {
                 first,
@@ -1425,9 +1440,6 @@ impl MuxDriver {
                 repairs: s.repairs.len(),
                 whole: s.complete,
             });
-            if stripes.len() >= 32 {
-                break;
-            }
         }
 
         let settled = self.rx_settled.min(self.rx_largest + 1);
@@ -1438,7 +1450,7 @@ impl MuxDriver {
                 largest: self.rx_largest,
                 settled,
                 next,
-                more: false,
+                more,
                 stripes,
                 again_per_mille: None,
                 paths: None,
