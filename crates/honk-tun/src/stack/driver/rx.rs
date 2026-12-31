@@ -33,8 +33,12 @@ impl<D: Device> Driver<D> {
             if self.rx_extended {
                 // Every gather has been flushed; closed receive owners no longer need this
                 // working set. Keep single-frame traffic from rebuilding it on each close.
-                self.rx_buf = SparseBuf::zeroed(self.rx_stride * RX_BATCH);
+                self.rx_buf = SparseBuf::zeroed(self.rx_stride * self.rx_slots);
                 self.rx_extended = false;
+            }
+            if self.tcp.is_empty() && self.inflight.is_empty() {
+                self.tcp.trim_pool();
+                self.pool.shrink_free();
             }
         }
     }
@@ -129,7 +133,7 @@ impl<D: Device> Driver<D> {
                 }
             }
             if gather.is_empty() && round.has_room() {
-                continue;
+                return true;
             }
         }
         false

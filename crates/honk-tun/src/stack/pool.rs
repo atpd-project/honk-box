@@ -82,8 +82,13 @@ pub(crate) struct TxPool {
     pub stats: Arc<StackStats>,
     pub segment_limit: AtomicUsize,
     slots: usize,
+    slot_size: usize,
     ident: AtomicU32,
 }
+
+/// Cap grown GSO slots retained per queue in the free list (8 × 64 KiB = 512 KiB/queue)
+/// so transient backpressure does not pin 4 MiB/queue permanently.
+const MAX_GROWN_FREE_SLOTS: usize = 8;
 
 impl TxPool {
     pub fn new(slots: usize, slot_size: usize, stats: Arc<StackStats>) -> Self {
@@ -106,6 +111,7 @@ impl TxPool {
             stats,
             segment_limit: AtomicUsize::new(0),
             slots,
+            slot_size,
             ident: AtomicU32::new(0),
         }
     }
@@ -241,10 +247,26 @@ impl TxPool {
         }
     }
 
-    pub fn release(&self, mut slot: Slot) {
+    fn reset_slot(&self, slot: &mut Slot, grown_free: &mut usize) {
         slot.len = 0;
         slot.segment = 0;
+        if slot.buf.capacity() > self.slot_size {
+            if *grown_free < MAX_GROWN_FREE_SLOTS {
+                *grown_free += 1;
+            } else {
+                slot.buf = vec![0u8; self.slot_size];
+            }
+        }
+    }
+
+    pub fn release(&self, mut slot: Slot) {
         let mut state = self.lock();
+        let mut grown_free = state
+            .free
+            .iter()
+            .filter(|s| s.buf.capacity() > self.slot_size)
+            .count();
+        self.reset_slot(&mut slot, &mut grown_free);
         state.free.push(slot);
         self.wake_waiters(state);
     }
@@ -252,15 +274,29 @@ impl TxPool {
     /// Returns a batch of slots to the free list under one lock.
     pub fn release_batch(&self, slots: impl IntoIterator<Item = Slot>) {
         let mut state = self.lock();
+        let mut grown_free = state
+            .free
+            .iter()
+            .filter(|s| s.buf.capacity() > self.slot_size)
+            .count();
         let mut freed = false;
         for mut slot in slots {
-            slot.len = 0;
-            slot.segment = 0;
+            self.reset_slot(&mut slot, &mut grown_free);
             state.free.push(slot);
             freed = true;
         }
         if freed {
             self.wake_waiters(state);
+        }
+    }
+
+    /// Shrinks any GSO-expanded buffers currently sitting in the free list back to `slot_size`.
+    pub fn shrink_free(&self) {
+        let mut state = self.lock();
+        for slot in &mut state.free {
+            if slot.buf.capacity() > self.slot_size {
+                slot.buf = vec![0u8; self.slot_size];
+            }
         }
     }
 
