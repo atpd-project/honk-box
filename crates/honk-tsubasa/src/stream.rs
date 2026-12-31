@@ -13,7 +13,8 @@ use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, mpsc};
 
-use crate::mux::{ConnSendWindow, MuxCommand};
+use crate::conn_window::ConnSendWindow;
+use crate::mux::MuxCommand;
 
 /// Internal shared state for a single TCP stream inside [`crate::StreamMux`].
 pub(crate) struct StreamState {
