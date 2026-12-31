@@ -776,10 +776,10 @@ async fn criterion2_decoupling_survives_deleted_rebuilt_and_unsupported_honk_db(
         conn.execute_batch(&format!("PRAGMA user_version = {future};"))
             .unwrap();
     }
-    assert_eq!(
-        StateDb::open(dir.path()).unwrap_err(),
-        StateError::Unsupported
-    );
+    assert!(matches!(
+        StateDb::open(dir.path()),
+        Err(StateError::Unsupported)
+    ));
     let mgr3 = TailscaleManager::start_all_with_transport(
         &cfg,
         None,
