@@ -669,10 +669,11 @@ impl LinkSession {
         if self.is_ready() && pkt_phase == self.tx_phase1 {
             self.rx_packets = self.rx_packets.saturating_add(1);
             self.rx_bytes = self.rx_bytes.saturating_add(raw.len() as u64);
-            let prev_pn = self.rx_highest_counter & ((1u64 << 56) - 1);
-            if self.rx_highest_at.is_none() || opened.counter > prev_pn {
-                self.rx_highest_counter =
-                    (u64::from(pkt_phase) << 63) | (u64::from(opened.path) << 56) | opened.counter;
+            if self.rx_highest_at.is_none()
+                || opened.path != self.rx_highest_path
+                || opened.counter > self.rx_highest_counter
+            {
+                self.rx_highest_counter = opened.counter;
                 self.rx_highest_path = opened.path;
                 self.rx_highest_at = Some(now);
             }
@@ -1245,5 +1246,16 @@ mod tests {
         assert_eq!(report.packets, 1);
         assert!(report.packets <= pn + 1);
         assert!(report.bytes > 0);
+
+        // A late packet must not replace a newer one as the highest received.
+        let mut keepalive = || {
+            let pkt = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
+            server.seal_outer(pkt).unwrap()
+        };
+        let (older, newer) = (keepalive(), keepalive());
+        client.open_outer(&newer).unwrap();
+        let highest = client.rx_highest_counter;
+        client.open_outer(&older).unwrap();
+        assert_eq!(client.rx_highest_counter, highest);
     }
 }
