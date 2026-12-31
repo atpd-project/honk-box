@@ -4,10 +4,11 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MIN_RTO: Duration = Duration::from_millis(120);
-const MAX_RTO: Duration = Duration::from_secs(4);
+pub(crate) const MAX_RTO: Duration = Duration::from_secs(4);
+const MAX_USUAL_RTO: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: u32 = 3;
 /// Many more packets than an ordinary round trip holds. Beyond it, some are not timed.
-const MAX_TIMED: usize = 1024;
+const MAX_TIMED: usize = 8192;
 
 #[derive(Default)]
 pub(crate) struct ResendTimer {
@@ -30,6 +31,11 @@ pub(crate) struct ResendTimer {
 }
 
 impl ResendTimer {
+    /// Start from the path's own round trip until one is measured here.
+    pub(crate) fn seed_rtt(&mut self, rtt: Duration) {
+        self.rtt.get_or_insert((rtt, rtt / 2));
+    }
+
     pub(crate) fn on_sent(&mut self, pn: u64) {
         if self.sent.len() < MAX_TIMED {
             self.sent.push_back((pn, Instant::now()));
@@ -85,8 +91,9 @@ impl ResendTimer {
     }
 
     fn usual_wait(&self) -> Duration {
-        self.rtt
-            .map_or(MIN_RTO, |(srtt, var)| (srtt + var * 4).max(MIN_RTO))
+        self.rtt.map_or(MIN_RTO, |(srtt, var)| {
+            (srtt + var * 4).clamp(MIN_RTO, MAX_USUAL_RTO)
+        })
     }
 
     pub(crate) fn wait(&self) -> Duration {

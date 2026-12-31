@@ -21,6 +21,8 @@ async fn run_multipath_roundtrip(obfs: ObfsMode) {
             .await
             .expect("bind server socket 1"),
     );
+    honk_tsubasa::tune_udp_socket(&sock0);
+    honk_tsubasa::tune_udp_socket(&sock1);
     let addr0 = sock0.local_addr().unwrap();
     let addr1 = sock1.local_addr().unwrap();
 
@@ -94,10 +96,15 @@ async fn run_multipath_roundtrip(obfs: ObfsMode) {
     });
 
     let mut echoed = Vec::with_capacity(total_bytes);
-    tokio::time::timeout(Duration::from_secs(15), reader.read_to_end(&mut echoed))
-        .await
-        .expect("tcp read_to_end timeout")
-        .expect("tcp read_to_end ok");
+    match tokio::time::timeout(Duration::from_secs(15), reader.read_to_end(&mut echoed)).await {
+        Ok(res) => res.expect("tcp read_to_end ok"),
+        Err(_) => panic!(
+            "tcp read_to_end timeout: echoed={}/{}, snaps={:?}",
+            echoed.len(),
+            total_bytes,
+            client.path_snapshots().await
+        ),
+    };
     writer_task.await.expect("writer task join");
     assert_eq!(echoed.len(), payload.len());
     assert_eq!(echoed, payload);
@@ -168,4 +175,81 @@ async fn multipath_four_paths_two_ports_tcp_and_udp_plain() {
 #[tokio::test]
 async fn multipath_four_paths_two_ports_tcp_and_udp_tls_obfs() {
     run_multipath_roundtrip(ObfsMode::Tls).await;
+}
+
+#[tokio::test]
+async fn along_sliding_fec_negotiated_and_datagram_roundtrip() {
+    let sock0 = Arc::new(
+        UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind server socket 0"),
+    );
+    let sock1 = Arc::new(
+        UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("bind server socket 1"),
+    );
+    let addr0 = sock0.local_addr().unwrap();
+    let addr1 = sock1.local_addr().unwrap();
+
+    let mut server_cfg = ServerConfig::new(vec![("alice".into(), "m2c-along-secret".into())]);
+    server_cfg.fec = true;
+    server_cfg.advertised_ports = vec![addr0.port(), addr1.port()];
+
+    let shutdown = CancellationToken::new();
+    let server_sd = shutdown.clone();
+    tokio::spawn(async move {
+        let server = TsubasaServer::new(server_cfg);
+        let _ = server
+            .serve(
+                vec![sock0, sock1],
+                |incoming| async move {
+                    if let IncomingStream::Udp { datagram, .. } = incoming {
+                        while let Ok(pkt) = datagram.recv().await {
+                            if datagram.send(&pkt).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                },
+                server_sd,
+            )
+            .await;
+    });
+
+    let mut client_cfg = ClientConfig::new(addr0, "m2c-along-secret");
+    client_cfg.obfs = ObfsMode::Tls;
+    client_cfg.fec = true;
+    client_cfg.paths = 4;
+    client_cfg.server_ports = vec![addr0.port(), addr1.port()];
+
+    let client = TsubasaClient::new(client_cfg, Arc::new(DefaultUdpSocketFactory));
+    let dgram = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.open_udp("along-fec-udp.example:5353"),
+    )
+    .await
+    .expect("open_udp timeout")
+    .expect("open_udp ok");
+
+    assert!(
+        client.supports_along().await,
+        "expected CAP_ALONG (bit 17) to be negotiated between honk-tsubasa peers"
+    );
+
+    for seq in 0..24usize {
+        let len = 48 + (seq * 37) % 900;
+        let msg: Vec<u8> = (0..len)
+            .map(|i| ((seq * 13 + i * 7) & 0xFF) as u8)
+            .collect();
+        dgram.send(&msg).await.expect("along udp send");
+        let reply = tokio::time::timeout(Duration::from_secs(5), dgram.recv())
+            .await
+            .expect("along udp recv timeout")
+            .expect("along udp recv ok");
+        assert_eq!(reply, msg, "datagram mismatch at seq {seq}");
+    }
+
+    client.close().await;
+    shutdown.cancel();
 }

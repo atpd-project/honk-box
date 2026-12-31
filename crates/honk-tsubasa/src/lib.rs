@@ -39,7 +39,7 @@ pub use mux::{RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, StreamMux};
 pub use psk_cache::{derive_obfs_key_cached, derive_psk_cached};
 pub use server::{IncomingStream, TsubasaServer};
 pub use sliding_fec::{SlidingFecConfig, SlidingFecReceiver, SlidingFecSender};
-pub use socket::{DefaultUdpSocketFactory, UdpSocketFactory};
+pub use socket::{DefaultUdpSocketFactory, UdpSocketFactory, tune_udp_socket};
 pub use stream::TsubasaStream;
 
 /// Errors returned by the asynchronous Tsubasa v2 transport engine.

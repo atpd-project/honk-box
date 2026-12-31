@@ -8,10 +8,10 @@ use honk_proto_tsubasa::obfs::ObfsPrefix;
 
 /// Default MTU used when calculating payload budgets.
 pub const DEFAULT_MTU: u16 = 1350;
-/// Default per-stream flow-control window (4 MiB).
-pub const DEFAULT_STREAM_WINDOW: u64 = 4 * 1024 * 1024;
-/// Default connection-wide flow-control window (16 MiB).
-pub const DEFAULT_CONN_WINDOW: u64 = 16 * 1024 * 1024;
+/// Default per-stream flow-control window (8 MiB).
+pub const DEFAULT_STREAM_WINDOW: u64 = 8 * 1024 * 1024;
+/// Default connection-wide flow-control window (32 MiB).
+pub const DEFAULT_CONN_WINDOW: u64 = 32 * 1024 * 1024;
 /// Default client keepalive interval.
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Default client handshake timeout.

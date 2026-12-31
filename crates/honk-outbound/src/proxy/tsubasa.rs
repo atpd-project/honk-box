@@ -32,6 +32,7 @@ impl UdpSocketFactory for MarkedUdpSocketFactory {
         _peer: SocketAddr,
     ) -> io::Result<Arc<UdpSocket>> {
         let sock = crate::udp_marked_bind(bind_addr).await?;
+        honk_tsubasa::tune_udp_socket(&sock);
         Ok(Arc::new(sock))
     }
 }

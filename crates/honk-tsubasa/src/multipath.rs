@@ -50,6 +50,17 @@ pub enum PathStatus {
     Draining,
 }
 
+/// Compact aggregate telemetry across registered paths for periodic session logs.
+#[derive(Debug, Clone, Copy)]
+pub struct PathTelemetry {
+    pub active_paths: usize,
+    pub probing_paths: usize,
+    pub total_bw_mbps: f64,
+    pub total_inflight_kb: u64,
+    pub max_loss_pct: f64,
+    pub min_srtt_ms: u64,
+}
+
 /// Immutable per-path snapshot passed to a [`PathScheduler`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathSnapshot {
@@ -486,6 +497,46 @@ impl PathManager {
             .min()
     }
 
+    /// Evict stale unacknowledged packets across all paths so lost reports cannot stall cwnd.
+    pub fn expire_stale_inflight(&mut self, now: Instant) {
+        for p in &mut self.paths {
+            p.cc.expire_inflight(now);
+        }
+    }
+
+    /// Estimate how many `packet_bytes` data packets may be sent immediately across
+    /// active (or degraded fallback) paths under CC cwnd and pacer limits.
+    pub fn sendable_packet_budget(
+        &self,
+        packet_bytes: usize,
+        now: Instant,
+        max_packets: usize,
+    ) -> usize {
+        if packet_bytes == 0 || max_packets == 0 {
+            return 0;
+        }
+        let has_active = self.paths.iter().any(|p| p.status == PathStatus::Active);
+        let mut total = 0usize;
+        for p in &self.paths {
+            let eligible = if has_active {
+                p.status == PathStatus::Active
+            } else {
+                p.status == PathStatus::Degraded
+            };
+            if !eligible || !p.cc.can_send(now, packet_bytes) {
+                continue;
+            }
+            let stats = p.cc.stats();
+            let avail =
+                (stats.cwnd_bytes.saturating_sub(stats.inflight_bytes) as usize) / packet_bytes;
+            total = total.saturating_add(avail.max(1));
+            if total >= max_packets {
+                return max_packets;
+            }
+        }
+        total.min(max_packets)
+    }
+
     /// Return IDs of all paths currently in [`PathStatus::Active`].
     pub fn active_path_ids(&self) -> Vec<PathId> {
         self.paths
@@ -501,6 +552,61 @@ impl PathManager {
             .iter()
             .map(|p| p.snapshot(packet_bytes, now))
             .collect()
+    }
+
+    /// Aggregate `(min_srtt, max_loss_rate)` across active paths for mux RTO and adaptive FEC.
+    pub fn aggregate_rtt_and_loss(&self) -> (Option<Duration>, f64) {
+        let mut min_srtt: Option<Duration> = None;
+        let mut max_loss = 0.0f64;
+        for p in &self.paths {
+            if !matches!(p.status, PathStatus::Active | PathStatus::Degraded) {
+                continue;
+            }
+            let stats = p.cc.stats();
+            if !stats.srtt.is_zero() {
+                min_srtt = Some(min_srtt.map_or(stats.srtt, |cur| cur.min(stats.srtt)));
+            }
+            if stats.loss_rate.is_finite() {
+                max_loss = max_loss.max(stats.loss_rate);
+            }
+        }
+        (min_srtt, max_loss)
+    }
+
+    /// Summarize active/probing path counts, aggregate bandwidth, inflight, loss, and RTT.
+    pub fn telemetry_summary(&self) -> PathTelemetry {
+        let mut active_paths = 0usize;
+        let mut probing_paths = 0usize;
+        let mut total_bw_bps = 0u64;
+        let mut total_inflight_bytes = 0u64;
+        let mut max_loss = 0.0f64;
+        let mut min_srtt: Option<Duration> = None;
+        for p in &self.paths {
+            match p.status {
+                PathStatus::Active => active_paths += 1,
+                PathStatus::Probing => probing_paths += 1,
+                _ => {}
+            }
+            if matches!(p.status, PathStatus::Active | PathStatus::Degraded) {
+                let st = p.cc.stats();
+                total_bw_bps = total_bw_bps.saturating_add(st.bandwidth_bps);
+                total_inflight_bytes = total_inflight_bytes.saturating_add(st.inflight_bytes);
+                if st.loss_rate.is_finite() {
+                    max_loss = max_loss.max(st.loss_rate);
+                }
+                if !st.srtt.is_zero() {
+                    min_srtt = Some(min_srtt.map_or(st.srtt, |cur| cur.min(st.srtt)));
+                }
+            }
+        }
+        PathTelemetry {
+            active_paths,
+            probing_paths,
+            total_bw_mbps: (total_bw_bps as f64) / 1_000_000.0,
+            total_inflight_kb: total_inflight_bytes / 1024,
+            max_loss_pct: max_loss * 100.0,
+            min_srtt_ms: min_srtt.map_or(0, |d| d.as_millis() as u64),
+        }
     }
 }
 
