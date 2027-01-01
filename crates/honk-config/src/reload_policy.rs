@@ -1,7 +1,59 @@
 //! What a reload changes for flows that are already open, for the gateway and userspace.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::Config;
 use crate::node::Group;
+
+/// The log file the process opened at startup and the CLI override, which
+/// takes precedence over any candidate's `global.log_file`.
+#[derive(Clone, Debug, Default)]
+pub struct LogFiles {
+    pub cli_override: Option<PathBuf>,
+    pub effective: Option<PathBuf>,
+}
+
+/// Settings this process turned off at startup because the host cannot honour
+/// them. Reload candidates get the same downgrade, so a value the process could
+/// never apply neither reads as a restart-only change nor reaches the active
+/// configuration.
+#[derive(Clone, Debug, Default)]
+pub struct StartupDowngrades {
+    nfqueue: Arc<AtomicBool>,
+    userspace_only: Arc<AtomicBool>,
+}
+
+impl StartupDowngrades {
+    pub fn record_nfqueue_unavailable(&self) {
+        self.nfqueue.store(true, Ordering::Relaxed);
+    }
+
+    /// The process started without an `ebpf` inbound, so it has no datapath to give one.
+    pub fn record_userspace_only(&self) {
+        self.userspace_only.store(true, Ordering::Relaxed);
+    }
+
+    pub fn userspace_only(&self) -> bool {
+        self.userspace_only.load(Ordering::Relaxed)
+    }
+
+    pub fn nfqueue_unavailable(&self) -> bool {
+        self.nfqueue.load(Ordering::Relaxed)
+    }
+
+    pub fn apply(&self, config: &mut Config) {
+        if self.nfqueue_unavailable()
+            && let Some(ebpf) = config
+                .inbounds
+                .iter_mut()
+                .find_map(crate::inbound::InboundConfig::as_ebpf_mut)
+        {
+            ebpf.nfqueue_enable = false;
+        }
+    }
+}
 
 /// A restart-only setting that differs, with a safe message naming it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

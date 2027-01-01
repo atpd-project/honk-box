@@ -16,7 +16,7 @@ use honk_config::diagnostic::{
 use honk_config::error::{DetailedConfigError, ErrorCategory};
 use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
-use honk_core::configuration::{DependencyReader, DependencySnapshot};
+use honk_config::accepted::{DependencyReader, DependencySnapshot};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
 use honk_dns::forwarder::HostsSourceSet;
@@ -248,7 +248,7 @@ fn capture_inner(
         config.extend_nodes(loaded_nodes);
     }
     // Match the runtime's exact choice: same-fetch active nodes win over cached candidates.
-    honk_core::engine::reload::rebase_subscription_nodes(active, &mut config);
+    honk_config::subscription::rebase_subscription_nodes(active, &mut config);
     let config = config
         .assemble(honk_config::resolve_group_filters)
         .map_err(|mut error| {
@@ -688,7 +688,7 @@ impl Capture {
         }
         let snapshot = DependencySnapshot {
             path,
-            sha256: honk_core::configuration::digest(&bytes),
+            sha256: honk_config::digest::digest(&bytes),
             bytes: bytes.len(),
             asset,
             readers: vec![reader],

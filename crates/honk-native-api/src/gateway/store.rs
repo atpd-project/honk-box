@@ -13,7 +13,7 @@ use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use super::ApiError;
 use super::config_write::{SourceFile, WriteError};
-use honk_core::configuration::MAX_SOURCE_BYTES;
+use honk_config::accepted::MAX_SOURCE_BYTES;
 
 pub(crate) mod db;
 pub(crate) mod startup;

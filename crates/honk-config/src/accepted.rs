@@ -1,12 +1,14 @@
+//! The configuration sources behind the running configuration, and the revision they stand for.
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use honk_config::sources::{SourceLimits, SourceSnapshot};
+use crate::sources::{SourceLimits, SourceSnapshot};
 use parking_lot::{Mutex, RwLock};
 
-use super::digest;
+use crate::digest::digest;
 
 pub const MAX_SOURCE_BYTES: usize = SourceLimits::DEFAULT.max_bytes;
 pub const MAX_SOURCES: usize = SourceLimits::DEFAULT.max_sources;
@@ -52,7 +54,7 @@ pub struct Accepted {
     config_key: String,
     pub generation: u64,
     pub group_sources: HashMap<String, usize>,
-    pub rule_sources: honk_config::json_edit::RuleSourceIndex,
+    pub rule_sources: crate::json_edit::RuleSourceIndex,
     pub accepted_at: SystemTime,
 }
 
@@ -121,8 +123,7 @@ impl AcceptedSources {
                 accepted: None,
             };
         }
-        let Ok((group_sources, rule_sources)) =
-            honk_config::json_edit::source_indices(&update.sources)
+        let Ok((group_sources, rule_sources)) = crate::json_edit::source_indices(&update.sources)
         else {
             return PreparedAcceptance {
                 expected,
@@ -234,7 +235,7 @@ mod tests {
     fn prepared_sources_cannot_overwrite_a_newer_runtime_publication() {
         let service = AcceptedSources::default();
         let load = |content: &str| {
-            let loaded = honk_config::sources::parse_json_sources(
+            let loaded = crate::sources::parse_json_sources(
                 &[(
                     PathBuf::from("/private/config.json"),
                     Arc::<str>::from(content),

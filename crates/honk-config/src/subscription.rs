@@ -1,8 +1,11 @@
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use std::collections::{HashMap, HashSet};
+
+use crate::Config;
 use crate::diagnostic::SourceRef;
-use crate::node::DialerOptions;
+use crate::node::{DialerOptions, Node};
 use crate::types::SubscriptionType;
 
 /// A proxy subscription (e.g., subscription link).
@@ -242,6 +245,12 @@ fn parse_duration_secs(raw: &str) -> Result<u64, String> {
 }
 
 impl Subscription {
+    /// The configured user agent: the request's may change with the binary, the cache identity
+    /// must not.
+    pub fn cache_user_agent(&self) -> &str {
+        self.user_agent.as_deref().unwrap_or_default()
+    }
+
     /// The body is a local file, not a download.
     pub fn is_local(&self) -> bool {
         self.kind == "local"
@@ -297,4 +306,64 @@ impl Default for Subscription {
 pub struct SubscriptionHeader {
     pub key: String,
     pub value: String,
+}
+
+/// Full fetch identity, matching the cache filename key: URL plus configured
+/// UA plus headers. URL-only reload matching can swap identities between
+/// same-URL subscriptions with different fetch options.
+pub fn same_subscription_fetch_identity(a: &Subscription, b: &Subscription) -> bool {
+    a.kind == b.kind
+        && a.url == b.url
+        && a.cache_user_agent() == b.cache_user_agent()
+        && a.headers == b.headers
+}
+
+/// Preserves in-memory subscription nodes and IDs when fetch identity and `override_dialer` match.
+pub fn rebase_subscription_nodes(current: &Config, candidate: &mut Config) -> HashSet<uuid::Uuid> {
+    let (mut static_nodes, mut candidate_sub_nodes, mut remaining) = (
+        Vec::with_capacity(candidate.node_count()),
+        HashMap::<uuid::Uuid, Vec<Node>>::new(),
+        Vec::with_capacity(candidate.outbounds.len()),
+    );
+    for item in std::mem::take(&mut candidate.outbounds) {
+        match item {
+            crate::OutboundItem::Node(node) => match node.subscription_id {
+                Some(id) => candidate_sub_nodes.entry(id).or_default().push(*node),
+                None => static_nodes.push(*node),
+            },
+            group => remaining.push(group),
+        }
+    }
+    candidate.outbounds = remaining;
+    let (mut matched, mut retained) = (HashSet::new(), HashSet::new());
+    for sub in candidate.subscriptions.iter_mut().filter(|s| s.enabled) {
+        let candidate_id = sub.id;
+        if let Some(prev) = current
+            .subscriptions
+            .iter()
+            .find(|p| same_subscription_fetch_identity(p, sub) && !matched.contains(&p.id))
+        {
+            matched.insert(prev.id);
+            sub.id = prev.id;
+            let same_dialer = prev.override_dialer == sub.override_dialer;
+            let cur: Vec<_> = current
+                .nodes()
+                .filter(|n| same_dialer && n.subscription_id == Some(prev.id))
+                .cloned()
+                .collect();
+            if !cur.is_empty() {
+                retained.insert(prev.id);
+                static_nodes.extend(cur);
+                continue;
+            }
+        }
+        if let Some(mut nodes) = candidate_sub_nodes.remove(&candidate_id) {
+            for node in &mut nodes {
+                node.subscription_id = Some(sub.id);
+            }
+            static_nodes.extend(nodes);
+        }
+    }
+    candidate.extend_nodes(static_nodes);
+    retained
 }

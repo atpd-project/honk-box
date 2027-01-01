@@ -49,7 +49,7 @@ pub(in crate::gateway) async fn export(
         Some(revision) if store["recorded"] == true => format!("honk-r{revision}.json"),
         _ => "honk.json".to_owned(),
     };
-    let etag = format!("\"{}\"", honk_core::configuration::digest(body.as_bytes()));
+    let etag = format!("\"{}\"", honk_config::digest::digest(body.as_bytes()));
     let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(

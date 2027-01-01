@@ -409,7 +409,7 @@ TCP copy 成功讀取與 splice 成功寫入即時累加既有逐出站 atomics�
 
 出站讀取保留共用計數的 `kind/name` 與完整 UInt64，reload 不重置計數生命週期。`telemetry.rs` 沿用唯一的一秒 sampler（Skip），無用戶端也保留各 600 點/600 秒的流量與記憶體歷史。關閉對應記錄開關並重啟後釋放緩衝，不插值或補零。記憶體讀取實際 RSS/cgroup v2 檔案，未知值為 null，未實作 kernel memory 核算。
 
-`configuration/accepted.rs` 持有啟動擷取的 JSON accepted 來源及發布 fence，`native_api/config.rs` 只投影權限與 HTTP。原生協調器在讀盤前序列化 API 寫入和 SIGHUP 載入，`configuration::Activation` 為 native 與 nonnative 呼叫方共用 reload、reply、訂閱 reconciliation 鏈。HTTP 斷開不取消 daemon-owned 任務，同 scope/key/body 重放共用結果；PUT 的 202 僅代表耐久寫入且真實 reload 已排隊。外部編輯器仍可能在最後檢查與 rename 間 race，rename 後目錄 fsync 失敗必須報告已寫但耐久性未確認，不能稱為復原。
+`honk-config/src/accepted.rs` 持有啟動擷取的 JSON accepted 來源及發布 fence，`native_api/config.rs` 只投影權限與 HTTP。原生協調器在讀盤前序列化 API 寫入和 SIGHUP 載入，`configuration::Activation` 為 native 與 nonnative 呼叫方共用 reload、reply、訂閱 reconciliation 鏈。HTTP 斷開不取消 daemon-owned 任務，同 scope/key/body 重放共用結果；PUT 的 202 僅代表耐久寫入且真實 reload 已排隊。外部編輯器仍可能在最後檢查與 rename 間 race，rename 後目錄 fsync 失敗必須報告已寫但耐久性未確認，不能稱為復原。
 
 `native_api/config/http.rs` 持有來源 HTTP adapter。協調器持續負責資料庫記錄，直到 awaited blocking promotion 結束；HTTP 取消與關閉不改變該所有權。待記錄的新 accepted 來源不會被錯誤標成舊的持久化 revision。
 

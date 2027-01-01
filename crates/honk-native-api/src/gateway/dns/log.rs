@@ -43,7 +43,7 @@ fn cursor(instance: &str, sequence: u64, filter: &Filter, limit: usize) -> Strin
     }
     format!(
         "{sequence}:{issued}:{}",
-        honk_core::configuration::encode_digest(&digest.finalize())
+        honk_config::digest::encode_digest(&digest.finalize())
     )
 }
 
@@ -52,7 +52,7 @@ fn issued(instance: &str, sequence: u64) -> String {
         .chain_update(instance.as_bytes())
         .chain_update(sequence.to_be_bytes())
         .finalize();
-    honk_core::configuration::encode_digest(&digest)
+    honk_config::digest::encode_digest(&digest)
 }
 
 fn page(

@@ -48,7 +48,7 @@ fn replacement_preserves_exact_bytes_mode_and_old_open_inode() {
     assert_eq!(fs::read_to_string(&path).unwrap(), REPLACEMENT);
     assert_eq!(
         replaced.sha256(),
-        honk_core::configuration::digest(REPLACEMENT.as_bytes())
+        honk_config::digest::digest(REPLACEMENT.as_bytes())
     );
     assert_only_config(directory.path());
 }
@@ -304,7 +304,7 @@ fn installed_guard_detects_later_replacement_and_content_edits() {
         let source = SourceFile::open(&path, LIMIT).unwrap();
         let staged = source
             .stage(
-                &honk_core::configuration::digest(ORIGINAL.as_bytes()),
+                &honk_config::digest::digest(ORIGINAL.as_bytes()),
                 REPLACEMENT.as_bytes(),
             )
             .unwrap();
@@ -312,7 +312,7 @@ fn installed_guard_detects_later_replacement_and_content_edits() {
         installed.file.recheck().unwrap();
         assert_eq!(
             installed.file.sha256(),
-            honk_core::configuration::digest(REPLACEMENT.as_bytes())
+            honk_config::digest::digest(REPLACEMENT.as_bytes())
         );
         if rename {
             let replacement = directory.path().join("editor.json");

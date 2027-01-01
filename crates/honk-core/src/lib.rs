@@ -23,8 +23,6 @@ pub use honk_provider::clash_log;
 pub mod configuration;
 pub mod connection_tracker;
 pub mod control;
-#[doc(hidden)]
-pub mod digest;
 #[cfg(all(unix, feature = "dns_bench"))]
 pub mod dns;
 pub mod download_route;

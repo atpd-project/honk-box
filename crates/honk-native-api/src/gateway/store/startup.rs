@@ -13,7 +13,7 @@ use honk_config::sources::{LoadedConfig, SourceLimits, SourceSnapshot};
 
 use super::super::secrets::ListenerSecrets;
 use super::db::{DbStore, StoreError, StoredSecrets};
-use honk_core::configuration::SourceUpdate;
+use honk_config::accepted::SourceUpdate;
 use honk_provider::state::{DB_FILE, STATE_DIR, StateDb};
 
 pub(crate) struct DatabaseStartup {

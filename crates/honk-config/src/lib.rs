@@ -4,10 +4,12 @@
 //! definitions, routing rules, DNS settings, and subscription management.
 //! Configurations use JSON (canonical `honk` JSON or `sing-box` JSON).
 
+pub mod accepted;
 pub mod check;
 pub mod config;
 pub mod cron;
 pub mod diagnostic;
+pub mod digest;
 pub mod dns;
 pub mod endpoint;
 pub mod error;
