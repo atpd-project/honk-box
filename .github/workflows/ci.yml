@@ -373,6 +373,7 @@ jobs:
           python3 ci/test-check-arch-limits.py
           python3 ci/test-check-rustls-guard.py
           python3 .github/ci/test-prepare-kernel-test-bins.py
+          python3 .github/ci/test-cache-gc.py
           python3 ci/test-android-ebpf-object-report.py
           python3 ci/test-compare-reload-benchmark.py
       - name: Run Python compileall
