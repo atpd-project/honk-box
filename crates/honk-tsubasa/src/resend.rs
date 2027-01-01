@@ -1,16 +1,23 @@
 //! When an unacknowledged packet is sent again.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MIN_RTO: Duration = Duration::from_millis(120);
 const MAX_RTO: Duration = Duration::from_secs(4);
 const MAX_BACKOFF: u32 = 3;
+/// Many more packets than an ordinary round trip holds. Beyond it, some are not timed.
+const MAX_TIMED: usize = 1024;
 
 #[derive(Default)]
 pub(crate) struct ResendTimer {
-    /// Packet being timed until the peer reports it. It outlives a resend, or a round trip above
-    /// the RTO would never be measured and every packet would be resent forever.
-    probe: Option<(u64, Instant)>,
+    /// Packets no report covers yet, and when they were sent. They stay after a resend, or a round
+    /// trip above the wait would never be measured and every packet would be resent forever.
+    sent: VecDeque<(u64, Instant)>,
+    /// The newest packet at the last measurement. One measurement per round trip is enough.
+    measured_at: u64,
+    /// The last measurement was far longer than usual and has not been used.
+    unusual: bool,
     /// Smoothed round trip and its variation.
     rtt: Option<(Duration, Duration)>,
     /// How often the wait is doubled.
@@ -24,30 +31,49 @@ pub(crate) struct ResendTimer {
 
 impl ResendTimer {
     pub(crate) fn on_sent(&mut self, pn: u64) {
-        self.probe.get_or_insert_with(|| (pn, Instant::now()));
+        if self.sent.len() < MAX_TIMED {
+            self.sent.push_back((pn, Instant::now()));
+        }
     }
 
     /// The peer reports `largest` as the highest packet it has received.
     pub(crate) fn on_report(&mut self, largest: u64) {
-        if let Some((pn, sent_at)) = self.probe
-            && largest >= pn
-        {
-            self.probe = None;
-            let sample = sent_at.elapsed();
-            self.rtt = Some(match self.rtt {
-                None => (sample, sample / 2),
-                Some((srtt, var)) => (
-                    (srtt * 7 + sample) / 8,
-                    (var * 3 + srtt.abs_diff(sample)) / 4,
-                ),
-            });
-        }
         // A peer that misses a packet repeats its report, even if nothing new reaches it.
-        if largest > self.largest {
-            self.largest = largest;
-            self.backoff = 0;
-            self.quiet_since = Some(Instant::now());
+        if largest <= self.largest {
+            return;
         }
+        self.largest = largest;
+        self.backoff = 0;
+        self.quiet_since = Some(Instant::now());
+
+        let mut reported = None;
+        while let Some(packet) = self.sent.pop_front_if(|(pn, _)| *pn <= largest) {
+            reported = Some(packet);
+        }
+        // Packets before the one the report names may have been received much earlier.
+        if let Some((pn, sent_at)) = reported
+            && pn == largest
+            && largest > self.measured_at
+        {
+            self.measure(sent_at.elapsed());
+        }
+    }
+
+    fn measure(&mut self, sample: Duration) {
+        self.measured_at = self.sent.back().map_or(self.largest, |(pn, _)| *pn);
+        // After an outage the first report may be an old one. On a path that really became slow,
+        // a packet sent after that report takes as long again.
+        self.unusual = !self.unusual && self.rtt.is_some() && sample > self.usual_wait() * 2;
+        if self.unusual {
+            return;
+        }
+        self.rtt = Some(match self.rtt {
+            None => (sample, sample / 2),
+            Some((srtt, var)) => (
+                (srtt * 7 + sample) / 8,
+                (var * 3 + srtt.abs_diff(sample)) / 4,
+            ),
+        });
     }
 
     /// The newest packet that has waited too long was sent at `sent_at`.
@@ -58,9 +84,13 @@ impl ResendTimer {
         }
     }
 
-    pub(crate) fn wait(&self) -> Duration {
+    fn usual_wait(&self) -> Duration {
         self.rtt
             .map_or(MIN_RTO, |(srtt, var)| (srtt + var * 4).max(MIN_RTO))
+    }
+
+    pub(crate) fn wait(&self) -> Duration {
+        self.usual_wait()
             .saturating_mul(1 << self.backoff)
             .min(MAX_RTO)
     }
@@ -110,5 +140,104 @@ mod tests {
         assert_eq!(timer.wait(), MIN_RTO * 2);
         timer.on_report(2);
         assert_eq!(timer.wait(), MIN_RTO);
+    }
+
+    /// Far longer than usual on a fast path.
+    const LONG: Duration = Duration::from_millis(300);
+
+    /// A timer that has measured a fast path with packet 1.
+    fn fast_path() -> ResendTimer {
+        let mut timer = ResendTimer::default();
+        timer.on_sent(1);
+        timer.on_report(1);
+        assert_eq!(timer.wait(), MIN_RTO);
+        timer
+    }
+
+    #[test]
+    fn an_outage_is_not_a_round_trip() {
+        let mut timer = fast_path();
+        timer.on_sent(2);
+        std::thread::sleep(LONG);
+        timer.on_sent(3);
+        timer.on_report(3);
+        assert_eq!(timer.wait(), MIN_RTO);
+    }
+
+    #[test]
+    fn a_report_delayed_by_an_outage_is_not_a_round_trip() {
+        let mut timer = fast_path();
+        timer.on_sent(2);
+        std::thread::sleep(LONG);
+        timer.on_report(2);
+        timer.on_sent(3);
+        timer.on_report(3);
+        assert_eq!(timer.wait(), MIN_RTO);
+    }
+
+    #[test]
+    fn packets_held_up_together_are_not_a_slow_path() {
+        let mut timer = fast_path();
+        timer.on_sent(2);
+        timer.on_sent(3);
+        std::thread::sleep(LONG);
+        timer.on_report(2);
+        timer.on_report(3);
+        assert_eq!(timer.wait(), MIN_RTO);
+    }
+
+    #[test]
+    fn a_path_that_became_slow_is_measured() {
+        let mut timer = fast_path();
+        for pn in [2, 3] {
+            timer.on_sent(pn);
+            std::thread::sleep(LONG);
+            timer.on_report(pn);
+        }
+        assert!(timer.wait() > LONG);
+    }
+
+    #[test]
+    fn the_first_round_trip_is_used_at_once() {
+        let mut timer = ResendTimer::default();
+        timer.on_sent(1);
+        std::thread::sleep(LONG);
+        timer.on_report(1);
+        assert!(timer.wait() > LONG);
+    }
+
+    #[test]
+    fn an_ordinary_delay_is_used_at_once() {
+        let mut timer = fast_path();
+        timer.on_sent(2);
+        std::thread::sleep(LONG / 2);
+        timer.on_report(2);
+        assert!(timer.wait() > MIN_RTO);
+    }
+
+    #[test]
+    fn one_round_trip_is_measured_once() {
+        let mut timer = ResendTimer::default();
+        timer.on_sent(1);
+        timer.on_sent(2);
+        timer.on_report(1);
+        let measured = timer.rtt;
+        sent_now();
+        timer.on_report(2);
+        assert_eq!(timer.rtt, measured);
+    }
+
+    #[test]
+    fn a_full_list_measures_again_once_reported() {
+        let mut timer = ResendTimer::default();
+        let last = MAX_TIMED as u64;
+        for pn in 1..=last + 1 {
+            timer.on_sent(pn);
+        }
+        timer.on_report(last + 1);
+        assert!(timer.rtt.is_none(), "this one was not timed");
+        timer.on_sent(last + 2);
+        timer.on_report(last + 2);
+        assert!(timer.rtt.is_some());
     }
 }
