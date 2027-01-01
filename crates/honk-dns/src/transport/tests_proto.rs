@@ -388,8 +388,8 @@ async fn quic_dns_queries_distinguish_exit_refusals_from_packet_dials() {
     use honk_config::Config;
     use honk_config::node::Group;
     use honk_group::group::GroupManager;
-    use honk_outbound::proxy::{PacketRejection, packet_rejection};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
+    use honk_transport::error::{PacketRejection, packet_rejection};
 
     for (protocol, alpn) in [
         (DnsProtocol::Quic, &b"doq"[..]),
@@ -657,8 +657,8 @@ async fn packet_dns_configured_chain_scores_only_attributed_setup_failures_hard(
     use honk_config::group::{Group, GroupPolicy};
     use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
     use honk_group::group::{GroupManager, ScoreSelectionContext, SelectionNetwork};
-    use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
+    use honk_transport::error::{DialFailureScope, dial_failure_scope};
 
     for protocol in [DnsProtocol::Quic, DnsProtocol::H3] {
         for expected in [

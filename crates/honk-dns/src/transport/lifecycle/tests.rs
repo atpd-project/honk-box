@@ -120,10 +120,8 @@ async fn builder_error_is_fanned_out_to_waiters() {
             .acquire(|| async move {
                 let _ = started_tx.send(());
                 let _ = release_rx.await;
-                Err(
-                    anyhow::Error::new(honk_outbound::proxy::PacketRejection::Policy)
-                        .context("malformed handshake"),
-                )
+                Err(anyhow::Error::new(honk_adapter::PacketRejection::Policy)
+                    .context("malformed handshake"))
             })
             .await
             .map(|(value, _)| value)
@@ -150,12 +148,12 @@ async fn builder_error_is_fanned_out_to_waiters() {
     // Then
     let assert_shared_error = |error: anyhow::Error| {
         assert!(error.to_string().contains("malformed handshake"));
-        assert!(honk_outbound::proxy::is_packet_rejection(&error));
+        assert!(honk_transport::error::is_packet_rejection(&error));
         assert_eq!(
             error
                 .root_cause()
-                .downcast_ref::<honk_outbound::proxy::PacketRejection>(),
-            Some(&honk_outbound::proxy::PacketRejection::Policy)
+                .downcast_ref::<honk_adapter::PacketRejection>(),
+            Some(&honk_adapter::PacketRejection::Policy)
         );
     };
     assert_shared_error(
@@ -354,11 +352,10 @@ async fn stale_retirement_cannot_close_a_replacement() {
         .expect("original");
     let failure = anyhow::Error::new(SessionFailure::new(
         Arc::clone(&original),
-        anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
-            .context("query refused"),
+        anyhow::Error::new(honk_adapter::PacketRejection::Capacity).context("query refused"),
     ));
     let failure = anyhow::Error::new(SharedError::new(failure)).context("upstream exchange");
-    assert!(honk_outbound::proxy::is_packet_rejection(&failure));
+    assert!(honk_transport::error::is_packet_rejection(&failure));
 
     slot.retire(&original, |resource| async move {
         resource.fetch_add(1, Ordering::SeqCst);
@@ -651,7 +648,7 @@ async fn proxied_quic_without_registry_fails_closed() {
         error_chain.contains("without a proxy registry"),
         "{error_chain}"
     );
-    assert!(!honk_outbound::proxy::is_packet_rejection(&error));
+    assert!(!honk_transport::error::is_packet_rejection(&error));
     assert_eq!(pool.lifecycle_stats().init_count, 1);
     pool.close().await;
     assert_eq!(pool.lifecycle_stats().close_count, 0);

@@ -67,7 +67,7 @@ impl TcpOutbound for RefusingTcpHandler {
         if self.calls.fetch_add(1, Ordering::SeqCst) < self.failures_before_refusal {
             return Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset).into());
         }
-        Err(honk_outbound::proxy::PacketRejection::Capacity.into())
+        Err(honk_adapter::PacketRejection::Capacity.into())
     }
 }
 
@@ -130,8 +130,8 @@ async fn check_udp_proxy_refusal(cached: bool, failures_before_refusal: usize) {
     *traffic.write().await = Router::new(&[], &node.name).unwrap();
     let error = pool.query("refusal", &query).await.unwrap_err();
     assert_eq!(
-        honk_outbound::proxy::packet_rejection(&error),
-        Some(honk_outbound::proxy::PacketRejection::Capacity),
+        honk_transport::error::packet_rejection(&error),
+        Some(honk_adapter::PacketRejection::Capacity),
         "cached={cached}, prior failures={failures_before_refusal}: {error:#}",
     );
     assert_eq!(
@@ -506,12 +506,12 @@ async fn doh3_explicit_udp443_refusal_stops_resolved_route_fallback() {
         .await
         .expect_err("explicit policy must refuse DoH3 UDP/443 without route fallback");
 
-    assert!(honk_outbound::proxy::is_packet_rejection(&error));
+    assert!(honk_transport::error::is_packet_rejection(&error));
     assert_eq!(
         error
             .root_cause()
-            .downcast_ref::<honk_outbound::proxy::PacketRejection>(),
-        Some(&honk_outbound::proxy::PacketRejection::Policy)
+            .downcast_ref::<honk_adapter::PacketRejection>(),
+        Some(&honk_adapter::PacketRejection::Policy)
     );
     assert_eq!(
         packet_dials.load(Ordering::SeqCst),

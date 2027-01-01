@@ -254,7 +254,7 @@ impl DohClient {
                 .connect_with_error_retainer(
                     &server_name,
                     tcp,
-                    honk_outbound::proxy::retain_typed_io_error,
+                    honk_transport::error::retain_typed_io_error,
                 )
                 .await
                 .map_err(|error| {
@@ -351,7 +351,7 @@ mod tests {
     };
     use super::{CarrierIo, spawn_h2};
     use honk_group::group::ScoreOutcome;
-    use honk_outbound::proxy::{DialFailureScope, NodeFailure, dial_failure_scope};
+    use honk_transport::error::{DialFailureScope, NodeFailure, dial_failure_scope};
     use std::io;
     use std::pin::Pin;
     use std::sync::Arc;

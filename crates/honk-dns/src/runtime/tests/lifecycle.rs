@@ -115,8 +115,8 @@ async fn pause_closes_wire_query_but_waits_for_its_lease() {
             )
             .await;
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&result.unwrap_err()),
-            Some(honk_outbound::proxy::PacketRejection::Cancelled)
+            honk_transport::error::packet_rejection(&result.unwrap_err()),
+            Some(honk_adapter::PacketRejection::Cancelled)
         );
         cancelled.send(()).unwrap();
         query_release.notified().await;
@@ -206,8 +206,8 @@ async fn pause_cancels_bootstrap_fallback_under_the_original_query_lease() {
     provider.begin_pause();
     let error = query.await.unwrap().unwrap_err();
     assert_eq!(
-        honk_outbound::proxy::packet_rejection(&error),
-        Some(honk_outbound::proxy::PacketRejection::Cancelled)
+        honk_transport::error::packet_rejection(&error),
+        Some(honk_adapter::PacketRejection::Cancelled)
     );
     provider.finish_pause().await.unwrap();
     assert_eq!(current.lease_count(), 0);
@@ -285,14 +285,14 @@ async fn paused_and_stopped_dns_refuse_literal_and_bootstrap_aliases() {
         for host in ["literal-alias.example", "bootstrap-alias.example"] {
             let error = service.resolve_node_host(host).await.unwrap_err();
             assert_eq!(
-                honk_outbound::proxy::packet_rejection(&error),
-                Some(honk_outbound::proxy::PacketRejection::Cancelled),
+                honk_transport::error::packet_rejection(&error),
+                Some(honk_adapter::PacketRejection::Cancelled),
                 "host={host}, stopped={stopped}: {error:#}"
             );
             let error = honk_transport::bootstrap::resolve(host).await.unwrap_err();
             assert_eq!(
-                honk_outbound::proxy::packet_rejection(&anyhow::Error::new(error)),
-                Some(honk_outbound::proxy::PacketRejection::Cancelled)
+                honk_transport::error::packet_rejection(&anyhow::Error::new(error)),
+                Some(honk_adapter::PacketRejection::Cancelled)
             );
         }
         for unclaimed in [
@@ -341,8 +341,8 @@ async fn pinned_probe_fallback_ends_when_its_dns_lease_is_cancelled() {
             .await
             .unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert_eq!(
             server.try_recv_from(&mut [0; 512]).unwrap_err().kind(),
@@ -362,8 +362,8 @@ async fn pinned_probe_fallback_ends_when_its_dns_lease_is_cancelled() {
         provider.begin_pause();
         let error = query.await.unwrap().unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Cancelled)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Cancelled)
         );
         provider.finish_pause().await.unwrap();
         assert_eq!(current.lease_count(), 0);
@@ -456,8 +456,8 @@ async fn hosts_alias_bootstrap_uses_target_and_pause_cancels_admitted_query() {
         .unwrap()
         .unwrap_err();
     assert_eq!(
-        honk_outbound::proxy::packet_rejection(&anyhow::Error::new(error)),
-        Some(honk_outbound::proxy::PacketRejection::Cancelled)
+        honk_transport::error::packet_rejection(&anyhow::Error::new(error)),
+        Some(honk_adapter::PacketRejection::Cancelled)
     );
     provider.finish_pause().await.unwrap();
     assert_eq!(current.lease_count(), 0);
@@ -482,7 +482,7 @@ async fn paused_dns_fails_claimed_node_hosts_and_reload_releases_them() {
     assert!(hook.lookup("node.example").is_some());
     let error = service.resolve_node_host("node.example").await.unwrap_err();
     assert!(
-        honk_outbound::proxy::packet_rejection(&error).is_some(),
+        honk_transport::error::packet_rejection(&error).is_some(),
         "{error:#}"
     );
     assert!(hook.lookup("other.example").is_none());

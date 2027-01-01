@@ -569,7 +569,7 @@ mod tests {
 
     #[tokio::test]
     async fn bootstrap_burst_holds_two_sockets_until_inline_lookup_cancellation() {
-        use honk_outbound::proxy::{PacketRejection, packet_rejection};
+        use honk_transport::error::{PacketRejection, packet_rejection};
         use tokio::net::UdpSocket;
 
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -671,7 +671,7 @@ mod tests {
 
     #[tokio::test]
     async fn one_credit_refuses_hostname_bootstrap_but_numeric_and_resolved_endpoints_bypass_it() {
-        use honk_outbound::proxy::{PacketRejection, packet_rejection};
+        use honk_transport::error::{PacketRejection, packet_rejection};
         use tokio::net::UdpSocket;
 
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
