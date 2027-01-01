@@ -58,6 +58,8 @@ pub(crate) struct TxStripe {
     pub(crate) sources: Vec<Vec<u8>>,
     pub(crate) next_repair_idx: u16,
     pub(crate) created: Instant,
+    /// Repairs in line to be sent, and when the last one was.
+    pub(crate) repairs_waiting: usize,
     pub(crate) last_extra_repair: Option<Instant>,
 }
 
@@ -69,23 +71,27 @@ impl TxStripe {
             || self.created.elapsed() >= report_time
     }
 
-    /// How many more repairs to send now that the peer reports `status` for this stripe.
-    pub(crate) fn repairs_due(
+    /// Put repairs in line if the peer's `status` of this stripe calls for more.
+    /// Returns `true` if the stripe had none waiting before.
+    pub(crate) fn ask_repairs(
         &mut self,
         status: &StripeStatus,
         settled: u64,
         report_time: Duration,
         loss_rate: Option<f64>,
-    ) -> Option<usize> {
+    ) -> bool {
         let missing = (self.sources.len()).saturating_sub(status.packets + status.repairs);
-        let asked = self
-            .last_extra_repair
-            .is_some_and(|t| t.elapsed() < report_time);
+        let needed = stripe_reactive_repairs(loss_rate, missing);
+        self.repairs_waiting = self.repairs_waiting.min(needed); // Some may have arrived late.
+        let asked = self.repairs_waiting > 0
+            || self
+                .last_extra_repair
+                .is_some_and(|t| t.elapsed() < report_time);
         if missing == 0 || asked || !self.has_settled(settled, report_time) {
-            return None;
+            return false;
         }
-        self.last_extra_repair = Some(Instant::now());
-        Some(stripe_reactive_repairs(loss_rate, missing))
+        self.repairs_waiting = needed;
+        true
     }
 }
 
@@ -283,6 +289,7 @@ mod tests {
             sources: Vec::new(),
             next_repair_idx: 2,
             created: Instant::now(),
+            repairs_waiting: 0,
             last_extra_repair: None,
         };
         // Packets 10 to 19 and the repairs 20 and 21.
@@ -290,6 +297,53 @@ mod tests {
         assert!(stripe.has_settled(22, report_time));
         stripe.created -= report_time;
         assert!(stripe.has_settled(12, report_time), "nothing may follow it");
+    }
+
+    #[test]
+    fn repairs_are_asked_for_once_per_report_time() {
+        let report_time = Duration::from_millis(150);
+        let mut stripe = TxStripe {
+            first_pn: 10,
+            last_pn: 17,
+            sources: vec![Vec::new(); 8],
+            next_repair_idx: 2,
+            created: Instant::now(),
+            repairs_waiting: 0,
+            last_extra_repair: None,
+        };
+        let status = |packets| StripeStatus {
+            first: 10,
+            packets,
+            repairs: 1,
+            whole: false,
+        };
+        assert!(
+            !stripe.ask_repairs(&status(5), 19, report_time, None),
+            "on its way"
+        );
+        assert!(
+            !stripe.ask_repairs(&status(7), 20, report_time, None),
+            "enough"
+        );
+        assert!(stripe.ask_repairs(&status(5), 20, report_time, None));
+        assert!(stripe.repairs_waiting >= 2);
+        assert!(
+            !stripe.ask_repairs(&status(5), 20, report_time, None),
+            "in line"
+        );
+        assert!(stripe.repairs_waiting >= 2);
+        assert!(
+            !stripe.ask_repairs(&status(7), 20, report_time, None),
+            "came late"
+        );
+        assert_eq!(stripe.repairs_waiting, 0);
+        stripe.last_extra_repair = Some(Instant::now());
+        assert!(
+            !stripe.ask_repairs(&status(5), 20, report_time, None),
+            "just sent"
+        );
+        stripe.last_extra_repair = Some(Instant::now() - report_time);
+        assert!(stripe.ask_repairs(&status(5), 20, report_time, None));
     }
 
     #[test]
