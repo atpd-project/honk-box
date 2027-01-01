@@ -124,6 +124,7 @@ fn candidate_secret_refusals_precede_listener_settings_changes() {
         store: SourceStore::File(entry.clone().into()),
         secrets: ListenerSecrets::from_config(&loaded.config),
         active: Arc::new(loaded.config),
+        operator: Arc::new(honk_core::configuration::OperatorConfig),
         log_files: LogFiles::default(),
         startup_downgrades: Default::default(),
         data_dir: directory.path().to_path_buf(),
@@ -193,8 +194,13 @@ fn db_import_secret_copy_keeps_its_status_details_and_reason() {
     let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
     main["experimental"] = json!({"runtime": {"data_dir": state.display().to_string()}});
     std::fs::write(&entry, serde_json::to_string_pretty(&main).unwrap()).unwrap();
-    let mut startup =
-        super::super::super::store::DatabaseStartup::open(&entry, &state, &mut Vec::new()).unwrap();
+    let mut startup = super::super::super::store::DatabaseStartup::open(
+        &entry,
+        &state,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap();
     startup.record().unwrap();
     let mut main: Value = serde_json::from_str(&std::fs::read_to_string(&entry).unwrap()).unwrap();
     main["_note"] = json!("listener-token");

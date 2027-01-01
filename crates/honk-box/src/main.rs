@@ -213,7 +213,9 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
         if cli.command.is_some() {
             let runtime = launch::build_tokio_runtime(false, true)?;
             return block_on_worker(&runtime, async move {
-                let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new();
+                let bridge = honk_native_api::gateway::GatewayNativeApiBridge::new(
+                    std::sync::Arc::new(honk_core::configuration::OperatorConfig),
+                );
                 honk_core::handle_clash_command_with_native(&cli, Some(&bridge)).await
             });
         }
@@ -258,7 +260,10 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                     .or_else(|_| std::path::absolute(&daemon.config_path))?;
                 let mut diags = Vec::new();
                 let opened = honk_native_api::gateway::PortableDbStartup::open(
-                    &entry, &data_dir, &mut diags,
+                    &entry,
+                    &data_dir,
+                    &honk_core::configuration::OperatorConfig,
+                    &mut diags,
                 )?;
                 let loaded = opened.config().clone();
                 db_startup = Some(opened);
@@ -313,7 +318,10 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                     .or_else(|_| std::path::absolute(&daemon.config_path))?;
                 let mut diags = Vec::new();
                 let opened = honk_native_api::gateway::PortableDbStartup::open(
-                    &entry, &data_dir, &mut diags,
+                    &entry,
+                    &data_dir,
+                    &honk_core::configuration::OperatorConfig,
+                    &mut diags,
                 )?;
                 // Re-synthesize CLI TUN onto the DB-opened config in case another
                 // process initialized the DB between the check and lock acquisition.
@@ -351,7 +359,9 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                     #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
                     Some(Box::new(honk_sing_api::component)),
                     Some(Box::new(
-                        honk_native_api::gateway::GatewayNativeApiBridge::new(),
+                        honk_native_api::gateway::GatewayNativeApiBridge::new(std::sync::Arc::new(
+                            honk_core::configuration::OperatorConfig,
+                        )),
                     )),
                 ));
                 block_on_worker(&runtime, async move {
@@ -726,6 +736,7 @@ async fn run_userspace_daemon(
             &daemon.config_path,
             daemon.own_config,
             Arc::clone(&core),
+            Arc::new(honk_core::configuration::OperatorConfig),
             obs,
             None,
             honk_core::native_bridge::EngineLevel::default(),

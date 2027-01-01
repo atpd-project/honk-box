@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, anyhow, ensure};
+use honk_adapter::OperatorConfigPort;
 use honk_config::Config;
 use honk_config::diagnostic::DetailedDiagnostic;
 use honk_config::error::DetailedConfigError;
@@ -115,12 +116,13 @@ impl DatabaseStartup {
     pub(crate) fn open(
         entry: &Path,
         data_dir: &Path,
+        operator: &dyn OperatorConfigPort,
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> anyhow::Result<Self> {
         let fresh = if db_exists(data_dir) {
             None
         } else {
-            let fresh = FreshImport::load(entry, data_dir, diagnostics)?;
+            let fresh = FreshImport::load(entry, data_dir, operator, diagnostics)?;
             std::fs::create_dir_all(data_dir)?;
             Some(fresh)
         };
@@ -128,11 +130,8 @@ impl DatabaseStartup {
         let store = Arc::new(DbStore::open(Arc::new(state), entry).map_err(store_error)?);
         if let Some((head, _)) = store.cached_head() {
             let loaded = store.load(&HashMap::new(), diagnostics)?;
-            let config = honk_core::configuration::admit_operator_config(
-                loaded.config,
-                loaded.sources[0].source.clone(),
-                diagnostics,
-            )?;
+            let config =
+                operator.admit(loaded.config, loaded.sources[0].source.clone(), diagnostics)?;
             same_data_dir(&config, data_dir)?;
             no_clash_api(&config)?;
             return Ok(Self {
@@ -145,7 +144,7 @@ impl DatabaseStartup {
         }
         let fresh = match fresh {
             Some(fresh) => fresh,
-            None => FreshImport::load(store.entry(), data_dir, diagnostics)?,
+            None => FreshImport::load(store.entry(), data_dir, operator, diagnostics)?,
         };
         Ok(Self {
             store,
@@ -197,16 +196,17 @@ impl FreshImport {
     fn load(
         entry: &Path,
         data_dir: &Path,
+        operator: &dyn OperatorConfigPort,
         diagnostics: &mut Vec<DetailedDiagnostic>,
     ) -> anyhow::Result<Self> {
-        let (config, sources) =
-            honk_core::configuration::load_operator_config_captured(entry, diagnostics)
-                .with_context(|| {
-                    format!(
-                        "the configuration db is empty and {} cannot be imported",
-                        entry.display()
-                    )
-                })?;
+        let (config, sources) = operator
+            .load_captured(entry, diagnostics)
+            .with_context(|| {
+                format!(
+                    "the configuration db is empty and {} cannot be imported",
+                    entry.display()
+                )
+            })?;
         let originals = sources
             .ok_or_else(|| anyhow!("--store db imports a JSON source tree"))?
             .sources;

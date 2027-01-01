@@ -196,6 +196,7 @@ async fn start_native_with_mcp(
         &config_path,
         true,
         Arc::clone(&engine),
+        Arc::new(honk_core::configuration::OperatorConfig),
         obs,
         None,
         EngineLevel::default(),

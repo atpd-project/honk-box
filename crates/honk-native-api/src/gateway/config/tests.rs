@@ -198,7 +198,13 @@ impl Fixture {
         let (mut config, initial, store, database) = if db {
             let state = directory.path().join("state");
             std::fs::create_dir_all(&state).unwrap();
-            let mut startup = DatabaseStartup::open(&entry, &state, &mut diagnostics).unwrap();
+            let mut startup = DatabaseStartup::open(
+                &entry,
+                &state,
+                &honk_core::configuration::OperatorConfig,
+                &mut diagnostics,
+            )
+            .unwrap();
             startup.record().unwrap();
             let store = Arc::clone(&startup.store);
             (
@@ -283,8 +289,12 @@ impl Fixture {
                 control_plane.log_files(),
                 control_plane.startup_downgrades(),
                 control_plane.diagnostics_handle(),
-                commands.clone(),
-                subscriptions.handle(),
+                Box::new(honk_core::configuration::Activation::new(
+                    commands.clone(),
+                    subscriptions.handle(),
+                )),
+                Arc::new(honk_core::configuration::OperatorConfig),
+                Some(subscriptions.handle()),
                 None,
             )
             .await;

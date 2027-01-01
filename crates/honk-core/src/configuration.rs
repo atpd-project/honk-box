@@ -3,51 +3,21 @@
 mod operator;
 pub use honk_config::accepted::*;
 pub use honk_config::digest::{digest, encode_digest};
-pub use operator::load_operator_config;
-pub use operator::{admit_operator_config, load_operator_config_captured};
+pub use operator::{OperatorConfig, load_operator_config, load_operator_config_captured};
 
-use honk_config::{Config, diagnostic::DetailedDiagnostic};
+use honk_config::Config;
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(all(unix, feature = "ebpf"))]
-use crate::control::{ControlCommand, ReloadReply};
+use crate::control::ControlCommand;
 use honk_adapter::ReloadOutcome;
+pub use honk_adapter::activation::{
+    ActivationCompletion, ActivationFailure, ActivationPort, ActivationRequest, PendingActivation,
+    ReloadAnswer,
+};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use std::sync::Arc;
-
-pub struct ActivationRequest {
-    pub candidate: Config,
-    pub diagnostics: Vec<DetailedDiagnostic>,
-    pub sources: Option<SourceUpdate>,
-    pub expected_group_revision: Option<String>,
-    pub deferred_provider: Option<uuid::Uuid>,
-}
-
-pub enum PendingActivation {
-    #[cfg(all(unix, feature = "ebpf"))]
-    ControlPlane {
-        reply: oneshot::Receiver<ReloadReply>,
-        deferred_provider: Option<uuid::Uuid>,
-    },
-    Engine {
-        reply: oneshot::Receiver<Result<ReloadOutcome, honk_config::error::DetailedConfigError>>,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum ActivationFailure {
-    EngineUnavailable,
-    Unconfirmed,
-    Rejected,
-    Degraded(u64),
-    Reconciliation(Option<u64>),
-}
-
-pub type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
-
-/// Receives the outcome of a requested reload.
-pub type ReloadAnswer = oneshot::Sender<ActivationCompletion>;
 
 /// Reloads the running configuration file as SIGHUP does, and reports the outcome.
 #[derive(Clone)]
@@ -109,14 +79,32 @@ impl Activation {
             },
         }
     }
+}
 
-    pub fn from_engine(core: Arc<crate::engine::EngineCore>) -> Self {
-        Self {
-            backend: ActivationBackend::Engine { core },
-        }
+impl crate::engine::EngineCore {
+    /// Activates candidates in this engine, without a datapath control plane.
+    pub fn activation(self: &Arc<Self>) -> Box<dyn ActivationPort> {
+        Box::new(Activation {
+            backend: ActivationBackend::Engine {
+                core: Arc::clone(self),
+            },
+        })
     }
+}
 
-    pub async fn dispatch(
+fn completion(outcome: ReloadOutcome) -> ActivationCompletion {
+    match outcome {
+        ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
+        ReloadOutcome::CommittedDegraded { generation } => {
+            Err(ActivationFailure::Degraded(generation))
+        }
+        outcome => Ok(outcome),
+    }
+}
+
+#[async_trait::async_trait]
+impl ActivationPort for Activation {
+    async fn dispatch(
         &mut self,
         request: ActivationRequest,
     ) -> Result<PendingActivation, ActivationFailure> {
@@ -124,8 +112,8 @@ impl Activation {
             #[cfg(all(unix, feature = "ebpf"))]
             ActivationBackend::ControlPlane {
                 commands,
+                subscriptions,
                 request_id,
-                ..
             } => {
                 *request_id += 1;
                 let (result, reply) = oneshot::channel();
@@ -140,10 +128,28 @@ impl Activation {
                     })
                     .await
                     .map_err(|_| ActivationFailure::EngineUnavailable)?;
-                Ok(PendingActivation::ControlPlane {
-                    reply,
-                    deferred_provider: request.deferred_provider,
-                })
+                let (commands, subscriptions) = (commands.clone(), subscriptions.clone());
+                let deferred_provider = request.deferred_provider;
+                Ok(Box::pin(async move {
+                    let reply = reply.await.map_err(|_| ActivationFailure::Unconfirmed)?;
+                    if reply.outcome.accepted() {
+                        let reconciliation = match deferred_provider {
+                            Some(provider) => {
+                                subscriptions
+                                    .reconcile_managed(reply.authorized, provider)
+                                    .await
+                            }
+                            None => subscriptions.reconcile(reply.authorized).await,
+                        };
+                        if reconciliation.is_err() {
+                            let _ = commands.send(ControlCommand::Shutdown).await;
+                            return Err(ActivationFailure::Reconciliation(
+                                reply.outcome.generation(),
+                            ));
+                        }
+                    }
+                    completion(reply.outcome)
+                }))
             }
             ActivationBackend::Engine { core } => {
                 let core = Arc::clone(core);
@@ -183,71 +189,15 @@ impl Activation {
                     }
                     let _ = tx.send(res);
                 });
-                Ok(PendingActivation::Engine { reply: rx })
+                Ok(Box::pin(async move {
+                    completion(
+                        rx.await
+                            .map_err(|_| ActivationFailure::Unconfirmed)?
+                            .map_err(|_| ActivationFailure::Rejected)?,
+                    )
+                }))
             }
         }
-    }
-
-    pub async fn complete(&self, pending: PendingActivation) -> ActivationCompletion {
-        match (&self.backend, pending) {
-            #[cfg(all(unix, feature = "ebpf"))]
-            (
-                ActivationBackend::ControlPlane {
-                    commands,
-                    subscriptions,
-                    ..
-                },
-                PendingActivation::ControlPlane {
-                    reply,
-                    deferred_provider,
-                },
-            ) => {
-                let reply = reply.await.map_err(|_| ActivationFailure::Unconfirmed)?;
-                if reply.outcome.accepted() {
-                    let reconciliation = match deferred_provider {
-                        Some(provider) => {
-                            subscriptions
-                                .reconcile_managed(reply.authorized, provider)
-                                .await
-                        }
-                        None => subscriptions.reconcile(reply.authorized).await,
-                    };
-                    if reconciliation.is_err() {
-                        let _ = commands.send(ControlCommand::Shutdown).await;
-                        return Err(ActivationFailure::Reconciliation(
-                            reply.outcome.generation(),
-                        ));
-                    }
-                }
-                match reply.outcome {
-                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
-                    ReloadOutcome::CommittedDegraded { generation } => {
-                        Err(ActivationFailure::Degraded(generation))
-                    }
-                    outcome => Ok(outcome),
-                }
-            }
-            (ActivationBackend::Engine { .. }, PendingActivation::Engine { reply }) => {
-                let outcome = reply
-                    .await
-                    .map_err(|_| ActivationFailure::Unconfirmed)?
-                    .map_err(|_| ActivationFailure::Rejected)?;
-                match outcome {
-                    ReloadOutcome::Rejected => Err(ActivationFailure::Rejected),
-                    ReloadOutcome::CommittedDegraded { generation } => {
-                        Err(ActivationFailure::Degraded(generation))
-                    }
-                    outcome => Ok(outcome),
-                }
-            }
-            #[cfg(all(unix, feature = "ebpf"))]
-            _ => Err(ActivationFailure::EngineUnavailable),
-        }
-    }
-
-    pub async fn activate(&mut self, request: ActivationRequest) -> ActivationCompletion {
-        let pending = self.dispatch(request).await?;
-        self.complete(pending).await
     }
 }
 
@@ -270,3 +220,6 @@ pub async fn load_and_prepare_file_reload(
     honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await?;
     Ok(new_cfg)
 }
+
+#[cfg(all(test, unix, feature = "ebpf"))]
+mod tests;

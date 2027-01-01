@@ -6,7 +6,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use tokio::sync::mpsc;
 use tracing::info;
 
 use super::config::ConfigService;
@@ -15,8 +14,9 @@ use super::logs::{EngineLevel, LogBinding};
 use super::observation::NativeObservation;
 use super::store::{DatabaseStartup, SourceStore};
 use super::{NativeServer, NativeState};
+use honk_adapter::{ActivationPort, OperatorConfigPort};
 use honk_config::accepted::SourceUpdate;
-use honk_core::control::{ControlCommand, ControlPlane};
+use honk_core::control::ControlPlane;
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
 /// The native listener and, once started, the configuration coordinator.
@@ -113,7 +113,8 @@ impl NativeRuntime {
         database: Option<DatabaseStartup>,
         sources: Option<SourceUpdate>,
         config_path: &Path,
-        commands: mpsc::Sender<ControlCommand>,
+        activation: Box<dyn ActivationPort>,
+        operator: Arc<dyn OperatorConfigPort>,
         subscriptions: SubscriptionSupervisorHandle,
         cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> Arc<ConfigService> {
@@ -140,8 +141,9 @@ impl NativeRuntime {
                 control_plane.log_files(),
                 control_plane.startup_downgrades(),
                 control_plane.core().diagnostics(),
-                commands,
-                subscriptions,
+                activation,
+                operator,
+                Some(subscriptions),
                 cli_tun,
             )
             .await;
@@ -199,8 +201,8 @@ fn remove_stale_temporaries(sources: Option<&SourceUpdate>, config_path: &Path) 
 }
 
 /// Default Unix gateway implementation of [`honk_core::native_bridge::NativeApiBridge`].
-#[derive(Default)]
 pub struct GatewayNativeApiBridge {
+    operator: Arc<dyn OperatorConfigPort>,
     database: parking_lot::Mutex<Option<DatabaseStartup>>,
     log_binding: parking_lot::Mutex<Option<LogBinding>>,
     observation: parking_lot::Mutex<Option<Arc<NativeObservation>>>,
@@ -208,8 +210,14 @@ pub struct GatewayNativeApiBridge {
 }
 
 impl GatewayNativeApiBridge {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(operator: Arc<dyn OperatorConfigPort>) -> Self {
+        Self {
+            operator,
+            database: Default::default(),
+            log_binding: Default::default(),
+            observation: Default::default(),
+            runtime: Default::default(),
+        }
     }
 }
 
@@ -221,7 +229,7 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         data_dir: &Path,
         diagnostics: &mut Vec<honk_config::diagnostic::DetailedDiagnostic>,
     ) -> anyhow::Result<honk_core::native_bridge::NativeDbStartup> {
-        let startup = DatabaseStartup::open(entry, data_dir, diagnostics)?;
+        let startup = DatabaseStartup::open(entry, data_dir, &*self.operator, diagnostics)?;
         let result = honk_core::native_bridge::NativeDbStartup {
             config: startup.config.clone(),
             sources: startup.sources.clone(),
@@ -295,7 +303,7 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
         control_plane: &mut ControlPlane,
         sources: Option<SourceUpdate>,
         config_path: &Path,
-        commands: mpsc::Sender<ControlCommand>,
+        activation: Box<dyn ActivationPort>,
         subscriptions: SubscriptionSupervisorHandle,
         cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> honk_core::native_bridge::NativeSighupHandle {
@@ -309,7 +317,8 @@ impl honk_core::native_bridge::NativeApiBridge for GatewayNativeApiBridge {
                         database,
                         sources,
                         config_path,
-                        commands,
+                        activation,
+                        Arc::clone(&self.operator),
                         subscriptions,
                         cli_tun,
                     )

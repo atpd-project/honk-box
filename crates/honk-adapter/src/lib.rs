@@ -4,6 +4,7 @@
 //! - [`Service`]: pluggable system/ecosystem service contract
 //!   (`derp`, `acme`, `ssmapi`, `resolved`, etc.).
 
+pub mod activation;
 pub mod clock;
 pub mod contracts;
 pub mod dns_path;
@@ -12,6 +13,10 @@ pub mod outbound;
 pub mod redact;
 pub mod selection;
 pub mod transport;
+pub use activation::{
+    ActivationCompletion, ActivationFailure, ActivationPort, ActivationRequest, OperatorConfigPort,
+    PendingActivation, ReloadAnswer,
+};
 pub use contracts::{
     AtomicModeProvider, CacheStoreError, ControlError, DatapathCapability,
     DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore, DnsWriteOutcome, ModeProvider,

@@ -10,9 +10,9 @@ pub use honk_platform::configure_process_environment;
 use crate::box_runtime;
 #[cfg(feature = "clash_api")]
 use crate::clash_log;
-use crate::configuration;
 pub use crate::configuration::load_operator_config;
-pub use crate::configuration::{admit_operator_config, load_operator_config_captured};
+pub use crate::configuration::load_operator_config_captured;
+use crate::configuration::{self, ActivationPort as _};
 pub(crate) use crate::logging::RotatingLogFile;
 pub use crate::logging::console_log_layer;
 use crate::logging::{
@@ -1089,7 +1089,10 @@ pub async fn run_with_apis(
                     &mut control_plane,
                     native_sources,
                     &cli.config,
-                    cmd_tx.clone(),
+                    Box::new(configuration::Activation::new(
+                        cmd_tx.clone(),
+                        reload_subscription_supervisor.clone(),
+                    )),
                     reload_subscription_supervisor.clone(),
                     cli_tun.clone(),
                 )
