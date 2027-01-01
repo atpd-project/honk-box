@@ -70,7 +70,7 @@ def select(event, changed=(), labels=(), inputs=None, ref="refs/heads/testing", 
         "CASE": json.dumps({"event": event, "ref": ref, "labels": list(labels)}),
         "FILTER_OUTPUTS": json.dumps(outputs if outcome == "success" else {}),
         "FILTER_OUTCOME": outcome,
-        "DISPATCH_INPUTS": json.dumps(inputs or {}),
+        "DISPATCH_INPUTS": json.dumps(inputs),
         "EVENT_BEFORE": "1" * 40, "EVENT_FORCED": "false",
         "EBPF_CACHE_HIT": "true", "EBPF_RT_CACHE_HIT": "true",
     }
@@ -98,7 +98,7 @@ CASES = [
     (dict(event="push", changed=["crates/honk-dns/src/lib.rs"], ref="refs/heads/stable"),
      CODE | {"smoke", "windows-lint", "android-lint"}, VM),
     (dict(event="workflow_dispatch", inputs={"full": True, "ebpf": True}), EVERY, set()),
-    (dict(event="schedule"), {"windows-lint", "android-lint"}, CODE),
+    (dict(event="schedule"), EVERY, set()),
 ] + [
     (dict(event="pull_request", changed=[path]), CODE | VM | {"features-check"}, {"ebpf-recent"})
     for path in ("crates/honk-ebpf/src/main.rs", "crates/honk-ebpf-runtime/src/lib.rs",
