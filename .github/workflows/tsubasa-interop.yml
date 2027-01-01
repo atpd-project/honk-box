@@ -9,8 +9,16 @@ on:
         type: boolean
         default: false
   push:
-    branches:
-      - feat/tsubasa-interop-ci
+    branches: [testing]
+    paths:
+      - crates/protocol/honk-proto-tsubasa/**
+      - crates/honk-tsubasa/**
+      - crates/honk-inbound/src/tsubasa.rs
+      - crates/honk-outbound/src/proxy/tsubasa.rs
+      - ci/tsubasa-interop.py
+      - .github/workflows/tsubasa-interop.yml
+      # Dependency updates, mainly BoringSSL. Not on pull requests: most of them change it.
+      - Cargo.lock
   pull_request:
     paths:
       - crates/protocol/honk-proto-tsubasa/**
@@ -28,7 +36,8 @@ env:
   TSUBASA_VERSION: "314.03"
 
 concurrency:
-  group: tsubasa-interop-${{ github.ref }}
+  # The event, so that a push to testing does not cancel a benchmark started there.
+  group: tsubasa-interop-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
