@@ -611,7 +611,7 @@ impl CongestionController for OwdRateController {
                     let clamped =
                         wire_sample_bps.clamp(self.config.min_rate_bps, self.config.max_rate_bps);
                     self.bandwidth_bps = match self.phase {
-                        CcPhase::Startup | CcPhase::Drain => self.bandwidth_bps.max(clamped),
+                        CcPhase::Drain => self.bandwidth_bps.max(clamped),
                         _ if clamped >= self.bandwidth_bps
                             || (delta_bytes >= 8 * 1024 && self.inflight_bytes >= 4 * 1024) =>
                         {
@@ -652,7 +652,9 @@ impl CongestionController for OwdRateController {
             CcPhase::Startup => {
                 if q_delay >= self.config.queue_delay_drain_threshold {
                     self.phase = CcPhase::Drain;
-                } else if q_delay > self.config.queue_delay_target {
+                } else if q_delay > self.config.queue_delay_target
+                    || self.delivered_bytes >= 256 * 1024
+                {
                     self.phase = CcPhase::Cruise;
                 } else if rate_window_ready && !observed_delivery {
                     let grown = ((self.bandwidth_bps as f64) * 1.25).round() as u64;
@@ -775,12 +777,12 @@ mod tests {
             sent_at: t1,
             app_limited: false,
         });
-        // 1.25 MB delivered in 50 ms -> 200 Mbps (above 120 Mbps initial rate).
+        // 250 KB delivered in 50 ms -> 40 Mbps (above 22 Mbps initial rate, below 256 KiB Cruise exit).
         cc.on_path_report(
             &PathFeedback {
                 counter: 2,
-                packets_received: 1000,
-                bytes_received: 1_251_200,
+                packets_received: 200,
+                bytes_received: 251_200,
                 peer_received_at_us: 120_000,
                 peer_held_us: 500,
                 came: None,
