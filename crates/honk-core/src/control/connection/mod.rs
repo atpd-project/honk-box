@@ -30,10 +30,14 @@ pub(in crate::control) fn report_dial_failure_if_current(
 }
 
 pub(in crate::control) mod handoff;
-#[cfg(test)]
-pub(super) use handoff::TcpFlowKey;
-pub(super) use handoff::TcpFlowPins;
 pub(crate) use handoff::build_tuples_key;
+#[cfg(test)]
+pub(super) use tcp_flow::TcpFlowKey;
+pub(super) use tcp_flow::TcpFlowPins;
+
+pub(in crate::control) mod tcp_flow;
+
+mod udp_group;
 
 mod context;
 

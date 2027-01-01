@@ -1,6 +1,7 @@
 use super::*;
 
 use crate::connection_tracker::ConnectionEntry;
+use crate::control::connection::observation::ConnectionObservation;
 use crate::control::retirement_worker::{RetirementPort, RetirementWorker};
 use honk_ebpf_common::RedirectTuple;
 use honk_ebpf_common::conn::{ConnState, TcpState};

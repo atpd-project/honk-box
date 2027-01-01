@@ -45,7 +45,7 @@ async fn udp_close_waits_for_driver_and_exact_backend_ack() {
             let backend: Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>> =
                 Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
             let (fatal, mut failures) = mpsc::unbounded_channel();
-            let pins = Arc::new(crate::control::connection::handoff::TcpFlowPins::default());
+            let pins = Arc::new(crate::control::connection::tcp_flow::TcpFlowPins::default());
             let port = Arc::new(RetirementPort::default());
             let worker = spawn_retirement_worker(
                 Arc::clone(&pool),
@@ -464,7 +464,7 @@ async fn token_zero_endpoint_retirement_cannot_select_recreated_kernel_flow() {
         .unwrap();
         let backend: Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>> =
             Arc::new(tokio::sync::RwLock::new(Box::new(mock)));
-        let pins = Arc::new(crate::control::connection::handoff::TcpFlowPins::default());
+        let pins = Arc::new(crate::control::connection::tcp_flow::TcpFlowPins::default());
         let (fatal, mut failures) = mpsc::unbounded_channel();
         let port = Arc::new(RetirementPort::default());
         let worker = spawn_retirement_worker(

@@ -942,7 +942,7 @@ async fn udp_handoff_missing_auxiliary_cannot_skip_the_cached_group_cutoff() -> 
 #[tokio::test]
 async fn udp_handoff_revalidates_the_original_group_after_a_mode_replacement() -> anyhow::Result<()>
 {
-    use crate::control::connection::handoff::UdpGroupProof;
+    use crate::control::connection::udp_group::UdpGroupProof;
     use crate::control::tests::support::control_plane;
 
     let (mut config, chain) = udp_slot_config();
