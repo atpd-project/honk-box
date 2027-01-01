@@ -3,14 +3,6 @@
 use honk_group::group::SelectorMember;
 use honk_group::group::SelectorNetworks;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EnginePhase {
-    Starting,
-    Running,
-    Draining,
-    Failed,
-}
-
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
@@ -33,7 +25,7 @@ pub enum SelectionRequest {
     },
 }
 
-pub use honk_adapter::{ControlError, SelectionResult};
+pub use honk_adapter::{ControlError, EnginePhase, SelectionResult};
 
 pub(crate) fn selector_networks(scope: honk_adapter::SelectionNetworkScope) -> SelectorNetworks {
     match scope {

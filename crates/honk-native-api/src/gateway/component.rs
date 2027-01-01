@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use honk_adapter::{DatapathCapability, Lifecycle, OperatorConfigPort, StartStage};
+use honk_adapter::{DatapathCapability, EnginePhase, Lifecycle, OperatorConfigPort, StartStage};
 use honk_config::Config;
-use honk_core::engine::{EngineCore, EnginePhase};
+use honk_core::engine::EngineCore;
 use honk_core::native_bridge::EngineLevel;
 
 use super::{

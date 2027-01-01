@@ -36,12 +36,15 @@ pub(super) fn routes() -> Router<Arc<NativeState>> {
         .route(
             "/api/v1/version",
             resource(
-                get(|Extension(id): Id, uri: Uri| async move {
-                    respond(
-                        parse_query(&uri, &[], &id).map(|_| Json(crate::version()).into_response()),
-                        id,
-                    )
-                }),
+                get(
+                    |State(state): App, Extension(id): Id, uri: Uri| async move {
+                        respond(
+                            parse_query(&uri, &[], &id)
+                                .map(|_| Json(crate::version(state.build)).into_response()),
+                            id,
+                        )
+                    },
+                ),
                 &["GET"],
             ),
         )
@@ -903,11 +906,8 @@ fn tailscale_instance_name<'a>(
 }
 
 #[cfg(feature = "tailscale")]
-fn map_tailscale_error(
-    err: honk_core::tailscale::TailscaleControlError,
-    id: &RequestId,
-) -> ApiError {
-    use honk_core::tailscale::TailscaleControlError;
+fn map_tailscale_error(err: honk_adapter::TailscaleControlError, id: &RequestId) -> ApiError {
+    use honk_adapter::TailscaleControlError;
 
     let (status, code, msg) = match err {
         TailscaleControlError::NotFound(_) => (

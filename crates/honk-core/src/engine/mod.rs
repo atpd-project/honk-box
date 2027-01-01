@@ -302,6 +302,14 @@ impl EngineCore {
     pub fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
         self.state.native.read().clone()
     }
+    pub fn build_info() -> honk_adapter::BuildInfo {
+        honk_adapter::BuildInfo {
+            version: crate::VERSION,
+            revision: crate::REVISION,
+            target: crate::TARGET,
+        }
+    }
+
     pub fn observe_phase(&self) -> tokio::sync::watch::Receiver<EnginePhase> {
         self.phase.subscribe()
     }

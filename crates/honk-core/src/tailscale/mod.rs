@@ -70,27 +70,7 @@ pub struct TailscaleStatusSnapshot {
     pub peers: Vec<TailscalePeerStatus>,
 }
 
-/// Typed runtime mutation error returned by [`TailscaleManager`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TailscaleControlError {
-    NotFound(String),
-    InvalidInput(String),
-    Conflict(String),
-    Unavailable(String),
-}
-
-impl std::fmt::Display for TailscaleControlError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotFound(msg)
-            | Self::InvalidInput(msg)
-            | Self::Conflict(msg)
-            | Self::Unavailable(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for TailscaleControlError {}
+pub use honk_adapter::TailscaleControlError;
 
 struct InstanceEntry {
     control_url: String,

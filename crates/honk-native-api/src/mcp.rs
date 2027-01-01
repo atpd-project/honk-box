@@ -18,6 +18,7 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// How an engine answers one MCP request.
 pub(crate) struct Server {
     pub(crate) name: &'static str,
+    pub(crate) version: &'static str,
     /// `services[type=mcp].read_only`.
     pub(crate) read_only: bool,
     /// The caller sent no credential.
@@ -198,7 +199,7 @@ async fn handle_rpc<A: McpApi>(server: &Server, api: &A, req: &Value) -> Option<
                     },
                     "serverInfo": {
                         "name": server.name,
-                        "version": honk_core::VERSION,
+                        "version": server.version,
                     }
                 }),
             )

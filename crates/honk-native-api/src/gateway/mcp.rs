@@ -49,6 +49,7 @@ async fn handle_post(
     let raw = body::buffered(request.into_body()).await;
     let server = mcp::Server {
         name: "honk",
+        version: state.build.version,
         read_only: state.mcp.as_ref().is_some_and(|mcp| mcp.read_only),
         anonymous,
         absent: &[],

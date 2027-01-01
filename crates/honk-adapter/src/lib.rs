@@ -9,6 +9,7 @@ pub mod clock;
 pub mod contracts;
 pub mod dns_path;
 pub mod dns_stats;
+pub mod engine;
 pub mod outbound;
 pub mod redact;
 pub mod selection;
@@ -27,6 +28,7 @@ pub use dns_path::{
     DnsAttempt, DnsCarrier, DnsExchange, DnsPath, DnsPathEvidence, DnsPathQuery, DnsPaths,
     DnsProgress, DnsSelection,
 };
+pub use engine::{BuildInfo, EnginePhase, TailscaleControlError};
 pub use outbound::{
     Dialer, DirectMark, DnsDialer, FrameInterrupted, MultiTargetTransport, OutboundLifetime,
     QuicSendAttempt, RuntimeOwnedIo, SpliceGuard, TunnelDialOptions, TunnelUnsupported,
