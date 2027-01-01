@@ -164,13 +164,7 @@ pub struct ProxyRegistry {
     tailscale: Option<Arc<super::tailscale::TailscaleHandler>>,
 }
 
-/// What a runtime-pinned dial goes through: a node of the generation, or a
-/// route over the generation's hop runtimes.
-#[derive(Clone, Copy, Debug)]
-pub enum DialRef<'a> {
-    Node(uuid::Uuid),
-    Route(&'a honk_config::route::Route),
-}
+pub use honk_config::route::DialRef;
 
 impl ProxyRegistry {
     pub fn new() -> Self {

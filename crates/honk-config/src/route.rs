@@ -7,6 +7,14 @@
 use crate::node::MAX_CHAIN_HOPS;
 use uuid::Uuid;
 
+/// What a runtime-pinned dial goes through: a node of the generation, or a
+/// route over the generation's hop runtimes.
+#[derive(Clone, Copy, Debug)]
+pub enum DialRef<'a> {
+    Node(Uuid),
+    Route(&'a Route),
+}
+
 /// The nodes a group member dials when the groups it was selected through
 /// have exits: the leaf's own hops, then one hop per exit from the innermost
 /// group out. Equality includes the leaf ID, the ordered physical hop IDs,
