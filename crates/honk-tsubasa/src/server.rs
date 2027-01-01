@@ -590,7 +590,7 @@ async fn run_server_session<F, Fut>(
                                                         counter,
                                                         bytes: len,
                                                         sent_at: now,
-                                                        app_limited: false,
+                                                        app_limited: !mux.has_pending_data(),
                                                     },
                                                 );
                                             }
@@ -798,7 +798,7 @@ async fn run_server_session<F, Fut>(
                                         counter,
                                         bytes: len,
                                         sent_at: now,
-                                        app_limited: false,
+                                        app_limited: !mux.has_pending_data(),
                                     },
                                 );
                             }
@@ -835,7 +835,7 @@ async fn run_server_session<F, Fut>(
                                 counter,
                                 bytes: len,
                                 sent_at: now,
-                                app_limited: false,
+                                app_limited: !mux.has_pending_data(),
                             },
                         );
                     }
@@ -866,7 +866,7 @@ async fn run_server_session<F, Fut>(
                             counter,
                             bytes: len,
                             sent_at: now,
-                            app_limited: false,
+                            app_limited: !mux.has_pending_data(),
                         },
                     );
                 }
