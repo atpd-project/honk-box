@@ -13,13 +13,9 @@ use honk_transport::transport_quality::TransportQuality;
 pub use honk_transport::quic::*;
 
 mod client;
-mod packet_transport;
 #[path = "quic/stream.rs"]
 mod quic_stream;
 
-pub use packet_transport::{
-    PacketTransportEndpoint, packet_transport_endpoint, packet_transport_endpoint_with_metrics,
-};
 pub(crate) use quic_stream::{QuicConnState, dial_quic_stream, exporter_auth, spawn_conn_reaper};
 
 struct TrackedConnection<C> {
