@@ -6,9 +6,9 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::download_route::SharedOutbounds;
 use bytes::Bytes;
 use honk_config::Config;
-use honk_provider::download_route::SharedOutbounds;
 use honk_tailscale::engine::TailscaleInboundHandler;
 use honk_tailscale::netstack::{NetstackTcpStream, ShardedNetstack};
 use ipnet::IpNet;

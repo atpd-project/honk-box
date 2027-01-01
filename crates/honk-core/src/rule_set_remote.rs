@@ -5,9 +5,10 @@
 //! [`crate::control::ControlCommand`].
 
 #[cfg(all(unix, feature = "ebpf"))]
-use honk_adapter::ReloadOutcome;
+use std::sync::Arc;
+
 #[cfg(all(unix, feature = "ebpf"))]
-use honk_provider::download_route::SharedOutbounds;
+use honk_adapter::ReloadOutcome;
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::rule_set_remote::RuleSetReloadResult;
 #[cfg(all(unix, feature = "ebpf"))]
@@ -17,6 +18,8 @@ use tracing::{info, warn};
 
 #[cfg(all(unix, feature = "ebpf"))]
 use crate::control::ControlCommand;
+#[cfg(all(unix, feature = "ebpf"))]
+use crate::download_route::SharedOutbounds;
 
 /// Spawn the background rule-set updater task backed by `honk_provider`,
 /// forwarding updates into the control plane via `ControlCommand::ReloadConfig`.
@@ -27,7 +30,8 @@ pub(crate) fn spawn_rule_set_updater(
 ) -> tokio::task::JoinHandle<()> {
     let closed_tx = cmd_tx.clone();
     honk_provider::rule_set_remote::spawn_rule_set_updater(
-        outbounds,
+        Arc::clone(&outbounds.config),
+        Arc::new(outbounds),
         move || closed_tx.is_closed(),
         move |request_id, latest_cfg| {
             let cmd_tx = cmd_tx.clone();

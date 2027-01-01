@@ -988,7 +988,7 @@ impl SubscriptionSupervisor {
     }
 
     /// Routed fetches wait for this, so it hands over routing before `start`.
-    pub fn route_through(&self, routing: crate::download_route::SharedOutbounds) {
+    pub fn route_through(&self, routing: crate::download_route::SharedDownloadRouter) {
         self.prepared
             .as_ref()
             .expect("subscription supervisor already started")

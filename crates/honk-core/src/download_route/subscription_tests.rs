@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
 use crate::download_route::SharedOutbounds;
-use crate::subscription::SubscriptionManager;
+use honk_provider::subscription::SubscriptionManager;
 use honk_router::Router;
 
 mod failures;
@@ -175,6 +175,6 @@ fn subscription(address: SocketAddr, detour: &str) -> Subscription {
 
 fn manager(routing: SharedOutbounds) -> SubscriptionManager {
     let manager = SubscriptionManager::new().unwrap();
-    manager.route_through(routing);
+    manager.route_through(Arc::new(routing));
     manager
 }

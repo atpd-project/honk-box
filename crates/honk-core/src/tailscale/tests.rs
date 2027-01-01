@@ -267,7 +267,7 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
         .unwrap();
     let runtime_registry = runtime_registry.into_shared();
 
-    let outbounds = honk_provider::download_route::SharedOutbounds {
+    let outbounds = crate::download_route::SharedOutbounds {
         router,
         config,
         group_manager,
@@ -292,14 +292,14 @@ async fn core_tailscale_transport_routes_tcp_via_detour_and_blocks_direct_udp() 
     server.await.unwrap();
 }
 
-fn outbounds_for(cfg: &honk_config::Config) -> honk_provider::download_route::SharedOutbounds {
+fn outbounds_for(cfg: &honk_config::Config) -> crate::download_route::SharedOutbounds {
     let cfg_nodes = cfg.nodes_vec();
     let (runtime_registry, _) =
         honk_outbound::runtime::OutboundRuntimeRegistry::build_reusing_with_dial_ceiling(
             &cfg_nodes, 64, 64, 16, false, None,
         )
         .unwrap();
-    honk_provider::download_route::SharedOutbounds {
+    crate::download_route::SharedOutbounds {
         router: Arc::new(tokio::sync::RwLock::new(
             honk_router::Router::from_config(&cfg.routing).unwrap(),
         )),

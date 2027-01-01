@@ -2,14 +2,13 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 //! Subscription/provider fetching, SQLite runtime state database (`state`),
-//! routed HTTP downloads (`download_route` over `honk_transport::http_client`),
-//! and configuration diagnostics (`config_diagnostics`).
+//! direct HTTP downloads and routed-download seam (`download_route` over
+//! `honk_transport::http_client`), and configuration diagnostics (`config_diagnostics`).
 
 #[cfg(feature = "clash_api")]
 pub mod clash_log;
 pub mod config_diagnostics;
 pub mod download_route;
-pub mod ntp;
 pub mod relay;
 pub mod rule_set;
 pub mod rule_set_remote;
@@ -20,7 +19,7 @@ pub mod subscription;
 /// Its endpoint-driver deaths are lifecycle noise; log capture for the APIs excludes it.
 pub const QUIET_TARGET: &str = "quinn::endpoint";
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test_support"))]
 pub mod test_support {
     pub const VALID_ECH_CONFIG_B64: &str =
         "AD7+DQA6AQAgACBCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQgAEAAEAAUALZXhhbXBsZS5jb20AAA==";
