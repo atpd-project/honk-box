@@ -7,10 +7,9 @@ on:
     branches: [main, stable, testing, android]
     # Not `labeled`: a PR opened with a label would start two runs. `changes` reads the labels itself.
     types: [opened, synchronize, reopened]
-  # Daily windows/android cache prewarm on the default branch (testing):
-  # heavy lanes never run on testing pushes, so their rust-cache was never
-  # saved where PRs can restore it (base-branch scope) and every PR run
-  # cold-compiled. The schedule runs only windows+android (see decide).
+  # Nightly full run on the default branch (testing). Pushes there skip the heavy
+  # lanes, so this is what runs them on the merged result. It also saves the
+  # Windows and Android caches where pull requests can restore them.
   schedule:
     - cron: '43 2 * * *'
   workflow_dispatch:
@@ -29,7 +28,7 @@ permissions:
 concurrency:
   # A push is never cancelled: the next one filters only its own diff, so lanes
   # selected by the cancelled push would not run again.
-  group: ${{ github.event_name == 'schedule' && format('ci-{0}-prewarm-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || ((github.event_name == 'push' || github.ref == 'refs/heads/main') && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
+  group: ${{ github.event_name == 'schedule' && format('ci-{0}-nightly-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || ((github.event_name == 'push' || github.ref == 'refs/heads/main') && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
@@ -191,34 +190,35 @@ jobs:
           script: |
             const fs = require("node:fs");
             const filters = JSON.parse(process.env.FILTER_OUTPUTS);
-            const inputs = JSON.parse(process.env.DISPATCH_INPUTS);
+            // The nightly run is a manual run with every lane on.
+            const schedule = context.eventName === "schedule";
+            const inputs = schedule ? { full: true, ebpf: true } : JSON.parse(process.env.DISPATCH_INPUTS);
             const pr = context.eventName === "pull_request";
             // Read live: the event may predate a label added with the PR, and a re-run must see a later one.
             const labels = pr ? (await github.paginate(github.rest.issues.listLabelsOnIssue, {
               ...context.repo, issue_number: context.payload.pull_request.number, per_page: 100,
             })).map(label => label.name) : [];
             const push = context.eventName === "push";
-            const dispatch = context.eventName === "workflow_dispatch";
-            const schedule = context.eventName === "schedule"; // cache prewarm: windows+android only
+            const dispatch = schedule || context.eventName === "workflow_dispatch";
             const filterRan = process.env.FILTER_OUTCOME === "success";
             const filterFailed = (pr || (push && process.env.EVENT_FORCED !== "true" && process.env.EVENT_BEFORE !== "0000000000000000000000000000000000000000")) && !filterRan;
             const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
             const codeChanged = filters.code === "true" || filters["doc-examples"] === "true";
-            const code = schedule ? false : dispatch ? true : pr ? (filterFailed || codeChanged || full) : (pushFallback || codeChanged);
-            const scripts = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
-            const docs = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
+            const code = dispatch ? true : pr ? (filterFailed || codeChanged || full) : (pushFallback || codeChanged);
+            const scripts = dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
+            const docs = dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
             const releaseBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/stable";
             const protectedBranch = releaseBranch || context.ref === "refs/heads/testing";
             // Fast gate on PRs and testing pushes keeps fmt/clippy/unit tests/scripts/eBPF object cache,
             // plus the floor-kernel gate when datapath sources change.
             // Heavy lanes (smoke/aarch64/features-*/windows/android/ebpf-recent) are decoupled from testing pushes
-            // and run on main/stable pushes, manual dispatch (full=true), or opt-in PR labels.
-            const heavy = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
-            const floor = schedule ? false : dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.datapath === "true" || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
-            const ebpfRecent = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
-            const windows = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
-            const android = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            // and run nightly, on main/stable pushes, manual dispatch (full=true), or opt-in PR labels.
+            const heavy = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const floor = dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.datapath === "true" || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            const ebpfRecent = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
+            const windows = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
+            const android = dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
             // Fail-closed: force rebuild on filter failure, force-push, ci:full, or manual dispatch.
             const ebpfForce = filterFailed || pushFallback || full || dispatch || (push && process.env.EVENT_FORCED === "true");
             const ebpfObjChanged = filters["ebpf-object"] === "true";
@@ -763,7 +763,7 @@ jobs:
         id: rust-cache
         with:
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          save-if: false # Nightly, so not worth the quota.
       - name: Install boring-sys build deps (cmake + libclang for bindgen)
         run: |
           set -euo pipefail
@@ -1252,7 +1252,7 @@ jobs:
         with:
           key: ${{ github.job }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          save-if: false # Nightly, so not worth the quota.
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: nextest
@@ -1353,7 +1353,8 @@ jobs:
         with:
           key: ${{ matrix.cache-key }}-${{ steps.toolchain.outputs.stable }}
           cache-on-failure: true
-          save-if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
+          # The other legs run nightly; together they would fill the quota.
+          save-if: ${{ matrix.lane == 'check' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/stable') }}
           workspaces: . -> target
       - name: Install build dependencies
         run: |
