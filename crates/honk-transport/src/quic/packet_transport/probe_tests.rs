@@ -24,7 +24,7 @@ impl PacketTransport for SendFailedPacketTransport {
             Some(rejection) => rejection.into(),
             None => io::Error::new(
                 io::ErrorKind::ConnectionReset,
-                crate::proxy::NodeFailure(io::Error::from_raw_os_error(libc::ECONNRESET).into()),
+                crate::error::NodeFailure(io::Error::from_raw_os_error(libc::ECONNRESET).into()),
             ),
         })
     }
@@ -213,7 +213,7 @@ async fn packet_transport_failures_surface() {
 
 #[tokio::test]
 async fn endpoint_retains_worker_cause_and_rejection() {
-    use crate::ScoreOutcome;
+    use crate::error::{io_node_failure, io_target_failure};
     let remote = "127.0.0.1:443".parse().unwrap();
     for rejection in [None, Some(PacketRejection::Capacity)] {
         let endpoint =
@@ -243,10 +243,10 @@ async fn endpoint_retains_worker_cause_and_rejection() {
         if rejection.is_some() {
             assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
             assert_eq!(packet_error_class(&error), PacketErrorClass::Rejected);
-            assert_eq!(ScoreOutcome::from_io_error(&error), ScoreOutcome::Rejected);
+            assert_eq!(io_packet_rejection(&error), rejection);
         } else {
             assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
-            assert!(ScoreOutcome::from_io_error(&error).is_node_failure());
+            assert!(io_node_failure(&error) && !io_target_failure(&error));
             assert_eq!(
                 anyhow::Error::new(error)
                     .root_cause()
@@ -527,8 +527,8 @@ async fn endpoint_close_retains_quinn_driver_panic_in_both_owners() {
         let remote = peer.local_addr().unwrap();
         let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         udp.connect(remote).await.unwrap();
-        let parent = Arc::new(crate::runtime::TaskOwner::production());
-        let drivers = Arc::new(crate::runtime::TaskOwner::production());
+        let parent = Arc::new(crate::tasks::TaskOwner::production());
+        let drivers = Arc::new(crate::tasks::TaskOwner::production());
         let panicked = Arc::new(tokio::sync::Notify::new());
         let runtime = Arc::new(PanicDriverRuntime {
             inner: OwnedTaskRuntime::new(&drivers, Some(&parent)).unwrap(),

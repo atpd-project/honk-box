@@ -19,6 +19,7 @@ pub mod defrag;
 pub mod endpoint;
 pub mod flow_control;
 pub mod metrics;
+mod packet_transport;
 pub mod path_health;
 pub mod stream;
 
@@ -38,6 +39,9 @@ pub use metrics::{
     QuicClientConnectionMonitor, QuicConnectionMonitor, QuicStatsSnapshot, monitor_quic_connection,
     quic_stats_snapshot, record_quic_path_stall, record_quic_send_timeout,
     record_quic_session_rx_drop, spawn_quic_client_connection_monitor,
+};
+pub use packet_transport::{
+    PacketTransportEndpoint, packet_transport_endpoint, packet_transport_endpoint_with_metrics,
 };
 pub use path_health::spawn_quic_path_watchdog;
 

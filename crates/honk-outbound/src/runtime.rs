@@ -19,9 +19,7 @@ use honk_transport::tasks;
 pub use route::{MAX_ROUTE_RUNTIMES, RouteRuntime};
 pub use tasks::TaskOwner;
 pub use tasks::TaskScope;
-pub(crate) use tasks::{
-    RuntimeEndpoint, SharedTask, new_owned_quic_endpoint, spawn_joinable, spawn_owned,
-};
+pub(crate) use tasks::{RuntimeEndpoint, new_owned_quic_endpoint, spawn_owned};
 mod vless;
 
 #[cfg(feature = "owned_tasks")]

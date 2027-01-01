@@ -16,10 +16,8 @@ use super::metrics::{
     record_transport_rx_drop, record_transport_tx_drop, record_transport_tx_would_block,
 };
 
-use crate::proxy::{
-    PacketErrorClass, PacketRejection, PacketTransport, QuicSendAttempt, io_packet_rejection,
-    packet_error_class,
-};
+use crate::error::{PacketErrorClass, io_packet_rejection, packet_error_class};
+use honk_adapter::{PacketRejection, PacketTransport, QuicSendAttempt};
 
 /// quinn [`AsyncUdpSocket`] over a framed [`PacketTransport`]: outbound
 /// datagrams ride a bounded channel drained by a forwarder task (the
@@ -93,7 +91,7 @@ struct TransportQuinnSocket {
     send_error: SharedTransportError,
     recv_error: SharedTransportError,
     recv_waker: SharedRecvWaker,
-    tasks: std::sync::OnceLock<[crate::runtime::SharedTask; 2]>,
+    tasks: std::sync::OnceLock<[crate::tasks::SharedTask; 2]>,
     metrics_enabled: bool,
 }
 
@@ -258,12 +256,12 @@ impl TransportQuinnSocket {
 
     fn start_workers(
         &self,
-        owner: Option<&Arc<crate::runtime::TaskOwner>>,
+        owner: Option<&Arc<crate::tasks::TaskOwner>>,
         sender: impl Future<Output = ()> + Send + 'static,
         receiver: impl Future<Output = ()> + Send + 'static,
     ) -> io::Result<()> {
-        let sender = crate::runtime::spawn_joinable(owner, sender)?;
-        let receiver = match crate::runtime::spawn_joinable(owner, receiver) {
+        let sender = crate::tasks::spawn_joinable(owner, sender)?;
+        let receiver = match crate::tasks::spawn_joinable(owner, receiver) {
             Ok(receiver) => receiver,
             Err(error) => {
                 sender.abort();
@@ -517,7 +515,7 @@ impl quinn::AsyncUdpSocket for TransportQuinnSocket {
 pub struct PacketTransportEndpoint {
     endpoint: Endpoint,
     socket: Arc<TransportQuinnSocket>,
-    drivers: Arc<crate::runtime::TaskOwner>,
+    drivers: Arc<crate::tasks::TaskOwner>,
 }
 
 impl PacketTransportEndpoint {
@@ -569,7 +567,7 @@ pub fn packet_transport_endpoint_with_metrics(
     transport: Arc<dyn PacketTransport>,
     remote: SocketAddr,
     metrics_enabled: bool,
-    owner: Option<&Arc<crate::runtime::TaskOwner>>,
+    owner: Option<&Arc<crate::tasks::TaskOwner>>,
 ) -> io::Result<PacketTransportEndpoint> {
     if transport.relay_addr() != remote {
         return Err(io::Error::new(
@@ -577,12 +575,17 @@ pub fn packet_transport_endpoint_with_metrics(
             "PacketTransport relay address does not match the QUIC peer",
         ));
     }
-    let drivers = Arc::new(crate::runtime::TaskOwner::production());
+    let drivers = Arc::new(crate::tasks::TaskOwner::production());
     let runtime = OwnedTaskRuntime::new(&drivers, owner)?;
     let config = endpoint_config_with_mtu(1252)?;
     let (socket, sender, receiver) =
         TransportQuinnSocket::prepare(transport, remote, metrics_enabled);
-    let endpoint = Endpoint::new_with_abstract_socket(config, None, socket.clone(), runtime)?;
+    let endpoint = Endpoint::new_with_abstract_socket(
+        config,
+        None,
+        Arc::<TransportQuinnSocket>::clone(&socket),
+        runtime,
+    )?;
     socket.start_workers(owner, sender, receiver)?;
     Ok(PacketTransportEndpoint {
         endpoint,
@@ -592,7 +595,9 @@ pub fn packet_transport_endpoint_with_metrics(
 }
 
 #[cfg(test)]
+#[allow(clippy::clone_on_ref_ptr)]
 mod probe_tests;
 
 #[cfg(test)]
+#[allow(clippy::clone_on_ref_ptr)]
 mod poller_tests;
