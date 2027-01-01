@@ -39,6 +39,24 @@ Before upload, every matrix entry (`x86_64`/`aarch64`, gnu/musl, both allocators
 
 Every publication, formal or Debug, also uploads one `SHA256SUMS` covering all published archives and records a build-provenance attestation for each archive, checked with `gh attestation verify <archive> -R daeuniverse/honk`. The publication job alone holds `id-token: write` and `attestations: write` for that, next to `contents: write`.
 
+### Temporary and ablation runs
+
+- Put a temporary workflow in `.github/workflows/tmp.yml` with `name: tmp`, on a branch `tmp/<topic>`, triggered by pushes to that branch only. Reuse that file name: GitHub lists every workflow file that ever ran for as long as one of its runs exists.
+- It saves no cache (`save-if: false`, `actions/cache/restore`) and keeps artifacts for seven days at most (`retention-days`). It never reaches `testing`.
+- Write the run link and the numbers that matter into the pull request or issue before cleaning up. Logs expire; the text stays.
+- Then delete the branch, on GitHub and locally. Delete only branches you created.
+- **Never delete a run that failed, timed out or did not start, nor a run that a pull request, issue or document links to.** They are the evidence. Ablation runs usually end green and are linked, so they stay.
+- Other runs, successful or cancelled, may be deleted after 14 days: list them with their links checked, and have a maintainer approve that list. This lists the candidates:
+
+  ```bash
+  for state in success cancelled; do
+    gh api --paginate "repos/atpd-project/honk-box/actions/runs?status=$state&created=<$(date -u -d '-14 days' +%F)&per_page=100" \
+      --jq '.workflow_runs[] | select(.head_branch // "" | startswith("tmp/")) | "\(.id) \(.conclusion) \(.head_branch) \(.html_url)"'
+  done
+  ```
+
+- A workflow that still has runs stays in the Actions list. `gh workflow disable <id>` stops it without touching them.
+
 ### Debug releases
 
 - Push a source tag such as `debug.2026.9.19.score.1`; the trigger accepts `debug.*` without prescribing a date or component format. It runs the same tests and sixteen release-profile builds as formal tags.
