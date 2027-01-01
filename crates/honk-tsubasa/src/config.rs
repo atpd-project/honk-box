@@ -66,7 +66,11 @@ impl ObfsMode {
 pub struct ClientConfig {
     pub server_addr: SocketAddr,
     pub password: String,
+    /// Ignored under a look.
     pub obfs: ObfsMode,
+    /// Name of the site to which the session looks like a browser's HTTP/3 connection (§8).
+    /// Such a session has one path only, and is always post-quantum.
+    pub look_site: Option<String>,
     pub fec: bool,
     pub mtu: u16,
     pub keepalive: Duration,
@@ -91,6 +95,7 @@ impl ClientConfig {
             server_addr,
             password: password.into(),
             obfs: ObfsMode::None,
+            look_site: None,
             fec: true,
             mtu: DEFAULT_MTU,
             keepalive: DEFAULT_KEEPALIVE,

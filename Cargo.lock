@@ -2955,7 +2955,10 @@ name = "honk-tsubasa"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "boring",
+ "boring-sys",
  "bytes",
+ "foreign-types",
  "honk-proto-tsubasa",
  "libc",
  "lru",

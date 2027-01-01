@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::crypto::{MAX_PATHS, Role};
+use honk_proto_tsubasa::look::data_connection_id;
+use honk_proto_tsubasa::quic::{ConnectionId, is_long};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use parking_lot::Mutex;
 use rand::RngExt as _;
@@ -21,6 +23,7 @@ use crate::cc::{OwdRateController, PathFeedback, SentPacket};
 use crate::config::{ServerConfig, is_blocked_metadata_target};
 use crate::datagram::TsubasaDatagram;
 use crate::link::{IncomingReport, LinkSession, ServerAuthTable, select_eviction_victim};
+use crate::look::{Flights, LookAccepted, LookInput};
 use crate::multipath::{PathId, PathManager, PathRole, PathStatus, WeightedBandwidthScheduler};
 use crate::mux::{AcceptedFlow, RESET_NOT_GIVEN, StreamMux};
 use crate::sliding_fec::{
@@ -65,15 +68,82 @@ struct SessionSlot {
     last_activity: Instant,
     pkt_tx: mpsc::Sender<Received>,
     shutdown: CancellationToken,
+    /// What the client's packets carry under the QUIC look.
+    look_cids: Vec<ConnectionId>,
 }
 
 struct ServerState {
     auth: ServerAuthTable,
     sessions: HashMap<u32, SessionSlot>,
     by_peer: HashMap<SocketAddr, u32>,
+    by_cid: HashMap<ConnectionId, u32>,
+}
+
+/// What the task of a new session needs.
+struct NewSession {
+    link: LinkSession,
+    pkt_rx: mpsc::Receiver<Received>,
+    shutdown: CancellationToken,
+    user: String,
 }
 
 impl ServerState {
+    fn unused_sid(&self) -> u32 {
+        loop {
+            let cand: u32 = rand::rng().random();
+            if cand != 0 && !self.sessions.contains_key(&cand) {
+                return cand;
+            }
+        }
+    }
+
+    /// Register the session of `link`, evicting others if there are too many.
+    fn add_session(
+        &mut self,
+        link: LinkSession,
+        look_cids: Vec<ConnectionId>,
+        max_sessions: usize,
+        shutdown: &CancellationToken,
+    ) -> NewSession {
+        // v314.03: the oldest idle session of the user with the most.
+        while self.sessions.len() >= max_sessions.max(1) {
+            let victim = select_eviction_victim(
+                (self.sessions.iter()).map(|(&sid, s)| (sid, s.user.as_str(), s.last_activity)),
+            );
+            let Some(evicted) = victim.and_then(|sid| self.remove_session(sid)) else {
+                break;
+            };
+            evicted.shutdown.cancel();
+        }
+
+        let (sid, peer) = (link.session_id, link.peer_addr);
+        let user = link.user.clone().unwrap_or_default();
+        let (pkt_tx, pkt_rx) = mpsc::channel(2048);
+        let shutdown = shutdown.child_token();
+        let mut path_peers = [None; MAX_PATHS];
+        path_peers[0] = Some(peer);
+        self.by_cid.extend(look_cids.iter().map(|&cid| (cid, sid)));
+        self.sessions.insert(
+            sid,
+            SessionSlot {
+                user: user.clone(),
+                path_peers,
+                confirmed: false,
+                last_activity: Instant::now(),
+                pkt_tx,
+                shutdown: shutdown.clone(),
+                look_cids,
+            },
+        );
+        self.by_peer.insert(peer, sid);
+        NewSession {
+            link,
+            pkt_rx,
+            shutdown,
+            user,
+        }
+    }
+
     fn register_peer(&mut self, sid: u32, path_idx: usize, peer: SocketAddr) -> bool {
         if path_idx >= MAX_PATHS {
             return false;
@@ -109,6 +179,9 @@ impl ServerState {
             if self.by_peer.get(&peer) == Some(&sid) {
                 self.by_peer.remove(&peer);
             }
+        }
+        for cid in &slot.look_cids {
+            self.by_cid.remove(cid);
         }
         Some(slot)
     }
@@ -159,6 +232,7 @@ impl TsubasaServer {
             auth: ServerAuthTable::from_config(&effective_cfg),
             sessions: HashMap::new(),
             by_peer: HashMap::new(),
+            by_cid: HashMap::new(),
         }));
         let handler = Arc::new(handler);
         let config = Arc::new(effective_cfg);
@@ -212,6 +286,7 @@ async fn serve_socket<F, Fut>(
     // What a session cannot open may be a handshake: a client that lost its session can come back
     // from the same address, and obfuscation hides which of the two a packet is.
     let (unopened_tx, mut unopened_rx) = mpsc::channel::<Received>(MAX_UNOPENED);
+    let mut flights = Flights::default();
 
     loop {
         let (datagram, peer, sock_idx) = tokio::select! {
@@ -220,6 +295,7 @@ async fn serve_socket<F, Fut>(
             _ = shutdown.cancelled() => break,
 
             _ = cleanup.tick() => {
+                flights.prune(Instant::now());
                 let mut st = state.lock();
                 st.auth.prune_replay_cache();
                 let idle_timeout = config.idle_timeout;
@@ -268,6 +344,11 @@ async fn serve_socket<F, Fut>(
                                 return Some(cand);
                             }
                         }
+                        if let Some(&sid) =
+                            data_connection_id(&datagram).and_then(|cid| st.by_cid.get(cid))
+                        {
+                            return Some(sid);
+                        }
                         st.auth.find_obfuscated_session_id(&datagram, |cand| {
                             st.sessions.contains_key(&cand)
                         })
@@ -296,88 +377,90 @@ async fn serve_socket<F, Fut>(
         };
 
         // 2. Try handshake authentication across all configured users.
-        let accepted = {
+        let (accepted, answer) = if is_long(&datagram) {
+            accept_look(&mut flights, &state, &config, &shutdown, &datagram, peer)
+        } else {
             let mut st = state.lock();
-            let used_sids: Vec<u32> = st.sessions.keys().copied().collect();
-            let result = st.auth.try_accept_handshake(&datagram, peer, || {
-                loop {
-                    let cand: u32 = rand::rng().random();
-                    if cand != 0 && !used_sids.contains(&cand) {
-                        return cand;
-                    }
+            let sid = st.unused_sid();
+            match st.auth.try_accept_handshake(&datagram, peer, || sid) {
+                Some((link, response)) => {
+                    let session = st.add_session(link, Vec::new(), config.max_sessions, &shutdown);
+                    (Some(session), vec![response])
                 }
-            });
-
-            if let Some((link, resp_wire)) = result {
-                // Enforce max_sessions with v314.03 heaviest-user oldest-idle eviction.
-                while st.sessions.len() >= config.max_sessions.max(1) {
-                    let victim = select_eviction_victim(
-                        st.sessions
-                            .iter()
-                            .map(|(&sid, s)| (sid, s.user.as_str(), s.last_activity)),
-                    );
-                    if let Some(vsid) = victim {
-                        if let Some(evicted) = st.remove_session(vsid) {
-                            evicted.shutdown.cancel();
-                        }
-                    } else {
-                        break;
-                    }
-                }
-
-                let sid = link.session_id;
-                let user = link.user.clone().unwrap_or_default();
-                let (pkt_tx, pkt_rx) = mpsc::channel(2048);
-                let sess_shutdown = shutdown.child_token();
-                let mut path_peers = [None; MAX_PATHS];
-                path_peers[0] = Some(peer);
-                st.sessions.insert(
-                    sid,
-                    SessionSlot {
-                        user: user.clone(),
-                        path_peers,
-                        confirmed: false,
-                        last_activity: Instant::now(),
-                        pkt_tx,
-                        shutdown: sess_shutdown.clone(),
-                    },
-                );
-                st.by_peer.insert(peer, sid);
-                Some((link, resp_wire, pkt_rx, sess_shutdown, user))
-            } else {
-                None
+                None => (None, Vec::new()),
             }
         };
+        for datagram in &answer {
+            let _ = sockets[sock_idx].send_to(datagram, peer).await;
+        }
 
-        if let Some((link, resp_wire, pkt_rx, sess_shutdown, user)) = accepted {
-            let _ = sockets[sock_idx].send_to(&resp_wire, peer).await;
+        if let Some(session) = accepted {
+            // Under the QUIC look `flights` answers a hello that comes again.
+            let resp_wire = match <[Vec<u8>; 1]>::try_from(answer) {
+                Ok([response]) => Some(response),
+                Err(_) => None,
+            };
             let state_ref = Arc::clone(&state);
             let cfg_ref = Arc::clone(&config);
             let handler_ref = Arc::clone(&handler);
             let socks_ref = Arc::clone(&sockets);
             tokio::spawn(run_server_session(
-                link,
-                user,
+                session.link,
+                session.user,
                 resp_wire,
                 sock_idx,
                 socks_ref,
-                pkt_rx,
+                session.pkt_rx,
                 unopened_tx.clone(),
                 state_ref,
                 cfg_ref,
                 handler_ref,
-                sess_shutdown,
+                session.shutdown,
             ));
         }
         // Unauthenticated packets are silently dropped.
     }
 }
 
+/// Take a datagram of a handshake under the QUIC look. Returns the session it makes, if any, and
+/// what to answer.
+fn accept_look(
+    flights: &mut Flights,
+    state: &Mutex<ServerState>,
+    config: &ServerConfig,
+    shutdown: &CancellationToken,
+    datagram: &[u8],
+    peer: SocketAddr,
+) -> (Option<NewSession>, Vec<Vec<u8>>) {
+    let now = Instant::now();
+    let flight = match flights.take(datagram, peer, now) {
+        LookInput::Nothing => return (None, Vec::new()),
+        LookInput::Again(answer) => return (None, answer),
+        LookInput::Hello(flight) => flight,
+    };
+    let mut st = state.lock();
+    let sid = st.unused_sid();
+    let Some(LookAccepted {
+        session,
+        answer,
+        cids,
+    }) = st.auth.accept_look(&flight, peer, || sid)
+    else {
+        flights.forget(peer, flight.dcid);
+        return (None, Vec::new());
+    };
+    let session = st.add_session(session, cids.to_vec(), config.max_sessions, shutdown);
+    (
+        Some(session),
+        flights.answered(peer, flight.dcid, answer, now),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_server_session<F, Fut>(
     mut link: LinkSession,
     user: String,
-    server_hello_wire: Vec<u8>,
+    server_hello_wire: Option<Vec<u8>>,
     initial_sock_idx: usize,
     sockets: Arc<Vec<Arc<UdpSocket>>>,
     mut pkt_rx: mpsc::Receiver<Received>,
@@ -656,8 +739,9 @@ async fn run_server_session<F, Fut>(
                         Err(err) => {
                             if !received_valid_outer
                                 && last_hello_resend.elapsed() >= Duration::from_millis(100)
+                                && let Some(server_hello) = &server_hello_wire
                             {
-                                let _ = sockets[sock_idx].send_to(&server_hello_wire, peer).await;
+                                let _ = sockets[sock_idx].send_to(server_hello, peer).await;
                                 last_hello_resend = Instant::now();
                                 tracing::debug!(
                                     sid,
@@ -909,6 +993,7 @@ mod tests {
             auth: ServerAuthTable::from_config(&cfg),
             sessions: HashMap::new(),
             by_peer: HashMap::new(),
+            by_cid: HashMap::new(),
         };
         for &(sid, peer) in entries {
             let (pkt_tx, _pkt_rx) = mpsc::channel(8);
@@ -923,11 +1008,42 @@ mod tests {
                     last_activity: Instant::now(),
                     pkt_tx,
                     shutdown: CancellationToken::new(),
+                    look_cids: Vec::new(),
                 },
             );
             st.by_peer.insert(peer, sid);
         }
         st
+    }
+
+    #[test]
+    fn a_look_makes_a_session_once_its_password_may_be_tried() {
+        let mut state = make_state_with_sessions(&[]);
+        let config = ServerConfig::new(Vec::new());
+        let mut flights = Flights::default();
+        let mut client = crate::look::tests::flight(None);
+        let peer = "192.0.2.1:5000".parse().unwrap();
+        let mut send = |state: ServerState| {
+            let state = Mutex::new(state);
+            let [first, second] = client.datagrams();
+            let shutdown = CancellationToken::new();
+            let mut take = |d| accept_look(&mut flights, &state, &config, &shutdown, d, peer);
+            assert!(take(&first).0.is_none());
+            let (session, answer) = take(&second);
+            (session.is_some(), answer.len(), state.into_inner())
+        };
+
+        state.auth.look_tries = crate::look::tests::no_tries();
+        let (made, answers, mut state) = send(state);
+        assert_eq!((made, answers), (false, 0), "no tries are left");
+        state.auth.look_tries = Default::default();
+        let (made, answers, mut state) = send(state);
+        assert_eq!((made, answers), (true, 2), "the same hello, sent again");
+
+        assert_eq!(state.by_cid.len(), MAX_PATHS);
+        let sid = *state.sessions.keys().next().unwrap();
+        state.remove_session(sid);
+        assert!(state.by_cid.is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use honk_proto_tsubasa::caps::{
     CAP_ALONG, CAP_DATAGRAM, CAP_DATAGRAM_PACKET, CAP_PQ, CAP_PROBED, CAP_SHORT, CAP_SHORT_REPORT,
-    CAP_STREAM, CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
+    CAP_STREAM, CAP_TWO_KEYS, CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
 };
 use honk_proto_tsubasa::crypto::{
     EphemeralKeyPair, LONG_HEADER_LEN, MAX_PATHS, MLKEM768_CT_LEN, MLKEM768_EK_LEN,
@@ -23,9 +23,11 @@ use honk_proto_tsubasa::crypto::{
     open_handshake_response, seal_handshake_init, seal_handshake_response,
 };
 use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed, split_kem_pieces};
+use honk_proto_tsubasa::look::{CLIENT_OVERHEAD, LookKey, SERVER_OVERHEAD};
 use honk_proto_tsubasa::obfs::{
     LONG_OBFS_OVERHEAD, ObfsKey, ObfsPrefix, TLS_PREFIX_LEN, has_tls_prefix,
 };
+use honk_proto_tsubasa::quic::DATAGRAM_LEN;
 use honk_proto_tsubasa::wire::{
     FIELD_CARRY, FIELD_FLOWS_CARRY, FIELD_IN_PLACE_OF, FIELD_PORTS, FIELD_REPAIRS,
     FIELD_REPORTS_WANTED, FIELD_SIZES, HelloPayload, KeepaliveBody, OuterField, OuterFrame,
@@ -36,6 +38,7 @@ use tokio::net::UdpSocket;
 
 use crate::Error;
 use crate::config::{ClientConfig, ObfsMode, ServerConfig};
+use crate::look::{Tries, client_look_handshake};
 use crate::packet_size::{FLOOR, SizeRules};
 use crate::psk_cache::derive_obfs_key_cached;
 
@@ -60,7 +63,8 @@ pub const fn local_caps(pq: bool) -> u64 {
         | CAP_DATAGRAM_PACKET
         | CAP_PROBED
         | CAP_SHORT_REPORT
-        | CAP_ALONG;
+        | CAP_ALONG
+        | CAP_TWO_KEYS;
     if pq { base | CAP_PQ } else { base }
 }
 
@@ -269,6 +273,16 @@ enum KemState {
     Done,
 }
 
+/// What a session under the QUIC look has in place of obfuscation (§8.4).
+struct Look {
+    key: LookKey,
+    /// How many long packets a server still keeps to a browser's length.
+    short_start: u32,
+}
+
+/// Packets from this length on count as long ones at a server's start.
+const LOOK_LONG_PACKET: usize = 1000;
+
 /// Authenticated Tsubasa v2 UDP session (single-path or multipath).
 pub struct LinkSession {
     pub session_id: u32,
@@ -303,11 +317,12 @@ pub struct LinkSession {
     path_limit: Option<usize>,
     /// What the peer asked not to be sent.
     peer_sizes: Option<SizesField>,
+    look: Option<Look>,
 }
 
 impl LinkSession {
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    pub(crate) fn new(
         session_id: u32,
         role: Role,
         user: Option<String>,
@@ -380,7 +395,34 @@ impl LinkSession {
             mtu: usize::from(mtu),
             path_limit: None,
             peer_sizes: None,
+            look: None,
         })
+    }
+
+    /// Go on under the QUIC look and the keys of its handshake, which are the second ones (§8.1).
+    pub(crate) fn put_on_look(&mut self, key: LookKey, key_c2s: &[u8; 32], key_s2c: &[u8; 32]) {
+        self.look = Some(Look {
+            key,
+            short_start: rand::rng().random_range(90..180),
+        });
+        self.phase1 = Some(PacketCipher::new(
+            self.session_id,
+            key_c2s,
+            key_s2c,
+            self.role,
+            true,
+            self.short_header,
+        ));
+        self.tx_phase1 = true;
+    }
+
+    /// The longest datagram that the look allows now. A browser sends none longer than its first;
+    /// a site begins with such ones.
+    fn look_limit(&self) -> usize {
+        match &self.look {
+            Some(look) if self.role == Role::Initiator || look.short_start > 0 => DATAGRAM_LEN,
+            _ => usize::MAX,
+        }
     }
 
     /// The first link takes only `size` bytes: send no more, and ask the peer for no more.
@@ -405,7 +447,8 @@ impl LinkSession {
                 self.mtu
             } else {
                 largest.min(self.mtu)
-            },
+            }
+            .min(self.look_limit()),
             uncounted: self.obfs_overhead(),
             probed: (self.negotiated_caps & CAP_PROBED) != 0,
         }
@@ -414,6 +457,7 @@ impl LinkSession {
     /// The longest UDP payload to send now.
     pub(crate) fn packet_limit(&self) -> usize {
         let limit = self.path_limit.map_or(self.mtu, |n| n.min(self.mtu));
+        let limit = limit.min(self.look_limit());
         self.peer_sizes.map_or(limit, |sizes| {
             let (low, high) = (usize::from(sizes.low), usize::from(sizes.high));
             let limit = match usize::from(sizes.largest) {
@@ -459,6 +503,12 @@ impl LinkSession {
 
     /// Bytes around a sealed packet.
     fn obfs_overhead(&self) -> usize {
+        if self.look.is_some() {
+            return match self.role {
+                Role::Initiator => CLIENT_OVERHEAD,
+                Role::Responder => SERVER_OVERHEAD,
+            };
+        }
         match (self.obfs, self.short_header) {
             (ObfsMode::None, _) | (ObfsMode::Random, true) => 0,
             (ObfsMode::Tls, true) => TLS_PREFIX_LEN,
@@ -958,6 +1008,11 @@ impl LinkSession {
         let (raw, counter) = cipher.seal_packet(path_id, &plain)?;
         self.last_tx = Instant::now();
         let wire = self.wrap_data_packet(&raw)?;
+        if let Some(look) = &mut self.look
+            && wire.len() >= LOOK_LONG_PACKET
+        {
+            look.short_start = look.short_start.saturating_sub(1);
+        }
         Ok((wire, counter))
     }
 
@@ -1015,6 +1070,13 @@ impl LinkSession {
         const MAX_PROBE_REPLIES: usize = 16;
         let mut out = Vec::new();
         for &(size, count) in entries {
+            // A browser sends nothing longer. A server does, later, and the peer asks what passes.
+            if self.look.is_some()
+                && self.role == Role::Initiator
+                && usize::from(size) > DATAGRAM_LEN
+            {
+                continue;
+            }
             for _ in 0..count {
                 if out.len() >= MAX_PROBE_REPLIES {
                     return Ok(out);
@@ -1033,6 +1095,9 @@ impl LinkSession {
             return Err(honk_proto_tsubasa::Error::Malformed("short data packet").into());
         }
         let pkt_phase = (raw[4] & 0x80) != 0;
+        if self.look.is_some() && !pkt_phase {
+            return Err(honk_proto_tsubasa::Error::SessionMismatch.into());
+        }
         let opened = if pkt_phase {
             let p1 = self
                 .phase1
@@ -1172,6 +1237,10 @@ impl LinkSession {
     }
 
     fn wrap_data_packet(&self, raw: &[u8]) -> Result<Vec<u8>, Error> {
+        if let Some(look) = &self.look {
+            let from_client = self.role == Role::Initiator;
+            return Ok(look.key.wrap(raw, self.short_header, from_client)?);
+        }
         match self.obfs {
             ObfsMode::None => Ok(raw.to_vec()),
             ObfsMode::Random => {
@@ -1192,6 +1261,10 @@ impl LinkSession {
     }
 
     fn unwrap_data_packet(&self, wire: &[u8]) -> Result<Vec<u8>, Error> {
+        if let Some(look) = &self.look {
+            let from_client = self.role == Role::Responder;
+            return Ok(look.key.unwrap(wire, self.short_header, from_client)?);
+        }
         match self.obfs {
             ObfsMode::None => Ok(wire.to_vec()),
             ObfsMode::Random | ObfsMode::Tls => {
@@ -1211,6 +1284,11 @@ pub async fn client_handshake(
     socket: &UdpSocket,
     config: &ClientConfig,
 ) -> Result<LinkSession, Error> {
+    if let Some(site) = &config.look_site {
+        return client_look_handshake(socket, config, site)
+            .await
+            .map(|s| *s);
+    }
     let (psk, obfs_key) = derive_obfs_key_cached(config.password.as_bytes());
     let caps = local_caps(config.pq);
     let deadline = tokio::time::Instant::now() + config.handshake_timeout;
@@ -1363,11 +1441,12 @@ pub struct UserAuth {
 /// Server-side multi-password handshake authenticator with ±120 s timestamp
 /// check and 240 s `ephC` replay cache.
 pub struct ServerAuthTable {
-    users: Vec<UserAuth>,
+    pub(crate) users: Vec<UserAuth>,
     preferred_obfs_prefix: Option<ObfsPrefix>,
-    mtu: u16,
-    pq: bool,
-    advertised_ports: Vec<u16>,
+    pub(crate) mtu: u16,
+    pub(crate) pq: bool,
+    pub(crate) advertised_ports: Vec<u16>,
+    pub(crate) look_tries: Tries,
     max_pending_handshakes: usize,
     eph_c_replay: HashMap<[u8; 32], Instant>,
 }
@@ -1395,6 +1474,7 @@ impl ServerAuthTable {
             advertised_ports: config.advertised_ports.clone(),
             max_pending_handshakes: config.max_pending_handshakes.max(1),
             eph_c_replay: HashMap::new(),
+            look_tries: Tries::default(),
         }
     }
 
@@ -1434,6 +1514,37 @@ impl ServerAuthTable {
             .retain(|_, seen_at| now.saturating_duration_since(*seen_at) < EPHC_REPLAY_TTL);
     }
 
+    fn has_replay_room(&mut self) -> bool {
+        if self.eph_c_replay.len() >= self.max_pending_handshakes * 4 {
+            self.prune_replay_cache();
+        }
+        self.eph_c_replay.len() < self.max_pending_handshakes * 8
+    }
+
+    /// Check what an authenticated init says and accept its `ephC`, once. Returns the version to
+    /// use and the time.
+    pub(crate) fn admit(&mut self, eph_c: [u8; 32], init: &HelloPayload) -> Option<(u8, u64)> {
+        // ±120 s timestamp check (§3.1).
+        let now_secs = unix_now_secs();
+        if now_secs.abs_diff(init.timestamp) > MAX_HANDSHAKE_SKEW_SECS || !self.has_replay_room() {
+            return None;
+        }
+
+        // 240 s ephC replay check.
+        let now = Instant::now();
+        if let Some(&prev) = self.eph_c_replay.get(&eph_c)
+            && now.saturating_duration_since(prev) < EPHC_REPLAY_TTL
+        {
+            return None;
+        }
+        self.eph_c_replay.insert(eph_c, now);
+
+        // Version negotiation.
+        let min_v = *init.versions.first()?;
+        let max_v = *init.versions.get(1).unwrap_or(&min_v);
+        Some((negotiate_version(min_v, max_v)?, now_secs))
+    }
+
     /// Attempt to authenticate an incoming datagram as a Tsubasa handshake init.
     ///
     /// Automatically detects plain vs obfuscated/TLS framing per §7.
@@ -1448,10 +1559,7 @@ impl ServerAuthTable {
     where
         F: FnMut() -> u32,
     {
-        if self.eph_c_replay.len() >= self.max_pending_handshakes * 4 {
-            self.prune_replay_cache();
-        }
-        if self.eph_c_replay.len() >= self.max_pending_handshakes * 8 {
+        if !self.has_replay_room() {
             return None;
         }
 
@@ -1481,26 +1589,7 @@ impl ServerAuthTable {
 
         let (user_idx, eph_c, plain, obfs_mode) = matched?;
         let hello = HelloPayload::decode(&plain, false, None).ok()?;
-
-        // ±120 s timestamp check (§3.1).
-        let now_secs = unix_now_secs();
-        if now_secs.abs_diff(hello.timestamp) > MAX_HANDSHAKE_SKEW_SECS {
-            return None;
-        }
-
-        // 240 s ephC replay check.
-        let now = Instant::now();
-        if let Some(&prev) = self.eph_c_replay.get(&eph_c)
-            && now.saturating_duration_since(prev) < EPHC_REPLAY_TTL
-        {
-            return None;
-        }
-        self.eph_c_replay.insert(eph_c, now);
-
-        // Version negotiation.
-        let min_v = *hello.versions.first()?;
-        let max_v = *hello.versions.get(1).unwrap_or(&min_v);
-        let chosen_v = negotiate_version(min_v, max_v)?;
+        let (chosen_v, now_secs) = self.admit(eph_c, &hello)?;
 
         let user = &self.users[user_idx];
         let server_caps = local_caps(self.pq);
@@ -1637,6 +1726,76 @@ mod tests {
             )
             .unwrap()
         })
+    }
+
+    /// Both ends of a session under the QUIC look.
+    fn look_pair() -> [LinkSession; 2] {
+        ready_pair(ObfsMode::None, local_caps(true)).map(|mut link| {
+            let key = LookKey::from_psk(&[5; PSK_LEN]);
+            link.put_on_look(key, &[0x33; 32], &[0x44; 32]);
+            link
+        })
+    }
+
+    #[test]
+    fn a_look_is_under_the_second_keys_from_the_start() {
+        let [mut client, mut server] = look_pair();
+        assert!(client.is_ready() && server.is_ready());
+        for _ in 0..2 {
+            let wire = client.seal_outer(stream_packet(50)).unwrap();
+            server.open_outer(&wire).unwrap();
+            let wire = server.seal_outer(stream_packet(50)).unwrap();
+            client.open_outer(&wire).unwrap();
+        }
+        client.tx_phase1 = false;
+        let first_keys = client.seal_outer(stream_packet(50)).unwrap();
+        assert!(server.open_outer(&first_keys).is_err());
+    }
+
+    #[test]
+    fn a_look_keeps_to_a_browsers_lengths() {
+        let [mut client, mut server] = look_pair();
+        let longest = |link: &mut LinkSession| {
+            let room = link.packet_room();
+            let mut len = room;
+            loop {
+                let packet = stream_packet(len);
+                if packet.encode(0).unwrap().len() <= room {
+                    return link.seal_outer(packet).unwrap().len();
+                }
+                len -= 1;
+            }
+        };
+        for _ in 0..200 {
+            assert_eq!(longest(&mut client), 1250);
+        }
+        assert_eq!(client.size_rules().max, 1250);
+        assert!(
+            client
+                .build_probe_replies(0, 1, &[(1251, 1)])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            client
+                .build_probe_replies(0, 1, &[(1250, 1)])
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let replies = server.build_probe_replies(0, 1, &[(1440, 1)]).unwrap();
+        assert_eq!(replies.len(), 1);
+
+        for _ in 0..200 {
+            server.seal_outer(stream_packet(50)).unwrap(); // Short ones do not count.
+        }
+        let sizes: Vec<usize> = (0..200).map(|_| longest(&mut server)).collect();
+        let browsers = sizes.iter().take_while(|&&len| len == 1250).count();
+        assert!((89..180).contains(&browsers), "{browsers}");
+        assert!(sizes[browsers..].iter().all(|&len| len == 1440));
+        assert_eq!(server.size_rules().uncounted, 1);
+        assert_eq!(client.size_rules().uncounted, 9);
     }
 
     fn stream_packet(len: usize) -> OuterPacket {
