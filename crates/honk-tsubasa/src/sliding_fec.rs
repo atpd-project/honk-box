@@ -1,9 +1,9 @@
 //! Thin M2 runtime bridge over M2a's GF(256) SIMD sliding-window FEC
 //! ([`honk_proto_tsubasa::along`]).
 //!
-//! Translates congestion-controller loss estimates and 128-bit `came` arrival
-//! bitmaps into adaptive [`OuterFrame::Source`] and [`OuterFrame::Repair`]
-//! streams without duplicating the underlying GF(256) codec.
+//! Translates congestion-controller loss estimates into adaptive [`OuterFrame::Source`]
+//! and [`OuterFrame::Repair`] streams without duplicating the underlying GF(256) codec.
+//! Sessions do not use the `came` helpers here: they count sources, reports count packets.
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;

@@ -82,7 +82,7 @@ struct PathRxStats {
     last_report_sent: Instant,
     /// Which of the last 128 packets arrived; the lowest bit is that of `highest_counter`.
     arrived: u128,
-    /// A SOURCE or REPAIR came since the last report, so the next one tells what arrived.
+    /// A SOURCE, REPAIR or PROBE came since the last report, so the next one tells what arrived.
     came_due: bool,
 }
 
@@ -920,10 +920,11 @@ impl LinkSession {
             } else {
                 raw.len() as u64
             };
-            let carries_along = matches!(
-                pkt.frame,
-                OuterFrame::Source { .. } | OuterFrame::Repair { .. }
-            );
+            let wants_came = match pkt.frame {
+                OuterFrame::Source { .. } | OuterFrame::Repair { .. } => true,
+                OuterFrame::Probe { .. } => (self.negotiated_caps & CAP_PROBED) != 0,
+                _ => false,
+            };
             match self.rx_paths[path_idx].as_mut() {
                 Some(stats) => {
                     stats.packets = stats.packets.saturating_add(1);
@@ -931,7 +932,7 @@ impl LinkSession {
                     let newer_by = opened.counter.saturating_sub(stats.highest_counter);
                     let older_by = stats.highest_counter.saturating_sub(opened.counter);
                     stats.arrived = shift_left(stats.arrived, newer_by) | shift_left(1, older_by);
-                    stats.came_due |= carries_along;
+                    stats.came_due |= wants_came;
                     if newer_by > 0 {
                         stats.highest_counter = opened.counter;
                         stats.highest_at = now;
@@ -952,7 +953,7 @@ impl LinkSession {
                         report_due_now: pkt.report_requested,
                         last_report_sent: now,
                         arrived: 1,
-                        came_due: carries_along,
+                        came_due: wants_came,
                     });
                 }
             }
@@ -1614,7 +1615,12 @@ mod tests {
         };
         assert_eq!(came_after(source), Some([0b11101, 0]));
         let keepalive = OuterFrame::Keepalive(KeepaliveBody::Empty);
-        assert_eq!(came_after(keepalive), None, "only after a SOURCE or REPAIR");
+        assert_eq!(came_after(keepalive), None, "nobody asked");
+        let probe = OuterFrame::Probe {
+            round: u32::MAX,
+            size: 1200,
+        };
+        assert_eq!(came_after(probe), Some([0b111_0111, 0]));
     }
 
     #[test]
