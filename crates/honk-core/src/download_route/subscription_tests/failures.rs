@@ -1,8 +1,8 @@
-use super::super::{FetchFailure, direct_stage, failure_code, failure_stage};
 use super::*;
 use crate::download_route::Via;
-#[cfg(feature = "native_api")]
-use crate::subscription::SubscriptionSupervisor;
+use honk_provider::subscription::{
+    FetchFailure, MergeSubscriptionCommand, SubscriptionSupervisor, failure_code, failure_stage,
+};
 
 /// A download that fails names the node and group it went through, so the log
 /// and the provider status point at the outbound to fix.
@@ -147,38 +147,6 @@ async fn a_direct_connection_refusal_is_staged_and_an_invalid_url_is_not() {
     assert_eq!(failure_stage(&error), None, "{error:#}");
 }
 
-#[test]
-fn direct_errors_map_to_the_stage_their_cause_names() {
-    use std::io::{Error, ErrorKind};
-    let stage = |error: Error| direct_stage(&anyhow::Error::new(error));
-    let named = |stage: &'static str, cause: &str| Some((stage, Some(cause.to_owned())));
-    assert_eq!(
-        stage(Error::new(ErrorKind::TimedOut, "deadline elapsed")),
-        named("download_timeout", "deadline elapsed")
-    );
-    assert_eq!(
-        stage(Error::new(ErrorKind::NotFound, "no DNS addresses")),
-        named("resolution_failed", "no DNS addresses")
-    );
-    let tls_err = boring::x509::X509::from_der(b"not-a-cert").unwrap_err();
-    assert_eq!(
-        stage(Error::other(tls_err)).map(|found| found.0),
-        Some("tls_failed")
-    );
-    assert_eq!(
-        stage(Error::new(ErrorKind::ConnectionReset, "reset")),
-        named("connection_failed", "reset")
-    );
-    assert_eq!(stage(Error::from(ErrorKind::InvalidInput)), None);
-    assert_eq!(direct_stage(&anyhow::anyhow!("bad URL")), None);
-    assert_eq!(
-        direct_stage(&anyhow::Error::new(
-            honk_transport::http_client::Error::from("http_failed")
-        )),
-        Some(("http_failed", None))
-    );
-}
-
 #[tokio::test]
 async fn an_unusable_body_is_a_parse_failure_not_a_download_failure() {
     let (address, _) =
@@ -204,7 +172,6 @@ async fn an_unusable_body_is_a_parse_failure_not_a_download_failure() {
 
 /// A failure the supervisor observes carries the stage and node to the
 /// provider status.
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn the_supervisor_records_where_a_fetch_failed() {
     let (address, _) = server().await;
@@ -217,9 +184,8 @@ async fn the_supervisor_records_where_a_fetch_failed() {
         .await
         .unwrap();
     let (routing, _) = routing_via("proxy", true);
-    supervisor.route_through(routing);
-    let (merge_tx, _merges) =
-        tokio::sync::mpsc::channel::<crate::subscription::supervisor::MergeSubscriptionCommand>(4);
+    supervisor.route_through(Arc::new(routing));
+    let (merge_tx, _merges) = tokio::sync::mpsc::channel::<MergeSubscriptionCommand>(4);
     supervisor.start(merge_tx);
     let handle = supervisor.handle();
     let load = tokio::time::timeout(Duration::from_secs(5), async {

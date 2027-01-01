@@ -1,7 +1,7 @@
-use super::super::failure_code;
 use super::*;
-#[cfg(feature = "native_api")]
-use crate::subscription::{SubscriptionStore, SubscriptionSupervisor};
+use honk_provider::subscription::{
+    MergeSubscriptionCommand, SubscriptionStore, SubscriptionSupervisor, failure_code,
+};
 
 #[tokio::test]
 async fn the_default_fetch_goes_through_routing() {
@@ -66,7 +66,7 @@ async fn a_group_override_goes_through_the_group_whatever_the_rules_say() {
 
 #[tokio::test]
 async fn a_fetch_through_a_chain_crosses_every_hop() {
-    use crate::test_support::{socks5_chain, socks5_relay};
+    use honk_provider::test_support::{socks5_chain, socks5_relay};
 
     for case in ["chain", "group exit", "detour"] {
         let (address, requests) = server().await;
@@ -137,7 +137,6 @@ async fn accept_prefix_request(listener: &TcpListener, exit: SocketAddr) -> toki
 
 #[tokio::test]
 async fn dns_and_downloads_share_current_prefix_failures_without_double_charging_retries() {
-    use crate::test_support::{socks5_chain, socks5_relay};
     use honk_config::dns::{DnsRouting, DnsUpstream};
     use honk_config::group::GroupPolicy;
     use honk_config::types::DnsProtocol;
@@ -146,6 +145,7 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
     use honk_dns::upstream_pool::UpstreamPool;
     use honk_group::alive::AliveDialerSet;
     use honk_outbound::runtime::OutboundRuntimeRegistry;
+    use honk_provider::test_support::{socks5_chain, socks5_relay};
 
     const REFUSED: [u8; 10] = [5, 5, 0, 1, 0, 0, 0, 0, 0, 0];
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -456,9 +456,9 @@ fn a_failed_download_settles_as_failure_not_cancellation() {
 #[tokio::test]
 async fn a_forced_group_with_a_strict_resolver_never_falls_back_to_system_dns() {
     // The bootstrap resolver is process-global; isolate it from parallel core tests.
-    if crate::test_support::run_exact_in_child(
+    if honk_provider::test_support::run_exact_in_child(
         "HONK_STRICT_RESOLVER_ROUTE_CHILD",
-        "subscription::route::tests::routed::a_forced_group_with_a_strict_resolver_never_falls_back_to_system_dns",
+        "download_route::subscription_tests::routed::a_forced_group_with_a_strict_resolver_never_falls_back_to_system_dns",
     ) {
         return;
     }
@@ -505,7 +505,6 @@ async fn a_route_with_no_usable_node_fails_specifically_and_never_goes_direct() 
 /// Routing starts after the first fetch grace period, so a routed
 /// subscription restores its cache there and fetches once routing is handed
 /// over. A failure then is recorded for the provider and the cache stays.
-#[cfg(feature = "native_api")]
 #[tokio::test]
 async fn cached_content_keeps_working_while_the_route_cannot_carry_the_fetch() {
     let (address, requests) = server().await;
@@ -531,9 +530,8 @@ async fn cached_content_keeps_working_while_the_route_cannot_carry_the_fetch() {
     assert!(requests.lock().is_empty(), "the fetch waits for routing");
 
     let (routing, _) = routing("own");
-    supervisor.route_through(routing);
-    let (merge_tx, _merges) =
-        tokio::sync::mpsc::channel::<crate::subscription::supervisor::MergeSubscriptionCommand>(4);
+    supervisor.route_through(Arc::new(routing));
+    let (merge_tx, _merges) = tokio::sync::mpsc::channel::<MergeSubscriptionCommand>(4);
     supervisor.start(merge_tx);
     let handle = supervisor.handle();
     let load = tokio::time::timeout(Duration::from_secs(5), async {

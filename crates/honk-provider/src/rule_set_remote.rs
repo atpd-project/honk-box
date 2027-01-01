@@ -30,7 +30,7 @@ use http::header::IF_NONE_MATCH;
 use tracing::{debug, info, warn};
 
 #[cfg(unix)]
-use crate::download_route::{self, Detour, SharedOutbounds};
+use crate::download_route::{self, Detour, DownloadRouter, SharedDownloadRouter};
 use crate::rule_set::sha256_hex;
 use honk_transport::http_client;
 
@@ -258,11 +258,12 @@ pub async fn fetch_remote_rule_set(
 }
 
 /// Fetch one remote rule-set through `download_detour` (or routing rules /
-/// direct) using `download_route::Outbounds::fetch`, with ETag conditional GET,
-/// redirects, decode validation, and atomic cache swap.
+/// direct) using [`DownloadRouter`], with ETag conditional GET, redirects,
+/// decode validation, and atomic cache swap.
 #[cfg(unix)]
 pub async fn fetch_remote_rule_set_routed(
-    outbounds: &download_route::Outbounds<'_>,
+    config: &tokio::sync::RwLock<Arc<Config>>,
+    router: &dyn DownloadRouter,
     rs: &RuleSetConfig,
     tag: &str,
     cache_path: &Path,
@@ -282,7 +283,7 @@ pub async fn fetch_remote_rule_set_routed(
         None
     };
 
-    let mut score_continuation = None;
+    let mut session = router.begin_session();
 
     for hop in 0..=MAX_REDIRECTS {
         let mut headers = http::HeaderMap::new();
@@ -303,7 +304,7 @@ pub async fn fetch_remote_rule_set_routed(
         let effective_detour: String = if !rs.download_detour.trim().is_empty() {
             rs.download_detour.clone()
         } else {
-            let cfg = outbounds.config.read().await;
+            let cfg = config.read().await;
             let client_tag = if !rs.http_client.trim().is_empty() {
                 Some(rs.http_client.trim())
             } else {
@@ -319,13 +320,12 @@ pub async fn fetch_remote_rule_set_routed(
                 .unwrap_or("")
                 .to_owned()
         };
-        let (reply, _group, via) = outbounds
+        let (reply, _group, via) = session
             .fetch(
                 Detour::parse(&effective_detour),
                 "route.rule_set.download_detour",
                 "rule_set",
                 &request,
-                &mut score_continuation,
             )
             .await
             .map_err(|err| match err {
@@ -414,7 +414,8 @@ pub enum RuleSetReloadResult {
 ///   [`RuleSetReloadResult::Retry`] schedules a retry on the next tick.
 #[cfg(unix)]
 pub fn spawn_rule_set_updater<C, F, Fut>(
-    outbounds: SharedOutbounds,
+    config: Arc<tokio::sync::RwLock<Arc<Config>>>,
+    router: SharedDownloadRouter,
     mut is_closed: C,
     mut on_reload: F,
 ) -> tokio::task::JoinHandle<()>
@@ -431,7 +432,7 @@ where
         // First tick fires immediately; seed stamps without triggering a spurious reload.
         ticker.tick().await;
         {
-            let cfg = Arc::clone(&*outbounds.config.read().await);
+            let cfg = Arc::clone(&*config.read().await);
             let data_dir = resolve_data_dir(&cfg);
             let now = Instant::now();
             let sys_now = SystemTime::now();
@@ -464,7 +465,7 @@ where
             if is_closed() {
                 break;
             }
-            let cfg = Arc::clone(&*outbounds.config.read().await);
+            let cfg = Arc::clone(&*config.read().await);
             if cfg.routing.rule_set.is_empty() {
                 continue;
             }
@@ -488,8 +489,14 @@ where
                     }
                     last_remote_check.insert(tag.to_owned(), now);
                     let cache_path = resolve_cache_path(rs, tag, &data_dir);
-                    match fetch_remote_rule_set_routed(&outbounds.outbounds(), rs, tag, &cache_path)
-                        .await
+                    match fetch_remote_rule_set_routed(
+                        &config,
+                        router.as_ref(),
+                        rs,
+                        tag,
+                        &cache_path,
+                    )
+                    .await
                     {
                         Ok(true) => changed = true,
                         Ok(false) => {}
@@ -519,7 +526,7 @@ where
             }
 
             if changed || pending_reload {
-                let latest_cfg = (*outbounds.config.read().await).as_ref().clone();
+                let latest_cfg = (*config.read().await).as_ref().clone();
                 let request_id = RULE_SET_RELOAD_ID.fetch_add(1, Ordering::Relaxed);
                 match on_reload(request_id, latest_cfg).await {
                     RuleSetReloadResult::Applied => pending_reload = false,

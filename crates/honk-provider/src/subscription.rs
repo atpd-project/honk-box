@@ -551,8 +551,7 @@ impl SubscriptionManager {
                 anyhow::anyhow!("subscription '{}': routing is not ready yet", sub.name)
             })?;
             let hop = route::Hop::Routed {
-                routing,
-                original: None,
+                session: routing.begin_session(),
             };
             fetch_following(sub, hop).await?
         };

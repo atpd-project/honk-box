@@ -5,6 +5,7 @@ pub(crate) mod build;
 mod flow_source;
 pub mod reload;
 pub mod selector;
+use crate::download_route::{SharedDownloadRouter, SharedOutbounds};
 use crate::{
     bridged::Bridges,
     connection_tracker::ConnectionTracker,
@@ -35,7 +36,6 @@ use honk_outbound::{
 };
 use honk_provider::{
     config_diagnostics::SharedDiagnostics,
-    download_route::SharedOutbounds,
     state::{StateDb, cache::CacheDb},
     subscription::{
         AuthorizedSubscription, SubscriptionAuthorizations, SubscriptionManager,
@@ -460,6 +460,9 @@ impl EngineCore {
             proxy_registry: Arc::clone(&self.proxy_registry),
             runtime_registry: Arc::clone(&self.state.runtime_registry),
         }
+    }
+    pub fn download_router(&self) -> SharedDownloadRouter {
+        Arc::new(self.shared_outbounds())
     }
     async fn run_mode_mutation(
         self: &Arc<Self>,

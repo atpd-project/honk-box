@@ -498,7 +498,7 @@ impl EngineBackgroundComponent {
                 diags.buckets.replace_provider(id, body);
             }
         }
-        sup.route_through(self.core.shared_outbounds());
+        sup.route_through(self.core.download_router());
         Ok(sup)
     }
 }
@@ -556,7 +556,7 @@ impl Lifecycle for EngineBackgroundComponent {
                 }
                 if let Some(supervisor) = sup.as_mut() {
                     if self.external_startup {
-                        supervisor.route_through(self.core.shared_outbounds());
+                        supervisor.route_through(self.core.download_router());
                     }
                     let (tx, mut rx) = tokio::sync::mpsc::channel::<
                         honk_provider::subscription::MergeSubscriptionCommand,

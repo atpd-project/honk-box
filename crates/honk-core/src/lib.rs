@@ -27,6 +27,7 @@ pub mod control;
 pub mod digest;
 #[cfg(all(unix, feature = "dns_bench"))]
 pub mod dns;
+pub mod download_route;
 #[cfg(all(unix, test, feature = "ebpf"))]
 mod ebpf_routing_tests;
 pub mod engine;
@@ -43,7 +44,7 @@ mod group_health;
 pub mod native_bridge;
 #[cfg(all(target_os = "linux", feature = "ebpf", test))]
 mod network_namespace_tests;
-pub use honk_provider::ntp;
+pub mod ntp;
 #[doc(hidden)]
 pub mod observe;
 pub mod pool;

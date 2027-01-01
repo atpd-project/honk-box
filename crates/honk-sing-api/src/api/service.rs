@@ -12,7 +12,7 @@ use futures::stream;
 use honk_core::clash_log::{self, ClashLogHandle};
 use honk_core::connection_tracker::{CloseOutcome, ConnectionSnapshot};
 use honk_core::engine::EngineCore;
-use honk_provider::download_route::SharedOutbounds;
+use honk_provider::download_route::SharedDownloadRouter;
 use parking_lot::Mutex;
 use prost::Message;
 use serde_json::{Map, Value, json};
@@ -23,7 +23,7 @@ use super::proto;
 use crate::traffic::{rss_bytes, traffic_totals};
 
 /// The outbounds as they are now; a reload replaces them.
-pub(super) type OutboundsNow = Arc<dyn Fn() -> SharedOutbounds + Send + Sync>;
+pub(super) type OutboundsNow = Arc<dyn Fn() -> SharedDownloadRouter + Send + Sync>;
 
 /// What the service reads and controls.
 #[derive(Clone)]
@@ -36,12 +36,12 @@ pub struct Engine {
 
 impl Engine {
     pub fn from_core(core: Arc<EngineCore>) -> Self {
-        let outbounds = core.shared_outbounds();
+        let outbounds = core.download_router();
         Self {
             core,
             #[cfg(feature = "clash_api")]
             log_handle: None,
-            outbounds: Arc::new(move || outbounds.clone()),
+            outbounds: Arc::new(move || Arc::clone(&outbounds)),
         }
     }
 

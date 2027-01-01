@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::download_route::SharedOutbounds;
 use anyhow::Context as _;
 use honk_config::Config;
 use honk_config::tailscale::TailscaleConfig;
 use honk_outbound::proxy::ProxyRegistry;
-use honk_provider::download_route::SharedOutbounds;
 use honk_provider::state::{
     PriorDbEvidence, StateDb, StateError, TailscaleIdentityFileError, has_prior_db_evidence,
     load_tailscale_identity_file, load_tailscale_identity_record,

@@ -3,13 +3,12 @@
 //! group it names, like every other download honk makes itself.
 
 use honk_config::subscription::Subscription;
-use honk_group::group::ScoreContinuation;
 use tokio::time::Instant;
 
-use crate::download_route::{Detour, Failed, NoUsableNode, Request, Via};
+use crate::download_route::{Detour, DownloadSession, Failed, NoUsableNode, Request, Via};
 use honk_transport::http_client::{self, Reply};
 
-pub type Routing = crate::download_route::SharedOutbounds;
+pub type Routing = crate::download_route::SharedDownloadRouter;
 
 /// The subscription is read from its file or fetched straight from its host, outside routing.
 pub fn direct(subscription: &Subscription) -> bool {
@@ -150,12 +149,9 @@ pub(super) enum Hop<'a> {
     /// Straight to the host on the marked client, outside routing.
     Direct(&'a http_client::Client),
     /// Through the subscription's route, decided again for every redirect
-    /// because its host usually differs. `original` is the chain's first
-    /// admitted Score business, which later hops continue.
-    Routed {
-        routing: &'a Routing,
-        original: Option<ScoreContinuation>,
-    },
+    /// because its host usually differs. `session` preserves the chain's first
+    /// admitted Score business across redirects.
+    Routed { session: Box<dyn DownloadSession> },
 }
 
 impl Hop<'_> {
@@ -193,7 +189,7 @@ impl Hop<'_> {
                     },
                 }
             }
-            Self::Routed { routing, original } => {
+            Self::Routed { session } => {
                 let request = Request {
                     url,
                     headers,
@@ -202,14 +198,12 @@ impl Hop<'_> {
                     max_bytes,
                     bootstrap: None,
                 };
-                let fetched = routing
-                    .outbounds()
+                let fetched = session
                     .fetch(
                         Detour::parse(&subscription.download_detour),
                         "subscription.download_detour",
                         "subscription download",
                         &request,
-                        original,
                     )
                     .await;
                 match fetched {
@@ -262,4 +256,38 @@ fn wants_body(status: http::StatusCode, headers: &http::HeaderMap) -> bool {
 }
 
 #[cfg(all(unix, test))]
-mod tests;
+mod tests {
+    use super::direct_stage;
+
+    #[test]
+    fn direct_errors_map_to_the_stage_their_cause_names() {
+        use std::io::{Error, ErrorKind};
+        let stage = |error: Error| direct_stage(&anyhow::Error::new(error));
+        let named = |stage: &'static str, cause: &str| Some((stage, Some(cause.to_owned())));
+        assert_eq!(
+            stage(Error::new(ErrorKind::TimedOut, "deadline elapsed")),
+            named("download_timeout", "deadline elapsed")
+        );
+        assert_eq!(
+            stage(Error::new(ErrorKind::NotFound, "no DNS addresses")),
+            named("resolution_failed", "no DNS addresses")
+        );
+        let tls_err = boring::x509::X509::from_der(b"not-a-cert").unwrap_err();
+        assert_eq!(
+            stage(Error::other(tls_err)).map(|found| found.0),
+            Some("tls_failed")
+        );
+        assert_eq!(
+            stage(Error::new(ErrorKind::ConnectionReset, "reset")),
+            named("connection_failed", "reset")
+        );
+        assert_eq!(stage(Error::from(ErrorKind::InvalidInput)), None);
+        assert_eq!(direct_stage(&anyhow::anyhow!("bad URL")), None);
+        assert_eq!(
+            direct_stage(&anyhow::Error::new(
+                honk_transport::http_client::Error::from("http_failed")
+            )),
+            Some(("http_failed", None))
+        );
+    }
+}

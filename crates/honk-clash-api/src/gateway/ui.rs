@@ -33,7 +33,10 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{RwLock, watch};
 use tracing::{debug, info};
 
-use honk_provider::download_route::{Outbounds, Route as UiRoute};
+use honk_core::{
+    control::ui_download,
+    download_route::{DownloadProxy, Outbounds, Route as UiRoute},
+};
 use honk_router::Router;
 pub use honk_sing_api::archive::extract_ui_zip;
 
@@ -64,7 +67,7 @@ pub struct UiDownloadContext {
     pub runtime_registry: SharedRuntimeRegistry,
 }
 
-pub use honk_core::control::ui_download::UiDownloadTask;
+pub use ui_download::UiDownloadTask;
 
 impl UiDownloadContext {
     fn outbounds(&self) -> Outbounds<'_> {
@@ -334,7 +337,7 @@ enum UiResponseFailure {
 /// One proxied GET of `url` through `node`'s tunnel to `host:port`.
 async fn fetch_proxied(
     registry: &ProxyRegistry,
-    proxy: &honk_provider::download_route::DownloadProxy,
+    proxy: &DownloadProxy,
     feedback: Option<ScoreAttempt>,
     (url, host, port): (&url::Url, &str, u16),
     archive: &mut ArchiveFile,

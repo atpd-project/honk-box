@@ -106,7 +106,7 @@ impl TestRouter {
         self.core.flow_router.inbounds()
     }
     #[cfg(feature = "tailscale")]
-    fn shared_outbounds(&self) -> honk_provider::download_route::SharedOutbounds {
+    fn shared_outbounds(&self) -> crate::download_route::SharedOutbounds {
         self.core.shared_outbounds()
     }
     async fn check(&self, cfg: &Config) -> anyhow::Result<bool> {
@@ -2376,10 +2376,7 @@ mod tailscale_tests {
                     .outbounds()
                     .decide(None, "test", "test", ("192.0.2.1", 443), None, None)
                     .await;
-                if matches!(
-                    decision.unwrap().route,
-                    honk_provider::download_route::Route::Block
-                ) {
+                if matches!(decision.unwrap().route, crate::download_route::Route::Block) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;

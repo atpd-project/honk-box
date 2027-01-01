@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::download_route::{Route, SharedOutbounds};
 use honk_config::Config;
 use honk_group::group::ScoreOutcome;
-use honk_provider::download_route::{Route, SharedOutbounds};
 use honk_tailscale::transport::{AsyncReadWrite, TailscaleTransport};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -201,15 +201,15 @@ pub(super) async fn dial_routed(
             ),
         ));
     }
-    let business = honk_provider::download_route::admit(
+    let business = crate::download_route::admit(
         feedback.as_ref(),
         &mut None,
         decision.group.as_deref(),
         purpose,
     )
     .map_err(|failed| match failed {
-        honk_provider::download_route::Failed::Route(err) => io::Error::other(format!("{err:#}")),
-        honk_provider::download_route::Failed::Stage(stage, _) => io::Error::other(stage),
+        crate::download_route::Failed::Route(err) => io::Error::other(format!("{err:#}")),
+        crate::download_route::Failed::Stage(stage, _) => io::Error::other(stage),
     })?;
     let Some(proxy) = proxy else {
         let mark = honk_transport::util::bypass_mark();

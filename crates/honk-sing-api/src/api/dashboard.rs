@@ -139,7 +139,7 @@ impl Dashboard {
     }
 
     async fn fetch(&self, outbounds: &OutboundsNow, etag: &str) -> anyhow::Result<Reply> {
-        let outbounds = outbounds();
+        let mut session = outbounds().begin_session();
         let mut headers = http::HeaderMap::new();
         if let Ok(etag) = http::HeaderValue::from_str(etag)
             && !etag.is_empty()
@@ -148,7 +148,6 @@ impl Dashboard {
         }
         let first = url::Url::parse(&self.url)?;
         let mut url = first.clone();
-        let mut score = None;
         let start = Instant::now();
         for _ in 0..=MAX_REDIRECTS {
             let request = Request {
@@ -162,14 +161,12 @@ impl Dashboard {
                 max_bytes: MAX_ARCHIVE_BYTES,
                 bootstrap: None,
             };
-            let (reply, _, _) = outbounds
-                .outbounds()
+            let (reply, _, _) = session
                 .fetch(
                     Detour::parse(&self.detour),
                     "services.dashboard.http_client",
                     "dashboard download",
                     &request,
-                    &mut score,
                 )
                 .await
                 .map_err(|failed| match failed {

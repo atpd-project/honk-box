@@ -112,6 +112,7 @@ honk-router = { workspace = true, features = ["test_support"] }
 # Test utilities
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
+url.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
 aya.workspace = true
