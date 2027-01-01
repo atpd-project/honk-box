@@ -136,14 +136,19 @@ pub(crate) fn stripe_proactive_repairs(
         return 1;
     }
     let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
-    let target = if is_tail { 0.995 } else { 0.55 };
+    let target = if is_tail { 0.995 } else { 0.85 };
     let cap = if is_tail {
         (count.max(4) * 2).min(8)
     } else {
         count.max(4)
     };
     let max_r = (count.max(4) * 2).min(32).min(cap);
-    for r in 1..=max_r {
+    let min_r = if tx_loss_rate.is_none() && count >= 4 {
+        2
+    } else {
+        1
+    };
+    for r in min_r..=max_r {
         if binomial_at_least(count + r, count, 1.0 - p) >= target {
             return r;
         }
@@ -197,11 +202,12 @@ mod tests {
 
     #[test]
     fn binomial_proactive_and_tail_repair_counts() {
-        // Bulk 24-packet stripes targeting bulkChance = 0.55.
-        assert_eq!(stripe_proactive_repairs(Some(0.05), 24, false), 1);
-        assert_eq!(stripe_proactive_repairs(Some(0.10), 24, false), 3);
-        assert_eq!(stripe_proactive_repairs(Some(0.20), 24, false), 6);
-        assert_eq!(stripe_proactive_repairs(Some(0.30), 24, false), 10);
+        // Bulk 24-packet stripes targeting bulkChance = 0.85.
+        assert_eq!(stripe_proactive_repairs(Some(0.05), 24, false), 2);
+        assert_eq!(stripe_proactive_repairs(Some(0.10), 24, false), 4);
+        assert_eq!(stripe_proactive_repairs(Some(0.20), 24, false), 9);
+        assert_eq!(stripe_proactive_repairs(Some(0.30), 24, false), 14);
+        assert!(stripe_proactive_repairs(None, 8, false) >= 2);
 
         // Tail stripes (count 1 or 2) at 30% loss target tailChance = 0.995 (>= 3 repairs).
         let r1 = stripe_proactive_repairs(Some(0.30), 1, true);
@@ -211,6 +217,6 @@ mod tests {
 
         // Reactive top-up targets repairChance = 0.97.
         let rr = stripe_reactive_repairs(Some(0.30), 2);
-        assert!(rr >= 4 && rr <= 8);
+        assert!((4..=8).contains(&rr));
     }
 }
