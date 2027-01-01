@@ -20,13 +20,13 @@ pub use gateway::UnifiedNativeApiComponent;
 use serde_json::{Value, json};
 
 /// `GET /api/v1/version` of both engines.
-fn version() -> Value {
+fn version(build: honk_adapter::BuildInfo) -> Value {
     let optional = |value: &str| (!value.is_empty()).then(|| Value::from(value));
     json!({
         "api": {"name": "daeuniverse/native", "major": 1, "status": "draft"},
-        "engine": {"name": "honk", "version": honk_core::VERSION},
+        "engine": {"name": "honk", "version": build.version},
         // No build timestamp: the binary carries none, and inventing one would mislead.
-        "build": {"revision": optional(honk_core::REVISION), "target": optional(honk_core::TARGET), "built_at": null},
+        "build": {"revision": optional(build.revision), "target": optional(build.target), "built_at": null},
     })
 }
 

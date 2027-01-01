@@ -12,8 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 #[cfg(all(unix, feature = "ebpf"))]
-use honk_core::control::janitor::JanitorTelemetrySnapshot;
-#[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::degradations::{Component, Degradation as RuntimeDegradation};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_ebpf_runtime::ebpf::{
@@ -22,6 +20,8 @@ use honk_ebpf_runtime::ebpf::{
     DatapathObservation, DatapathObservationError, DatapathProgramDetail,
     KernelPlatformDiagnostics, PnameSupport, ReceiveTraceDiagnostics, probe::BatchProbeState,
 };
+#[cfg(all(unix, feature = "ebpf"))]
+use honk_observe::janitor::JanitorTelemetrySnapshot;
 use serde::Serialize;
 use serde_json::{Value, json};
 #[cfg(all(unix, feature = "ebpf"))]

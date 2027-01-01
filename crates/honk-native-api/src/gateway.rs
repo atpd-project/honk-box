@@ -51,13 +51,14 @@ use axum::extract::{Extension, Query, Request, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use honk_adapter::{BuildInfo, EnginePhase};
 use honk_config::{Config, experimental::NativeApiConfig};
 use tokio::sync::{RwLock, watch};
 
 use honk_core::connection_tracker::{ConnectionEntry, ConnectionTracker};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
-use honk_core::engine::{EngineCore, EnginePhase};
+use honk_core::engine::EngineCore;
 use honk_core::stats::StatsManager;
 use honk_observe::timestamp;
 use types::*;
@@ -70,6 +71,7 @@ pub struct NativeState {
     security: Arc<security::Security>,
     /// Present only in password mode: the administrator record, the live sessions and login admission.
     pub(crate) auth: Option<Arc<auth::Auth>>,
+    pub(crate) build: BuildInfo,
     instance_id: String,
     started_at: SystemTime,
     started: Instant,
@@ -86,7 +88,7 @@ pub struct NativeState {
     #[cfg(all(unix, feature = "ebpf"))]
     backend: Option<Arc<RwLock<Box<dyn honk_ebpf_runtime::ebpf::EbpfBackend>>>>,
     #[cfg(all(unix, feature = "ebpf"))]
-    janitor_telemetry: Option<Arc<honk_core::control::janitor::JanitorTelemetry>>,
+    janitor_telemetry: Option<Arc<honk_observe::janitor::JanitorTelemetry>>,
     #[cfg(all(unix, feature = "ebpf"))]
     datapath_flags: Option<honk_core::mode::DatapathFlagsHandle>,
     runtime_control: Option<Arc<dyn honk_adapter::RuntimeControlPort>>,
@@ -246,6 +248,7 @@ impl NativeState {
             settings,
             #[cfg(feature = "mcp")]
             mcp,
+            build: EngineCore::build_info(),
             instance_id: observation.core.instance_id.clone(),
             observation,
             alive_set: engine.alive_set(),
@@ -399,6 +402,7 @@ impl NativeState {
             settings,
             #[cfg(feature = "mcp")]
             mcp,
+            build: EngineCore::build_info(),
             instance_id: observation.core.instance_id.clone(),
             observation,
             alive_set: core.alive_set(),

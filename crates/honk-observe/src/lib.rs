@@ -11,6 +11,8 @@ pub mod rules;
 pub mod catalog;
 #[cfg(feature = "native_api")]
 pub mod flows;
+#[cfg(feature = "native_api")]
+pub mod janitor;
 
 #[cfg(feature = "native_api")]
 use std::time::SystemTime;
