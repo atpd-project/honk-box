@@ -16,6 +16,7 @@ mod lpm;
 
 #[cfg(feature = "native_api")]
 pub mod native;
+mod projection;
 mod resolve;
 pub mod rule_set_handle;
 pub mod sniff;
@@ -28,6 +29,7 @@ use domain::{DomainMatcher, DomainRegistry};
 pub use ir::SharedMatchers;
 pub use ir::{CompiledCondition, CompiledLogicalChild, CompiledPredicate, IpMatcher, PortRange};
 pub use lpm::BinaryLpmTrie;
+pub use projection::RoutingProjectionSnapshot;
 use resolve::CompiledResolve;
 pub use resolve::{ResolvedName, dial_addrs};
 pub use rule_set_handle::{RuleSetFormat, RuleSetHandle, RuleSetKind, RuleSetUpdateCallback};

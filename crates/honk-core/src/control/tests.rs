@@ -68,7 +68,12 @@ async fn health_push_re_resolves_after_reload_writer() {
     let compile = |config: &Arc<Config>, generation| {
         let router = Router::from_config(&config.routing).unwrap();
         let plan = Arc::new(ControlPlane::compile_routing_plan(config, &router).unwrap());
-        routing_matcher::ActiveRoutingPlan::new(plan, &group_manager.read(), generation, config)
+        routing_matcher::ActiveRoutingPlan::new(
+            plan,
+            |name| group_manager.read().group_can_compose_udp(name),
+            generation,
+            config,
+        )
     };
     let routing_plan = Arc::new(parking_lot::RwLock::new(compile(&old_config, 1)));
     let alive_set = Arc::new(AliveDialerSet::new());

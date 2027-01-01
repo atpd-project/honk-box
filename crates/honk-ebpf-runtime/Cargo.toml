@@ -14,17 +14,16 @@ path = "src/lib.rs"
 [features]
 default = []
 ebpf = ["dep:aya", "dep:aya-obj", "dep:aya-log", "dep:honk-platform", "honk-router/ebpf"]
-native_api = ["dep:uuid", "honk-dns/native_api", "honk-router/native_api"]
+native_api = ["dep:uuid", "dep:honk-observe", "honk-observe/native_api", "honk-router/native_api"]
 dns_bench = []
 reload_bench_counters = []
-test_support = ["dep:honk-platform", "honk-dns/test_support"]
+test_support = ["dep:honk-platform"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-dns.workspace = true
 honk-ebpf-common.workspace = true
-honk-group = { workspace = true, default-features = false }
+honk-observe = { workspace = true, optional = true }
 honk-router.workspace = true
 honk-transport.workspace = true
 
@@ -51,7 +50,7 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-honk-dns = { workspace = true, features = ["test_support"] }
+honk-observe = { workspace = true, features = ["test_support"] }
 honk-router = { workspace = true, features = ["test_support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

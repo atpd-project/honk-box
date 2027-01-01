@@ -1,5 +1,5 @@
+use honk_config::types::IpVersion;
 use honk_ebpf_common::DomainRouting;
-use honk_group::alive::IpVersion;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::net::IpAddr;

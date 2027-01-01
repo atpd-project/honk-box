@@ -284,7 +284,7 @@ impl ControlPlane {
         let diagnostics = Arc::new(parking_lot::RwLock::new(startup_diagnostics));
         let active_plan = routing_matcher::ActiveRoutingPlan::new(
             initial_routing_plan,
-            &pinned_groups,
+            |name| pinned_groups.group_can_compose_udp(name),
             initial_generation,
             &config,
         );

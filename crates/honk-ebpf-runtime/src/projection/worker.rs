@@ -89,8 +89,8 @@ async fn flush_after_snapshot(
             drop(publication);
             drop(backend);
             counters.generation_rebuilds.fetch_add(1, Ordering::Relaxed);
-            honk_dns::stats::record_dns_event(
-                honk_dns::stats::DnsStatEvent::ProjectionStaleGeneration,
+            honk_adapter::dns_stats::record_dns_event(
+                honk_adapter::dns_stats::DnsStatEvent::ProjectionStaleGeneration,
             );
             tracing::debug!(
                 reason = "generation_changed_before_write",
@@ -122,13 +122,19 @@ async fn flush_after_snapshot(
         state.commit_success(&successful_sets, &successful_removes)
     };
     if !writes_current {
-        honk_dns::stats::record_dns_event(honk_dns::stats::DnsStatEvent::ProjectionRetry);
+        honk_adapter::dns_stats::record_dns_event(
+            honk_adapter::dns_stats::DnsStatEvent::ProjectionRetry,
+        );
         projection.notify_worker();
     }
     for (_, error) in failures {
         counters.write_failures.fetch_add(1, Ordering::Relaxed);
-        honk_dns::stats::record_dns_event(honk_dns::stats::DnsStatEvent::ProjectionWriteFailure);
-        honk_dns::stats::record_dns_event(honk_dns::stats::DnsStatEvent::ProjectionRetry);
+        honk_adapter::dns_stats::record_dns_event(
+            honk_adapter::dns_stats::DnsStatEvent::ProjectionWriteFailure,
+        );
+        honk_adapter::dns_stats::record_dns_event(
+            honk_adapter::dns_stats::DnsStatEvent::ProjectionRetry,
+        );
         if error.is_map_full() {
             counters.map_full.fetch_add(1, Ordering::Relaxed);
         }

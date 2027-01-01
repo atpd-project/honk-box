@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
-use honk_group::alive::IpVersion;
+use honk_config::types::IpVersion;
 
 use super::state::{DesiredState, family_of};
 use super::worker;
@@ -278,7 +278,7 @@ async fn stale_runtime_observation_cannot_downgrade_generation() {
 
 #[tokio::test(start_paused = true)]
 async fn stale_runtime_submission_records_generation_fence_event() {
-    let before = honk_dns::stats::dns_snapshot();
+    let before = honk_adapter::dns_stats::dns_snapshot();
     let (projection, _receiver, _ebpf) = projection_for_test(snapshot(2, 4, 8));
     let ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44));
 
@@ -292,7 +292,7 @@ async fn stale_runtime_submission_records_generation_fence_event() {
     );
 
     assert!(
-        honk_dns::stats::dns_snapshot()
+        honk_adapter::dns_stats::dns_snapshot()
             .delta(before)
             .projection_stale_generation
             >= 1

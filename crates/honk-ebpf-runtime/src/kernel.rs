@@ -1,9 +1,9 @@
 //! Frozen source-owned dictionaries; decoding never evaluates a router or reads current policy.
 
 use crate::routing_matcher::{KernelTraceDisposition, KernelTraceLayout, RoutingPushPlan};
-use honk_dns::observe::flows::record::RouteInput;
-use honk_dns::observe::rules::{RuleCondition, RuleEvaluation, rule_id};
 use honk_ebpf_common::*;
+use honk_observe::flows::record::RouteInput;
+use honk_observe::rules::{RuleCondition, RuleEvaluation, rule_id};
 use honk_router::Router;
 use std::{
     collections::VecDeque,

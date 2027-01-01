@@ -219,6 +219,13 @@ struct ColdUdpSlot {
     interrupted: bool,
 }
 
+/// What one group manager says about a named group.
+#[derive(Clone, Copy)]
+pub struct GroupUdp {
+    pub present: bool,
+    pub composes: bool,
+}
+
 /// The compiled policy and the history of its bounded numeric UDP namespace share one writer.
 pub struct ActiveRoutingPlan {
     pub plan: Arc<RoutingPushPlan>,
@@ -233,14 +240,14 @@ pub type SharedRoutingPlan = Arc<parking_lot::RwLock<ActiveRoutingPlan>>;
 impl ActiveRoutingPlan {
     pub fn new(
         plan: Arc<RoutingPushPlan>,
-        manager: &honk_group::group::GroupManager,
+        composes_udp: impl Fn(&str) -> bool,
         generation: u64,
         config: &Arc<honk_config::Config>,
     ) -> Self {
         let mut slots = Box::new([ColdUdpSlot::default(); USER_SLOTS]);
         for (slot, (_, name)) in slots.iter_mut().zip(&plan.group_slots) {
             slot.owner_since = generation;
-            slot.composed = manager.group_can_compose_udp(name);
+            slot.composed = composes_udp(name);
         }
         Self {
             plan,
@@ -273,15 +280,15 @@ impl ActiveRoutingPlan {
 
     pub fn rebind_manager(
         &mut self,
-        old: &honk_group::group::GroupManager,
-        new: &honk_group::group::GroupManager,
+        old: impl Fn(&str) -> GroupUdp,
+        new: impl Fn(&str) -> GroupUdp,
         config: &Arc<honk_config::Config>,
     ) {
         self.rebind_requires_commit = false;
         for (slot, (_, name)) in self.slots.iter_mut().zip(&self.plan.group_slots) {
-            let before = old.group_can_compose_udp(name);
-            let after = new.group_can_compose_udp(name);
-            let presence_changed = old.group(name).is_some() != new.group(name).is_some();
+            let (old, new) = (old(name), new(name));
+            let (before, after) = (old.composes, new.composes);
+            let presence_changed = old.present != new.present;
             slot.interrupted |= presence_changed;
             if slot.interrupted && (before || after || slot.composed || slot.minimum != 0) {
                 // Without a distinct root generation, a partial rebind cannot prove
@@ -298,11 +305,11 @@ impl ActiveRoutingPlan {
 
     pub fn composition(
         plan: &RoutingPushPlan,
-        manager: &honk_group::group::GroupManager,
+        composes_udp: impl Fn(&str) -> bool,
     ) -> [bool; USER_SLOTS] {
         let mut capable = [false; USER_SLOTS];
         for (value, (_, name)) in capable.iter_mut().zip(&plan.group_slots) {
-            *value = manager.group_can_compose_udp(name);
+            *value = composes_udp(name);
         }
         capable
     }
