@@ -168,21 +168,6 @@ impl SlidingFecSender {
     pub fn next_seq(&self) -> u64 {
         self.encoder.next_seq()
     }
-
-    /// Most recently pushed source sequence number, or `None` before the first source.
-    #[inline]
-    pub fn last_source_seq(&self) -> Option<u64> {
-        self.encoder.next_seq().checked_sub(1)
-    }
-
-    /// Update loss rate from path CC stats and queue on-demand repairs from
-    /// an optional 128-bit `came` bitmap anchored at the latest pushed source.
-    pub fn apply_path_feedback(&mut self, loss_rate: f64, came: Option<[u64; 2]>) {
-        self.update_loss_rate(loss_rate);
-        if let (Some(came), Some(highest)) = (came, self.last_source_seq()) {
-            self.on_came_feedback(highest, came);
-        }
-    }
 }
 
 impl Default for SlidingFecSender {
@@ -209,8 +194,9 @@ impl SlidingFecReceiver {
         }
     }
 
-    fn record_arrived(&mut self, seq: u64) {
-        self.recent_arrived.insert(seq);
+    /// Returns `false` if `seq` had arrived or been recovered before.
+    fn record_arrived(&mut self, seq: u64) -> bool {
+        let new = self.recent_arrived.insert(seq);
         if let Some(highest) = self.decoder.highest_seen() {
             let floor = highest.saturating_sub(127);
             while let Some(&oldest) = self.recent_arrived.first() {
@@ -221,6 +207,7 @@ impl SlidingFecReceiver {
                 }
             }
         }
+        new
     }
 
     /// Process an incoming wire `SOURCE` frame (`n_lo`, `inner`).
@@ -228,12 +215,27 @@ impl SlidingFecReceiver {
     /// Returns `(full_seq, recovered_sources)` where `recovered_sources` are
     /// any previously missing packets solved by this arrival.
     pub fn on_source(&mut self, n_lo: u32, inner: Vec<u8>) -> (u64, Vec<(u64, Vec<u8>)>) {
+        let (seq, _, recovered) = self.add_source(n_lo, inner);
+        (seq, recovered)
+    }
+
+    /// The packets to deliver after a wire `SOURCE` frame. A source that comes after a repair
+    /// has already replaced it is not delivered twice.
+    pub(crate) fn take_source(&mut self, n_lo: u32, inner: Vec<u8>) -> Vec<Vec<u8>> {
+        let (_, new, recovered) = self.add_source(n_lo, inner.clone());
+        let source = new.then_some(inner);
+        (source.into_iter())
+            .chain(recovered.into_iter().map(|(_, inner)| inner))
+            .collect()
+    }
+
+    fn add_source(&mut self, n_lo: u32, inner: Vec<u8>) -> (u64, bool, Vec<(u64, Vec<u8>)>) {
         let (seq, recovered) = self.decoder.add_source_wire(n_lo, inner);
-        self.record_arrived(seq);
+        let new = self.record_arrived(seq);
         for &(rseq, _) in &recovered {
             self.record_arrived(rseq);
         }
-        (seq, recovered)
+        (seq, new, recovered)
     }
 
     /// Process an incoming wire `REPAIR` frame (`last_lo`, `how`, `coded`).
@@ -418,6 +420,41 @@ mod tests {
         assert_eq!(recovered_map.get(&7), Some(&originals[7]));
         assert!(receiver.has_source(3));
         assert!(receiver.has_source(7));
+    }
+
+    #[test]
+    fn a_source_that_was_recovered_is_not_delivered_again() {
+        let mut sender = SlidingFecSender::default();
+        let mut receiver = SlidingFecReceiver::new(64);
+        sender.update_loss_rate(1.0);
+        let mut late = None;
+        let mut delivered = Vec::new();
+        for byte in 0..4u8 {
+            let (_, OuterFrame::Source { n_lo, inner }) = sender.push_source(vec![byte; 64]) else {
+                panic!("expected a source");
+            };
+            if byte == 2 {
+                late = Some((n_lo, inner));
+            } else {
+                delivered.extend(receiver.take_source(n_lo, inner));
+            }
+            for repair in sender.poll_repairs() {
+                let OuterFrame::Repair {
+                    last_lo,
+                    how,
+                    coded,
+                } = repair
+                else {
+                    panic!("expected a repair");
+                };
+                let recovered = receiver.on_repair(last_lo, how, coded).unwrap();
+                delivered.extend(recovered.into_iter().map(|(_, inner)| inner));
+            }
+        }
+        let (n_lo, inner) = late.unwrap();
+        delivered.extend(receiver.take_source(n_lo, inner));
+        delivered.sort();
+        assert_eq!(delivered, [0, 1, 2, 3].map(|byte| vec![byte; 64]));
     }
 
     #[test]
