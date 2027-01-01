@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use honk_proto_tsubasa::crypto::Role;
+use honk_proto_tsubasa::stream_wire::{StreamPacket, StreamReportHeader, StreamSeen};
+use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use honk_tsubasa::mux::{AcceptedFlow, MuxDriver};
 use honk_tsubasa::{
     ClientConfig, DefaultUdpSocketFactory, IncomingStream, RESET_NOT_GIVEN, ServerConfig,
@@ -439,4 +441,56 @@ async fn a_late_copy_of_the_open_does_not_start_a_finished_stream_again() {
     }
     assert!(accepted.try_recv().is_err());
     assert_eq!(server.open_tcp_streams(), 0);
+}
+
+/// The data of a stream packet without the report in front of it.
+fn without_report(pkt: OuterPacket) -> Option<OuterPacket> {
+    let OuterFrame::Stream { token, packet } = pkt.frame else {
+        return Some(pkt);
+    };
+    let mut packet = StreamPacket::decode(&packet).unwrap();
+    packet.report = None;
+    packet.number?;
+    let packet = packet.encode(true).unwrap();
+    Some(OuterPacket::new(OuterFrame::Stream { token, packet }))
+}
+
+#[tokio::test]
+async fn a_finished_stream_ends_on_a_seen_report() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let (mut near, mut far) = open_pair(&mux, &mut client, &mut server, &mut accepted);
+    near.write_all(b"request").await.unwrap();
+    near.shutdown().await.unwrap();
+    far.shutdown().await.unwrap();
+    for pkt in client.poll_outbound().unwrap() {
+        server.on_outer_packet(pkt).unwrap();
+    }
+    for pkt in server.poll_outbound().unwrap() {
+        if let Some(pkt) = without_report(pkt) {
+            client.on_outer_packet(pkt).unwrap();
+        }
+    }
+    near.read_to_end(&mut Vec::new()).await.unwrap();
+    client.poll_outbound().unwrap();
+    assert_eq!(client.open_tcp_streams(), 1, "nothing is acknowledged yet");
+
+    let packet = StreamPacket {
+        report: Some(StreamReportHeader {
+            seen: Some(StreamSeen {
+                top: 63,
+                mask: u64::MAX,
+            }),
+            ..Default::default()
+        }),
+        number: None,
+        base: 0,
+        frames: Vec::new(),
+        membership: None,
+        parity: None,
+    };
+    let packet = packet.encode(false).unwrap();
+    let report = OuterPacket::new(OuterFrame::Stream { token: 7, packet });
+    client.on_outer_packet(report).unwrap();
+    client.poll_outbound().unwrap();
+    assert_eq!(client.open_tcp_streams(), 0);
 }

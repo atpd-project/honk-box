@@ -1137,6 +1137,7 @@ impl MuxDriver {
             return;
         }
         if let Some(seen) = report.seen {
+            self.check_ending = true;
             self.unacked.retain(|&pn, _| {
                 !(pn <= seen.top
                     && seen.top - pn < 64
