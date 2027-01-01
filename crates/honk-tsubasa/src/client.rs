@@ -28,6 +28,18 @@ use crate::sliding_fec::{
 use crate::socket::{UdpSocketFactory, first_link_payload, unspecified_for};
 use crate::stream::TsubasaStream;
 
+/// A browser's, with a request that waits for its answer (§5.6).
+const LOOK_KEEPALIVE: Duration = Duration::from_secs(27);
+
+/// How long a session sends nothing before a KEEPALIVE, and hears nothing before it ends. Several
+/// of the former may be lost.
+fn idle_times(config: &ClientConfig) -> (Duration, Duration) {
+    match config.look_site {
+        Some(_) => (LOOK_KEEPALIVE, config.idle_timeout.max(LOOK_KEEPALIVE * 4)),
+        None => (config.keepalive, config.idle_timeout),
+    }
+}
+
 struct ActiveSession {
     mux: StreamMux,
     shutdown: CancellationToken,
@@ -315,8 +327,7 @@ async fn run_client_session(
     shutdown: CancellationToken,
 ) {
     let peer = link.peer_addr;
-    let keepalive = config.keepalive;
-    let idle_timeout = config.idle_timeout;
+    let (keepalive, idle_timeout) = idle_times(&config);
     let multipath_requested =
         config.paths > 1 || !config.server_ports.is_empty() || !config.also.is_empty();
 
@@ -872,4 +883,21 @@ async fn run_client_session(
     rx_cancel.cancel();
     mux.shutdown_all();
     shutdown.cancel();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_is_as_quiet_as_a_browser() {
+        let mut config = ClientConfig::new(([127, 0, 0, 1], 1).into(), "pw");
+        let secs = |config: &ClientConfig| {
+            let (keepalive, idle) = idle_times(config);
+            (keepalive.as_secs(), idle.as_secs())
+        };
+        assert_eq!(secs(&config), (15, 60));
+        config.look_site = Some("www.example.com".into());
+        assert_eq!(secs(&config), (27, 108));
+    }
 }

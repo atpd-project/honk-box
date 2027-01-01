@@ -95,6 +95,9 @@ fn client_config_fingerprint(cfg: &ClientConfig) -> [u8; 32] {
         ObfsMode::Tls => 2u8,
     };
     hasher.update(&[obfs_tag, u8::from(cfg.fec), cfg.paths]);
+    let site = cfg.look_site.as_deref().unwrap_or_default();
+    hasher.update(&(site.len() as u64).to_be_bytes());
+    hasher.update(site.as_bytes());
     hasher.update(&cfg.mtu.to_be_bytes());
     hasher.update(&(cfg.server_ports.len() as u64).to_be_bytes());
     for &port in &cfg.server_ports {
@@ -263,11 +266,13 @@ fn build_client_config(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("none"))
+        && !look.eq_ignore_ascii_case("quic")
     {
         anyhow::bail!("tsubasa outbound option 'look' ('{look}') is not supported yet");
     }
+    let look_site = look_site(cfg)?;
     for (field, value) in [
-        ("sni", cfg.sni.as_deref()),
+        ("sni", cfg.sni.as_deref().filter(|_| look_site.is_none())),
         ("hello", cfg.hello.as_deref()),
         ("via", cfg.via.as_deref()),
         ("max_rate", cfg.max_rate.as_deref()),
@@ -296,6 +301,21 @@ fn build_client_config(
     client_cfg.server_ports = cfg.server_ports.clone();
     client_cfg.also = also_addrs;
     client_cfg.obfs = resolve_obfs_mode(cfg);
+    client_cfg.look_site = look_site;
+    if client_cfg.look_site.is_some() {
+        if client_cfg.obfs.is_enabled() {
+            anyhow::bail!("tsubasa outbound 'look: quic' takes the place of 'obfs'; set one only");
+        }
+        if client_cfg.paths > 1
+            || !client_cfg.server_ports.is_empty()
+            || !client_cfg.also.is_empty()
+        {
+            anyhow::bail!(
+                "tsubasa outbound 'look: quic' is not supported yet with 'paths' above 1, \
+                 'server_ports' or 'also'"
+            );
+        }
+    }
     if let Some(fec) = cfg.fec {
         client_cfg.fec = fec;
     }
@@ -304,6 +324,28 @@ fn build_client_config(
     }
     client_cfg.handshake_timeout = connect_timeout;
     Ok(client_cfg)
+}
+
+/// The site that `look: quic` names in its hello.
+fn look_site(cfg: &TsubasaConfig) -> anyhow::Result<Option<String>> {
+    if !(cfg.look.as_deref()).is_some_and(|look| look.trim().eq_ignore_ascii_case("quic")) {
+        return Ok(None);
+    }
+    let name = cfg.sni.as_deref().map_or("", str::trim);
+    let label = |l: &str| {
+        (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    let valid = name.contains('.')
+        && name.len() <= 253
+        && name.split('.').all(label)
+        && name.parse::<IpAddr>().is_err();
+    if !valid {
+        anyhow::bail!(
+            "tsubasa outbound 'look: quic' requires 'sni', the host name of a site that speaks \
+             HTTP/3"
+        );
+    }
+    Ok(Some(name.to_ascii_lowercase()))
 }
 
 fn resolve_obfs_mode(cfg: &TsubasaConfig) -> ObfsMode {
@@ -490,7 +532,7 @@ mod tests {
             ("transport=faketcp", |c| {
                 c.transport = Some("faketcp".to_owned())
             }),
-            ("look=quic", |c| c.look = Some("quic".to_owned())),
+            ("look=tls", |c| c.look = Some("tls".to_owned())),
             ("sni", |c| c.sni = Some("cdn.example.com".to_owned())),
             ("hello", |c| c.hello = Some("browser".to_owned())),
             ("via", |c| c.via = Some("hop-secret".to_owned())),
@@ -525,6 +567,51 @@ mod tests {
         let mut bad_port = base_cfg();
         bad_port.server_ports = vec![0];
         assert!(build_client_config(addr, &bad_port, Vec::new(), Duration::from_secs(5)).is_err());
+    }
+
+    #[test]
+    fn look_quic_needs_a_site_and_nothing_that_it_replaces() {
+        let addr: SocketAddr = "127.0.0.1:443".parse().unwrap();
+        let build = |mutate: fn(&mut TsubasaConfig)| {
+            let mut cfg = base_cfg();
+            cfg.look = Some("quic".to_owned());
+            cfg.sni = Some("WWW.Example.com".to_owned());
+            mutate(&mut cfg);
+            let also = if cfg.also.is_empty() {
+                vec![]
+            } else {
+                vec![addr]
+            };
+            build_client_config(addr, &cfg, also, Duration::from_secs(5))
+        };
+        let built = build(|_| {}).unwrap();
+        assert_eq!(built.look_site.as_deref(), Some("www.example.com"));
+        assert!(build(|c| c.paths = Some(1)).is_ok());
+        let plain =
+            build_client_config(addr, &base_cfg(), Vec::new(), Duration::from_secs(5)).unwrap();
+        assert_ne!(
+            client_config_fingerprint(&built),
+            client_config_fingerprint(&plain)
+        );
+        let other = build(|c| c.sni = Some("www.example.net".to_owned())).unwrap();
+        assert_ne!(
+            client_config_fingerprint(&built),
+            client_config_fingerprint(&other)
+        );
+        let refused: [fn(&mut TsubasaConfig); 9] = [
+            |c| c.sni = None,
+            |c| c.sni = Some("192.0.2.1".to_owned()),
+            |c| c.sni = Some("localhost".to_owned()),
+            |c| c.sni = Some("a b.example".to_owned()),
+            |c| c.sni = Some("a..example".to_owned()),
+            |c| c.obfs = Some(true),
+            |c| c.paths = Some(2),
+            |c| c.server_ports = vec![443],
+            |c| c.also = vec!["127.0.0.1:443".to_owned()],
+        ];
+        for (i, mutate) in refused.into_iter().enumerate() {
+            assert!(build(mutate).is_err(), "{i}");
+        }
     }
 
     #[test]
