@@ -286,7 +286,7 @@ impl ConnectionObservation {
 
     pub(in crate::control) fn packet_route(
         &mut self,
-        capture: crate::control::udp_ingress::PacketRoute,
+        capture: crate::control::udp_endpoint::PacketRoute,
     ) {
         let Some(record) = &mut self.recorded else {
             return;

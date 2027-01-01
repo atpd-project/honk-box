@@ -1,14 +1,8 @@
 //! Transparent UDP provenance, bounded admission, and receive-loop dispatch.
 
-use super::udp_endpoint::{DatagramPayload, RawDnsRoute};
+use super::udp_endpoint::{DatagramPayload, PacketRoute, RawDnsRoute};
 use super::*;
 use honk_ebpf_runtime::ebpf::UdpFlowOwner;
-
-#[cfg(feature = "ebpf")]
-pub(in crate::control) type PacketRoute =
-    Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
-#[cfg(not(feature = "ebpf"))]
-pub(in crate::control) type PacketRoute = Result<(), &'static str>;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct UdpOriginalDst {
