@@ -221,6 +221,8 @@ pub struct OwdEstimator {
     min_rtt: Duration,
     queue_delay: Duration,
     loss_rate: f64,
+    /// Packets behind `loss_rate`, up to the number it averages over.
+    loss_packets: u64,
     has_rtt_sample: bool,
     clock_origin: Option<Instant>,
 }
@@ -236,6 +238,7 @@ impl OwdEstimator {
             min_rtt: Duration::from_millis(50),
             queue_delay: Duration::ZERO,
             loss_rate: 0.0,
+            loss_packets: 0,
             has_rtt_sample: false,
             clock_origin: None,
         }
@@ -294,8 +297,9 @@ impl OwdEstimator {
             return;
         }
         let sample = (lost as f64 / total as f64).clamp(0.0, 1.0);
-        // A report on a few packets says little about the path.
-        let weight = (total as f64 / 256.0).min(0.25);
+        // A report on a few packets says little about the path, but the first ones are all there is.
+        self.loss_packets = (self.loss_packets + total).min(256);
+        let weight = (total as f64 / self.loss_packets.max(32) as f64).min(0.5);
         self.loss_rate += weight * (sample - self.loss_rate);
     }
 
@@ -1000,6 +1004,24 @@ mod tests {
         assert!(stats.pacing_rate_bps < before_rate);
         assert_eq!(stats.lost_bytes, 2400);
         assert_eq!(stats.phase, CcPhase::Drain);
+    }
+
+    #[test]
+    fn the_loss_rate_is_known_early_and_then_steady() {
+        let mut owd = OwdEstimator::new(Duration::from_secs(10));
+        for _ in 0..10 {
+            owd.on_loss_sample(2, 10);
+        }
+        assert!(
+            (0.17..0.21).contains(&owd.loss_rate()),
+            "{}",
+            owd.loss_rate()
+        );
+        for _ in 0..50 {
+            owd.on_loss_sample(2, 10);
+        }
+        owd.on_loss_sample(0, 10);
+        assert!(owd.loss_rate() > 0.18, "{}", owd.loss_rate());
     }
 
     #[test]

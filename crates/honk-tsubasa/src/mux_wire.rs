@@ -215,11 +215,7 @@ pub(crate) fn stripe_proactive_repairs(
     }
     let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
     let target = if is_tail { 0.995 } else { 0.85 };
-    let cap = if is_tail {
-        (count.max(4) * 2).min(8)
-    } else {
-        count.max(4)
-    };
+    let cap = if is_tail { count.max(8) } else { count.max(4) };
     let max_r = (count.max(4) * 2).min(64).min(cap);
     let min_r = if tx_loss_rate.is_none() && count >= 4 {
         2
@@ -239,8 +235,8 @@ fn stripe_reactive_repairs(tx_loss_rate: Option<f64>, missing: usize) -> usize {
         return 0;
     }
     let p = tx_loss_rate.unwrap_or(0.05).clamp(0.005, 0.35);
-    let max_r = (missing * 2 + 2).clamp(missing.min(8), 8);
-    for r in missing.min(max_r)..=max_r {
+    let max_r = missing * 2 + 2;
+    for r in missing..=max_r {
         if binomial_at_least(r, missing, 1.0 - p) >= 0.97 {
             return r;
         }
@@ -319,5 +315,9 @@ mod tests {
         // Reactive top-up targets repairChance = 0.97.
         let rr = stripe_reactive_repairs(Some(0.30), 2);
         assert!((4..=8).contains(&rr));
+        let rr = stripe_reactive_repairs(Some(0.20), 12);
+        assert!(binomial_at_least(rr, 12, 0.80) >= 0.97, "{rr}");
+        let full = stripe_proactive_repairs(Some(0.20), 48, true);
+        assert!(binomial_at_least(48 + full, 48, 0.80) >= 0.995, "{full}");
     }
 }
