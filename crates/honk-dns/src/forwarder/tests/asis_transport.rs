@@ -160,8 +160,8 @@ async fn asis_socket_capacity_is_terminal_for_both_ingress_transports() {
             .await
             .unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
     }
     let mut wire = [0; 512];

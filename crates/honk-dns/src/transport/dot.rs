@@ -97,7 +97,7 @@ impl DotPool {
             self.connector.connect_with_error_retainer(
                 &server_name,
                 tcp,
-                honk_outbound::proxy::retain_typed_io_error,
+                honk_transport::error::retain_typed_io_error,
             ),
         )
         .await

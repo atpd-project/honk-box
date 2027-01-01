@@ -85,10 +85,8 @@ impl DnsUpstreamPool for ScriptedPool {
             Reply::Address(ttl) => Ok(address_response(query, qtype, ttl)),
             Reply::Empty => Ok(empty_response(query, false)),
             Reply::Nxdomain => Ok(empty_response(query, true)),
-            Reply::Rejection => Err(anyhow::Error::new(
-                honk_outbound::proxy::PacketRejection::Policy,
-            )
-            .context("scripted packet rejection context")),
+            Reply::Rejection => Err(anyhow::Error::new(honk_adapter::PacketRejection::Policy)
+                .context("scripted packet rejection context")),
             Reply::Failure => anyhow::bail!("scripted {qtype} failure"),
         }
     }
@@ -229,7 +227,7 @@ async fn packet_rejection_survives_no_fallback_and_source_resolution() {
     .resolve_name_without_fallback("example.com")
     .await
     .expect_err("no-fallback packet rejection");
-    assert!(honk_outbound::proxy::is_packet_rejection(&error));
+    assert!(honk_transport::error::is_packet_rejection(&error));
 
     let error = service(
         DnsStrategy::Ipv4Only,
@@ -238,7 +236,7 @@ async fn packet_rejection_survives_no_fallback_and_source_resolution() {
     .resolve_name_for_source("example.com", "192.0.2.1:12345".parse().unwrap())
     .await
     .expect_err("source-specific packet rejection");
-    assert!(honk_outbound::proxy::is_packet_rejection(&error));
+    assert!(honk_transport::error::is_packet_rejection(&error));
 }
 
 #[tokio::test]
@@ -296,7 +294,11 @@ async fn shared_packet_rejection_skips_bootstrap_fallback() {
             .expect_err("shared rejection"),
     ];
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
-    assert!(errors.iter().all(honk_outbound::proxy::is_packet_rejection));
+    assert!(
+        errors
+            .iter()
+            .all(honk_transport::error::is_packet_rejection)
+    );
     assert_eq!(pool.counts(), [1, 1]);
     assert!(
         errors

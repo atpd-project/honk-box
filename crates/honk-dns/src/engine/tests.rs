@@ -519,7 +519,7 @@ async fn stale_outcome_covers_upstream_error_and_servfail_without_sleeping() {
 
 #[tokio::test]
 async fn packet_rejection_does_not_serve_expired_positive() {
-    use honk_outbound::proxy::{PacketRejection, packet_rejection};
+    use honk_transport::error::{PacketRejection, packet_rejection};
 
     let query = build_dns_query("example.com", 1);
     let cache = Arc::new(Mutex::new(DnsCache::new(8)));

@@ -261,8 +261,8 @@ async fn cold_non_raw_upstream_bootstrap_shares_the_two_credit_bound() {
         .await
         .unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(30), bootstrap.recv_from(&mut packet))
@@ -420,8 +420,8 @@ async fn non_raw_quic_capacity_precedes_real_trojan_bootstrap() {
 
         let error = pool.query("upstream-1", &query).await.unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert!(
             tokio::time::timeout(Duration::from_millis(30), bootstrap.recv_from(&mut packet))

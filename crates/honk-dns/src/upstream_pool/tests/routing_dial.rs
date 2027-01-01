@@ -260,7 +260,7 @@ async fn resolve_dial_leaf_implicit_direct_when_route_is_direct() {
 async fn block_routes_fail_closed() {
     use honk_config::Config;
     use honk_config::dns::DnsStrategy;
-    use honk_outbound::proxy::{PacketRejection, packet_rejection};
+    use honk_transport::error::{PacketRejection, packet_rejection};
 
     let block = Config::builtin_block_node();
     let direct = Config::builtin_direct_node();
@@ -491,7 +491,7 @@ async fn an_exit_group_without_a_group_manager_resolves_to_no_node() {
     );
     let exited = pool.entries.get("exited").unwrap();
     let error = pool.resolve_dial_leaf(exited).await.unwrap_err();
-    assert!(!honk_outbound::proxy::is_packet_rejection(&error));
+    assert!(!honk_transport::error::is_packet_rejection(&error));
     assert!(error.to_string().contains("no available node"));
 }
 
@@ -601,8 +601,8 @@ async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
 async fn proxy_codec_fault_keeps_its_hop_through_dns_tls_and_retry() {
     use crate::test_support::socks5_relay;
     use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
-    use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
+    use honk_transport::error::{DialFailureScope, dial_failure_scope};
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpListener;
 
@@ -878,8 +878,8 @@ async fn stale_dns_attempt_does_not_consume_the_current_paths_failure() {
     use crate::test_support::socks5_relay;
     use honk_group::alive::{AliveDialerSet, IpVersion, ProbeDomain};
     use honk_group::group::{ScoreSelectionContext, SelectionNetwork, SelectorNetworks, Target};
-    use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
     use honk_outbound::runtime::OutboundRuntimeRegistry;
+    use honk_transport::error::{DialFailureScope, dial_failure_scope};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use honk_group::alive::{IpVersion, RouteHealthRevision};
 use honk_group::group::{DialKey, ExitCollapse, GroupManager, OwnedTarget, ScoreOutcome};
-use honk_outbound::proxy::{DialFailureScope, dial_failure_scope};
+use honk_transport::error::{DialFailureScope, dial_failure_scope};
 
 /// A DNS query can redial the same path in both its transport and address retry.
 #[derive(Default)]
@@ -27,7 +27,7 @@ impl TcpRouteExchange<'_> {
         match dial_failure_scope(error.as_ref()) {
             DialFailureScope::Hop(_) | DialFailureScope::Prefix(_) => true,
             DialFailureScope::Unattributed if self.target.collapse != ExitCollapse::None => {
-                honk_outbound::proxy::node_failure(error)
+                honk_transport::error::node_failure(error)
             }
             _ => false,
         }
@@ -215,7 +215,7 @@ mod tests {
     #[test]
     fn packet_score_projection_requires_an_attributable_bound_hop() {
         use honk_group::group::OwnedTarget;
-        use honk_outbound::proxy::{ChainHopFailure, NodeFailure, PacketRejection, TargetFailure};
+        use honk_transport::error::{ChainHopFailure, NodeFailure, PacketRejection, TargetFailure};
 
         let front = Node::from_share_link("socks5://127.0.0.1:1080#front").unwrap();
         let exit = Node::from_share_link("trojan://secret@127.0.0.1:443#land").unwrap();

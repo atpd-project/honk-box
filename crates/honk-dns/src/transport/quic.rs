@@ -35,7 +35,7 @@ pub(super) enum QuicEndpoint {
         endpoint: quinn::Endpoint,
         drivers: std::sync::Arc<honk_transport::tasks::TaskOwner>,
     },
-    Packet(honk_outbound::quic::PacketTransportEndpoint),
+    Packet(honk_transport::quic::PacketTransportEndpoint),
 }
 
 impl QuicEndpoint {
@@ -46,7 +46,7 @@ impl QuicEndpoint {
         }
     }
 
-    pub(super) fn packet(&self) -> Option<&honk_outbound::quic::PacketTransportEndpoint> {
+    pub(super) fn packet(&self) -> Option<&honk_transport::quic::PacketTransportEndpoint> {
         match self {
             Self::Direct { .. } => None,
             Self::Packet(endpoint) => Some(endpoint),
@@ -152,13 +152,13 @@ fn endpoint_lost(mut error: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 pub(super) fn with_packet_cause(
-    endpoint: Option<&honk_outbound::quic::PacketTransportEndpoint>,
+    endpoint: Option<&honk_transport::quic::PacketTransportEndpoint>,
     error: anyhow::Error,
 ) -> anyhow::Error {
     if honk_transport::error::is_packet_rejection(&error) || !endpoint_lost(error.as_ref()) {
         return error;
     }
-    match endpoint.and_then(honk_outbound::quic::PacketTransportEndpoint::terminal_error) {
+    match endpoint.and_then(honk_transport::quic::PacketTransportEndpoint::terminal_error) {
         Some(cause) => anyhow::Error::new(cause).context(error),
         None => error,
     }
@@ -185,7 +185,7 @@ async fn quic_connect(
         let transport = dial
             .dial_packet_transport_until(addr, deadline, permit.take())
             .await?;
-        let owner = honk_outbound::quic::packet_transport_endpoint_with_metrics(
+        let owner = honk_transport::quic::packet_transport_endpoint_with_metrics(
             transport,
             addr,
             true,
@@ -469,8 +469,9 @@ mod direct_endpoint_tests {
 #[cfg(all(unix, test))]
 mod packet_cause_tests {
     use super::*;
+    use honk_adapter::PacketTransport;
     use honk_group::group::ScoreOutcome;
-    use honk_outbound::proxy::{NodeFailure, PacketTransport};
+    use honk_transport::error::NodeFailure;
     use std::{io, net::SocketAddr, sync::Arc};
 
     #[derive(Debug)]
@@ -500,8 +501,11 @@ mod packet_cause_tests {
     async fn dns_quic_keeps_carrier_causes_through_candidate_failure() {
         let remote = "127.0.0.1:443".parse().unwrap();
         let endpoint = Arc::new(
-            honk_outbound::quic::packet_transport_endpoint(Arc::new(FailedCarrier(remote)), remote)
-                .unwrap(),
+            honk_transport::quic::packet_transport_endpoint(
+                Arc::new(FailedCarrier(remote)),
+                remote,
+            )
+            .unwrap(),
         );
         let config = super::super::tests_proto::insecure_quic_config(b"doq").await;
         let connection_error = Arc::new(parking_lot::Mutex::new(None));
@@ -586,7 +590,7 @@ mod packet_cause_tests {
             })
             .into(),
         );
-        assert!(!honk_outbound::proxy::node_failure(&target_closed));
+        assert!(!honk_transport::error::node_failure(&target_closed));
         endpoint.close(Duration::ZERO).await;
     }
 }
