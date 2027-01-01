@@ -1,4 +1,22 @@
-use crate::control::*;
+use std::sync::Arc;
+
+use honk_config::Config;
+use honk_dns::DnsResolver;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::routing_matcher;
+use honk_group::alive::AliveDialerSet;
+use honk_group::group::SharedGroupManager;
+use honk_outbound::proxy::ProxyRegistry;
+use honk_router::Router;
+use tokio::sync::RwLock;
+
+use super::tcp_flow::TcpFlowPins;
+use crate::connection_tracker::ConnectionTracker;
+use crate::control::S1SlotFences;
+use crate::control::drain::DrainTracker;
+use crate::control::udp_endpoint::UdpEndpointPool;
+use crate::pool::ConnectionPool;
+use crate::stats::StatsManager;
 
 pub(in crate::control) struct ConnectionGuard {
     drain: Arc<DrainTracker>,

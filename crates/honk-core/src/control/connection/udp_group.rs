@@ -1,6 +1,17 @@
 //! Which group or bare node owns a numeric UDP slot, and proof that it still does.
 
-use crate::control::*;
+use std::sync::Arc;
+
+use honk_config::Config;
+use honk_config::node::Group;
+use honk_ebpf_common::OutboundIndex;
+use honk_ebpf_runtime::ebpf::EbpfBackend;
+use honk_ebpf_runtime::routing_matcher;
+use honk_group::group::GroupManager;
+
+use super::context::ControlPlaneHandle;
+use crate::control::S1SlotFences;
+use crate::control::reload::OutboundConstraint;
 
 /// The original numeric owner survives sniffing and explicitly selected replacements.
 pub(super) struct UdpGroupProof {

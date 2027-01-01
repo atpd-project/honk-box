@@ -1,10 +1,11 @@
+use super::super::report_dial_failure_if_current;
 use super::*;
 use crate::control::reload::ResolvedScorePlan;
 use crate::control::udp_dial::{UdpPrepare, UdpStaggerCallbacks, prepare_udp_plan};
 use crate::control::udp_endpoint::{SourcePath, UdpTrafficEvidence};
-use honk_group::group::OwnedTarget;
-use honk_group::group::SelectionPlanMode;
-use honk_outbound::proxy::{DialRef, PacketRejection, dial_failure_scope};
+use honk_config::node::Node;
+use honk_group::group::{GroupManager, OwnedTarget, SelectionPlanMode};
+use honk_outbound::proxy::{DialRef, PacketRejection, ProxyRegistry, dial_failure_scope};
 
 pub(super) struct PreparedEndpoint {
     pub(super) transport: PreparedEndpointTransport,

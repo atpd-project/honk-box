@@ -1,4 +1,5 @@
 use super::*;
+use crate::control::*;
 
 fn socks5(name: &str, port: u16) -> Node {
     let mut node = Node {

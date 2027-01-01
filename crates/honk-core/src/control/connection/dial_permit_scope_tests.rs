@@ -1,4 +1,5 @@
 use super::*;
+use crate::control::*;
 use honk_group::group::DialKey;
 
 #[tokio::test]
