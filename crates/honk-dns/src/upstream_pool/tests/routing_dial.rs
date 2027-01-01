@@ -3,7 +3,6 @@ use std::sync::Arc;
 use honk_config::group::GroupPolicy;
 use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 use honk_group::group::GroupManager;
-use tokio::sync::RwLock;
 
 use super::*;
 use crate::forwarder::DnsUpstreamPool;
@@ -84,14 +83,11 @@ async fn resolve_dial_leaf_forced_arrow_bypasses_traffic_router() {
     let routed = test_node("routed-node");
     let forced_group = test_group("force_g", GroupPolicy::Selector, vec![forced.id]);
     let routed_group = test_group("route_g", GroupPolicy::Selector, vec![routed.id]);
-    let group_manager = GroupManager::new(
+    let group_manager = Arc::new(GroupManager::new(
         &[forced_group, routed_group],
         &[forced.clone(), routed.clone()],
-    )
-    .into_shared();
-    let traffic = Arc::new(RwLock::new(
-        Router::new(&[route("8.8.8.8/32", "route_g")], "direct").unwrap(),
     ));
+    let traffic = Arc::new(Router::new(&[route("8.8.8.8/32", "route_g")], "direct").unwrap());
     let upstream = DnsUpstream {
         outbound: Some("force_g".into()),
         ..make_upstream("google", "8.8.8.8:53", DnsProtocol::Udp)
@@ -99,8 +95,8 @@ async fn resolve_dial_leaf_forced_arrow_bypasses_traffic_router() {
     let pool =
         UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![forced, routed], vec![])
             .unwrap()
-            .with_group_manager(group_manager)
-            .with_traffic_router(traffic);
+            .with_group_manager_snapshot(group_manager)
+            .with_traffic_router_snapshot(traffic);
 
     let entry = pool.entries.get("google").unwrap();
     let leaf = pool.resolve_dial_leaf(entry).await.unwrap().unwrap();
@@ -111,15 +107,13 @@ async fn resolve_dial_leaf_forced_arrow_bypasses_traffic_router() {
 async fn resolve_dial_leaf_implicit_uses_traffic_router() {
     let node = test_node("proxy-leaf");
     let group = test_group("proxy", GroupPolicy::Selector, vec![node.id]);
-    let group_manager = GroupManager::new(&[group], std::slice::from_ref(&node)).into_shared();
-    let traffic = Arc::new(RwLock::new(
-        Router::new(&[route("8.8.8.8/32", "proxy")], "direct").unwrap(),
-    ));
+    let group_manager = Arc::new(GroupManager::new(&[group], std::slice::from_ref(&node)));
+    let traffic = Arc::new(Router::new(&[route("8.8.8.8/32", "proxy")], "direct").unwrap());
     let upstream = make_upstream("google", "8.8.8.8:53", DnsProtocol::Udp);
     let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![node], vec![])
         .unwrap()
-        .with_group_manager(group_manager)
-        .with_traffic_router(traffic);
+        .with_group_manager_snapshot(group_manager)
+        .with_traffic_router_snapshot(traffic);
 
     let entry = pool.entries.get("google").unwrap();
     let leaf = pool.resolve_dial_leaf(entry).await.unwrap().unwrap();
@@ -136,9 +130,12 @@ async fn implicit_quic_routes_use_data_udp_health() {
         honk_group::alive::ProbeDomain::DnsUdp,
         honk_group::alive::IpVersion::V4,
     );
-    let manager = GroupManager::with_alive_set(&[group], std::slice::from_ref(&node), Some(alive))
-        .into_shared();
-    let traffic = Arc::new(RwLock::new(
+    let manager = Arc::new(GroupManager::with_alive_set(
+        &[group],
+        std::slice::from_ref(&node),
+        Some(alive),
+    ));
+    let traffic = Arc::new(
         Router::new(
             &[RoutingRule {
                 name: "udp-dns".into(),
@@ -154,15 +151,15 @@ async fn implicit_quic_routes_use_data_udp_health() {
             "direct",
         )
         .unwrap(),
-    ));
+    );
     let upstreams = [
         make_upstream("quic", "192.0.2.53:853", DnsProtocol::Quic),
         make_upstream("h3", "192.0.2.53:443", DnsProtocol::H3),
     ];
     let pool = UpstreamPool::new_with_proxy(&upstreams, make_router(), vec![node.clone()], vec![])
         .unwrap()
-        .with_group_manager(manager)
-        .with_traffic_router(traffic);
+        .with_group_manager_snapshot(manager)
+        .with_traffic_router_snapshot(traffic);
 
     for name in ["quic", "h3"] {
         let route = pool.resolve_dial_route(&pool.entries[name]).await.unwrap();
@@ -192,9 +189,12 @@ async fn implicit_udp_route_follows_tcp_carrier_health() {
         honk_group::alive::ProbeDomain::DnsUdp,
         honk_group::alive::IpVersion::V4,
     );
-    let manager = GroupManager::with_alive_set(&[group], std::slice::from_ref(&node), Some(alive))
-        .into_shared();
-    let traffic = Arc::new(RwLock::new(
+    let manager = Arc::new(GroupManager::with_alive_set(
+        &[group],
+        std::slice::from_ref(&node),
+        Some(alive),
+    ));
+    let traffic = Arc::new(
         Router::new(
             &[RoutingRule {
                 name: "udp-dns".into(),
@@ -210,12 +210,12 @@ async fn implicit_udp_route_follows_tcp_carrier_health() {
             "direct",
         )
         .unwrap(),
-    ));
+    );
     let upstreams = [make_upstream("udp", "192.0.2.53:53", DnsProtocol::Udp)];
     let pool = UpstreamPool::new_with_proxy(&upstreams, make_router(), vec![node.clone()], vec![])
         .unwrap()
-        .with_group_manager(manager)
-        .with_traffic_router(traffic);
+        .with_group_manager_snapshot(manager)
+        .with_traffic_router_snapshot(traffic);
 
     let route = pool.resolve_dial_route(&pool.entries["udp"]).await.unwrap();
     assert_eq!(
@@ -229,13 +229,11 @@ async fn implicit_udp_route_follows_tcp_carrier_health() {
 
 #[tokio::test]
 async fn resolve_dial_leaf_implicit_direct_when_route_is_direct() {
-    let traffic = Arc::new(RwLock::new(
-        Router::new(&[route("223.5.5.5/32", "direct")], "proxy").unwrap(),
-    ));
+    let traffic = Arc::new(Router::new(&[route("223.5.5.5/32", "direct")], "proxy").unwrap());
     let upstream = make_upstream("alidns", "223.5.5.5:53", DnsProtocol::Udp);
     let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![], vec![])
         .unwrap()
-        .with_traffic_router(traffic);
+        .with_traffic_router_snapshot(traffic);
 
     let entry = pool.entries.get("alidns").unwrap();
     assert!(pool.resolve_dial_leaf(entry).await.unwrap().is_none());
@@ -328,11 +326,11 @@ async fn block_routes_fail_closed() {
 
 #[tokio::test]
 async fn resolve_dial_leaf_implicit_default_fallback() {
-    let traffic = Arc::new(RwLock::new(Router::new(&[], "direct").unwrap()));
+    let traffic = Arc::new(Router::new(&[], "direct").unwrap());
     let upstream = make_upstream("any", "1.1.1.1:53", DnsProtocol::Udp);
     let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![], vec![])
         .unwrap()
-        .with_traffic_router(traffic);
+        .with_traffic_router_snapshot(traffic);
 
     let entry = pool.entries.get("any").unwrap();
     assert!(pool.resolve_dial_leaf(entry).await.unwrap().is_none());
@@ -426,15 +424,13 @@ async fn tcp_fallback_keeps_selected_score_group_chain() {
 async fn implicit_score_route_keeps_target_and_attribution() {
     let node = test_node("proxy-leaf");
     let group = test_group("proxy", GroupPolicy::Score, vec![node.id]);
-    let manager = GroupManager::new(&[group], std::slice::from_ref(&node)).into_shared();
-    let traffic = Arc::new(RwLock::new(
-        Router::new(&[route("192.0.2.53/32", "proxy")], "direct").unwrap(),
-    ));
+    let manager = Arc::new(GroupManager::new(&[group], std::slice::from_ref(&node)));
+    let traffic = Arc::new(Router::new(&[route("192.0.2.53/32", "proxy")], "direct").unwrap());
     let upstream = make_upstream("google", "192.0.2.53:53", DnsProtocol::Udp);
     let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![node.clone()], vec![])
         .unwrap()
-        .with_group_manager(manager)
-        .with_traffic_router(traffic);
+        .with_group_manager_snapshot(manager)
+        .with_traffic_router_snapshot(traffic);
 
     let route = pool
         .resolve_dial_route(&pool.entries["google"])

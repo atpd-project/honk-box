@@ -15,7 +15,6 @@ use tokio::net::TcpListener;
 use crate::forwarder::DnsUpstreamPool;
 use crate::routing::DnsRouter;
 use crate::upstream_pool::UpstreamPool;
-use honk_router::Router;
 
 mod idle_retirement;
 
@@ -731,7 +730,7 @@ async fn overlapping_close_waits_for_inflight_query_drain() {
 }
 
 #[tokio::test]
-async fn query_paused_in_leaf_routing_cannot_publish_after_close() {
+async fn query_paused_in_address_lookup_cannot_publish_after_close() {
     // Given
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("listener address");
@@ -748,11 +747,18 @@ async fn query_paused_in_leaf_routing_cannot_publish_after_close() {
             .expect("response length");
         stream.write_all(&response).await.expect("response");
     });
+    let bootstrap = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bootstrap");
+    let resolver = honk_transport::bootstrap::BootstrapResolver::parse(&format!(
+        "udp://{}",
+        bootstrap.local_addr().expect("bootstrap address")
+    ));
     let pool = Arc::new(
-        UpstreamPool::new(
+        UpstreamPool::new_with_proxy_and_bootstrap(
             &[DnsUpstream {
                 name: "tcp".to_string(),
-                address: address.to_string(),
+                address: format!("paused.test:{}", address.port()),
                 protocol: DnsProtocol::Tcp,
                 tls_server_name: None,
                 outbound: None,
@@ -768,31 +774,42 @@ async fn query_paused_in_leaf_routing_cannot_publish_after_close() {
                 })
                 .expect("dns router"),
             ),
+            vec![],
+            vec![],
+            resolver,
+            honk_config::dns::DnsStrategy::Ipv4Only,
         )
         .expect("pool"),
     );
-    let traffic = Arc::new(tokio::sync::RwLock::new(
-        Router::new(&[], "direct").expect("traffic router"),
-    ));
-    pool.set_traffic_router(Some(Arc::clone(&traffic)));
-    let baseline_refs = Arc::strong_count(&traffic);
-    let write_guard = traffic.write().await;
     let query_pool = Arc::clone(&pool);
     let query = tokio::spawn(async move { query_pool.query("tcp", &[0_u8; 12]).await });
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while Arc::strong_count(&traffic) == baseline_refs {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("query paused in leaf routing");
+    let mut lookup = [0_u8; 512];
+    let (length, resolver) =
+        tokio::time::timeout(Duration::from_secs(1), bootstrap.recv_from(&mut lookup))
+            .await
+            .expect("query paused in the address lookup")
+            .expect("lookup");
 
     // When
-    tokio::time::timeout(Duration::from_secs(1), pool.close())
+    let close = pool.close();
+    tokio::pin!(close);
+    assert!(
+        futures::poll!(close.as_mut()).is_pending(),
+        "close returned while an admitted query was resolving"
+    );
+    let mut answer = lookup[..length].to_vec();
+    answer[2..4].copy_from_slice(&0x8180_u16.to_be_bytes());
+    answer[6..8].copy_from_slice(&1_u16.to_be_bytes());
+    answer.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+    bootstrap
+        .send_to(&answer, resolver)
         .await
-        .expect("leaf routing must not hold a query-admission permit");
-    drop(write_guard);
-    let result = query.await.expect("query task");
+        .expect("lookup answer");
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(1), async { tokio::join!(query, close) })
+            .await
+            .expect("the answered lookup lets close finish");
+    let result = result.expect("query task");
     server.abort();
     let _ = server.await;
 

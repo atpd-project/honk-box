@@ -24,9 +24,6 @@ impl PreparedControlPlane {
     pub(crate) fn router(&self) -> &Router {
         &self.router
     }
-    pub(crate) fn dns_upstream_pool(&self) -> Arc<honk_dns::upstream_pool::UpstreamPool> {
-        Arc::clone(&self.dns_upstream_pool)
-    }
 
     pub(crate) fn prepare(
         config: Config,

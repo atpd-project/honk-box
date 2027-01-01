@@ -411,10 +411,9 @@ use std::time::Duration;
 use honk_config::dns::{DnsStrategy, DnsUpstream};
 use honk_config::node::{Group, Node};
 use honk_config::types::DnsProtocol;
-use honk_group::group::{GroupManager, SharedGroupManager};
+use honk_group::group::GroupManager;
 #[cfg(test)]
 use tokio::sync::Notify;
-use tokio::sync::RwLock as AsyncRwLock;
 
 use self::admission::AdmissionGate;
 use self::entries::{UpstreamEntry, build_entries};
@@ -482,9 +481,7 @@ pub struct UpstreamPool {
     dialer: std::sync::OnceLock<Arc<dyn honk_adapter::DnsDialer>>,
     nodes: Vec<Node>,
     groups: Vec<Group>,
-    group_manager: parking_lot::RwLock<Option<SharedGroupManager>>,
     group_manager_snapshot: parking_lot::RwLock<Option<Arc<GroupManager>>>,
-    traffic_router: parking_lot::RwLock<Option<Arc<AsyncRwLock<Router>>>>,
     traffic_router_snapshot: parking_lot::RwLock<Option<Arc<Router>>>,
     dns_query_timeout: Duration,
     dns_dial_timeout: Duration,
@@ -578,9 +575,7 @@ impl UpstreamPool {
             dialer: std::sync::OnceLock::new(),
             nodes,
             groups,
-            group_manager: parking_lot::RwLock::new(None),
             group_manager_snapshot: parking_lot::RwLock::new(None),
-            traffic_router: parking_lot::RwLock::new(None),
             traffic_router_snapshot: parking_lot::RwLock::new(None),
             dns_query_timeout: Duration::from_secs(3),
             dns_dial_timeout: Duration::from_secs(10),
@@ -720,30 +715,12 @@ impl UpstreamPool {
                 .is_some_and(|dialer| dialer.tasks_failed())
     }
 
-    pub fn set_group_manager(&self, group_manager: Option<SharedGroupManager>) {
-        *self.group_manager.write() = group_manager;
-    }
-
-    pub fn with_group_manager(self, group_manager: SharedGroupManager) -> Self {
-        *self.group_manager.write() = Some(group_manager);
-        self
-    }
-
     pub fn set_group_manager_snapshot(&self, group_manager: Arc<GroupManager>) {
         *self.group_manager_snapshot.write() = Some(group_manager);
     }
 
     pub fn with_group_manager_snapshot(self, group_manager: Arc<GroupManager>) -> Self {
         self.set_group_manager_snapshot(group_manager);
-        self
-    }
-
-    pub fn set_traffic_router(&self, router: Option<Arc<AsyncRwLock<Router>>>) {
-        *self.traffic_router.write() = router;
-    }
-
-    pub fn with_traffic_router(self, router: Arc<AsyncRwLock<Router>>) -> Self {
-        *self.traffic_router.write() = Some(router);
         self
     }
 

@@ -219,20 +219,6 @@ impl UpstreamPool {
             if group_manager.get_group_policy(outbound).is_some() {
                 return Ok(SelectedLeaf::default());
             }
-        } else if let Some(cell) = self.group_manager.read().as_ref() {
-            let group_manager = cell.read();
-            if group_manager.get_group_policy(outbound).is_some() {
-                if let Some(selected) =
-                    select_group_leaf_for_target(&group_manager, outbound, entry, target, original)?
-                {
-                    return Ok(selected);
-                }
-                debug!(
-                    "DNS outbound group '{}' has no available node (GroupManager)",
-                    outbound
-                );
-                return Ok(SelectedLeaf::default());
-            }
         }
 
         if let Some(node) = self.nodes.iter().find(|node| node.name == outbound) {
@@ -240,7 +226,7 @@ impl UpstreamPool {
         }
         // Only a GroupManager routes through an exit, so without one an exit
         // group resolves to no node rather than to its bare first member.
-        if self.group_manager.read().is_none()
+        if self.group_manager_snapshot.read().is_none()
             && let Some(group) = self.groups.iter().find(|group| group.name == outbound)
             && group.exit.is_none()
             && let Some(node) = group
@@ -349,31 +335,26 @@ impl UpstreamPool {
             auth_user: None,
             ..Default::default()
         };
+        let router = self.traffic_router_snapshot.read().clone();
+        let Some(router) = router else {
+            debug!("DNS dial leaf (no traffic router): direct");
+            return Ok(DnsDialRoute {
+                observation: crate::observe::flows::dns::outbound_evidence(
+                    "direct",
+                    crate::observe::vocab::RoutingSource::Builtin,
+                    None,
+                    None,
+                    target,
+                    Default::default(),
+                ),
+                target,
+                node: None,
+                feedback: None,
+                health: None,
+            });
+        };
         let (outbound_name, evaluation_id) =
-            if let Some(router) = self.traffic_router_snapshot.read().as_ref() {
-                crate::observe::flows::dns::route_upstream(router, &connection)
-            } else {
-                let router_cell = self.traffic_router.read().clone();
-                let Some(router) = router_cell else {
-                    debug!("DNS dial leaf (no traffic router): direct");
-                    return Ok(DnsDialRoute {
-                        observation: crate::observe::flows::dns::outbound_evidence(
-                            "direct",
-                            crate::observe::vocab::RoutingSource::Builtin,
-                            None,
-                            None,
-                            target,
-                            Default::default(),
-                        ),
-                        target,
-                        node: None,
-                        feedback: None,
-                        health: None,
-                    });
-                };
-                let router = router.read().await;
-                crate::observe::flows::dns::route_upstream(&router, &connection)
-            };
+            crate::observe::flows::dns::route_upstream(&router, &connection);
         debug!(
             "DNS dial route: {} {}:{} (host={}) l4={} → outbound '{}'",
             entry.endpoint.host,

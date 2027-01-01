@@ -461,8 +461,7 @@ impl ControlPlane {
         self.core.group_manager()
     }
 
-    /// Shared traffic router cell (same handle DNS dial uses for dae-style
-    /// "route the DNS server IP" selection).
+    /// Shared traffic router cell.
     pub fn traffic_router(&self) -> Arc<RwLock<Router>> {
         self.core.router_handle()
     }
