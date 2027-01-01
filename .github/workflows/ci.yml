@@ -27,7 +27,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.event_name == 'schedule' && format('ci-{0}-prewarm-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || (github.ref == 'refs/heads/main' && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
+  # A push is never cancelled: the next one filters only its own diff, so lanes
+  # selected by the cancelled push would not run again.
+  group: ${{ github.event_name == 'schedule' && format('ci-{0}-prewarm-{1}', github.workflow, github.run_id) || github.event_name == 'pull_request' && format('ci-{0}-{1}-{2}', github.workflow, github.event.pull_request.head.repo.full_name || github.repository, github.head_ref) || ((github.event_name == 'push' || github.ref == 'refs/heads/main') && format('ci-{0}-{1}', github.workflow, github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.repository, github.ref_name)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 
@@ -69,6 +71,9 @@ jobs:
         with:
           # The default quantifier ignores `!` exclusions once `**` matches.
           predicate-quantifier: some-with-excludes
+          # Compare a push with the commit before it. The default is the merge base with
+          # `testing`, which hides every change `testing` already has.
+          base: ${{ github.event_name == 'push' && github.ref || '' }}
           filters: |
             # Blacklist: every path triggers fast-gate code checks unless explicitly docs/metadata/non-gate workflow.
             code:
