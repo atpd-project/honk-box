@@ -1331,8 +1331,9 @@ impl MuxDriver {
         if count == 0 || self.token == 0 {
             return Ok(());
         }
-        let repair_count =
-            stripe_proactive_repairs(self.tx_loss_rate, count, count < STRIPE_MAX_PACKETS);
+        // With less than a flight left, later data cannot hide the round trip a repair takes.
+        let is_tail = count < STRIPE_MAX_PACKETS || self.pending_data.len() < self.unacked.len();
+        let repair_count = stripe_proactive_repairs(self.tx_loss_rate, count, is_tail);
         let start_idx = stripe.next_repair_idx;
         stripe.next_repair_idx = start_idx.wrapping_add(repair_count as u16);
         let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
