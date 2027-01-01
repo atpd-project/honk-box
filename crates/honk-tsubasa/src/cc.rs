@@ -406,7 +406,7 @@ impl Default for OwdRateConfig {
             min_rate_bps: 4_000_000,
             max_rate_bps: 2_000_000_000,
             min_cwnd_bytes: 128 * 1024,
-            initial_cwnd_bytes: 400 * 1024,
+            initial_cwnd_bytes: 350 * 1024,
             max_cwnd_bytes: 16 * 1024 * 1024,
             queue_delay_target: Duration::from_millis(15),
             queue_delay_drain_threshold: Duration::from_millis(30),
@@ -594,7 +594,11 @@ impl CongestionController for OwdRateController {
             let peer_dt =
                 Duration::from_micros(feedback.peer_received_at_us.saturating_sub(prev_peer_us));
             let effective_dt = local_dt.max(peer_dt);
-            if effective_dt >= Duration::from_millis(15) {
+            let rate_window = self
+                .owd
+                .srtt()
+                .clamp(Duration::from_millis(50), Duration::from_millis(150));
+            if effective_dt >= rate_window {
                 rate_window_ready = true;
                 let delta_bytes = feedback.bytes_received.saturating_sub(prev_bytes);
                 if delta_bytes > 0 {
