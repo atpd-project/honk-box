@@ -9,6 +9,8 @@ bidirectional packet loss) and benchmarks both Download (GET /16m) and Upload
 1. honk-box 4-path (paths=4, obfs=tls) <-> honk-box Inbound (2 ports, obfs=tls)
 2. honk-box 4-path (paths=4, obfs=tls) <-> official tsubasa-tun v314.03 Server
 3. official yamabiko / tsubasa-tun v314.03 baseline (obfs=tls)
+
+With --look all three go over one path under look=quic.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ HTTP_PORT = 18080
 SERVER_PORT_0 = 39900
 SERVER_PORT_1 = 39901
 SOCKS_PORT_BASE = 39920
+LOOK_SITE = "www.example.org"
 
 SMALL_BYTES = 64 * 1024
 BULK_BYTES = 16 * 1024 * 1024
@@ -307,19 +310,18 @@ def write_honk_client_config(
     socks_port: int,
     server_host: str,
     server_ports: Sequence[int],
-    paths: int = 4,
+    look: bool,
 ) -> None:
     node: dict[str, object] = {
         "tag": "tsubasa_out",
         "type": "tsubasa",
         "server": server_host,
         "server_port": server_ports[0],
-        "paths": paths,
+        "paths": 1 if look else 4,
         "password": PASSWORD,
         "fec": True,
         "streams": True,
-        "obfs": True,
-        "obfs_prefix": "tls",
+        **({"look": "quic", "sni": LOOK_SITE} if look else {"obfs": True, "obfs_prefix": "tls"}),
     }
     if len(server_ports) > 1:
         node["server_ports"] = list(server_ports)
@@ -338,14 +340,16 @@ def write_honk_client_config(
     path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
 
-def write_yamabiko_config(path: Path, socks_port: int, server_host: str, server_port: int) -> None:
+def write_yamabiko_config(path: Path, socks_port: int, server_host: str, server_port: int, look: bool) -> None:
+    obfs = "enabled = false\n" if look else 'enabled = true\nprefix = "tls"\n'
     content = (
         f'password = "{PASSWORD}"\n'
         f'exits = ["lab={server_host}:{server_port}"]\n'
         f'active = "lab"\n'
         f'mode = "proxy"\n'
         f'socks-listen = "127.0.0.1:{socks_port}"\n'
-        f"\n"
+        + (f'look = "quic"\nlook-name = "{LOOK_SITE}"\n' if look else "")
+        + f"\n"
         f"[fec]\n"
         f"enabled = true\n"
         f"\n"
@@ -354,8 +358,7 @@ def write_yamabiko_config(path: Path, socks_port: int, server_host: str, server_
         f"udp = true\n"
         f"\n"
         f"[obfs]\n"
-        f"enabled = true\n"
-        f'prefix = "tls"\n'
+        f"{obfs}"
     )
     path.write_text(content, encoding="utf-8")
 
@@ -504,6 +507,7 @@ def run_honk_vs_honk(
     upload_file: Path,
     loss_pct: float,
     max_time: float,
+    look: bool,
 ) -> ContenderResult:
     tag = f"honk_honk_{loss_pct:g}"
     socks_port = SOCKS_PORT_BASE
@@ -515,7 +519,7 @@ def run_honk_vs_honk(
     cli_log = workdir / f"{tag}_cli.log"
 
     write_honk_server_config(srv_cfg, SRV_IP, [SERVER_PORT_0, SERVER_PORT_1])
-    write_honk_client_config(cli_cfg, socks_port, SRV_IP, [SERVER_PORT_0, SERVER_PORT_1], paths=4)
+    write_honk_client_config(cli_cfg, socks_port, SRV_IP, [SERVER_PORT_0] if look else [SERVER_PORT_0, SERVER_PORT_1], look)
 
     srv_proc: subprocess.Popen[bytes] | None = None
     cli_proc: subprocess.Popen[bytes] | None = None
@@ -538,7 +542,7 @@ def run_honk_vs_honk(
             SRV_IP,
             upload_file,
             loss_pct,
-            "honk-4p -> honk-2port",
+            "honk-1p -> honk (quic)" if look else "honk-4p -> honk-2port",
             max_time,
         )
         low_thresh = 55.0 if loss_pct == 5.0 else 30.0
@@ -568,6 +572,7 @@ def run_honk_vs_official(
     upload_file: Path,
     loss_pct: float,
     max_time: float,
+    look: bool,
 ) -> ContenderResult:
     tag = f"honk_off_{loss_pct:g}"
     socks_port = SOCKS_PORT_BASE + 1
@@ -576,7 +581,7 @@ def run_honk_vs_official(
     srv_log = workdir / f"{tag}_srv.log"
     cli_log = workdir / f"{tag}_cli.log"
 
-    write_honk_client_config(cli_cfg, socks_port, SRV_IP, [SERVER_PORT_0], paths=4)
+    write_honk_client_config(cli_cfg, socks_port, SRV_IP, [SERVER_PORT_0], look)
 
     srv_env = os.environ.copy()
     srv_env["TSUBASA_PASSWORD"] = PASSWORD
@@ -616,7 +621,7 @@ def run_honk_vs_official(
             TUN_IP,
             upload_file,
             loss_pct,
-            "honk-4p -> official-v314",
+            "honk-1p -> official-v314 (quic)" if look else "honk-4p -> official-v314",
             max_time,
         )
         if res.download_mbps is None or res.upload_mbps is None:
@@ -640,6 +645,7 @@ def run_official_baseline(
     upload_file: Path,
     loss_pct: float,
     max_time: float,
+    look: bool,
 ) -> ContenderResult:
     tag = f"off_off_{loss_pct:g}"
     socks_port = SOCKS_PORT_BASE + 2
@@ -647,7 +653,7 @@ def run_official_baseline(
     srv_log = workdir / f"{tag}_srv.log"
     cli_log = workdir / f"{tag}_cli.log"
 
-    write_yamabiko_config(cli_cfg, socks_port, SRV_IP, SERVER_PORT_0)
+    write_yamabiko_config(cli_cfg, socks_port, SRV_IP, SERVER_PORT_0, look)
 
     srv_env = os.environ.copy()
     srv_env["TSUBASA_PASSWORD"] = PASSWORD
@@ -743,7 +749,7 @@ def print_summary_table(results: Sequence[ContenderResult]) -> tuple[bool, int]:
                 dl_ok = r.download_mbps is not None and r.download_mbps > base.download_mbps
                 ul_ok = r.upload_mbps is not None and r.upload_mbps > base.upload_mbps
                 gate = "PASS (>100%)" if (dl_ok and ul_ok) else "BELOW"
-                if r.contender == "honk-4p -> honk-2port":
+                if r.contender in ("honk-4p -> honk-2port", "honk-1p -> honk (quic)"):
                     checked_rows += 1
                     if not (dl_ok and ul_ok):
                         all_honk_beat = False
@@ -785,6 +791,7 @@ def parse_args() -> argparse.Namespace:
         default=12.0,
         help="Max curl transfer seconds per 16 MiB download/upload (default: 12)",
     )
+    parser.add_argument("--look", action="store_true", help="Compare over one path under look=quic")
     parser.add_argument(
         "--enforce-beat",
         action="store_true",
@@ -843,7 +850,7 @@ def main() -> int:
                 )
                 topo.apply_netem(args.rate_mbit, one_way_delay_ms, loss_pct)
 
-                r1 = run_honk_vs_honk(topo, workdir, honk_bin, upload_file, loss_pct, args.max_time)
+                r1 = run_honk_vs_honk(topo, workdir, honk_bin, upload_file, loss_pct, args.max_time, args.look)
                 print(
                     f"  [1] {r1.contender}: DL={fmt_mbps(r1.download_mbps)} Mbit/s, "
                     f"UL={fmt_mbps(r1.upload_mbps)} Mbit/s, 64k={fmt_ms(r1.latency_64k_ms)} ms",
@@ -853,7 +860,7 @@ def main() -> int:
 
                 if tsubasa_tun_bin:
                     r2 = run_honk_vs_official(
-                        topo, workdir, honk_bin, tsubasa_tun_bin, upload_file, loss_pct, args.max_time
+                        topo, workdir, honk_bin, tsubasa_tun_bin, upload_file, loss_pct, args.max_time, args.look
                     )
                     print(
                         f"  [2] {r2.contender}: DL={fmt_mbps(r2.download_mbps)} Mbit/s, "
@@ -864,7 +871,7 @@ def main() -> int:
 
                 if tsubasa_tun_bin and yamabiko_bin:
                     r3 = run_official_baseline(
-                        topo, workdir, tsubasa_tun_bin, yamabiko_bin, upload_file, loss_pct, args.max_time
+                        topo, workdir, tsubasa_tun_bin, yamabiko_bin, upload_file, loss_pct, args.max_time, args.look
                     )
                     print(
                         f"  [3] {r3.contender}: DL={fmt_mbps(r3.download_mbps)} Mbit/s, "

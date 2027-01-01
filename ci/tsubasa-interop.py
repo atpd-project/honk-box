@@ -5,16 +5,17 @@ Verifies three directions against official AFK-in-RL/tsubasa (tsubasa-tun) and
 AFK-in-RL/yamabiko (yamabiko) v314.03 binaries:
 
 1. honk-box Outbound (TsubasaHandler) <-> official tsubasa-tun v314.03 Server
-   - Both obfs=none and obfs=tls
+   - obfs=none, obfs=tls and look=quic, the last also at 10% loss with --with-netem
    - HTTP 64 KiB + 4 MiB SHA-256 integrity over SOCKS5
-   - UDP echo via honk-box SOCKS5 UDP ASSOCIATE, also of a datagram longer than a packet
+   - UDP echo via honk-box SOCKS5 UDP ASSOCIATE, without loss also of a datagram longer than a packet
 2. official yamabiko v314.03 Client <-> honk-box Inbound (TsubasaInbound)
-   - Both obfs=none and obfs=tls
+   - obfs=none, obfs=tls and look=quic, the last also at 10% loss with --with-netem
    - HTTP 64 KiB + 4 MiB SHA-256 integrity via curl --socks5-hostname
-   - UDP echo over SOCKS5, also of a datagram longer than a packet
+   - UDP echo over SOCKS5, without loss also of a datagram longer than a packet
 3. honk-box Outbound <-> honk-box Inbound under 10% bidirectional tc netem loss
    (enabled with --with-netem when running as root)
-   - 4 MiB SHA-256 download completes cleanly without stall
+   - obfs=tls and look=quic: 4 MiB SHA-256 download completes cleanly without stall
+   - UDP echo over SOCKS5
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from pathlib import Path
 from typing import Sequence
 
 PASSWORD = "honk-tsubasa-interop-v314-03-secret"
+LOOK_SITE = "www.example.org"
 
 UDP_PAYLOAD = b"tsubasa-socks5-udp-echo-v314.03"
 # Longer than a packet. Official programs drop such a one if bit 6 of its first byte is set.
@@ -331,6 +333,9 @@ def write_honk_client_config(
     elif obfs_mode == "tls":
         node["obfs"] = True
         node["obfs_prefix"] = "tls"
+    elif obfs_mode == "quic":
+        node["look"] = "quic"
+        node["sni"] = LOOK_SITE
     else:
         raise ValueError(f"unsupported obfs_mode: {obfs_mode}")
 
@@ -362,7 +367,7 @@ def write_honk_server_config(
         "fec": fec,
         "streams": True,
     }
-    if obfs_mode == "none":
+    if obfs_mode in ("none", "quic"):
         inbound["obfs_prefix"] = "none"
     elif obfs_mode == "tls":
         inbound["obfs_prefix"] = "tls"
@@ -386,12 +391,15 @@ def write_yamabiko_config(
     server_port: int,
     obfs_mode: str,
 ) -> None:
-    if obfs_mode == "none":
+    look = ""
+    if obfs_mode in ("none", "quic"):
         obfs_section = "[obfs]\nenabled = false\n"
     elif obfs_mode == "tls":
         obfs_section = '[obfs]\nenabled = true\nprefix = "tls"\n'
     else:
         raise ValueError(f"unsupported obfs_mode: {obfs_mode}")
+    if obfs_mode == "quic":
+        look = f'look = "quic"\nlook-name = "{LOOK_SITE}"\n'
 
     content = (
         f'password = "{PASSWORD}"\n'
@@ -400,6 +408,7 @@ def write_yamabiko_config(
         f'mode = "proxy"\n'
         f'socks-listen = "127.0.0.1:{socks_port}"\n'
         f"verbose = true\n"
+        f"{look}"
         f"\n"
         f"[fec]\n"
         f"enabled = true\n"
@@ -434,12 +443,18 @@ def start_logged(
     return proc, log_file
 
 
+def modes(with_netem: bool) -> list[tuple[str, int]]:
+    """What the client has the wire look like, and the loss in percent each way."""
+    return [("none", 0), ("tls", 0), ("quic", 0), *([("quic", 10)] if with_netem else [])]
+
+
 def run_direction_1(
     workdir: Path,
     honk_bin: str,
     tsubasa_tun_bin: str,
     http_port: int,
     udp_port: int,
+    with_netem: bool,
 ) -> None:
     print("\n=== Direction 1: honk-box Outbound <-> official tsubasa-tun v314.03 Server ===", flush=True)
     server_port = 39900
@@ -474,17 +489,19 @@ def run_direction_1(
         if server_proc.poll() is not None:
             raise RuntimeError(f"tsubasa-tun exited early with code {server_proc.returncode}")
 
-        for obfs_mode in ("none", "tls"):
-            label = f"dir1[obfs={obfs_mode}]"
+        for obfs_mode, loss in modes(with_netem):
+            label = f"dir1[obfs={obfs_mode},loss={loss}%]"
             print(f"[RUN] {label}", flush=True)
-            client_cfg = workdir / f"dir1_honk_client_{obfs_mode}.json"
-            client_data = workdir / f"dir1_honk_client_data_{obfs_mode}"
-            client_log_path = workdir / f"dir1_honk_client_{obfs_mode}.log"
+            client_cfg = workdir / f"dir1_honk_client_{obfs_mode}_{loss}.json"
+            client_data = workdir / f"dir1_honk_client_data_{obfs_mode}_{loss}"
+            client_log_path = workdir / f"dir1_honk_client_{obfs_mode}_{loss}.log"
             write_honk_client_config(client_cfg, socks_port, "127.0.0.1", server_port, obfs_mode)
 
             client_proc: subprocess.Popen[bytes] | None = None
             client_log_f = None
             try:
+                if loss:
+                    apply_lo_udp_netem(server_port, loss_pct=loss)
                 client_proc, client_log_f = start_logged(
                     [honk_bin, "--data-dir", str(client_data), "--config", str(client_cfg)],
                     client_log_path,
@@ -492,13 +509,15 @@ def run_direction_1(
                 )
                 wait_tcp("127.0.0.1", socks_port, timeout=15.0)
                 verify_http_downloads(label, "127.0.0.1", socks_port, tun_ip, http_port, client_log_path)
-                for payload in (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
+                for payload in (UDP_PAYLOAD,) if loss else (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
                     verify_socks5_udp_echo(label, "127.0.0.1", socks_port, tun_ip, udp_port, payload)
             except Exception:
                 dump_log_tail(f"{label} honk-box client", client_log_path)
                 dump_log_tail(f"{label} tsubasa-tun server", server_log_path)
                 raise
             finally:
+                if loss:
+                    clear_lo_netem()
                 stop_process(client_proc)
                 if client_log_f is not None:
                     client_log_f.close()
@@ -517,21 +536,22 @@ def run_direction_2(
     yamabiko_bin: str,
     http_port: int,
     udp_port: int,
+    with_netem: bool,
 ) -> None:
     print("\n=== Direction 2: official yamabiko v314.03 Client <-> honk-box Inbound ===", flush=True)
     server_port = 39910
     socks_port = 39911
 
-    for obfs_mode in ("none", "tls"):
-        label = f"dir2[obfs={obfs_mode}]"
+    for obfs_mode, loss in modes(with_netem):
+        label = f"dir2[obfs={obfs_mode},loss={loss}%]"
         print(f"[RUN] {label}", flush=True)
-        server_cfg = workdir / f"dir2_honk_server_{obfs_mode}.json"
-        server_data = workdir / f"dir2_honk_server_data_{obfs_mode}"
-        server_log_path = workdir / f"dir2_honk_server_{obfs_mode}.log"
+        server_cfg = workdir / f"dir2_honk_server_{obfs_mode}_{loss}.json"
+        server_data = workdir / f"dir2_honk_server_data_{obfs_mode}_{loss}"
+        server_log_path = workdir / f"dir2_honk_server_{obfs_mode}_{loss}.log"
         write_honk_server_config(server_cfg, server_port, obfs_mode)
 
-        client_cfg = workdir / f"dir2_yamabiko_{obfs_mode}.toml"
-        client_log_path = workdir / f"dir2_yamabiko_{obfs_mode}.log"
+        client_cfg = workdir / f"dir2_yamabiko_{obfs_mode}_{loss}.toml"
+        client_log_path = workdir / f"dir2_yamabiko_{obfs_mode}_{loss}.log"
         write_yamabiko_config(client_cfg, socks_port, server_port, obfs_mode)
 
         server_proc: subprocess.Popen[bytes] | None = None
@@ -539,6 +559,8 @@ def run_direction_2(
         server_log_f = None
         client_log_f = None
         try:
+            if loss:
+                apply_lo_udp_netem(server_port, loss_pct=loss)
             server_proc, server_log_f = start_logged(
                 [honk_bin, "--data-dir", str(server_data), "--config", str(server_cfg)],
                 server_log_path,
@@ -554,13 +576,15 @@ def run_direction_2(
             )
             wait_tcp("127.0.0.1", socks_port, timeout=15.0)
             verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, server_log_path)
-            for payload in (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
+            for payload in (UDP_PAYLOAD,) if loss else (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
                 verify_socks5_udp_echo(label, "127.0.0.1", socks_port, "127.0.0.1", udp_port, payload)
         except Exception:
             dump_log_tail(f"{label} honk-box server", server_log_path)
             dump_log_tail(f"{label} yamabiko client", client_log_path)
             raise
         finally:
+            if loss:
+                clear_lo_netem()
             stop_process(client_proc)
             stop_process(server_proc)
             if client_log_f is not None:
@@ -616,6 +640,8 @@ def run_direction_3(
     workdir: Path,
     honk_bin: str,
     http_port: int,
+    udp_port: int,
+    obfs_mode: str,
     with_netem: bool,
 ) -> None:
     print("\n=== Direction 3: honk-box Outbound <-> honk-box Inbound (10% bidirectional tc netem loss) ===", flush=True)
@@ -629,17 +655,17 @@ def run_direction_3(
 
     server_port = 39920
     socks_port = 39921
-    label = "dir3[honk<->honk,obfs=tls,loss=10%]"
+    label = f"dir3[honk<->honk,obfs={obfs_mode},loss=10%]"
 
-    server_cfg = workdir / "dir3_honk_server.json"
-    server_data = workdir / "dir3_honk_server_data"
-    server_log_path = workdir / "dir3_honk_server.log"
-    write_honk_server_config(server_cfg, server_port, "tls", fec=True)
+    server_cfg = workdir / f"dir3_honk_server_{obfs_mode}.json"
+    server_data = workdir / f"dir3_honk_server_data_{obfs_mode}"
+    server_log_path = workdir / f"dir3_honk_server_{obfs_mode}.log"
+    write_honk_server_config(server_cfg, server_port, obfs_mode, fec=True)
 
-    client_cfg = workdir / "dir3_honk_client.json"
-    client_data = workdir / "dir3_honk_client_data"
-    client_log_path = workdir / "dir3_honk_client.log"
-    write_honk_client_config(client_cfg, socks_port, "127.0.0.1", server_port, "tls", fec=True)
+    client_cfg = workdir / f"dir3_honk_client_{obfs_mode}.json"
+    client_data = workdir / f"dir3_honk_client_data_{obfs_mode}"
+    client_log_path = workdir / f"dir3_honk_client_{obfs_mode}.log"
+    write_honk_client_config(client_cfg, socks_port, "127.0.0.1", server_port, obfs_mode, fec=True)
 
     server_proc: subprocess.Popen[bytes] | None = None
     client_proc: subprocess.Popen[bytes] | None = None
@@ -665,6 +691,7 @@ def run_direction_3(
         )
         wait_tcp("127.0.0.1", socks_port, timeout=15.0)
         verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, client_log_path, timeout=60, check_64k=False)
+        verify_socks5_udp_echo(label, "127.0.0.1", socks_port, "127.0.0.1", udp_port)
     except Exception:
         dump_log_tail(f"{label} honk-box server", server_log_path)
         dump_log_tail(f"{label} honk-box client", client_log_path)
@@ -687,7 +714,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--with-netem",
         action="store_true",
-        help="Run Direction 3 (honk <-> honk under 10%% bidirectional tc netem loss; requires root)",
+        help="Also run the checks under 10%% bidirectional tc netem loss, Direction 3 among them; requires root",
     )
     return parser.parse_args()
 
@@ -716,9 +743,10 @@ def main() -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="tsubasa-interop-") as tmp:
             workdir = Path(tmp)
-            run_direction_1(workdir, args.honk, args.tsubasa_tun, http_port, udp_echo.port)
-            run_direction_2(workdir, args.honk, args.yamabiko, http_port, udp_echo.port)
-            run_direction_3(workdir, args.honk, http_port, args.with_netem)
+            run_direction_1(workdir, args.honk, args.tsubasa_tun, http_port, udp_echo.port, args.with_netem)
+            run_direction_2(workdir, args.honk, args.yamabiko, http_port, udp_echo.port, args.with_netem)
+            for obfs_mode in ("tls", "quic"):
+                run_direction_3(workdir, args.honk, http_port, udp_echo.port, obfs_mode, args.with_netem)
     finally:
         udp_echo.close()
         http_server.shutdown()
