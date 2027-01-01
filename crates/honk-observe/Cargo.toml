@@ -1,0 +1,32 @@
+[package]
+name = "honk-observe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Standalone flow, rule-evaluation, catalog-identity, and wire-vocabulary observation primitives"
+
+[lib]
+name = "honk_observe"
+path = "src/lib.rs"
+
+[features]
+default = []
+inspect = ["honk-router/native_api"]
+native_api = ["inspect", "honk-transport/flow_observation"]
+test_support = []
+
+[dependencies]
+honk-config.workspace = true
+honk-router.workspace = true
+honk-transport.workspace = true
+jiff.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

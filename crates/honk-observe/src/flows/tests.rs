@@ -1,6 +1,6 @@
 use super::record::{FlowError, OutboundAttempt, Selection};
 use super::*;
-use crate::observe::TestEvents;
+use crate::TestEvents;
 use honk_config::types::DialMode;
 
 mod evidence;
@@ -57,40 +57,37 @@ fn count(hub: &TestEvents, kind: &str) -> usize {
 #[test]
 fn pinned_pages_survive_mutation_and_bind_all_filters() {
     let store = store();
-    let old = begin(&store, crate::observe::vocab::Network::Tcp);
+    let old = begin(&store, crate::vocab::Network::Tcp);
     old.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "ready",
-        crate::observe::vocab::ConnectionMilestone::TransportReady,
+        crate::vocab::ConnectionMilestone::TransportReady,
         None,
     );
-    let ignored = begin(&store, crate::observe::vocab::Network::Udp);
+    let ignored = begin(&store, crate::vocab::Network::Udp);
     ignored.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "ready",
-        crate::observe::vocab::ConnectionMilestone::TransportReady,
+        crate::vocab::ConnectionMilestone::TransportReady,
         None,
     );
-    let recent = begin(&store, crate::observe::vocab::Network::Tcp);
+    let recent = begin(&store, crate::vocab::Network::Tcp);
     recent.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "ready",
-        crate::observe::vocab::ConnectionMilestone::TransportReady,
+        crate::vocab::ConnectionMilestone::TransportReady,
         None,
     );
     let query = filters("tcp", "active", true, 1);
     let first = store.page(query.clone(), None).unwrap();
     assert_eq!(first["flows"][0]["id"], recent.id());
     let cursor = first["next_cursor"].as_str().unwrap();
-    old.finish(
-        crate::observe::vocab::ConnectionState::Closed,
-        "relay_finished",
-    );
-    let newcomer = begin(&store, crate::observe::vocab::Network::Tcp);
+    old.finish(crate::vocab::ConnectionState::Closed, "relay_finished");
+    let newcomer = begin(&store, crate::vocab::Network::Tcp);
     newcomer.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "ready",
-        crate::observe::vocab::ConnectionMilestone::TransportReady,
+        crate::vocab::ConnectionMilestone::TransportReady,
         None,
     );
     let second = store.page(query.clone(), Some(cursor)).unwrap();

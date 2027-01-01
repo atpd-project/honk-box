@@ -3,11 +3,11 @@ use super::*;
 #[test]
 fn completeness_tracks_captured_frontier_and_sticky_loss_not_lifecycle_or_population() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     flow.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "transport_ready",
-        crate::observe::vocab::ConnectionMilestone::TransportReady,
+        crate::vocab::ConnectionMilestone::TransportReady,
         None,
     );
     let page = store.page(filters("tcp", "all", true, 100), None).unwrap();
@@ -19,12 +19,9 @@ fn completeness_tracks_captured_frontier_and_sticky_loss_not_lifecycle_or_popula
     assert_eq!(page["flows"][0]["trace_status"], "complete");
     assert!(detail["ended_at"].is_null());
 
-    flow.mark_gap(honk_outbound::runtime::flow_observation::GapReason::NotInstrumented);
+    flow.mark_gap(honk_transport::flow_observation::GapReason::NotInstrumented);
     flow.step(Some(7), dial_mode());
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Closed,
-        "relay_finished",
-    );
+    flow.finish(crate::vocab::ConnectionState::Closed, "relay_finished");
     let changed = store.get(flow.id()).unwrap();
     let next = store.page(filters("tcp", "all", false, 100), None).unwrap();
     assert_eq!(changed["state"], "closed");
@@ -38,17 +35,14 @@ fn completeness_tracks_captured_frontier_and_sticky_loss_not_lifecycle_or_popula
 #[test]
 fn rejected_source_writes_never_authorize_causal_references() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Udp);
+    let flow = begin(&store, crate::vocab::Network::Udp);
     assert!(store.record_step(flow.id(), Some(1), dial_mode()));
     assert!(!store.record_step("foreign-flow", Some(1), dial_mode()));
     for _ in 0..MAX_STEPS {
         flow.step(None, dial_mode());
     }
     assert!(!store.record_step(flow.id(), Some(1), dial_mode()));
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Failed,
-        "capture_lost",
-    );
+    flow.finish(crate::vocab::ConnectionState::Failed, "capture_lost");
     assert!(!store.record_step(flow.id(), Some(1), dial_mode()));
     let detail = store.get(flow.id()).unwrap();
     assert!(
@@ -62,24 +56,21 @@ fn rejected_source_writes_never_authorize_causal_references() {
 #[test]
 fn reply_evidence_survives_later_send_bookkeeping_and_terminal_publication() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Udp);
+    let flow = begin(&store, crate::vocab::Network::Udp);
     assert!(flow.first_reply());
     flow.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "reply_received",
-        crate::observe::vocab::ConnectionMilestone::FirstReply,
+        crate::vocab::ConnectionMilestone::FirstReply,
         Some(true),
     );
     flow.transition(
-        crate::observe::vocab::ConnectionState::Active,
+        crate::vocab::ConnectionState::Active,
         "send_completed",
-        crate::observe::vocab::ConnectionMilestone::TargetRequestSent,
+        crate::vocab::ConnectionMilestone::TargetRequestSent,
         Some(false),
     );
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Closed,
-        "idle_after_reply",
-    );
+    flow.finish(crate::vocab::ConnectionState::Closed, "idle_after_reply");
     let detail = store.get(flow.id()).unwrap();
     for step in detail["trace"]["steps"].as_array().unwrap().iter().skip(1) {
         assert_eq!(step["data"]["reply_received"], true);
@@ -88,17 +79,17 @@ fn reply_evidence_survives_later_send_bookkeeping_and_terminal_publication() {
 
 #[test]
 fn observer_identity_cannot_be_rebound_to_another_retained_flow() {
-    use honk_outbound::runtime::flow_observation::FlowEvent;
+    use honk_transport::flow_observation::FlowEvent;
     let store = store();
-    let first = Arc::new(begin(&store, crate::observe::vocab::Network::Tcp));
-    let second = begin(&store, crate::observe::vocab::Network::Tcp);
+    let first = Arc::new(begin(&store, crate::vocab::Network::Tcp));
+    let second = begin(&store, crate::vocab::Network::Tcp);
     let before_first = store.get(first.id()).unwrap();
     let before_second = store.get(second.id()).unwrap();
     let observer = first.observer(1, None, "dial_target").unwrap();
     let mut context = observer.context();
     context.flow_id = second.id().parse().unwrap();
     observer.with_context(context).publish(FlowEvent::Gap(
-        honk_outbound::runtime::flow_observation::GapReason::NotInstrumented,
+        honk_transport::flow_observation::GapReason::NotInstrumented,
     ));
     assert_eq!(store.get(first.id()).unwrap(), before_first);
     assert_eq!(store.get(second.id()).unwrap(), before_second);
@@ -106,9 +97,9 @@ fn observer_identity_cannot_be_rebound_to_another_retained_flow() {
 
 #[test]
 fn physical_dns_attempt_without_its_lookup_cannot_claim_complete_evidence() {
-    use honk_outbound::runtime::flow_observation::FlowEvent;
+    use honk_transport::flow_observation::FlowEvent;
     let store = store();
-    let flow = Arc::new(begin(&store, crate::observe::vocab::Network::Tcp));
+    let flow = Arc::new(begin(&store, crate::vocab::Network::Tcp));
     let observer = flow.observer(1, None, "proxy_server").unwrap();
     let mut context = observer.context();
     context.lookup_id = Some(Uuid::new_v4());
@@ -117,9 +108,8 @@ fn physical_dns_attempt_without_its_lookup_cannot_claim_complete_evidence() {
         .publish(FlowEvent::Transport {
             attempt_id: Uuid::new_v4(),
             server_addr: Some("127.0.0.1:53".parse().unwrap()),
-            status: honk_outbound::runtime::flow_observation::TransportStatus::Started,
-            resolution_location:
-                honk_outbound::runtime::flow_observation::ResolutionLocation::Unknown,
+            status: honk_transport::flow_observation::TransportStatus::Started,
+            resolution_location: honk_transport::flow_observation::ResolutionLocation::Unknown,
             error: None,
         });
     let detail = store.get(flow.id()).unwrap();
@@ -130,31 +120,26 @@ fn physical_dns_attempt_without_its_lookup_cannot_claim_complete_evidence() {
 #[test]
 fn a_userspace_evaluation_is_recomputed_evidence_on_the_wire() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     flow.routed(
         "group",
         Some("gen:0:rule:0"),
         Some("dip(<redacted>)"),
-        crate::observe::vocab::RoutingSource::Evaluation,
+        crate::vocab::RoutingSource::Evaluation,
     );
     let detail = store.get(flow.id()).unwrap();
     assert_eq!(detail["rule_id"], "gen:0:rule:0");
     assert_eq!(detail["rule_source"], "recomputed");
     // No traffic-route step carries this rule, so its generation is unknown.
     assert_eq!(detail.get("rule_generation_id"), Some(&Value::Null));
-    flow.routed(
-        "group",
-        None,
-        None,
-        crate::observe::vocab::RoutingSource::Forced,
-    );
+    flow.routed("group", None, None, crate::vocab::RoutingSource::Forced);
     assert_eq!(store.get(flow.id()).unwrap()["rule_source"], "unknown");
 }
 
 #[test]
 fn trace_bounds_keep_terminal_state_and_explicit_loss_without_private_errors() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     let mut unsafe_data = dial_mode();
     if let StepData::DialMode { domain, .. } = &mut unsafe_data {
         *domain = Some("https://operator:credential@example.test".into());
@@ -163,10 +148,7 @@ fn trace_bounds_keep_terminal_state_and_explicit_loss_without_private_errors() {
     for _ in 0..MAX_STEPS + 10 {
         flow.step(Some(1), dial_mode());
     }
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Failed,
-        "dial_failed",
-    );
+    flow.finish(crate::vocab::ConnectionState::Failed, "dial_failed");
     let detail = store.get(flow.id()).unwrap();
     assert_eq!(detail["state"], "failed");
     assert!(detail["ended_at"].is_string());
@@ -185,13 +167,13 @@ fn trace_bounds_keep_terminal_state_and_explicit_loss_without_private_errors() {
 #[test]
 fn unsafe_causal_identity_drops_step_without_losing_the_terminal_outcome() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Udp);
+    let flow = begin(&store, crate::vocab::Network::Udp);
     flow.step(
         None,
         StepData::Connection {
-            state: crate::observe::vocab::ConnectionState::Dialing,
+            state: crate::vocab::ConnectionState::Dialing,
             reason: "transport_failed",
-            milestone: crate::observe::vocab::ConnectionMilestone::Unknown,
+            milestone: crate::vocab::ConnectionMilestone::Unknown,
             attempt_id: Some("https://operator:credential@example.test/private".into()),
             reply_received: None,
             error: Some(FlowError::UdpPrepareFailed),
@@ -200,10 +182,7 @@ fn unsafe_causal_identity_drops_step_without_losing_the_terminal_outcome() {
             server_addr: None,
         },
     );
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Failed,
-        "transport_failed",
-    );
+    flow.finish(crate::vocab::ConnectionState::Failed, "transport_failed");
     let detail = store.get(flow.id()).unwrap();
     assert_eq!(detail["trace"]["steps"].as_array().unwrap().len(), 2);
     assert_eq!(detail["state"], "failed");
@@ -220,7 +199,7 @@ fn fixed_error_codes_and_safe_addresses_do_not_invent_input_provenance() {
     let store = store();
     let flow = store
         .begin(
-            crate::observe::vocab::Network::Udp,
+            crate::vocab::Network::Udp,
             "[::1]:31000".parse().unwrap(),
             "[2001:db8::1]:443".parse().unwrap(),
         )
@@ -231,7 +210,7 @@ fn fixed_error_codes_and_safe_addresses_do_not_invent_input_provenance() {
     assert_eq!(detail["input"]["pid"], 42);
     flow.update_input(
         Some("secret.example.test"),
-        Some(crate::observe::vocab::DomainSource::QuicSni),
+        Some(crate::vocab::DomainSource::QuicSni),
         Some("client"),
         Some(42),
         None,
@@ -241,9 +220,9 @@ fn fixed_error_codes_and_safe_addresses_do_not_invent_input_provenance() {
     flow.step(
         None,
         StepData::Connection {
-            state: crate::observe::vocab::ConnectionState::Dialing,
+            state: crate::vocab::ConnectionState::Dialing,
             reason: "transport_failed",
-            milestone: crate::observe::vocab::ConnectionMilestone::Unknown,
+            milestone: crate::vocab::ConnectionMilestone::Unknown,
             attempt_id: Some("attempt-1".into()),
             reply_received: None,
             error: Some(FlowError::UdpPrepareFailed),
@@ -273,10 +252,10 @@ fn fixed_error_codes_and_safe_addresses_do_not_invent_input_provenance() {
 #[test]
 fn optional_display_redaction_preserves_attempt_transitions_and_selection_ids() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     for status in [
-        honk_outbound::runtime::flow_observation::TransportStatus::Started,
-        honk_outbound::runtime::flow_observation::TransportStatus::Succeeded,
+        honk_transport::flow_observation::TransportStatus::Started,
+        honk_transport::flow_observation::TransportStatus::Succeeded,
     ] {
         flow.step(
             Some(1),
@@ -289,7 +268,7 @@ fn optional_display_redaction_preserves_attempt_transitions_and_selection_ids() 
                     lookup_id: None,
                     kind: "leaf",
                     evaluation_id: Some("evaluation-1".into()),
-                    routing_source: crate::observe::vocab::RoutingSource::Evaluation,
+                    routing_source: crate::vocab::RoutingSource::Evaluation,
                     routed_outbound: Some("Group/Proxy".into()),
                     effective_outbound: Some("Group/Proxy".into()),
                     mode_override: "none",
@@ -310,7 +289,7 @@ fn optional_display_redaction_preserves_attempt_transitions_and_selection_ids() 
                     dial_ip: Some("127.0.0.2".parse().unwrap()),
                     server_addr: None,
                     resolution_location:
-                        honk_outbound::runtime::flow_observation::ResolutionLocation::OriginalIp,
+                        honk_transport::flow_observation::ResolutionLocation::OriginalIp,
                 },
             },
         );
@@ -334,9 +313,9 @@ fn optional_display_redaction_preserves_attempt_transitions_and_selection_ids() 
 
 #[test]
 fn captured_url_rule_values_survive_summary_updates_and_new_router_generations() {
-    use crate::observe::rules::{RuleCondition, RuleEvaluation};
+    use crate::rules::{RuleCondition, RuleEvaluation};
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     let expression = r#"pname("/usr/bin/user@host") && domain(regex: "https://example.test/path")"#;
     let id = "instance:7:rule:0";
     flow.step(
@@ -344,7 +323,7 @@ fn captured_url_rule_values_survive_summary_updates_and_new_router_generations()
         StepData::Route {
             evaluation_id: "evaluation-7".into(),
             chain: "traffic",
-            plane: crate::observe::vocab::Plane::Userspace,
+            plane: crate::vocab::Plane::Userspace,
             rule_id: Some(id.into()),
             outbound: Some("group/name@host".into()),
             must: None,
@@ -384,7 +363,7 @@ fn captured_url_rule_values_survive_summary_updates_and_new_router_generations()
         "group/name@host",
         Some(id),
         Some("domain(<redacted>)"),
-        crate::observe::vocab::RoutingSource::Evaluation,
+        crate::vocab::RoutingSource::Evaluation,
     );
     let before = store.get(flow.id()).unwrap();
     assert_eq!(before["rule_expression"], expression);
@@ -392,12 +371,12 @@ fn captured_url_rule_values_survive_summary_updates_and_new_router_generations()
         before["rule_generation_id"],
         format!("{}:7", store.instance_id)
     );
-    let later = begin(&store, crate::observe::vocab::Network::Tcp);
+    let later = begin(&store, crate::vocab::Network::Tcp);
     later.routed(
         "new",
         Some("instance:8:rule:0"),
         Some("pname(\"new\")"),
-        crate::observe::vocab::RoutingSource::Evaluation,
+        crate::vocab::RoutingSource::Evaluation,
     );
     assert_eq!(store.get(flow.id()).unwrap(), before);
     assert_eq!(
@@ -410,17 +389,14 @@ fn captured_url_rule_values_survive_summary_updates_and_new_router_generations()
 #[test]
 fn oversized_utf8_display_is_explicit_capture_loss() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     let oversized = "界".repeat(MAX_TEXT / 3 + 1);
     let mut data = dial_mode();
     if let StepData::DialMode { domain, .. } = &mut data {
         *domain = Some(oversized.clone());
     }
     flow.step(Some(1), data);
-    flow.finish(
-        crate::observe::vocab::ConnectionState::Closed,
-        "relay_finished",
-    );
+    flow.finish(crate::vocab::ConnectionState::Closed, "relay_finished");
     let detail = store.get(flow.id()).unwrap();
     assert_eq!(detail["trace_status"], "partial");
     assert!(
@@ -436,13 +412,13 @@ fn oversized_utf8_display_is_explicit_capture_loss() {
 #[test]
 fn rendered_rule_text_is_not_interpreted_as_an_internal_placeholder() {
     let store = store();
-    let flow = begin(&store, crate::observe::vocab::Network::Tcp);
+    let flow = begin(&store, crate::vocab::Network::Tcp);
     let expression = "pname(unavailable without matcher)";
     flow.routed(
         "direct",
         Some("instance:1:rule:0"),
         Some(expression),
-        crate::observe::vocab::RoutingSource::Evaluation,
+        crate::vocab::RoutingSource::Evaluation,
     );
     assert_eq!(store.get(flow.id()).unwrap()["rule_expression"], expression);
 }

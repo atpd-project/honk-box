@@ -16,6 +16,7 @@ members = [
     "crates/honk-endpoint",
     "crates/honk-platform",
     "crates/honk-router",
+    "crates/honk-observe",
     "crates/honk-dns",
     "crates/honk-ebpf-runtime",
     "crates/honk-provider",
@@ -60,6 +61,7 @@ honk-mcp = { path = "crates/honk-mcp" }
 honk-netstack = { path = "crates/honk-netstack" }
 honk-tun = { path = "crates/honk-tun" }
 honk-nfqueue = { path = "crates/honk-nfqueue" }
+honk-observe = { path = "crates/honk-observe" }
 honk-outbound = { path = "crates/honk-outbound" }
 honk-platform = { path = "crates/honk-platform" }
 honk-proto-anytls = { version = "0.0.13", path = "crates/protocol/honk-proto-anytls" }
@@ -279,6 +281,7 @@ honk-endpoint = { opt-level = "z" }
 honk-mcp = { opt-level = "z" }
 honk-native-api = { opt-level = "z" }
 honk-nfqueue = { opt-level = "z" }
+honk-observe = { opt-level = "z" }
 honk-platform = { opt-level = "z" }
 honk-service = { opt-level = "z" }
 honk-tailscale = { opt-level = "z" }
@@ -370,6 +373,7 @@ honk-group = { opt-level = 3 }
 honk-mcp = { opt-level = 3 }
 honk-native-api = { opt-level = 3 }
 honk-nfqueue = { opt-level = 3 }
+honk-observe = { opt-level = 3 }
 honk-platform = { opt-level = 3 }
 honk-provider = { opt-level = 3 }
 honk-router = { opt-level = 3 }
