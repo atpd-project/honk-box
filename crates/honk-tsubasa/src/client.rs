@@ -235,6 +235,7 @@ async fn send_on_path(
     wire: Vec<u8>,
     counter: u64,
     path_mgr: &mut PathManager,
+    app_limited: bool,
     now: Instant,
 ) {
     slot.last_tx_counter = counter;
@@ -246,7 +247,7 @@ async fn send_on_path(
             counter,
             bytes: len,
             sent_at: now,
-            app_limited: false,
+            app_limited,
         },
     );
 }
@@ -451,6 +452,7 @@ async fn run_client_session(
                                                     ka,
                                                     counter,
                                                     &mut path_mgr,
+                                                    !mux.has_pending_data(),
                                                     now,
                                                 )
                                                 .await;
@@ -501,6 +503,7 @@ async fn run_client_session(
                                                     reply_wire,
                                                     counter,
                                                     &mut path_mgr,
+                                                    !mux.has_pending_data(),
                                                     now,
                                                 )
                                                 .await;
@@ -642,7 +645,16 @@ async fn run_client_session(
                             && let Ok((ka, counter)) =
                                 link.build_keepalive_on_path(idx as u8, true)
                         {
-                            send_on_path(slot, pid, ka, counter, &mut path_mgr, now).await;
+                            send_on_path(
+                                slot,
+                                pid,
+                                ka,
+                                counter,
+                                &mut path_mgr,
+                                !mux.has_pending_data(),
+                                now,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -651,7 +663,16 @@ async fn run_client_session(
                     if let Some(slot) = paths[0].as_mut()
                         && let Ok((ka, counter)) = link.build_keepalive_on_path(0, false)
                     {
-                        send_on_path(slot, PathId(0), ka, counter, &mut path_mgr, now).await;
+                        send_on_path(
+                            slot,
+                            PathId(0),
+                            ka,
+                            counter,
+                            &mut path_mgr,
+                            !mux.has_pending_data(),
+                            now,
+                        )
+                        .await;
                     }
                 }
                 if link.is_ready() && last_stats_log.elapsed() >= Duration::from_secs(2) {
@@ -719,8 +740,16 @@ async fn run_client_session(
                                 if let Ok((wire, counter)) =
                                     link.build_keepalive_on_path(idx as u8, true)
                                 {
-                                    send_on_path(&mut slot, pid, wire, counter, &mut path_mgr, now)
-                                        .await;
+                                    send_on_path(
+                                        &mut slot,
+                                        pid,
+                                        wire,
+                                        counter,
+                                        &mut path_mgr,
+                                        !mux.has_pending_data(),
+                                        now,
+                                    )
+                                    .await;
                                 }
                                 paths[idx] = Some(slot);
                             }
@@ -765,7 +794,16 @@ async fn run_client_session(
                             if let Some(slot) = paths[tx_idx].as_mut()
                                 && let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, out_pkt)
                             {
-                                send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                                send_on_path(
+                                    slot,
+                                    pid,
+                                    wire,
+                                    counter,
+                                    &mut path_mgr,
+                                    !mux.has_pending_data(),
+                                    now,
+                                )
+                                .await;
                             }
                         }
                     }
@@ -790,7 +828,16 @@ async fn run_client_session(
                         && let Ok((wire, counter)) =
                             link.seal_outer_on_path(pid.0, OuterPacket::new(repair_frame))
                     {
-                        send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                        send_on_path(
+                            slot,
+                            pid,
+                            wire,
+                            counter,
+                            &mut path_mgr,
+                            !mux.has_pending_data(),
+                            now,
+                        )
+                        .await;
                     }
                 }
             }
@@ -810,7 +857,16 @@ async fn run_client_session(
                 if let Some(slot) = paths[tx_idx].as_mut()
                     && let Ok(Some((wire, counter))) = link.poll_standalone_report_on_path(pid.0)
                 {
-                    send_on_path(slot, pid, wire, counter, &mut path_mgr, now).await;
+                    send_on_path(
+                        slot,
+                        pid,
+                        wire,
+                        counter,
+                        &mut path_mgr,
+                        !mux.has_pending_data(),
+                        now,
+                    )
+                    .await;
                 }
             }
         }
