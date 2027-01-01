@@ -813,6 +813,8 @@ impl GroupManager {
 }
 
 mod alternatives;
+#[cfg(feature = "flow_observation")]
+pub mod catalog;
 mod exit;
 mod filter;
 pub mod observation;
@@ -822,7 +824,8 @@ mod score;
 mod state;
 mod target;
 
-pub use target::{DialKey, ExitCollapse, OwnedTarget, RoutedTarget, Target};
+pub use honk_config::route::{DialKey, ExitCollapse};
+pub use target::{OwnedTarget, RoutedTarget, Target};
 
 #[cfg(test)]
 mod tests;

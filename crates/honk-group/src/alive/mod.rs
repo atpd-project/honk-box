@@ -72,20 +72,11 @@ pub enum ProbeDomain {
     DataUdp = 2,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum IpVersion {
-    V4 = 0,
-    V6 = 1,
-}
+pub use honk_config::types::IpVersion;
 
 impl ProbeDomain {
     pub const fn count() -> usize {
         3
-    }
-}
-impl IpVersion {
-    pub const fn count() -> usize {
-        2
     }
 }
 

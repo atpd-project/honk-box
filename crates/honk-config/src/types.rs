@@ -1,5 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+/// The address family of a dial target, and of the health evidence for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IpVersion {
+    V4 = 0,
+    V6 = 1,
+}
+
+impl IpVersion {
+    pub const fn count() -> usize {
+        2
+    }
+}
+
 /// Supported proxy node protocols.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]

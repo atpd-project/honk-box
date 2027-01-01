@@ -8,12 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 
-/// Timing captured at the successful exchange, before retries or cleanup.
-#[derive(Debug, Clone, Copy)]
-pub struct ProbeMeasurement {
-    pub latency: Duration,
-    pub observed_at: SystemTime,
-}
+pub use honk_adapter::selection::ProbeMeasurement;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

@@ -65,8 +65,8 @@ pub mod flows {
     pub mod dns {
         use std::net::{IpAddr, SocketAddr};
 
-        use honk_config::node::Node;
-        use honk_group::{alive::IpVersion, group::observation::SelectionObservation};
+        use honk_adapter::selection::SelectionObservation;
+        use honk_config::{node::Node, types::IpVersion};
 
         use super::record::OutboundAttempt;
         use crate::{

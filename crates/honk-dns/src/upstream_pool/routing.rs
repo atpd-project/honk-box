@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use honk_adapter::PacketRejection;
 use honk_config::node::Node;
-use honk_config::types::{DnsProtocol, NodeProtocol};
-use honk_group::alive::{IpVersion, ProbeDomain, RouteHealthRevision};
+use honk_config::types::{DnsProtocol, IpVersion, NodeProtocol};
+use honk_group::alive::{ProbeDomain, RouteHealthRevision};
 use honk_group::group::GroupManager;
 use honk_group::group::{
     OwnedTarget, ScoreAttempt, ScoreContinuation, ScoreSelectionContext, ScoreTarget,

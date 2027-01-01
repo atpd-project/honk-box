@@ -4,7 +4,7 @@
 //! and copy routes but never build a key from their parts, so the identity
 //! can change without touching them.
 
-use crate::node::MAX_CHAIN_HOPS;
+use crate::node::{MAX_CHAIN_HOPS, Node};
 use uuid::Uuid;
 
 /// What a runtime-pinned dial goes through: a node of the generation, or a
@@ -13,6 +13,64 @@ use uuid::Uuid;
 pub enum DialRef<'a> {
     Node(Uuid),
     Route(&'a Route),
+}
+
+/// A single physical exit still has a distinct route-health role even when it is the selected leaf.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum ExitCollapse {
+    #[default]
+    None,
+    Member,
+    Direct,
+}
+
+/// Identity of a dial within one plan: a node dialed as itself and the same
+/// node as a route's leaf are different entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DialKey {
+    Node(Uuid),
+    Route(Route),
+}
+
+impl DialKey {
+    /// Every node the dial goes through, entry first.
+    pub fn hops(&self) -> &[Uuid] {
+        match self {
+            Self::Node(id) => std::slice::from_ref(id),
+            Self::Route(route) => route.hops(),
+        }
+    }
+
+    pub fn success_owner(&self) -> Uuid {
+        match self {
+            Self::Node(id) => *id,
+            Self::Route(route) => route.exit(),
+        }
+    }
+
+    /// In addition to the exit, a response proves the logical chain leaf and distinct inner exits.
+    pub fn proven(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let exit = self.success_owner();
+        let (leaf, inner) = match self {
+            Self::Route(route) => {
+                let last = route.hops().len() - 1;
+                let leaf = (route.leaf_hops() != 0 && route.leaf() != exit).then_some(route.leaf());
+                (leaf, &route.hops()[route.leaf_hops().min(last)..last])
+            }
+            Self::Node(_) => (None, &[][..]),
+        };
+        leaf.into_iter()
+            .chain(inner.iter().enumerate().filter_map(move |(index, &id)| {
+                (id != exit && Some(id) != leaf && !inner[..index].contains(&id)).then_some(id)
+            }))
+    }
+
+    pub fn of(node: &Node, route: Option<&Route>) -> Self {
+        match route {
+            Some(route) => Self::Route(*route),
+            None => Self::Node(node.id),
+        }
+    }
 }
 
 /// The nodes a group member dials when the groups it was selected through
