@@ -7,7 +7,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use honk_config::dns::DnsStrategy;
 use honk_config::types::DnsProtocol;
-use honk_outbound::proxy::is_packet_rejection;
+use honk_transport::error::is_packet_rejection;
 use tracing::debug;
 
 use super::UpstreamPool;
@@ -51,7 +51,7 @@ fn udp_attempt_addresses(
 }
 
 fn retryable_error(error: anyhow::Error) -> anyhow::Result<anyhow::Error> {
-    if honk_outbound::proxy::is_packet_rejection(&error) {
+    if honk_transport::error::is_packet_rejection(&error) {
         Err(error)
     } else {
         Ok(error)
@@ -151,7 +151,7 @@ impl UpstreamPool {
             let _creation = tokio::time::timeout_at(deadline, entry.udp_creation[family].lock())
                 .await
                 .map_err(|_| {
-                    anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
+                    anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                         .context("UDP DNS shard creation timed out")
                 })?;
             let (cached, slot) = choose();
@@ -229,12 +229,12 @@ impl UpstreamPool {
             Ok((candidate, false))
         }
         .await?;
-        if reused && let Some(observer) = honk_outbound::runtime::flow_observation::current() {
+        if reused && let Some(observer) = honk_transport::flow_observation::current() {
             observer.publish(
-                honk_outbound::runtime::flow_observation::FlowEvent::TransportAttached {
+                honk_transport::flow_observation::FlowEvent::TransportAttached {
                     server_addr: Some(address),
                     resolution_location:
-                        honk_outbound::runtime::flow_observation::ResolutionLocation::Local,
+                        honk_transport::flow_observation::ResolutionLocation::Local,
                 },
             );
         }
@@ -398,7 +398,7 @@ impl UpstreamPool {
         deadline: tokio::time::Instant,
     ) -> (
         anyhow::Result<ResolvedCandidates>,
-        Option<honk_outbound::runtime::flow_observation::LookupSelection>,
+        Option<honk_transport::flow_observation::LookupSelection>,
     ) {
         if let Err(error) = self.ensure_open() {
             return (Err(error), None);
@@ -429,8 +429,8 @@ impl UpstreamPool {
                     deadline,
                     || self.admission.is_open(),
                     |deadline| async move {
-                        let resolve = honk_outbound::runtime::flow_observation::observe_resolution(
-                            async move {
+                        let resolve =
+                            honk_transport::flow_observation::observe_resolution(async move {
                                 match &entry.resolver {
                                     Some(server) => {
                                         self.ask_resolver(entry, server, deadline).await
@@ -442,8 +442,7 @@ impl UpstreamPool {
                                             .await
                                     }
                                 }
-                            },
-                        );
+                            });
                         crate::observe::scope_pin!(resolve);
                         crate::observe::flows::dns::scope_purpose("proxy_server", resolve).await
                     },
@@ -530,7 +529,7 @@ impl UpstreamPool {
         entry: &UpstreamEntry,
     ) -> (
         anyhow::Result<ResolvedCandidates>,
-        Option<honk_outbound::runtime::flow_observation::LookupSelection>,
+        Option<honk_transport::flow_observation::LookupSelection>,
     ) {
         self.resolve_observed_addrs_until(
             entry,
@@ -805,7 +804,7 @@ impl UpstreamPool {
         {
             Ok(response) => Ok(response),
             Err(error) => {
-                if !honk_outbound::proxy::is_packet_rejection(&error) {
+                if !honk_transport::error::is_packet_rejection(&error) {
                     entry.mark_dirty_on_all_failed(
                         resolved.cache_generation,
                         tokio::time::Instant::now(),

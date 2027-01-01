@@ -59,7 +59,7 @@ fn packet_score_failure(
 }
 
 fn should_retry(error: &anyhow::Error) -> bool {
-    !honk_outbound::proxy::is_packet_rejection(error)
+    !honk_transport::error::is_packet_rejection(error)
         && !error.chain().any(|cause| {
             cause.is::<super::doh_message::DeterministicResponse>()
                 || cause.is::<super::body::DnsMessageTooLarge>()
@@ -465,7 +465,7 @@ mod tests {
             &[0; 12],
             move |_| {
                 call_count.fetch_add(1, Ordering::SeqCst);
-                async { Err::<Vec<u8>, _>(honk_outbound::proxy::PacketRejection::Policy.into()) }
+                async { Err::<Vec<u8>, _>(honk_adapter::PacketRejection::Policy.into()) }
             },
             move |_| {
                 reset_count.fetch_add(1, Ordering::SeqCst);
@@ -476,7 +476,7 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(honk_outbound::proxy::is_packet_rejection(&error));
+        assert!(honk_transport::error::is_packet_rejection(&error));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(resets.load(Ordering::SeqCst), 0);
     }

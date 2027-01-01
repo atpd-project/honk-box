@@ -673,7 +673,7 @@ pub fn validate_dns_probe_response(query: &[u8], response: &[u8]) -> anyhow::Res
 /// One validated DNS probe exchange through a UDP relay; the answer must
 /// come from the relay's own address.
 pub async fn udp_dns_probe(
-    transport: &dyn honk_outbound::proxy::PacketTransport,
+    transport: &dyn honk_adapter::PacketTransport,
 ) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     udp_dns_probe_exchange(transport, UdpProbeSend::Ordinary).await
 }
@@ -700,7 +700,7 @@ impl<'a> UdpProbeSend<'a> {
 }
 
 pub async fn udp_dns_probe_exchange(
-    transport: &dyn honk_outbound::proxy::PacketTransport,
+    transport: &dyn honk_adapter::PacketTransport,
     send: UdpProbeSend<'_>,
 ) -> anyhow::Result<honk_group::alive::ProbeMeasurement> {
     let query = dns_probe_query();
@@ -717,7 +717,7 @@ pub async fn udp_dns_probe_exchange(
             std::future::poll_fn(|cx| {
                 if !current() {
                     return std::task::Poll::Ready(Err(
-                        honk_outbound::proxy::PacketRejection::Cancelled.into(),
+                        honk_adapter::PacketRejection::Cancelled.into()
                     ));
                 }
                 pending.as_mut().poll(cx)

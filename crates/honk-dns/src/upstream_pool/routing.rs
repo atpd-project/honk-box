@@ -1,6 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
+use honk_adapter::PacketRejection;
 use honk_config::node::Node;
 use honk_config::types::{DnsProtocol, NodeProtocol};
 use honk_group::alive::{IpVersion, ProbeDomain, RouteHealthRevision};
@@ -9,7 +10,6 @@ use honk_group::group::{
     OwnedTarget, ScoreAttempt, ScoreContinuation, ScoreSelectionContext, ScoreTarget,
     SelectionNetwork, Target,
 };
-use honk_outbound::proxy::PacketRejection;
 use tracing::debug;
 
 use super::UpstreamPool;
@@ -161,7 +161,7 @@ fn select_group_leaf_for_target(
         }
         _ => group_manager.dial_plan_for_target(outbound, &context, original),
     };
-    let (plan, revision) = match honk_outbound::runtime::flow_observation::current() {
+    let (plan, revision) = match honk_transport::flow_observation::current() {
         Some(observer) => observer.sync_scope(select),
         None => select(),
     };

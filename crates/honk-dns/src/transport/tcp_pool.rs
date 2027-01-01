@@ -8,7 +8,7 @@ use super::{DialContext, IdlePoolState, RouteExchange, close_idle_pool, idle_poo
 use parking_lot::Mutex;
 
 /// Direct or proxied pooled TCP stream.
-type PooledStream = Box<dyn honk_outbound::proxy::AsyncReadWrite>;
+type PooledStream = Box<dyn honk_adapter::AsyncReadWrite>;
 
 /// Idle-pool plain-TCP DNS client for one upstream.
 pub struct TcpPool {
@@ -163,8 +163,8 @@ mod tests {
             _ = listener.accept() => panic!("cold transport created a socket past admission"),
         };
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert_eq!(budget.available_sockets(), 0);
 
@@ -248,8 +248,8 @@ mod tests {
             _ = listener.accept() => panic!("cold proxy created a socket past admission"),
         };
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert_eq!(budget.available_proxy_streams(), 0);
 

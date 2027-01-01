@@ -32,7 +32,7 @@ struct H3Session {
     sender: Mutex<Option<H3Sender>>,
     connection: quinn::Connection,
     endpoint: QuicEndpoint,
-    _metrics: honk_outbound::quic::QuicConnectionMonitor,
+    _metrics: honk_transport::quic::QuicConnectionMonitor,
     driver: OwnedTask,
 }
 
@@ -232,8 +232,8 @@ impl Doh3Client {
                         return Ok((session, sender));
                     }
                     Some(reason) if attempt == 0 => {
-                        observation.record(honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionReadyFailed);
-                        observation.record(honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionRetryStarted);
+                        observation.record(honk_transport::flow_observation::SessionEvent::DnsSessionReadyFailed);
+                        observation.record(honk_transport::flow_observation::SessionEvent::DnsSessionRetryStarted);
                         debug!(error = %reason, transport = "doh3", "DoH3 connection is closed; rebuilding");
                         self.retire_session(&session).await;
                     }
@@ -249,7 +249,7 @@ impl Doh3Client {
         .await;
         observation.finish(
             result,
-            honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionReadySucceeded,
+            honk_transport::flow_observation::SessionEvent::DnsSessionReadySucceeded,
         )
     }
 
@@ -298,7 +298,7 @@ impl Doh3Client {
             sender: Mutex::new(Some(sender)),
             connection: conn.clone(),
             endpoint,
-            _metrics: honk_outbound::quic::monitor_quic_connection(&conn),
+            _metrics: honk_transport::quic::monitor_quic_connection(&conn),
             driver,
         })
     }

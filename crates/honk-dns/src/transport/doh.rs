@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h2::client::{SendRequest, handshake};
-use honk_outbound::SharedError;
+use honk_transport::SharedError;
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::debug;
@@ -223,8 +223,8 @@ impl DohClient {
                         return Ok((session, sender));
                     }
                     Err(error) if attempt == 0 && (!routed || reused) => {
-                        observation.record(honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionReadyFailed);
-                        observation.record(honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionRetryStarted);
+                        observation.record(honk_transport::flow_observation::SessionEvent::DnsSessionReadyFailed);
+                        observation.record(honk_transport::flow_observation::SessionEvent::DnsSessionRetryStarted);
                         debug!(error = %error, transport = "doh", "DoH session is dead; rebuilding");
                         self.retire_session(&session).await;
                     }
@@ -238,7 +238,7 @@ impl DohClient {
         .await;
         observation.finish(
             result,
-            honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionReadySucceeded,
+            honk_transport::flow_observation::SessionEvent::DnsSessionReadySucceeded,
         )
     }
 

@@ -3,7 +3,7 @@
 use std::sync::{Arc, atomic::Ordering};
 use std::time::{Instant, SystemTime};
 
-use honk_outbound::runtime::flow_observation::{
+use honk_transport::flow_observation::{
     self, FlowContext, FlowEvent, FlowObserver, GapReason, Milestone,
 };
 use uuid::Uuid;

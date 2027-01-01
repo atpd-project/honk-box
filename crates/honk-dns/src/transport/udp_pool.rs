@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use honk_outbound::SharedError;
+use honk_transport::SharedError;
 use parking_lot::Mutex;
 use tokio::net::UdpSocket;
 use tokio::sync::{Mutex as TokioMutex, Notify, OwnedSemaphorePermit, oneshot};
@@ -35,23 +35,17 @@ enum Retirement {
 
 #[derive(Debug, thiserror::Error)]
 #[error("UDP DNS {0}")]
-pub struct UdpPoolCapacity(
-    &'static str,
-    #[source] honk_outbound::proxy::PacketRejection,
-);
+pub struct UdpPoolCapacity(&'static str, #[source] honk_adapter::PacketRejection);
 
 impl UdpPoolCapacity {
     pub const PENDING: Self = Self(
         "exchange pool saturated",
-        honk_outbound::proxy::PacketRejection::Capacity,
+        honk_adapter::PacketRejection::Capacity,
     );
-    pub const IDS: Self = Self(
-        "IDs exhausted",
-        honk_outbound::proxy::PacketRejection::Capacity,
-    );
+    pub const IDS: Self = Self("IDs exhausted", honk_adapter::PacketRejection::Capacity);
     pub const SHARDS: Self = Self(
         "shard admission saturated",
-        honk_outbound::proxy::PacketRejection::Capacity,
+        honk_adapter::PacketRejection::Capacity,
     );
 }
 
@@ -241,9 +235,9 @@ impl UdpPool {
         budget: &DnsSocketBudget,
         active_tasks: Arc<AtomicUsize>,
     ) -> anyhow::Result<Arc<Self>> {
-        let mut observation = honk_outbound::runtime::flow_observation::TransportAttempt::start(
+        let mut observation = honk_transport::flow_observation::TransportAttempt::start(
             Some(address),
-            honk_outbound::runtime::flow_observation::ResolutionLocation::Unknown,
+            honk_transport::flow_observation::ResolutionLocation::Unknown,
         );
         let deadline = tokio::time::Instant::now() + dial_timeout;
         let result = tokio::time::timeout_at(deadline, async {
@@ -263,13 +257,14 @@ impl UdpPool {
         if let Some(observation) = &mut observation {
             observation.finish(
                 if result.is_ok() {
-                    honk_outbound::runtime::flow_observation::TransportStatus::Succeeded
+                    honk_transport::flow_observation::TransportStatus::Succeeded
                 } else {
-                    honk_outbound::runtime::flow_observation::TransportStatus::Failed
+                    honk_transport::flow_observation::TransportStatus::Failed
                 },
-                result.as_ref().err().map(|_| {
-                    honk_outbound::runtime::flow_observation::TransportError::UdpSocketFailed
-                }),
+                result
+                    .as_ref()
+                    .err()
+                    .map(|_| honk_transport::flow_observation::TransportError::UdpSocketFailed),
             );
         }
         result
@@ -973,8 +968,8 @@ mod tests {
         let error = pool.exchange(&query(1), None).await.unwrap_err();
         assert!(error.is::<UdpPoolCapacity>());
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         let mut wire = [0; 512];
         assert_eq!(
@@ -1000,8 +995,8 @@ mod tests {
         let error = pool.exchange(&query(0xffff), None).await.unwrap_err();
         assert!(error.is::<UdpPoolCapacity>());
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         assert_eq!(
             server.try_recv_from(&mut wire).unwrap_err().kind(),

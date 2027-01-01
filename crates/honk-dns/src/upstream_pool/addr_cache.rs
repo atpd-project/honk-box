@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::time::Duration;
 
-use honk_outbound::SharedError;
+use honk_transport::SharedError;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -199,7 +199,7 @@ impl<'a> ResolveGuard<'a> {
             .flight
             .take()
             .expect("resolve guard finished more than once");
-        let is_rejection = honk_outbound::proxy::is_packet_rejection(&error);
+        let is_rejection = honk_transport::error::is_packet_rejection(&error);
         let outcome = {
             let mut state = self.cache.state.lock();
             Self::clear_in_flight(&mut state, &flight);

@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use honk_outbound::SharedError;
+use honk_transport::SharedError;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::super::endpoint::DnsEndpoint;
@@ -13,7 +13,7 @@ use honk_config::node::Node;
 use honk_outbound::proxy::ProxyRegistry;
 
 type DnsTcpStream =
-    honk_outbound::proxy::RuntimeOwnedIo<tokio::net::TcpStream, tokio::sync::OwnedSemaphorePermit>;
+    honk_adapter::RuntimeOwnedIo<tokio::net::TcpStream, tokio::sync::OwnedSemaphorePermit>;
 
 /// Shared dial context for transports that may go direct or via a proxy node.
 #[derive(Clone)]
@@ -159,7 +159,7 @@ where
                 Ok(Err(error)) => error,
                 Err(_) => anyhow::anyhow!("timed out after {budget:?}"),
             };
-        if honk_outbound::proxy::is_packet_rejection(&error) {
+        if honk_transport::error::is_packet_rejection(&error) {
             return Err(error.context(format!("{label} dial to {address}")));
         }
         tracing::debug!(
@@ -203,7 +203,7 @@ impl DialContext {
                     budget,
                 )
                 .await?;
-                Ok(honk_outbound::proxy::RuntimeOwnedIo::new(
+                Ok(honk_adapter::RuntimeOwnedIo::new(
                     stream,
                     permit.expect("direct TCP has socket admission"),
                 ))
@@ -214,9 +214,7 @@ impl DialContext {
 
     /// Dial through the optional proxy, returning a boxed duplex stream to the
     /// upstream DNS server address.
-    pub async fn dial_tcp_boxed(
-        &self,
-    ) -> anyhow::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+    pub async fn dial_tcp_boxed(&self) -> anyhow::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
         self.dial_tcp_boxed_until(tokio::time::Instant::now() + self.dial_timeout)
             .await
     }
@@ -224,7 +222,7 @@ impl DialContext {
     pub(super) async fn dial_tcp_boxed_until(
         &self,
         deadline: tokio::time::Instant,
-    ) -> anyhow::Result<Box<dyn honk_outbound::proxy::AsyncReadWrite>> {
+    ) -> anyhow::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
         if let Some(proxy) = &self.proxy {
             let addresses = self
                 .endpoint
@@ -265,7 +263,7 @@ impl DialContext {
                 },
             )
             .await?;
-            return Ok(Box::new(honk_outbound::proxy::RuntimeOwnedIo::new(
+            return Ok(Box::new(honk_adapter::RuntimeOwnedIo::new(
                 stream.stream,
                 permit,
             )));
@@ -296,15 +294,13 @@ impl DialContext {
         remote: std::net::SocketAddr,
         deadline: tokio::time::Instant,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
-    ) -> anyhow::Result<Arc<dyn honk_outbound::proxy::PacketTransport>> {
+    ) -> anyhow::Result<Arc<dyn honk_adapter::PacketTransport>> {
         let Some(proxy) = &self.proxy else {
             anyhow::bail!("packet transport requested without proxy")
         };
         if proxy.route.is_some() {
-            return Err(
-                anyhow::Error::new(honk_outbound::proxy::PacketRejection::Policy)
-                    .context("DNS packet transport requires a node target"),
-            );
+            return Err(anyhow::Error::new(honk_adapter::PacketRejection::Policy)
+                .context("DNS packet transport requires a node target"));
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -335,9 +331,7 @@ impl DialContext {
                 .map_err(|_| anyhow::anyhow!("DNS proxy packet setup timed out"))??
             };
             Ok(match permit {
-                Some(permit) => {
-                    honk_outbound::proxy::packet_transport_with_owner(transport, permit)
-                }
+                Some(permit) => honk_adapter::packet_transport_with_owner(transport, permit),
                 None => transport,
             })
         };
@@ -440,16 +434,14 @@ mod tests {
             move |address, _, _| {
                 recorded.lock().push(address);
                 async move {
-                    Err::<std::net::SocketAddr, _>(
-                        honk_outbound::proxy::PacketRejection::Policy.into(),
-                    )
+                    Err::<std::net::SocketAddr, _>(honk_adapter::PacketRejection::Policy.into())
                 }
             },
         )
         .await
         .unwrap_err();
 
-        assert!(honk_outbound::proxy::is_packet_rejection(&error));
+        assert!(honk_transport::error::is_packet_rejection(&error));
         assert_eq!(*attempts.lock(), vec![first]);
     }
 
@@ -484,8 +476,8 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(
-                honk_outbound::proxy::packet_rejection(&error),
-                Some(honk_outbound::proxy::PacketRejection::Capacity)
+                honk_transport::error::packet_rejection(&error),
+                Some(honk_adapter::PacketRejection::Capacity)
             );
             assert!(attempts.lock().is_empty());
             assert_eq!(start.elapsed(), Duration::from_millis(1500));
@@ -540,8 +532,8 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Policy),
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Policy),
         );
     }
 }

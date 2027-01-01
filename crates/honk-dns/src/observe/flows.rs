@@ -20,7 +20,7 @@ use super::{Events, MAX_SAFE_UINT, timestamp};
 pub mod dns;
 pub mod producer;
 pub mod record;
-use honk_outbound::runtime::flow_observation::{GapReason, TransportStatus};
+use honk_transport::flow_observation::{GapReason, TransportStatus};
 use record::{Input, InputValues, SnapshotRow, Step, StepData, Summary};
 
 use super::vocab::{ConnectionState, DomainSource, Network, Plane, RuleSource};

@@ -14,7 +14,7 @@ const MAX_CONCURRENT_QUERIES: usize = 2048;
 #[error("DNS network admission is unavailable")]
 pub struct DnsUnavailable {
     #[source]
-    reason: honk_outbound::proxy::PacketRejection,
+    reason: honk_adapter::PacketRejection,
 }
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
@@ -153,7 +153,7 @@ pub struct DnsRuntime {
     #[cfg(feature = "native_api")]
     lifecycle_enabled: AtomicBool,
     #[cfg(feature = "native_api")]
-    network_tasks: std::sync::LazyLock<Arc<honk_outbound::runtime::TaskOwner>>,
+    network_tasks: std::sync::LazyLock<Arc<honk_transport::tasks::TaskOwner>>,
     #[cfg(feature = "native_api")]
     flow_catalog: std::sync::OnceLock<Arc<crate::observe::catalog::CatalogIdentity>>,
 }
@@ -174,7 +174,7 @@ impl DnsRuntime {
             lifecycle_enabled: AtomicBool::new(false),
             #[cfg(feature = "native_api")]
             network_tasks: std::sync::LazyLock::new(|| {
-                Arc::new(honk_outbound::runtime::TaskOwner::production())
+                Arc::new(honk_transport::tasks::TaskOwner::production())
             }),
             #[cfg(feature = "native_api")]
             flow_catalog: std::sync::OnceLock::new(),
@@ -262,7 +262,7 @@ impl DnsRuntime {
     }
 
     #[cfg(feature = "native_api")]
-    fn network_tasks(&self) -> &Arc<honk_outbound::runtime::TaskOwner> {
+    fn network_tasks(&self) -> &Arc<honk_transport::tasks::TaskOwner> {
         let owner = std::sync::LazyLock::force(&self.network_tasks);
         // Cancellation can race the first lookup scope's lazy initialization.
         if self.cancellation_requested.load(Ordering::Acquire) {
@@ -376,7 +376,7 @@ pub struct RuntimeLease {
 pub struct RuntimeCancelled {
     generation: u64,
     #[source]
-    reason: honk_outbound::proxy::PacketRejection,
+    reason: honk_adapter::PacketRejection,
 }
 
 impl RuntimeLease {
@@ -388,7 +388,7 @@ impl RuntimeLease {
         self.runtime.cancelled().await;
         RuntimeCancelled {
             generation: self.runtime.generation().get(),
-            reason: honk_outbound::proxy::PacketRejection::Cancelled,
+            reason: honk_adapter::PacketRejection::Cancelled,
         }
     }
 
@@ -402,7 +402,7 @@ impl RuntimeLease {
             return Err(self.cancelled().await);
         }
         #[cfg(feature = "native_api")]
-        let observer = honk_outbound::runtime::flow_observation::current().map(|observer| {
+        let observer = honk_transport::flow_observation::current().map(|observer| {
             let mut context = observer.context();
             context.generation = self.runtime.generation().get();
             observer.with_context(context)

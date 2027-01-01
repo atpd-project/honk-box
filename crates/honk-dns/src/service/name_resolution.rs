@@ -61,7 +61,7 @@ impl<T> FamilyResponses<T> {
             let Some(Err(error)) = response.as_ref() else {
                 continue;
             };
-            if honk_outbound::proxy::is_packet_rejection(error) {
+            if honk_transport::error::is_packet_rejection(error) {
                 let Some(Err(error)) = response.take() else {
                     unreachable!("checked family response error")
                 };
@@ -209,7 +209,7 @@ impl PinnedNameResolver {
         let resolve = std::pin::pin!(operation.run(lookup));
         match &self.runtime {
             Some(runtime) => {
-                use honk_outbound::proxy::PacketRejection;
+                use honk_adapter::PacketRejection;
                 use tokio::sync::TryAcquireError;
                 let _permit =
                     runtime
@@ -532,7 +532,7 @@ fn node_host_claim<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<Node
 }
 
 fn claimed_upstream<'f>(forwarder: &'f DnsForwarder, domain: &str) -> Option<&'f NodeHostUpstream> {
-    use honk_outbound::runtime::flow_observation::{self, FlowEvent, GapReason};
+    use honk_transport::flow_observation::{self, FlowEvent, GapReason};
 
     let upstream = forwarder.node_host_upstreams.get(domain)?;
     if let Some(observer) = flow_observation::current() {
