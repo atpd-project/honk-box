@@ -30,7 +30,7 @@ use crate::mux_wire::{
     RESET_STOPPED, RxStripe, TxStripe, UnackedPacket, build_repair_packet, encode_report_only,
     frame_approx_len, queue_udp_reset, remove_sending, stripe_proactive_repairs, stripe_reactive_repairs,
 };
-use crate::resend::{MAX_RTO, ResendTimer};
+use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
 
 const STRIPE_MAX_PACKETS: usize = 48;
@@ -1397,6 +1397,7 @@ impl MuxDriver {
     fn check_retransmits(&mut self) {
         let now = Instant::now();
         let wait = self.resend.wait();
+        let covered_wait = self.resend.covered_wait();
         let expired: Vec<u64> = self
             .unacked
             .iter()
@@ -1404,11 +1405,7 @@ impl MuxDriver {
                 let covered = u
                     .stripe_first
                     .is_some_and(|f| self.recent_tx_stripes.contains_key(&f));
-                let wait = if covered {
-                    (wait * 2).min(MAX_RTO)
-                } else {
-                    wait
-                };
+                let wait = if covered { covered_wait } else { wait };
                 now.saturating_duration_since(u.sent_at) >= wait
             })
             .map(|(&pn, _)| pn)

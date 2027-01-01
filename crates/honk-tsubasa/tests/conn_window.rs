@@ -210,7 +210,7 @@ async fn reset_streams_return_their_unread_data() {
             let sent = fill(&mut upload).await;
             assert_eq!(sent as u64, STREAM_WINDOW, "stream {i}");
             // Some of it arrives before the RESET, the rest after it.
-            for pkt in client.poll_outbound().unwrap() {
+            for pkt in client.poll_outbound_budget(24).unwrap() {
                 server.on_outer_packet(pkt).unwrap();
             }
             if sender_resets {

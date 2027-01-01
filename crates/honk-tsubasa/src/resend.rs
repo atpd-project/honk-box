@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const MIN_RTO: Duration = Duration::from_millis(120);
 /// The shortest wait once a round trip is known.
 const MIN_MEASURED_RTO: Duration = Duration::from_millis(250);
-pub(crate) const MAX_RTO: Duration = Duration::from_secs(4);
+const MAX_RTO: Duration = Duration::from_secs(4);
 const MAX_USUAL_RTO: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: u32 = 3;
 /// Many more packets than an ordinary round trip holds. Beyond it, some are not timed.
@@ -68,6 +68,10 @@ impl ResendTimer {
     }
 
     fn measure(&mut self, sample: Duration) {
+        if self.measured_at == 0 {
+            // The seed may be a path's default, not a round trip.
+            self.rtt = None;
+        }
         self.measured_at = self.sent.back().map_or(self.largest, |(pn, _)| *pn);
         // After an outage the first report may be an old one. On a path that really became slow,
         // a packet sent after that report takes as long again.
@@ -102,6 +106,11 @@ impl ResendTimer {
         self.usual_wait()
             .saturating_mul(1 << self.backoff)
             .min(MAX_RTO)
+    }
+
+    /// The wait for a packet that parity can still recover. The backoff is not doubled again.
+    pub(crate) fn covered_wait(&self) -> Duration {
+        self.wait().max(self.usual_wait() * 2)
     }
 }
 
@@ -213,6 +222,27 @@ mod tests {
         std::thread::sleep(LONG);
         timer.on_report(1);
         assert!(timer.wait() > LONG);
+    }
+
+    #[test]
+    fn the_first_round_trip_replaces_the_seed() {
+        let mut timer = ResendTimer::default();
+        timer.seed_rtt(Duration::from_millis(50));
+        assert_eq!(timer.wait(), MIN_MEASURED_RTO);
+        timer.on_sent(1);
+        std::thread::sleep(LONG);
+        timer.on_report(1);
+        assert!(timer.wait() > LONG);
+    }
+
+    #[test]
+    fn parity_does_not_double_the_backoff() {
+        let mut timer = fast_path();
+        for times in [2, 2, 4, 8] {
+            assert_eq!(timer.covered_wait(), MIN_MEASURED_RTO * times);
+            timer.on_expired(sent_now());
+            sent_now();
+        }
     }
 
     #[test]
