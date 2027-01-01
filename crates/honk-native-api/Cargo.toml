@@ -22,9 +22,10 @@ mcp = ["dep:honk-mcp"]
 honk-adapter.workspace = true
 honk-config.workspace = true
 honk-core = { workspace = true, default-features = false }
-honk-dns = { workspace = true, features = ["inspect"] }
+honk-dns = { workspace = true, features = ["native_api"] }
 honk-group.workspace = true
 honk-mcp = { workspace = true, optional = true }
+honk-observe = { workspace = true, features = ["native_api"] }
 honk-outbound = { workspace = true, default-features = false }
 honk-provider.workspace = true
 honk-platform.workspace = true

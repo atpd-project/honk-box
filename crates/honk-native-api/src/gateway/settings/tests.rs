@@ -356,7 +356,7 @@ async fn flow_demand_expires_independently_of_activity_and_dns_polls() {
             .core
             .flows
             .begin(
-                honk_core::observe::vocab::Network::Tcp,
+                honk_observe::vocab::Network::Tcp,
                 "127.0.0.1:31000".parse().unwrap(),
                 "127.0.0.2:443".parse().unwrap(),
             )
@@ -369,7 +369,7 @@ async fn flow_demand_expires_independently_of_activity_and_dns_polls() {
         .core
         .flows
         .begin(
-            honk_core::observe::vocab::Network::Tcp,
+            honk_observe::vocab::Network::Tcp,
             "127.0.0.1:31000".parse().unwrap(),
             "127.0.0.2:443".parse().unwrap(),
         )

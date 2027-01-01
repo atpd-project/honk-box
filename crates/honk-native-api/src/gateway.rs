@@ -58,8 +58,8 @@ use honk_core::connection_tracker::{ConnectionEntry, ConnectionTracker};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
 use honk_core::engine::{EngineCore, EnginePhase};
-use honk_core::observe::timestamp;
 use honk_core::stats::StatsManager;
+use honk_observe::timestamp;
 use types::*;
 
 /// Process-owned handles; constructing a router never starts observers or I/O.
@@ -818,7 +818,7 @@ fn connection(
             .and_then(|value| value.rule_expression.clone()),
         rule_source: evidence
             .as_ref()
-            .map_or(honk_core::observe::vocab::RuleSource::Unknown, |value| {
+            .map_or(honk_observe::vocab::RuleSource::Unknown, |value| {
                 value.rule_source
             }),
         ingress: None,

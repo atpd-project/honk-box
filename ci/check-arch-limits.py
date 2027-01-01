@@ -33,7 +33,7 @@ FILE_LIMIT_EXCEPTIONS: dict[str, int] = {
 API_CORE_EDGE_CEILINGS: dict[str, int] = {
     "honk-adapter": 0,
     "honk-mcp": 0,
-    "honk-native-api": 107,
+    "honk-native-api": 65,
     "honk-clash-api": 36,
     "honk-sing-api": 14,
 }

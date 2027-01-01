@@ -6,7 +6,7 @@ impl Worker {
     pub(super) async fn manage(
         &mut self,
         mutation: Mutation,
-        catalog: &honk_core::observe::catalog::Catalog,
+        catalog: &honk_observe::catalog::Catalog,
         group_manager: &honk_group::group::SharedGroupManager,
         alive_set: &honk_group::alive::AliveDialerSet,
     ) -> Result<Completion, ApiError> {

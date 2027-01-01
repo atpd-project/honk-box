@@ -8,7 +8,8 @@ use serde_json::json;
 use super::{catalog::NodePages, events::EventHub};
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_core::control::ControlPlane;
-use honk_core::observe::{Observation, Owner, catalog::Catalog, flows::FlowStore};
+use honk_core::observe::{Observation, Owner};
+use honk_observe::{catalog::Catalog, flows::FlowStore};
 
 pub struct NativeObservation {
     pub(crate) core: Arc<Observation>,
@@ -99,7 +100,7 @@ impl NativeObservation {
         let events = Arc::new(EventHub::new(instance_id.clone()));
         let flows = Arc::new(FlowStore::new(
             instance_id.clone(),
-            Arc::clone(&events) as Arc<dyn honk_core::observe::Events>,
+            Arc::clone(&events) as Arc<dyn honk_observe::Events>,
         ));
         flows.set_recording(config.experimental.native_api.record_flows);
         let operations = Arc::new(super::operations::OperationStore::new(
@@ -138,7 +139,7 @@ impl NativeObservation {
             flows,
             Arc::new(Catalog::new(config)),
             Arc::clone(&dns.recorder),
-            Arc::clone(&events) as Arc<dyn honk_core::observe::Events>,
+            Arc::clone(&events) as Arc<dyn honk_observe::Events>,
             Arc::clone(&configuration.sources),
         ));
         let owner = Self {

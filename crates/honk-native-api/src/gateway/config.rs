@@ -92,7 +92,7 @@ enum RecordState {
 enum Work {
     Manage {
         mutation: super::management::Mutation,
-        catalog: Arc<honk_core::observe::catalog::Catalog>,
+        catalog: Arc<honk_observe::catalog::Catalog>,
         group_manager: honk_group::group::SharedGroupManager,
         alive_set: Arc<honk_group::alive::AliveDialerSet>,
         response: oneshot::Sender<Result<super::management::Completion, ApiError>>,
@@ -253,7 +253,7 @@ impl ConfigService {
     pub(super) async fn manage(
         &self,
         mutation: super::management::Mutation,
-        catalog: Arc<honk_core::observe::catalog::Catalog>,
+        catalog: Arc<honk_observe::catalog::Catalog>,
         group_manager: honk_group::group::SharedGroupManager,
         alive_set: Arc<honk_group::alive::AliveDialerSet>,
     ) -> Result<super::management::Completion, ApiError> {

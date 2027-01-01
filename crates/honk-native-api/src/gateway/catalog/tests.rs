@@ -1,8 +1,8 @@
 use super::*;
 use crate::gateway::pages::{MAX_SNAPSHOTS, SNAPSHOT_TTL};
 use honk_config::group::GroupPolicy;
-use honk_core::observe::catalog::Catalog;
 use honk_group::alive::IpVersion;
+use honk_observe::catalog::Catalog;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

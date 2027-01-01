@@ -135,10 +135,8 @@ impl ConfigService {
             let generation = diagnostics.read().generation;
             self.sources
                 .accept(self.sources.prepare_accept(initial), generation);
-            self.sources.generation_committed(
-                &honk_core::observe::catalog::revision_for(&config),
-                generation,
-            );
+            self.sources
+                .generation_committed(&honk_observe::catalog::revision_for(&config), generation);
         }
         *self.store.write() = Some(store.clone());
         self.warn_secret_collisions();

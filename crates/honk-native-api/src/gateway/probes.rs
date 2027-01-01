@@ -38,7 +38,7 @@ use super::{
     timestamp,
     types::RequestId,
 };
-use honk_core::observe::catalog::CatalogIdentity;
+use honk_observe::catalog::CatalogIdentity;
 
 mod planning;
 #[cfg(all(unix, feature = "ebpf", test))]
