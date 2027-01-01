@@ -11,10 +11,11 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use honk_config::route::DialRef;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpStream, UdpSocket};
 
-use crate::transport::{PacketRejection, PacketTransport, QuicSendToken};
+use crate::transport::{AsyncReadWrite, PacketRejection, PacketTransport, QuicSendToken};
 
 /// A direct rule's nonzero policy-routing mark; an unmarked direct flow uses the global mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -49,6 +50,43 @@ pub trait Dialer: Send + Sync {
     async fn dial_tcp_addrs(&self, addrs: &[SocketAddr]) -> io::Result<TcpStream>;
     fn bind_udp_std(&self, ipv6: bool) -> io::Result<std::net::UdpSocket>;
     fn bind_udp(&self, bind_addr: SocketAddr) -> io::Result<UdpSocket>;
+}
+
+/// Lifecycle of one outbound generation, for the DNS runtime that ends it.
+/// None of it covers runtimes the generation has handed to a successor.
+#[async_trait]
+pub trait OutboundLifetime: Send + Sync {
+    /// Refuse new reusable work and release what no active flow holds.
+    async fn retire_reusable_state(&self);
+    /// Close every session, including those active flows use.
+    async fn shutdown(&self);
+    /// Whether any task of this generation has ever failed.
+    fn tasks_failed(&self) -> bool;
+}
+
+/// Dials DNS upstreams through nodes, on sessions no traffic flow shares.
+///
+/// Implementations dial in the caller's task: DNS tracks the node hosts a
+/// lookup waits for and the flow it serves in task-locals, which a spawned
+/// dial would lose.
+#[async_trait]
+pub trait DnsDialer: OutboundLifetime {
+    async fn dial_stream(
+        &self,
+        dial: DialRef<'_>,
+        target: SocketAddr,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Box<dyn AsyncReadWrite>>;
+
+    async fn dial_packet(
+        &self,
+        node: uuid::Uuid,
+        target: SocketAddr,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Arc<dyn PacketTransport>>;
+
+    /// Drop idle sessions and return how many.
+    fn reap_idle(&self) -> usize;
 }
 
 /// Result of requesting reusable protocol state. `Ready` means the state is

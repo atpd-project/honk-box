@@ -15,8 +15,8 @@ path = "src/lib.rs"
 default = []
 # Cache listing, single-entry invalidation and diagnostic queries, without per-query observation.
 inspect = ["honk-observe/inspect", "honk-router/native_api"]
-native_api = ["inspect", "honk-observe/native_api", "honk-group/flow_observation", "honk-group/owned_tasks", "honk-outbound/flow_observation", "honk-outbound/owned_tasks", "honk-transport/flow_observation", "honk-transport/owned_tasks", "honk-router/native_api"]
-tailscale = ["dep:honk-tailscale", "honk-outbound/tailscale"]
+native_api = ["inspect", "honk-observe/native_api", "honk-group/flow_observation", "honk-group/owned_tasks", "honk-transport/flow_observation", "honk-transport/owned_tasks", "honk-router/native_api"]
+tailscale = ["dep:honk-tailscale"]
 quic = []
 dns_bench = []
 test_support = ["honk-observe/test_support"]
@@ -26,7 +26,6 @@ honk-adapter.workspace = true
 honk-config.workspace = true
 honk-group = { workspace = true, default-features = false }
 honk-observe = { workspace = true, default-features = false }
-honk-outbound = { workspace = true, default-features = false }
 honk-router.workspace = true
 honk-transport.workspace = true
 honk-tailscale = { workspace = true, optional = true }
@@ -62,6 +61,7 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+honk-outbound = { workspace = true, default-features = false }
 honk-router = { workspace = true, features = ["test_support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true

@@ -199,10 +199,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let first_server = tokio::spawn(serve(Arc::clone(&listener)));
         let node = honk_config::Config::builtin_direct_node();
-        let generation = Arc::new(
+        let generation =
             honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
-                .unwrap(),
-        );
+                .unwrap();
         let budget = DnsSocketBudget::new(1);
         let dial = DialContext {
             endpoint: DnsEndpoint::parse(&address.to_string(), DnsProtocol::Tcp, None).unwrap(),
@@ -210,10 +209,7 @@ mod tests {
             dial_timeout: Duration::from_secs(2),
             socket_budget: budget.clone(),
             proxy: Some(ProxyDial {
-                registry: Arc::new(
-                    honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-                ),
-                generation: Some(generation),
+                dialer: crate::test_support::dialer(&generation),
                 node,
                 route: None,
             }),

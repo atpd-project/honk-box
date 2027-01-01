@@ -17,9 +17,9 @@ pub use contracts::{
     global_mode_provider, publish_mode_id, published_mode_id,
 };
 pub use outbound::{
-    Dialer, DirectMark, FrameInterrupted, MultiTargetTransport, QuicSendAttempt, RuntimeOwnedIo,
-    SpliceGuard, TunnelDialOptions, TunnelUnsupported, UdpSocketTransport, WarmOutcome,
-    WarmRequirement, packet_transport_with_owner,
+    Dialer, DirectMark, DnsDialer, FrameInterrupted, MultiTargetTransport, OutboundLifetime,
+    QuicSendAttempt, RuntimeOwnedIo, SpliceGuard, TunnelDialOptions, TunnelUnsupported,
+    UdpSocketTransport, WarmOutcome, WarmRequirement, packet_transport_with_owner,
 };
 pub use redact::{
     drop_config_content, redact_config_text, redact_mcp_result, redact_sensitive_lines,

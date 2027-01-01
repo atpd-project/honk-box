@@ -22,19 +22,12 @@ fn quic_runtime_with_fault(
     };
     let router = empty_router();
     let pool = Arc::new(
-        UpstreamPool::new_with_proxy(
-            &[upstream],
-            Arc::clone(&router),
-            Some(proxy.registry),
-            vec![proxy.node],
-            vec![],
-        )
-        .unwrap()
-        .with_socket_budget(socket_budget)
-        .with_timeouts(Duration::from_millis(50), dial_timeout),
+        UpstreamPool::new_with_proxy(&[upstream], Arc::clone(&router), vec![proxy.node], vec![])
+            .unwrap()
+            .with_socket_budget(socket_budget)
+            .with_timeouts(Duration::from_millis(50), dial_timeout),
     );
-    pool.set_runtime_generation(proxy.generation.unwrap())
-        .unwrap();
+    pool.set_dialer(proxy.dialer).unwrap();
     let runtime = DnsRuntime::new(DnsRuntimeParts {
         generation: RuntimeGeneration::new(1),
         forwarder: Arc::new(DnsForwarder::new(
@@ -380,22 +373,15 @@ async fn non_raw_quic_capacity_precedes_real_trojan_bootstrap() {
                 ..Default::default()
             })
             .collect::<Vec<_>>();
-        let registry = Arc::new(honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap());
         let budget = DnsSocketBudget::new(1);
         let pool = Arc::new(
-            UpstreamPool::new_with_proxy(
-                &upstreams,
-                empty_router(),
-                Some(registry),
-                nodes.clone(),
-                vec![],
-            )
-            .unwrap()
-            .with_socket_budget(budget.clone())
-            .with_timeouts(Duration::from_millis(100), Duration::from_secs(1)),
+            UpstreamPool::new_with_proxy(&upstreams, empty_router(), nodes.clone(), vec![])
+                .unwrap()
+                .with_socket_budget(budget.clone())
+                .with_timeouts(Duration::from_millis(100), Duration::from_secs(1)),
         );
-        pool.set_runtime_generation(Arc::new(
-            honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
+        pool.set_dialer(crate::test_support::dialer(
+            &honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
         ))
         .unwrap();
         let query = build_dns_query("literal.example", 1);

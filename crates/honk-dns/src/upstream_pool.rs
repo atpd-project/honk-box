@@ -419,7 +419,6 @@ use tokio::sync::RwLock as AsyncRwLock;
 use self::admission::AdmissionGate;
 use self::entries::{UpstreamEntry, build_entries};
 use crate::routing::DnsRouter;
-use honk_outbound::proxy::ProxyRegistry;
 use honk_router::Router;
 
 const MAX_UDP_SHARDS: usize = 4;
@@ -479,10 +478,8 @@ type TailscaleHandles =
 
 pub struct UpstreamPool {
     entries: Arc<HashMap<String, UpstreamEntry>>,
-    proxy_registry: Option<Arc<ProxyRegistry>>,
     client_subnet: Option<ipnet::IpNet>,
-    /// DNS-only session runtime fork; never the ordinary control-plane registry.
-    runtime_generation: std::sync::OnceLock<Arc<honk_outbound::runtime::OutboundRuntimeRegistry>>,
+    dialer: std::sync::OnceLock<Arc<dyn honk_adapter::DnsDialer>>,
     nodes: Vec<Node>,
     groups: Vec<Group>,
     group_manager: parking_lot::RwLock<Option<SharedGroupManager>>,
@@ -512,20 +509,18 @@ struct AdmissionPause {
 
 impl UpstreamPool {
     pub fn new(upstreams: &[DnsUpstream], router: Arc<DnsRouter>) -> anyhow::Result<Self> {
-        Self::new_with_proxy(upstreams, router, None, Vec::new(), Vec::new())
+        Self::new_with_proxy(upstreams, router, Vec::new(), Vec::new())
     }
 
     pub fn new_with_proxy(
         upstreams: &[DnsUpstream],
         router: Arc<DnsRouter>,
-        proxy_registry: Option<Arc<ProxyRegistry>>,
         nodes: Vec<Node>,
         groups: Vec<Group>,
     ) -> anyhow::Result<Self> {
         Self::new_with_proxy_and_bootstrap(
             upstreams,
             router,
-            proxy_registry,
             nodes,
             groups,
             honk_transport::bootstrap::global(),
@@ -536,7 +531,6 @@ impl UpstreamPool {
     pub fn new_with_proxy_and_bootstrap(
         upstreams: &[DnsUpstream],
         router: Arc<DnsRouter>,
-        proxy_registry: Option<Arc<ProxyRegistry>>,
         nodes: Vec<Node>,
         groups: Vec<Group>,
         bootstrap_resolver: Option<honk_transport::bootstrap::BootstrapResolver>,
@@ -580,9 +574,8 @@ impl UpstreamPool {
         });
         let pool = Self {
             entries,
-            proxy_registry,
             client_subnet: None,
-            runtime_generation: std::sync::OnceLock::new(),
+            dialer: std::sync::OnceLock::new(),
             nodes,
             groups,
             group_manager: parking_lot::RwLock::new(None),
@@ -641,14 +634,12 @@ impl UpstreamPool {
         self
     }
 
-    pub fn set_runtime_generation(
-        &self,
-        generation: Arc<honk_outbound::runtime::OutboundRuntimeRegistry>,
-    ) -> anyhow::Result<()> {
-        let dns_generation = Arc::new(generation.fork_for_dns()?);
-        self.runtime_generation
-            .set(dns_generation)
-            .map_err(|_| anyhow::anyhow!("DNS upstream runtime generation is already set"))
+    /// The pool owns `dialer` and shuts it down when it closes. Queries that
+    /// leave through a node fail until this is set.
+    pub fn set_dialer(&self, dialer: Arc<dyn honk_adapter::DnsDialer>) -> anyhow::Result<()> {
+        self.dialer
+            .set(dialer)
+            .map_err(|_| anyhow::anyhow!("DNS upstream dialer is already set"))
     }
 
     fn reap_udp_shards(&self, now: std::time::Instant) -> usize {
@@ -717,19 +708,16 @@ impl UpstreamPool {
     pub fn reap_idle_resources(&self) -> usize {
         self.reap_udp_shards(std::time::Instant::now())
             + self.idle_resources.reap_idle(false)
-            + self
-                .runtime_generation
-                .get()
-                .map_or(0, |generation| generation.reap_idle_resources())
+            + self.dialer.get().map_or(0, |dialer| dialer.reap_idle())
     }
 
     pub fn tasks_failed(&self) -> bool {
         self.transport_tasks_failed
             .load(std::sync::atomic::Ordering::Acquire)
             || self
-                .runtime_generation
+                .dialer
                 .get()
-                .is_some_and(|generation| generation.tasks_failed())
+                .is_some_and(|dialer| dialer.tasks_failed())
     }
 
     pub fn set_group_manager(&self, group_manager: Option<SharedGroupManager>) {

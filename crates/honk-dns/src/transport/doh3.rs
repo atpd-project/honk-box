@@ -468,6 +468,7 @@ pub(super) mod tests {
             dial,
             active,
             runtime_dials,
+            ..
         } = proxied_quic_fixture(endpoint);
         let active_tasks = Arc::new(AtomicUsize::new(0));
         let client = Arc::new(Doh3Client {
@@ -572,6 +573,7 @@ pub(super) mod tests {
             dial,
             active,
             runtime_dials,
+            ..
         } = proxied_quic_fixture(endpoint);
         let active_tasks = Arc::new(AtomicUsize::new(0));
         let client = Arc::new(Doh3Client {

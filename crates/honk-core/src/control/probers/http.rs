@@ -5,6 +5,11 @@ use honk_outbound::proxy::{DialRef, is_packet_rejection};
 use honk_outbound::runtime::OutboundRuntimeRegistry;
 use tokio::time::Instant as Deadline;
 
+/// The dialed node frames its own packets: no hop or route comes before it.
+pub(super) fn frames_itself(dial: DialRef<'_>, terminal: uuid::Uuid) -> bool {
+    matches!(dial, DialRef::Node(id) if id == terminal)
+}
+
 fn http_probe_context(request: &::http::Request<()>, addr: SocketAddr) -> ScoreSelectionContext {
     let family = target_family(addr);
     let host = request
@@ -432,7 +437,7 @@ impl RouteHttpProber for ProxyHttpProber {
                 return Ok(None);
             }
             use honk_dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
-            let send = UdpProbeSend::recovery(dial, terminal.id, &current);
+            let send = UdpProbeSend::recovery(frames_itself(dial, terminal.id), &current);
             udp_dns_probe_exchange(transport.as_ref(), send).await?;
             Ok::<_, anyhow::Error>(Some(()))
         };

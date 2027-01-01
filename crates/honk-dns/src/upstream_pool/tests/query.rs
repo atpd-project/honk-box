@@ -104,15 +104,14 @@ async fn check_udp_proxy_refusal(cached: bool, failures_before_refusal: usize) {
     let traffic = Arc::new(tokio::sync::RwLock::new(
         Router::new(&[], "direct").unwrap(),
     ));
-    let pool = UpstreamPool::new_with_proxy(
-        &[upstream],
-        make_router(),
-        Some(Arc::new(registry)),
-        vec![node.clone()],
-        vec![],
-    )
-    .unwrap()
-    .with_traffic_router(Arc::clone(&traffic));
+    let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![node.clone()], vec![])
+        .unwrap()
+        .with_traffic_router(Arc::clone(&traffic));
+    let generation =
+        honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
+            .unwrap();
+    pool.set_dialer(crate::test_support::dialer_with(registry, &generation))
+        .unwrap();
     let query = mock_dns_query(0x1234);
     if cached {
         let reply = tokio::spawn(async move {
@@ -244,7 +243,6 @@ async fn udp_prefer_ipv6_falls_back_to_ipv4_and_reuses_winner() {
     let pool = UpstreamPool::new_with_proxy_and_bootstrap(
         &[upstream],
         make_router(),
-        None,
         Vec::new(),
         Vec::new(),
         resolver,
@@ -346,6 +344,7 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     let (tcp_server, udp_server, upstream_address) =
         bind_matching_tcp_udp(Ipv6Addr::LOCALHOST.into(), Ipv4Addr::LOCALHOST.into()).await;
     let upstream_port = upstream_address.port();
+    let tcp_address = tcp_server.local_addr().unwrap();
     let udp_task = tokio::spawn(async move {
         let mut buffer = [0_u8; 512];
         let (length, _) = udp_server.recv_from(&mut buffer).await.unwrap();
@@ -368,12 +367,8 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     let (bootstrap_address, bootstrap_task) = spawn_dual_stack_bootstrap(2).await;
     let resolver =
         honk_transport::bootstrap::BootstrapResolver::parse(&format!("udp://{bootstrap_address}"));
-    let node = Node {
-        outbound: honk_config::node::OutboundConfig::from_protocol(
-            honk_config::types::NodeProtocol::Direct,
-        ),
-        ..test_node("retry-proxy")
-    };
+    let relay = crate::test_support::socks5_relay().await;
+    let node = Node::from_share_link(&format!("socks5://{}#retry-proxy", relay.addr)).unwrap();
     let traffic = Arc::new(tokio::sync::RwLock::new(
         Router::new(
             &[RoutingRule {
@@ -391,6 +386,9 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
         )
         .unwrap(),
     ));
+    let generation =
+        honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
+            .unwrap();
     let upstream = make_upstream(
         "route-diff",
         &format!("route-diff.test:{upstream_port}"),
@@ -399,9 +397,6 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     let pool = UpstreamPool::new_with_proxy_and_bootstrap(
         &[upstream],
         make_router(),
-        Some(Arc::new(
-            honk_outbound::proxy::ProxyRegistry::default_resolver().expect("proxy registry"),
-        )),
         vec![node],
         Vec::new(),
         resolver,
@@ -411,6 +406,8 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     .with_traffic_router(traffic)
     .with_timeouts(Duration::from_millis(50), Duration::from_secs(1))
     .with_client_subnet(Some("203.0.113.0/24".parse().unwrap()));
+    pool.set_dialer(crate::test_support::dialer(&generation))
+        .unwrap();
 
     let query = mock_dns_query(0x1234);
     let response = pool
@@ -423,6 +420,7 @@ async fn udp_cold_retry_rechecks_route_for_alternate_address() {
     let proxy_query = tcp_task.await.unwrap();
     assert!(direct_query.ends_with(&[0, 8, 0, 7, 0, 1, 24, 0, 203, 0, 113]));
     assert_eq!(proxy_query[2..], query[2..]);
+    assert_eq!(*relay.requests.lock(), [tcp_address]);
     pool.close().await;
     bootstrap_task.await.unwrap();
 }
@@ -491,7 +489,6 @@ async fn doh3_explicit_udp443_refusal_stops_resolved_route_fallback() {
     let pool = UpstreamPool::new_with_proxy_and_bootstrap(
         &[upstream],
         make_router(),
-        Some(Arc::new(registry)),
         vec![denied, allowed],
         Vec::new(),
         resolver,
@@ -499,7 +496,8 @@ async fn doh3_explicit_udp443_refusal_stops_resolved_route_fallback() {
     )
     .unwrap()
     .with_traffic_router(traffic);
-    pool.set_runtime_generation(generation).unwrap();
+    pool.set_dialer(crate::test_support::dialer_with(registry, &generation))
+        .unwrap();
 
     let error = pool
         .query("vision-h3", &mock_dns_query(0x1234))
@@ -547,7 +545,6 @@ async fn udp_warm_pool_answers_after_bootstrap_stops() {
     let pool = UpstreamPool::new_with_proxy_and_bootstrap(
         &[upstream],
         make_router(),
-        None,
         Vec::new(),
         Vec::new(),
         resolver,
@@ -613,7 +610,6 @@ async fn udp_closed_current_rebuilds_without_alternate_attempt() {
     let pool = UpstreamPool::new_with_proxy_and_bootstrap(
         &[upstream],
         make_router(),
-        None,
         Vec::new(),
         Vec::new(),
         resolver,
@@ -672,7 +668,6 @@ async fn udp_literals_respect_strict_family_strategy() {
         let pool = UpstreamPool::new_with_proxy_and_bootstrap(
             &[upstream],
             make_router(),
-            None,
             Vec::new(),
             Vec::new(),
             None,
@@ -858,16 +853,13 @@ async fn tcp_dns_through_a_chain_or_group_exit_crosses_both_hops_after_traffic_r
                     DnsProtocol::Tcp,
                 )],
                 make_router(),
-                Some(Arc::new(
-                    honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-                )),
                 nodes,
                 groups,
             )
             .unwrap()
             .with_group_manager_snapshot(manager)
             .with_traffic_router_snapshot(Arc::new(Router::new(&[], outbound).unwrap()));
-            pool.set_runtime_generation(Arc::clone(&generation))
+            pool.set_dialer(crate::test_support::dialer(&generation))
                 .unwrap();
             generation.begin_retirement();
 

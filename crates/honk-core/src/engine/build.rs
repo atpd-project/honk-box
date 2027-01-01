@@ -310,7 +310,6 @@ pub(crate) fn build_dns_stack(
     nodes: Vec<Node>,
     groups_cfg: Vec<Group>,
     dns_router: Arc<DnsRouter>,
-    registry: &Arc<ProxyRegistry>,
     dns_cache: Arc<Mutex<DnsCache>>,
     dns_socket_budget: &DnsSocketBudget,
     hosts_snapshot: HostsSnapshot,
@@ -325,7 +324,6 @@ pub(crate) fn build_dns_stack(
         UpstreamPool::new_with_proxy_and_bootstrap(
             &honk_dns::node_host::upstreams(cfg),
             Arc::clone(&dns_router),
-            Some(Arc::clone(registry)),
             nodes,
             groups_cfg,
             crate::resolve_bootstrap_resolver(cfg)?,
@@ -378,7 +376,6 @@ pub(crate) fn build_upstream_pool_and_forwarder(
         nodes,
         groups_cfg,
         dns_router,
-        registry,
         dns_cache,
         dns_socket_budget,
         hosts_snapshot,
@@ -386,7 +383,10 @@ pub(crate) fn build_upstream_pool_and_forwarder(
     )?;
     pool.set_group_manager_snapshot(Arc::clone(groups));
     pool.set_traffic_router_snapshot(Arc::clone(traffic_router));
-    pool.set_runtime_generation(Arc::clone(runtimes))?;
+    pool.set_dialer(Arc::new(honk_outbound::DnsOutbound::new(
+        Arc::clone(registry),
+        runtimes,
+    )?))?;
     #[cfg(feature = "tailscale")]
     if let Some(manager) = tailscale {
         pool.sync_tailscale_handles(|host| manager.get(host));
@@ -542,7 +542,7 @@ pub(crate) fn build_generation(
             generation,
             Arc::clone(&pinned_router),
         )),
-        outbound_runtime: Some(Arc::clone(&runtimes)),
+        outbound_runtime: Some(Arc::clone(&runtimes) as _),
         transport: Arc::clone(&dns_pool) as Arc<dyn honk_dns::runtime::RuntimeTransport>,
     });
     let prepared_catalog = prev.and_then(|p| p.native).map(|n| n.catalog.prepare(cfg));

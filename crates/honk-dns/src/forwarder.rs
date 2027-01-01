@@ -685,16 +685,12 @@ pub enum UdpProbeSend<'a> {
 }
 
 impl<'a> UdpProbeSend<'a> {
-    pub fn recovery(
-        dial: honk_outbound::proxy::DialRef<'_>,
-        terminal: uuid::Uuid,
-        current: &'a (dyn Fn() -> bool + Send + Sync),
-    ) -> Self {
-        match dial {
-            honk_outbound::proxy::DialRef::Node(id) if id == terminal => {
-                Self::NativeRecovery(current)
-            }
-            _ => Self::ComposedRecovery(current),
+    /// `native`: the dialed node itself frames the packets, with no hop or route before it.
+    pub fn recovery(native: bool, current: &'a (dyn Fn() -> bool + Send + Sync)) -> Self {
+        if native {
+            Self::NativeRecovery(current)
+        } else {
+            Self::ComposedRecovery(current)
         }
     }
 }

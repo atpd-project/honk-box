@@ -599,3 +599,57 @@ async fn pause_joins_started_blocking_lookup_work_after_waiter_cancellation() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn a_node_whose_name_its_own_dns_has_to_find_fails_at_once() {
+    if crate::test_support::run_exact_in_child(
+        "HONK_SELF_CARRIED_NODE_TEST_CHILD",
+        "dns::runtime::tests::lifecycle::a_node_whose_name_its_own_dns_has_to_find_fails_at_once",
+    ) {
+        return;
+    }
+    let config = Config::from_json_str(
+        r#"{
+            "dns": { "servers": [{ "tag": "behind", "type": "udp", "server": "192.0.2.53", "detour": "node" }] },
+            "outbounds": [{ "type": "socks", "tag": "node", "server": "node.example", "server_port": 1080,
+                            "domain_resolver": "behind" }]
+        }"#,
+    )
+    .unwrap();
+    let nodes = config.nodes_vec();
+    let router = Arc::new(DnsRouter::new_from_dns_config(&config.dns).unwrap());
+    let pool = Arc::new(
+        UpstreamPool::new_with_proxy(
+            &crate::node_host::upstreams(&config),
+            Arc::clone(&router),
+            nodes.clone(),
+            config.groups_vec(),
+        )
+        .unwrap(),
+    );
+    pool.set_dialer(crate::test_support::dialer(
+        &honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap(),
+    ))
+    .unwrap();
+    let forwarder = DnsForwarder::new(
+        Arc::clone(&pool) as _,
+        Arc::new(Mutex::new(DnsCache::new(8))),
+        router,
+    )
+    .with_nodes_of(&config);
+    let service = DnsService::with_forwarder(Arc::new(forwarder));
+    honk_transport::bootstrap::set_node_host_resolver(Some(crate::node_host::resolver(&service)));
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(2),
+        honk_transport::bootstrap::resolve("node.example"),
+    )
+    .await
+    .expect("the dial must see the lookup it is part of")
+    .unwrap_err();
+    let error = format!("{:#}", anyhow::Error::new(error));
+    assert!(error.contains("needs its answer first"), "{error}");
+
+    honk_transport::bootstrap::set_node_host_resolver(None);
+    pool.close().await;
+}

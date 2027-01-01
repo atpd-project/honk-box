@@ -644,7 +644,7 @@ impl ControlPlane {
             generation,
             forwarder: Arc::clone(&new_dns_forwarder),
             routing_projection: Arc::clone(&projection_snapshot),
-            outbound_runtime: Some(Arc::clone(&new_runtime_registry)),
+            outbound_runtime: Some(Arc::clone(&new_runtime_registry) as _),
             transport: new_upstream_pool,
         });
         if let Some(identity) = &prepared_catalog {

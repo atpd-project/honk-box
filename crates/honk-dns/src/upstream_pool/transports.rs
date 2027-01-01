@@ -212,15 +212,14 @@ impl UpstreamPool {
         proxy_node: Option<&OwnedTarget>,
         target: std::net::SocketAddr,
     ) -> anyhow::Result<DialContext> {
-        let proxy = match (proxy_node, self.proxy_registry.as_ref()) {
+        let proxy = match (proxy_node, self.dialer.get()) {
             (Some(_), None) => {
                 return Err(anyhow::anyhow!(
-                    "DNS proxy node selected without a proxy registry"
+                    "DNS proxy node selected without an outbound dialer"
                 ));
             }
-            (Some(target), Some(registry)) => Some(ProxyDial {
-                registry: Arc::clone(registry),
-                generation: self.runtime_generation.get().cloned(),
+            (Some(target), Some(dialer)) => Some(ProxyDial {
+                dialer: Arc::clone(dialer),
                 node: target.node.clone(),
                 route: target.route().copied(),
             }),
@@ -346,8 +345,8 @@ impl UpstreamPool {
             }
             entry.transports.lock().prune_closed();
         }
-        if let Some(generation) = self.runtime_generation.get() {
-            generation.shutdown().await;
+        if let Some(dialer) = self.dialer.get() {
+            dialer.shutdown().await;
         }
         close.complete();
     }

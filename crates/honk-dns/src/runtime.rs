@@ -136,7 +136,7 @@ pub struct DnsRuntimeParts {
     /// Defers reusable-state retirement of the traffic registry until this
     /// generation drains. DNS transports own a separate registry so admitted
     /// DNS dials can outlive traffic admission.
-    pub outbound_runtime: Option<Arc<honk_outbound::runtime::OutboundRuntimeRegistry>>,
+    pub outbound_runtime: Option<Arc<dyn honk_adapter::OutboundLifetime>>,
     pub transport: Arc<dyn RuntimeTransport>,
 }
 

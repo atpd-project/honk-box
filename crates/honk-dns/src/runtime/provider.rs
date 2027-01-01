@@ -24,7 +24,7 @@ struct ProviderState {
 /// released the runtime, so reloads do not pin old forwarders and routers.
 struct RetiredRuntime {
     generation: RuntimeGeneration,
-    outbound: Option<Arc<honk_outbound::runtime::OutboundRuntimeRegistry>>,
+    outbound: Option<Arc<dyn honk_adapter::OutboundLifetime>>,
     cleanup_failed: AtomicBool,
     runtime: Mutex<Option<Arc<DnsRuntime>>>,
 }
