@@ -1000,76 +1000,6 @@ fn decode_report_body(mut cur: &[u8]) -> Result<StreamReportHeader, Error> {
     Ok(header)
 }
 
-// ---------------------------------------------------------------------------
-// Stream datagram fragmentation header (PROTOCOL.md §10)
-// ---------------------------------------------------------------------------
-
-/// Datagram framing on a UDP stream: `0` for a whole datagram, or
-/// `id (1..=255) | index (0..count) | count (1..=255)` for a fragment piece.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DatagramFragment<'a> {
-    Whole(&'a [u8]),
-    Piece {
-        id: u8,
-        index: u8,
-        count: u8,
-        data: &'a [u8],
-    },
-}
-
-/// Encode a stream datagram fragmentation header + payload.
-pub fn encode_datagram_fragment(frag: &DatagramFragment<'_>) -> Result<Vec<u8>, Error> {
-    match *frag {
-        DatagramFragment::Whole(data) => {
-            let mut out = Vec::with_capacity(1 + data.len());
-            out.push(0);
-            out.extend_from_slice(data);
-            Ok(out)
-        }
-        DatagramFragment::Piece {
-            id,
-            index,
-            count,
-            data,
-        } => {
-            if id == 0 || count == 0 || index >= count {
-                return Err(Error::Malformed("invalid datagram fragment header"));
-            }
-            let mut out = Vec::with_capacity(3 + data.len());
-            out.push(id);
-            out.push(index);
-            out.push(count);
-            out.extend_from_slice(data);
-            Ok(out)
-        }
-    }
-}
-
-/// Decode a stream datagram fragmentation header + payload.
-pub fn decode_datagram_fragment(buf: &[u8]) -> Result<DatagramFragment<'_>, Error> {
-    if buf.is_empty() {
-        return Err(Error::Malformed("empty datagram fragment"));
-    }
-    if buf[0] == 0 {
-        return Ok(DatagramFragment::Whole(&buf[1..]));
-    }
-    if buf.len() < 3 {
-        return Err(Error::Malformed("truncated datagram piece header"));
-    }
-    let id = buf[0];
-    let index = buf[1];
-    let count = buf[2];
-    if count == 0 || index >= count {
-        return Err(Error::Malformed("invalid datagram piece index/count"));
-    }
-    Ok(DatagramFragment::Piece {
-        id,
-        index,
-        count,
-        data: &buf[3..],
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1210,35 +1140,5 @@ mod tests {
             let decoded = StreamPacket::decode(&encoded).unwrap();
             assert_eq!(decoded, pkt);
         }
-    }
-
-    #[test]
-    fn datagram_fragment_round_trip() {
-        let whole = encode_datagram_fragment(&DatagramFragment::Whole(b"hello")).unwrap();
-        assert_eq!(
-            decode_datagram_fragment(&whole).unwrap(),
-            DatagramFragment::Whole(b"hello")
-        );
-
-        let piece = encode_datagram_fragment(&DatagramFragment::Piece {
-            id: 7,
-            index: 1,
-            count: 3,
-            data: b"chunk",
-        })
-        .unwrap();
-        assert_eq!(
-            decode_datagram_fragment(&piece).unwrap(),
-            DatagramFragment::Piece {
-                id: 7,
-                index: 1,
-                count: 3,
-                data: b"chunk",
-            }
-        );
-
-        assert!(decode_datagram_fragment(&[]).is_err());
-        assert!(decode_datagram_fragment(&[1, 2]).is_err());
-        assert!(decode_datagram_fragment(&[1, 3, 3, 0xaa]).is_err());
     }
 }

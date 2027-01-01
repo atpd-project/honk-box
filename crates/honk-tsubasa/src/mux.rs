@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -22,7 +22,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::Error;
 use crate::conn_window::{ConnRecvWindow, ConnSendWindow};
-use crate::datagram::{DatagramReassembler, TsubasaDatagram};
+use crate::datagram::{FragReassembler, TsubasaDatagram};
 pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
@@ -37,6 +37,8 @@ use crate::stream::{StreamState, TsubasaStream};
 const STRIPE_MAX_PACKETS: usize = 48;
 /// Frame type, length and token before a stream packet.
 const STREAM_FRAME_HEADER: usize = 7;
+/// Marker, token and a short stream number before a datagram in application data.
+const STREAM_DATAGRAM_HEADER: usize = 8;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(3);
 const TALLY_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HIGH_MARKS: usize = 4096;
@@ -47,6 +49,8 @@ const MAX_RX_STRIPES: usize = 512;
 const MAX_EARLY_TCP_STREAMS: usize = 64;
 const MAX_EARLY_DGRAM_STREAMS: usize = 16;
 const MAX_EARLY_DGRAMS_PER_STREAM: usize = 8;
+/// Enough for the longest datagram.
+const MAX_EARLY_BYTES_PER_STREAM: usize = 64 * 1024;
 
 /// Internal commands sent from [`TsubasaStream`] / [`TsubasaDatagram`] / [`StreamMux`] handles
 /// to the owning [`MuxDriver`].
@@ -168,6 +172,7 @@ impl StreamMux {
             pending_early_dgrams: HashMap::new(),
             tx_next_pn: 1,
             tx_dgram_seq: 0,
+            rx_frags: FragReassembler::default(),
             unacked: BTreeMap::new(),
             resend: ResendTimer::default(),
             pending_control: VecDeque::from([StreamFrame::Windows {
@@ -262,8 +267,6 @@ impl StreamMux {
 
         Ok(TsubasaDatagram {
             id,
-            chunk: Arc::clone(&self.chunk),
-            next_frag_id: AtomicU8::new(1),
             cmd_tx: self.cmd_tx.clone(),
             wake: Arc::clone(&self.wake),
             rx: tokio::sync::Mutex::new(rx_rx),
@@ -289,7 +292,6 @@ impl StreamMux {
 struct UdpStreamEntry {
     tx: mpsc::UnboundedSender<Result<Bytes, Error>>,
     closed: Arc<AtomicBool>,
-    reassembler: DatagramReassembler,
 }
 
 /// State machine driving a [`StreamMux`] inside a client or server session loop.
@@ -320,10 +322,11 @@ pub struct MuxDriver {
     /// TCP streams whose data overtook their `OPEN`. The data is already acknowledged, so the
     /// peer will not send it again.
     early_tcp_streams: BTreeMap<u64, StreamState>,
-    /// Bounded buffer for §5.13 `OuterFrame::Data` datagrams arriving before their `OPEN` frame.
+    /// Bounded buffer for datagrams arriving before their `OPEN` frame.
     pending_early_dgrams: HashMap<u64, Vec<Vec<u8>>>,
     tx_next_pn: u64,
     tx_dgram_seq: u32,
+    rx_frags: FragReassembler,
     unacked: BTreeMap<u64, UnackedPacket>,
     resend: ResendTimer,
     pending_control: VecDeque<StreamFrame>,
@@ -458,14 +461,8 @@ impl MuxDriver {
                     rx_tx,
                     closed,
                 } => {
-                    self.udp_streams.insert(
-                        id,
-                        UdpStreamEntry {
-                            tx: rx_tx,
-                            closed,
-                            reassembler: DatagramReassembler::default(),
-                        },
-                    );
+                    self.udp_streams
+                        .insert(id, UdpStreamEntry { tx: rx_tx, closed });
                     self.pending_control.push_back(StreamFrame::Open {
                         id,
                         target: target.into_bytes(),
@@ -490,11 +487,14 @@ impl MuxDriver {
                 }
                 MuxCommand::SendDatagram { id, payload } => {
                     if self.use_datagram_packet && self.token != 0 {
-                        let seq = self.tx_dgram_seq;
-                        self.tx_dgram_seq = self.tx_dgram_seq.wrapping_add(1);
-                        let body = encode_stream_datagram_in_data(self.token, id, &payload);
-                        self.pending_outer_dgrams
-                            .push_back(OuterPacket::new(OuterFrame::Data { seq, data: body }));
+                        self.queue_application_data(encode_stream_datagram_in_data(
+                            self.token, id, &payload,
+                        ));
+                    } else if payload.len() > self.chunk.load(Ordering::Relaxed) {
+                        tracing::debug!(
+                            len = payload.len(),
+                            "tsubasa datagram too long for the peer"
+                        );
                     } else {
                         self.pending_data.push_back(StreamFrame::Datagram {
                             id,
@@ -536,6 +536,28 @@ impl MuxDriver {
         }
     }
 
+    /// Queue one application datagram, in pieces if it is longer than a packet holds (§5.1).
+    fn queue_application_data(&mut self, body: Vec<u8>) {
+        let seq = self.tx_dgram_seq;
+        self.tx_dgram_seq = seq.wrapping_add(1);
+        let most = self.chunk.load(Ordering::Relaxed) + STREAM_DATAGRAM_HEADER;
+        if body.len() <= most {
+            let frame = OuterFrame::Data { seq, data: body };
+            self.pending_outer_dgrams.push_back(OuterPacket::new(frame));
+            return;
+        }
+        for (i, piece) in body.chunks(most).enumerate() {
+            let frame = OuterFrame::Frag {
+                message: seq as u16,
+                seq,
+                offset: (i * most) as u16,
+                total: body.len() as u16,
+                data: piece.to_vec(),
+            };
+            self.pending_outer_dgrams.push_back(OuterPacket::new(frame));
+        }
+    }
+
     /// Return `bytes` nobody has to pay for any more to the connection window.
     fn give_back(&mut self, bytes: u64) {
         if let Some(max) = self.conn_recv.consume(bytes) {
@@ -562,24 +584,31 @@ impl MuxDriver {
                 self.on_stream_packet(&packet)
             }
             OuterFrame::Data { data, .. } | OuterFrame::ShortData { data, .. } => {
-                if let Ok((token, stream_id, dgram_bytes)) = decode_stream_datagram_in_data(&data) {
-                    if self.token == 0 {
-                        self.token = token;
-                    } else if token != self.token {
-                        return Ok(());
-                    }
-                    self.deliver_datagram(stream_id, dgram_bytes);
+                self.on_application_data(&data);
+                Ok(())
+            }
+            OuterFrame::Frag {
+                message,
+                seq,
+                offset,
+                total,
+                data,
+            } => {
+                if let Some(body) = self.rx_frags.push((message, seq), offset, total, data) {
+                    self.on_application_data(&body);
                 }
                 Ok(())
             }
-            // shortcut: FECREPAIR and FRAG are ignored, so a lost source stays lost; decode
-            // them when outer datagram recovery is needed.
+            // shortcut: FECREPAIR is ignored, so a lost source stays lost; decode it when outer
+            // datagram recovery is needed.
             OuterFrame::FecData { inner, .. } | OuterFrame::ShortFecData { inner, .. } => {
                 match OuterPacket::decode(&inner) {
                     Ok(source)
                         if matches!(
                             source.frame,
-                            OuterFrame::Data { .. } | OuterFrame::ShortData { .. }
+                            OuterFrame::Data { .. }
+                                | OuterFrame::ShortData { .. }
+                                | OuterFrame::Frag { .. }
                         ) =>
                     {
                         self.on_outer_packet(source)
@@ -588,6 +617,18 @@ impl MuxDriver {
                 }
             }
             _ => Ok(()),
+        }
+    }
+
+    fn on_application_data(&mut self, body: &[u8]) {
+        let Ok((token, stream_id, datagram)) = decode_stream_datagram_in_data(body) else {
+            return;
+        };
+        if self.token == 0 {
+            self.token = token;
+        }
+        if token == self.token {
+            self.deliver_datagram(stream_id, datagram);
         }
     }
 
@@ -1005,13 +1046,10 @@ impl MuxDriver {
                             UdpStreamEntry {
                                 tx: rx_tx,
                                 closed: Arc::clone(&closed),
-                                reassembler: DatagramReassembler::default(),
                             },
                         );
                         let datagram = TsubasaDatagram {
                             id,
-                            chunk: Arc::clone(&self.chunk),
-                            next_frag_id: AtomicU8::new(1),
                             cmd_tx: self.cmd_tx.clone(),
                             wake: Arc::clone(&self.wake),
                             rx: tokio::sync::Mutex::new(rx_rx),
@@ -1144,17 +1182,18 @@ impl MuxDriver {
     }
 
     fn deliver_datagram(&mut self, stream_id: u64, raw: &[u8]) {
-        if let Some(entry) = self.udp_streams.get_mut(&stream_id) {
-            if let Some(complete) = entry.reassembler.push(raw) {
-                let _ = entry.tx.send(Ok(complete));
-            }
+        if let Some(entry) = self.udp_streams.get(&stream_id) {
+            let _ = entry.tx.send(Ok(Bytes::copy_from_slice(raw)));
         } else if !self.tcp_streams.contains_key(&stream_id)
             && !self.conn_recv.is_retired(stream_id)
             && (self.pending_early_dgrams.contains_key(&stream_id)
                 || self.pending_early_dgrams.len() < MAX_EARLY_DGRAM_STREAMS)
         {
             let queue = self.pending_early_dgrams.entry(stream_id).or_default();
-            if queue.len() < MAX_EARLY_DGRAMS_PER_STREAM {
+            let held: usize = queue.iter().map(Vec::len).sum();
+            if queue.len() < MAX_EARLY_DGRAMS_PER_STREAM
+                && held + raw.len() <= MAX_EARLY_BYTES_PER_STREAM
+            {
                 queue.push(raw.to_vec());
             }
         }

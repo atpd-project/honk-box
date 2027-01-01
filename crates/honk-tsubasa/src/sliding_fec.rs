@@ -283,13 +283,13 @@ impl SlidingFecReceiver {
 }
 
 /// Wrap an outbound [`OuterPacket`] through [`SlidingFecSender`] when it carries
-/// `OuterFrame::Data` and ALONG is enabled, returning the packet(s) to transmit.
+/// application data and ALONG is enabled, returning the packet(s) to transmit.
 pub(crate) fn wrap_outbound_along(
     along_tx: &mut Option<SlidingFecSender>,
     pkt: OuterPacket,
 ) -> Vec<OuterPacket> {
     if let Some(tx) = along_tx.as_mut()
-        && matches!(pkt.frame, OuterFrame::Data { .. })
+        && matches!(pkt.frame, OuterFrame::Data { .. } | OuterFrame::Frag { .. })
     {
         match OuterPacket::new(pkt.frame).encode(0) {
             Ok(inner) => {
@@ -335,6 +335,21 @@ pub(crate) fn deliver_along_inner(mux: &mut MuxDriver, bytes: &[u8], sid: u32, p
 mod tests {
     use super::*;
     use honk_proto_tsubasa::along::unpack_came_bitmap;
+
+    #[test]
+    fn pieces_of_long_datagrams_are_protected() {
+        let mut sender = Some(SlidingFecSender::new(SlidingFecConfig::default()));
+        let piece = OuterPacket::new(OuterFrame::Frag {
+            message: 1,
+            seq: 1,
+            offset: 0,
+            total: 9,
+            data: vec![7; 5],
+        });
+        let inner = piece.encode(0).unwrap();
+        let sent = wrap_outbound_along(&mut sender, piece);
+        assert!(matches!(&sent[0].frame, OuterFrame::Source { inner: i, .. } if *i == inner));
+    }
 
     #[test]
     fn adaptive_repair_rate_scales_with_loss() {
