@@ -209,7 +209,7 @@ pub struct EngineCore {
     pub(crate) diagnostics: SharedDiagnostics,
     #[cfg(feature = "tailscale")]
     pub(crate) tailscale: Arc<parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>>,
-    pub(crate) box_runtime: parking_lot::RwLock<Option<Weak<crate::box_runtime::BoxRuntime>>>,
+    box_runtime: parking_lot::RwLock<Option<Weak<crate::box_runtime::BoxRuntime>>>,
     pub(crate) generation: AtomicU64,
     pub(crate) flow_router: Arc<FlowRouter>,
     pub(crate) phase: tokio::sync::watch::Sender<EnginePhase>,
@@ -224,6 +224,10 @@ enum ModeOp {
 impl EngineCore {
     pub fn attach_box_runtime(&self, rt: &Arc<crate::box_runtime::BoxRuntime>) {
         *self.box_runtime.write() = Some(Arc::downgrade(rt));
+    }
+    /// `None` until the entrypoint attaches its runtime, and again once it is dropped.
+    pub(crate) fn box_runtime(&self) -> Option<Arc<crate::box_runtime::BoxRuntime>> {
+        self.box_runtime.read().as_ref().and_then(Weak::upgrade)
     }
     pub fn flow_router(&self) -> Arc<FlowRouter> {
         Arc::clone(&self.flow_router)
@@ -338,10 +342,7 @@ impl EngineCore {
         *self.subscriptions.supervisor_handle.write() = handle;
     }
     pub(crate) fn has_reload_degradation(&self) -> bool {
-        self.box_runtime
-            .read()
-            .as_ref()
-            .and_then(Weak::upgrade)
+        self.box_runtime()
             .is_some_and(|rt| rt.has_reload_degradation())
     }
     pub(crate) fn committed_subscriptions(

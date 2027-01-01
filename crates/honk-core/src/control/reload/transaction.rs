@@ -300,12 +300,7 @@ impl ControlPlane {
             .map(|native| native.catalog.prepare(&new_config));
         let current_dns_forwarder = self.dns_controller.forwarder();
         let current_dns_router = current_dns_forwarder.routing_snapshot();
-        let box_rt = self
-            .core
-            .box_runtime
-            .read()
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade);
+        let box_rt = self.core.box_runtime();
         let box_reload_degraded = box_rt
             .as_ref()
             .is_some_and(|rt| rt.has_reload_degradation());
