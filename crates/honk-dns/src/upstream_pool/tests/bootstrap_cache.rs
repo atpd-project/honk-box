@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use honk_config::dns::DnsStrategy;
-use honk_config::node::OutboundConfig;
-use honk_config::types::{DnsProtocol, NodeProtocol};
+use honk_config::types::DnsProtocol;
 use honk_transport::bootstrap::BootstrapResolver;
 use honk_transport::error::{PacketRejection, packet_rejection};
 use tokio::net::{TcpListener, UdpSocket};
@@ -125,21 +124,19 @@ fn pool_for(
     addr: &str,
     r: BootstrapResolver,
     v4_only: bool,
-    proxied: bool,
+    proxy: Option<Node>,
 ) -> UpstreamPool {
     let s = [DnsStrategy::PreferIpv4, DnsStrategy::Ipv4Only][usize::from(v4_only)];
     let mut up = make_upstream("default", addr, proto);
-    let (reg, nodes) = if proxied {
-        let mut node = test_node("direct-proxy");
-        node.outbound = OutboundConfig::from_protocol(NodeProtocol::Direct);
-        up.outbound = Some(node.name.clone());
-        let r = honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap();
-        (Some(Arc::new(r)), vec![node])
-    } else {
-        (None, vec![])
-    };
-    UpstreamPool::new_with_proxy_and_bootstrap(&[up], make_router(), reg, nodes, vec![], Some(r), s)
-        .unwrap()
+    up.outbound = proxy.as_ref().map(|node| node.name.clone());
+    let nodes = Vec::from_iter(proxy);
+    let generation = honk_outbound::runtime::OutboundRuntimeRegistry::build(&nodes).unwrap();
+    let pool =
+        UpstreamPool::new_with_proxy_and_bootstrap(&[up], make_router(), nodes, vec![], Some(r), s)
+            .unwrap();
+    pool.set_dialer(crate::test_support::dialer(&generation))
+        .unwrap();
+    pool
 }
 
 async fn query_ok(pool: &UpstreamPool, id: u16) {
@@ -308,7 +305,10 @@ async fn tcp_and_proxied_udp_cache_hits_survive_bootstrap_shutdown() {
         let (served, server_task) = spawn_tcp_dns(listener);
         let boot = MockBootstrap::spawn(vec![[127, 0, 0, 1]]).await;
         let addr = format!("c.test:{port}");
-        let pool = pool_for(proto, &addr, boot.resolver, false, proxied);
+        let relay = crate::test_support::socks5_relay().await;
+        let proxy = proxied
+            .then(|| Node::from_share_link(&format!("socks5://{}#proxy", relay.addr)).unwrap());
+        let pool = pool_for(proto, &addr, boot.resolver, false, proxy);
         query_ok(&pool, 0x1101).await;
         let packets = Arc::clone(&boot.packets);
         boot.shutdown().await;
@@ -316,6 +316,7 @@ async fn tcp_and_proxied_udp_cache_hits_survive_bootstrap_shutdown() {
         let p = packets.load(Ordering::SeqCst);
         let s = served.load(Ordering::SeqCst);
         assert_eq!((p, s, pool.lifecycle_stats().init_count), (2, 2, 1));
+        assert_eq!(relay.requests.lock().len(), usize::from(proxied));
         pool.close().await;
         server_task.abort();
     }
@@ -325,7 +326,7 @@ async fn tcp_and_proxied_udp_cache_hits_survive_bootstrap_shutdown() {
 async fn singleflight_coalescing_takeover_and_close_abort() {
     let boot = MockBootstrap::spawn(vec![[127, 0, 0, 1]]).await;
     let budget = DnsSocketBudget::new(2);
-    let pool = pool_for(DnsProtocol::Tcp, "sf.test:53", boot.resolver, false, false)
+    let pool = pool_for(DnsProtocol::Tcp, "sf.test:53", boot.resolver, false, None)
         .with_socket_budget(budget.clone());
     let entry = &pool.entries["default"];
     let sec = Duration::from_secs(2);
@@ -380,13 +381,7 @@ async fn rotation_all_failed_dirty_and_full_flush() {
     let sc = |a: &AtomicUsize| a.load(Ordering::SeqCst);
     let boot = MockBootstrap::spawn(vec![[127, 0, 0, 1], [127, 0, 0, 2]]).await;
     let addr = format!("rr.test:{port}");
-    let pool = Arc::new(pool_for(
-        DnsProtocol::Tcp,
-        &addr,
-        boot.resolver,
-        true,
-        false,
-    ));
+    let pool = Arc::new(pool_for(DnsProtocol::Tcp, &addr, boot.resolver, true, None));
     let cache = Arc::new(tokio::sync::Mutex::new(DnsCache::new(64)));
     let up = Arc::clone(&pool) as Arc<dyn DnsUpstreamPool>;
     let forwarder = Arc::new(DnsForwarder::new(up, cache, make_router()));
@@ -456,7 +451,7 @@ async fn delayed_direct_udp_reply_fences_invalidation_and_reuses_live_shards() {
     );
     let boot = MockBootstrap::spawn(vec![[127, 0, 0, 1]]).await;
     let addr = format!("u.test:{port}");
-    let pool = pool_for(DnsProtocol::Udp, &addr, boot.resolver, true, false)
+    let pool = pool_for(DnsProtocol::Udp, &addr, boot.resolver, true, None)
         .with_timeouts(Duration::from_millis(30), Duration::from_secs(1));
 
     query_ok(&pool, 0x9101).await;
@@ -514,7 +509,7 @@ async fn flow_observation_records_bootstrap_only_for_leader() {
 
     let boot = MockBootstrap::spawn(vec![[127, 0, 0, 1]]).await;
     let (ready, release) = boot.arm(2, false);
-    let pool = pool_for(DnsProtocol::Tcp, "obs.test:53", boot.resolver, false, false);
+    let pool = pool_for(DnsProtocol::Tcp, "obs.test:53", boot.resolver, false, None);
     let entry = &pool.entries["default"];
     let make_obs = || {
         let evs = Arc::new(parking_lot::Mutex::new(Vec::new()));

@@ -725,6 +725,7 @@ impl honk_outbound::proxy::PacketTransport for QueuedDnsProbe {
 
 #[tokio::test]
 async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
+    use crate::control::probers::http::frames_itself;
     use honk_dns::forwarder::{UdpProbeSend, udp_dns_probe_exchange};
     use honk_group::group::DialKey;
     use honk_outbound::proxy::{
@@ -768,6 +769,7 @@ async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
             panic!("expected a composed target");
         };
         let dial = DialRef::Route(&route);
+        assert!(!crate::control::probers::http::frames_itself(dial, exit.id));
         let terminal = registry.udp_framing_node(&generation, dial).unwrap();
         assert_eq!(terminal.id, exit.id);
         let current = || ticket.is_current_for(&manager);
@@ -781,7 +783,7 @@ async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
             response: tokio::sync::Mutex::new(response),
         };
         let credit = writer.requests.reserve().await.unwrap();
-        let send = UdpProbeSend::recovery(dial, terminal.id, &current);
+        let send = UdpProbeSend::recovery(frames_itself(dial, terminal.id), &current);
         let mut probe = std::pin::pin!(udp_dns_probe_exchange(&writer, send));
         assert!(futures::poll!(probe.as_mut()).is_pending());
         if withdraw {
@@ -822,4 +824,14 @@ async fn composed_udp_recovery_rechecks_its_ticket_at_queue_admission() {
             Err(mpsc::error::TryRecvError::Empty)
         ));
     }
+}
+
+#[test]
+fn only_a_node_dialed_alone_frames_its_own_recovery_packets() {
+    use crate::control::probers::http::frames_itself;
+    use honk_outbound::proxy::DialRef;
+
+    let (node, terminal) = (Uuid::new_v4(), Uuid::new_v4());
+    assert!(frames_itself(DialRef::Node(node), node));
+    assert!(!frames_itself(DialRef::Node(node), terminal));
 }

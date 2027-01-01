@@ -619,7 +619,7 @@ async fn tcp_transport_lifecycle_is_single_flight_and_closes_once() {
 }
 
 #[tokio::test]
-async fn proxied_quic_without_registry_fails_closed() {
+async fn proxied_quic_without_a_dialer_fails_closed() {
     let upstream = DnsUpstream {
         name: "doq".into(),
         address: "127.0.0.1:853".into(),
@@ -639,13 +639,12 @@ async fn proxied_quic_without_registry_fails_closed() {
         })
         .unwrap(),
     );
-    let pool =
-        UpstreamPool::new_with_proxy(&[upstream], router, None, vec![proxy], vec![]).unwrap();
+    let pool = UpstreamPool::new_with_proxy(&[upstream], router, vec![proxy], vec![]).unwrap();
 
     let error = pool.query("doq", &[0; 12]).await.unwrap_err();
     let error_chain = format!("{error:#}");
     assert!(
-        error_chain.contains("without a proxy registry"),
+        error_chain.contains("without an outbound dialer"),
         "{error_chain}"
     );
     assert!(!honk_transport::error::is_packet_rejection(&error));

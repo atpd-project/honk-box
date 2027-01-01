@@ -893,18 +893,20 @@ async fn dns_proxy_hostname_and_warm_tcp_keep_query_purpose_and_lineage() {
         }]);
         config.routing.request.fallback = DnsRequestAction::Upstream("wire".into());
         let router = Arc::new(DnsRouter::new_from_dns_config(&config).unwrap());
+        let generation =
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
+                .unwrap();
         let pool = Arc::new(
             UpstreamPool::new_with_proxy(
                 &config.upstreams(),
                 Arc::clone(&router),
-                Some(Arc::new(
-                    honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-                )),
                 vec![node],
                 groups,
             )
             .unwrap(),
         );
+        pool.set_dialer(crate::test_support::dialer(&generation))
+            .unwrap();
         if let Some(manager) = manager {
             pool.set_group_manager_snapshot(manager);
         }

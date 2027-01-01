@@ -38,7 +38,7 @@ API_CORE_EDGE_CEILINGS: dict[str, int] = {
 # Reverse-dependency production reference ceilings (#382 §3.2).
 # Each B-series PR lowers the edge(s) it removes in the same PR.
 REVERSE_DEP_EDGE_CEILINGS: dict[tuple[str, str], int] = {
-    ("honk-dns", "honk_outbound"): 11,
+    ("honk-dns", "honk_outbound"): 0,
     ("honk-dns", "honk_group"): 53,
     ("honk-inbound", "honk_outbound"): 0,
     ("honk-ebpf-runtime", "honk_dns"): 15,

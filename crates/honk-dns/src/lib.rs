@@ -91,6 +91,23 @@ pub(crate) mod test_support {
 
     pub(crate) mod routed_udp;
 
+    /// The production dialer on the default protocol handlers.
+    pub(crate) fn dialer(
+        traffic: &honk_outbound::runtime::OutboundRuntimeRegistry,
+    ) -> Arc<dyn honk_adapter::DnsDialer> {
+        dialer_with(
+            honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
+            traffic,
+        )
+    }
+
+    pub(crate) fn dialer_with(
+        registry: honk_outbound::proxy::ProxyRegistry,
+        traffic: &honk_outbound::runtime::OutboundRuntimeRegistry,
+    ) -> Arc<dyn honk_adapter::DnsDialer> {
+        Arc::new(honk_outbound::DnsOutbound::new(Arc::new(registry), traffic).unwrap())
+    }
+
     pub(crate) fn run_exact_in_child(env: &str, name: &str) -> bool {
         let name = name.strip_prefix("dns::").unwrap_or(name);
         if std::env::var(env).as_deref() == Ok(name) {
@@ -139,13 +156,18 @@ pub(crate) mod test_support {
                     let mut methods = vec![0u8; greeting[1] as usize];
                     client.read_exact(&mut methods).await.unwrap();
                     client.write_all(&[5, 0]).await.unwrap();
-                    let mut request = [0u8; 10];
+                    let mut request = [0u8; 4];
                     client.read_exact(&mut request).await.unwrap();
-                    assert_eq!(request[..4], [5, 1, 0, 1], "IPv4 CONNECT");
-                    let target = std::net::SocketAddr::from((
-                        [request[4], request[5], request[6], request[7]],
-                        u16::from_be_bytes([request[8], request[9]]),
-                    ));
+                    assert_eq!(request[..3], [5, 1, 0], "CONNECT");
+                    let ip = match request[3] {
+                        1 => std::net::IpAddr::from(client.read_u32().await.unwrap().to_be_bytes()),
+                        4 => {
+                            std::net::IpAddr::from(client.read_u128().await.unwrap().to_be_bytes())
+                        }
+                        kind => panic!("address type {kind}"),
+                    };
+                    let port = client.read_u16().await.unwrap();
+                    let target = std::net::SocketAddr::new(ip, port);
                     log.lock().push(target);
                     let mut upstream = tokio::net::TcpStream::connect(target).await.unwrap();
                     client

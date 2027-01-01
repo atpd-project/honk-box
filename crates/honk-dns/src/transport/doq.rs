@@ -337,6 +337,7 @@ mod tests {
             dial,
             active,
             runtime_dials,
+            ..
         } = proxied_quic_fixture(endpoint);
         let client = Arc::new(DoqClient {
             dial,

@@ -225,13 +225,15 @@ async fn dns_and_downloads_share_current_prefix_failures_without_double_charging
                 ..Default::default()
             }],
             Arc::new(DnsRouter::new(&DnsRouting::default()).unwrap()),
-            Some(registry),
             config.nodes_vec(),
             config.groups_vec(),
         )
         .unwrap()
         .with_group_manager_snapshot(Arc::clone(&routing.group_manager.read()));
-        dns.set_runtime_generation(generation).unwrap();
+        dns.set_dialer(Arc::new(
+            honk_outbound::DnsOutbound::new(registry, &generation).unwrap(),
+        ))
+        .unwrap();
         let query = build_dns_query("control.example", 1);
         let (answer, ()) = tokio::join!(dns.query("dns", &query), async {
             for _ in 0..4 {

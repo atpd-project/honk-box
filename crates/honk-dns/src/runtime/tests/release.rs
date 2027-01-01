@@ -44,7 +44,7 @@ fn pooled_runtime(
         generation: RuntimeGeneration::new(generation),
         forwarder,
         routing_projection: projection,
-        outbound_runtime,
+        outbound_runtime: outbound_runtime.map(|outbound| outbound as _),
         transport: pool,
     });
     (runtime, retained)

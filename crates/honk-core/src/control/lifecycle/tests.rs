@@ -109,7 +109,6 @@ impl Fixture {
             honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &config.dns.upstreams(),
                 dns_router.clone(),
-                Some(proxy.clone()),
                 config.nodes_vec(),
                 config.groups_vec(),
                 crate::resolve_bootstrap_resolver(&config)?,

@@ -127,7 +127,10 @@ impl PreparedControlPlane {
             "Control-plane descriptor budget"
         );
         let outbound_runtime = runtime_registry.read().clone();
-        dns_upstream_pool.set_runtime_generation(Arc::clone(&outbound_runtime))?;
+        dns_upstream_pool.set_dialer(Arc::new(honk_outbound::DnsOutbound::new(
+            Arc::clone(&proxy_registry),
+            &outbound_runtime,
+        )?))?;
         install_url_member_resolver(&alive_set, group_manager.clone(), None);
         let (pinned_router, pinned_groups) =
             (Arc::new(router.clone()), group_manager.read().clone());
@@ -174,7 +177,6 @@ impl ControlPlane {
             honk_dns::upstream_pool::UpstreamPool::new_with_proxy_and_bootstrap(
                 &config.dns.upstreams(),
                 dns_forwarder.routing_snapshot(),
-                Some(Arc::clone(&proxy_registry)),
                 config.nodes_vec(),
                 config.groups_vec(),
                 crate::resolve_bootstrap_resolver(&config)?,
@@ -300,7 +302,7 @@ impl ControlPlane {
                     0,
                     pinned_router,
                 )),
-                outbound_runtime: Some(Arc::clone(&outbound_runtime)),
+                outbound_runtime: Some(Arc::clone(&outbound_runtime) as _),
                 transport: Arc::clone(&dns_upstream_pool)
                     as Arc<dyn honk_dns::runtime::RuntimeTransport>,
             });

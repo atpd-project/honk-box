@@ -10,7 +10,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use super::super::endpoint::DnsEndpoint;
 use super::budget::DnsSocketBudget;
 use honk_config::node::Node;
-use honk_outbound::proxy::ProxyRegistry;
+use honk_config::route::DialRef;
 
 type DnsTcpStream =
     honk_adapter::RuntimeOwnedIo<tokio::net::TcpStream, tokio::sync::OwnedSemaphorePermit>;
@@ -28,15 +28,12 @@ pub struct DialContext {
 
 #[derive(Clone)]
 pub struct ProxyDial {
-    pub registry: Arc<ProxyRegistry>,
-    /// Immutable outbound generation captured by the owning DNS runtime.
-    /// Legacy unit-test pools may omit it and use the node path directly.
-    pub generation: Option<Arc<honk_outbound::runtime::OutboundRuntimeRegistry>>,
+    /// The outbound generation captured by the owning DNS runtime.
+    pub dialer: Arc<dyn honk_adapter::DnsDialer>,
     /// The selected node, or a route's leaf.
     pub node: Node,
-    /// The route through group exits `node` dials as, if any. It runs only on
-    /// a captured generation's hop runtimes, and DNS packet transports
-    /// (DoQ, DoH3) reject it.
+    /// The route through group exits `node` dials as, if any. DNS packet
+    /// transports (DoQ, DoH3) reject it.
     pub route: Option<honk_config::route::Route>,
 }
 
@@ -235,25 +232,11 @@ impl DialContext {
                 "Proxy DNS",
                 None,
                 |address, budget, _| async move {
-                    let dial = async {
-                        if let Some(generation) = &proxy.generation {
-                            let dial = match &proxy.route {
-                                Some(route) => honk_outbound::proxy::DialRef::Route(route),
-                                None => honk_outbound::proxy::DialRef::Node(proxy.node.id),
-                            };
-                            proxy
-                                .registry
-                                .dial_ref(Arc::clone(generation), dial, address, None, budget)
-                                .await
-                        } else if proxy.route.is_some() {
-                            anyhow::bail!("a route needs a runtime generation")
-                        } else {
-                            proxy
-                                .registry
-                                .dial(&proxy.node, address, None, budget)
-                                .await
-                        }
+                    let dial = match &proxy.route {
+                        Some(route) => DialRef::Route(route),
+                        None => DialRef::Node(proxy.node.id),
                     };
+                    let dial = proxy.dialer.dial_stream(dial, address, budget);
                     let dial = crate::observe::flows::dns::outbound_dial_scope(
                         &proxy.node,
                         proxy.route.is_some(),
@@ -263,10 +246,7 @@ impl DialContext {
                 },
             )
             .await?;
-            return Ok(Box::new(honk_adapter::RuntimeOwnedIo::new(
-                stream.stream,
-                permit,
-            )));
+            return Ok(Box::new(honk_adapter::RuntimeOwnedIo::new(stream, permit)));
         }
         let stream = self.dial_tcp_until(deadline).await?;
         Ok(Box::new(stream))
@@ -307,29 +287,12 @@ impl DialContext {
             anyhow::bail!("DNS proxy packet setup deadline elapsed")
         }
         let dial = async {
-            let transport = if let Some(generation) = &proxy.generation {
-                tokio::time::timeout_at(
-                    deadline,
-                    proxy.registry.dial_udp_transport_runtime(
-                        Arc::clone(generation),
-                        proxy.node.id,
-                        remote,
-                        None,
-                        remaining,
-                    ),
-                )
-                .await
-                .map_err(|_| anyhow::anyhow!("DNS proxy packet setup timed out"))??
-            } else {
-                tokio::time::timeout_at(
-                    deadline,
-                    proxy
-                        .registry
-                        .dial_udp_transport(&proxy.node, remote, None, remaining),
-                )
-                .await
-                .map_err(|_| anyhow::anyhow!("DNS proxy packet setup timed out"))??
-            };
+            let transport = tokio::time::timeout_at(
+                deadline,
+                proxy.dialer.dial_packet(proxy.node.id, remote, remaining),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("DNS proxy packet setup timed out"))??;
             Ok(match permit {
                 Some(permit) => honk_adapter::packet_transport_with_owner(transport, permit),
                 None => transport,
@@ -505,6 +468,8 @@ mod tests {
         let Composed::Routed(route) = compose(leaf.id, &[leaf.id], [exit.id]) else {
             panic!("a leaf behind an exit composes a route")
         };
+        let generation =
+            honk_outbound::runtime::OutboundRuntimeRegistry::build(&[leaf.clone(), exit]).unwrap();
         let dial = DialContext {
             endpoint: crate::endpoint::DnsEndpoint::parse(
                 "192.0.2.1:853",
@@ -516,8 +481,7 @@ mod tests {
             dial_timeout: Duration::from_secs(1),
             socket_budget: DnsSocketBudget::new(1),
             proxy: Some(ProxyDial {
-                registry: Arc::new(ProxyRegistry::new()),
-                generation: None,
+                dialer: crate::test_support::dialer(&generation),
                 node: leaf,
                 route: Some(route),
             }),

@@ -314,7 +314,6 @@ async fn prepare_control_plane_inputs(
             config.nodes_vec(),
             config.groups_vec(),
             dns_router,
-            &proxy_registry,
             dns_cache,
             &dns_socket_budget,
             hosts_snapshot,

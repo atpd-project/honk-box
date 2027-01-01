@@ -185,3 +185,61 @@ async fn close_joins_udp_receive_task_and_removes_query_path() {
             .contains("closed")
     );
 }
+
+struct CountingDialer(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl honk_adapter::OutboundLifetime for CountingDialer {
+    async fn retire_reusable_state(&self) {}
+
+    async fn shutdown(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn tasks_failed(&self) -> bool {
+        true
+    }
+}
+
+#[async_trait::async_trait]
+impl honk_adapter::DnsDialer for CountingDialer {
+    async fn dial_stream(
+        &self,
+        _dial: honk_config::route::DialRef<'_>,
+        _target: std::net::SocketAddr,
+        _connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Box<dyn honk_adapter::AsyncReadWrite>> {
+        unreachable!("no query runs")
+    }
+
+    async fn dial_packet(
+        &self,
+        _node: uuid::Uuid,
+        _target: std::net::SocketAddr,
+        _connect_timeout: std::time::Duration,
+    ) -> anyhow::Result<Arc<dyn honk_adapter::PacketTransport>> {
+        unreachable!("no query runs")
+    }
+
+    fn reap_idle(&self) -> usize {
+        3
+    }
+}
+
+#[tokio::test]
+async fn the_pool_reaps_reports_and_shuts_down_its_dialer() {
+    let pool = UpstreamPool::new(
+        &[make_upstream("udp", "127.0.0.1:9", DnsProtocol::Udp)],
+        make_router(),
+    )
+    .unwrap();
+    assert!(!pool.tasks_failed());
+    assert_eq!(pool.reap_idle_resources(), 0);
+    let dialer = Arc::new(CountingDialer(Default::default()));
+    pool.set_dialer(Arc::clone(&dialer) as _).unwrap();
+    assert!(pool.tasks_failed());
+    assert_eq!(pool.reap_idle_resources(), 3);
+    pool.close().await;
+    pool.close().await;
+    assert_eq!(dialer.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}

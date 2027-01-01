@@ -108,7 +108,7 @@ fn runtime_with_outbound(
         generation: RuntimeGeneration::new(generation),
         forwarder,
         routing_projection: Arc::new(RoutingProjectionSnapshot::new(generation, router)),
-        outbound_runtime,
+        outbound_runtime: outbound_runtime.map(|outbound| outbound as _),
         transport: Arc::clone(&transport) as _,
     });
     (runtime, transport)

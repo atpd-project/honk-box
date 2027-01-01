@@ -256,6 +256,7 @@ impl PacketOutbound for TestPacketHandler {
 }
 
 pub(super) struct ProxiedQuicFixture {
+    pub(super) registry: Arc<honk_outbound::proxy::ProxyRegistry>,
     pub(super) dial: DialContext,
     pub(super) active: Arc<AtomicUsize>,
     pub(super) runtime_dials: Arc<AtomicUsize>,
@@ -291,19 +292,20 @@ fn proxied_quic_fixture_for_protocol(
         ..Default::default()
     };
     node.id = node.derive_id();
-    let generation = Arc::new(
+    let generation =
         honk_outbound::runtime::OutboundRuntimeRegistry::build(std::slice::from_ref(&node))
-            .unwrap(),
-    );
+            .unwrap();
+    let registry = Arc::new(registry);
+    let dialer = honk_outbound::DnsOutbound::new(Arc::clone(&registry), &generation).unwrap();
     ProxiedQuicFixture {
+        registry,
         dial: DialContext {
             endpoint,
             query_timeout: Duration::from_secs(2),
             dial_timeout: Duration::from_secs(2),
             socket_budget: Default::default(),
             proxy: Some(ProxyDial {
-                registry: Arc::new(registry),
-                generation: Some(generation),
+                dialer: Arc::new(dialer),
                 node,
                 route: None,
             }),
@@ -430,18 +432,16 @@ async fn quic_dns_queries_distinguish_exit_refusals_from_packet_dials() {
         let nodes = vec![proxy.node, exit, block];
         let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
         let manager = Arc::new(GroupManager::new(&groups, &nodes));
-        let pool = UpstreamPool::new_with_proxy(
-            &upstreams,
-            empty_router(),
-            Some(proxy.registry),
-            nodes,
-            Vec::from(groups),
-        )
-        .unwrap()
-        .with_group_manager_snapshot(manager)
-        .with_socket_budget(super::DnsSocketBudget::new(4))
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
-        pool.set_runtime_generation(generation).unwrap();
+        let pool =
+            UpstreamPool::new_with_proxy(&upstreams, empty_router(), nodes, Vec::from(groups))
+                .unwrap()
+                .with_group_manager_snapshot(manager)
+                .with_socket_budget(super::DnsSocketBudget::new(4))
+                .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
+        pool.set_dialer(Arc::new(
+            honk_outbound::DnsOutbound::new(fixture.registry, &generation).unwrap(),
+        ))
+        .unwrap();
 
         let query = build_dns_query("example.com", 1);
         let error = pool.query("through-exit", &query).await.unwrap_err();
@@ -585,19 +585,12 @@ async fn packet_dns_returns_verified_replies_via_selected_sibling_and_native_col
         let nodes = vec![front, exit];
         let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
         let manager = Arc::new(GroupManager::new(&groups, &nodes));
-        let pool = UpstreamPool::new_with_proxy(
-            &upstreams,
-            empty_router(),
-            Some(Arc::new(
-                honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-            )),
-            nodes,
-            groups.to_vec(),
-        )
-        .unwrap()
-        .with_group_manager_snapshot(manager)
-        .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
-        pool.set_runtime_generation(generation).unwrap();
+        let pool = UpstreamPool::new_with_proxy(&upstreams, empty_router(), nodes, groups.to_vec())
+            .unwrap()
+            .with_group_manager_snapshot(manager)
+            .with_timeouts(Duration::from_secs(2), Duration::from_secs(2));
+        pool.set_dialer(crate::test_support::dialer(&generation))
+            .unwrap();
 
         let mut tls = rustls::ClientConfig::builder_with_provider(
             rustls::crypto::ring::default_provider().into(),
@@ -714,18 +707,12 @@ async fn packet_dns_configured_chain_scores_only_attributed_setup_failures_hard(
                 ..make_upstream("score", "127.0.0.1:853", protocol)
             };
             let generation = Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap());
-            let pool = UpstreamPool::new_with_proxy(
-                &[upstream],
-                empty_router(),
-                Some(Arc::new(
-                    honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-                )),
-                nodes,
-                groups.to_vec(),
-            )
-            .unwrap()
-            .with_group_manager_snapshot(Arc::clone(&manager));
-            pool.set_runtime_generation(generation).unwrap();
+            let pool =
+                UpstreamPool::new_with_proxy(&[upstream], empty_router(), nodes, groups.to_vec())
+                    .unwrap()
+                    .with_group_manager_snapshot(Arc::clone(&manager));
+            pool.set_dialer(crate::test_support::dialer(&generation))
+                .unwrap();
             let query = build_dns_query("example.com", 1);
             for _ in 0..3 {
                 let error = pool.query("score", &query).await.unwrap_err();
@@ -812,16 +799,15 @@ async fn packet_dns_collapse_scores_exit_refusal_by_selected_member() {
         let pool = UpstreamPool::new_with_proxy(
             &upstreams,
             empty_router(),
-            Some(Arc::new(
-                honk_outbound::proxy::ProxyRegistry::default_resolver().unwrap(),
-            )),
             nodes.to_vec(),
             groups.to_vec(),
         )
         .unwrap()
         .with_group_manager_snapshot(Arc::clone(&manager));
-        pool.set_runtime_generation(Arc::new(OutboundRuntimeRegistry::build(&nodes).unwrap()))
-            .unwrap();
+        pool.set_dialer(crate::test_support::dialer(
+            &OutboundRuntimeRegistry::build(&nodes).unwrap(),
+        ))
+        .unwrap();
         let query = build_dns_query("example.test", 1);
         let context = ScoreSelectionContext::aggregate(
             SelectionNetwork::Udp,

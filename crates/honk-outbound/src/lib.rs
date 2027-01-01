@@ -3,11 +3,13 @@
 //! Outbound connection management — proxy handlers, QUIC clients, and runtime registries.
 //!
 //! ## Modules
+//! - `dns` — The dialer DNS upstreams go through nodes with
 //! - `proxy` — Proxy protocol implementations (SOCKS5, Trojan, Shadowsocks, etc.)
 //! - `quic` — Shared QUIC client session holders and proxied packet transports
 //! - `runtime` — Per-node outbound runtime registries and admission control
 
 pub mod descriptor;
+mod dns;
 pub mod proxy;
 pub mod quic;
 pub use quic::boring as quic_boring;
@@ -22,6 +24,7 @@ mod session_tests;
 #[cfg(test)]
 mod test_support;
 
+pub use dns::DnsOutbound;
 pub use honk_transport::dialer::{Dialer, OutboundDialer};
 pub use honk_transport::shared_error::{RouteFailureScopeKey, SharedError, next_episode};
 pub use honk_transport::util::{

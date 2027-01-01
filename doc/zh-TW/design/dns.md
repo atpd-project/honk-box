@@ -261,7 +261,7 @@ wire 身份保留 flags、精確的 question 編碼、QCLASS 和 EDNS 內容。U
 | DoQ | 一個長生命週期 QUIC connection；每個查詢一條雙向 stream。 | 支援經所選葉節點的 `PacketTransport`。 |
 | DoH3 | 一個長生命週期 QUIC 與 HTTP/3 session。 | QUIC session 可使用所選葉節點的 `PacketTransport`。 |
 
-代理 DoQ 和 DoH3 把固定 generation 的葉節點 `PacketTransport` 適配成 quinn 的 `AsyncUdpSocket`。每個池化的 QUIC connection 或 HTTP/3 session 持有一個有界 adapter 和 client endpoint，直到 retry 或 shutdown 關閉它們。datagram 邊界和 peer 中繼資料保持不變，內層 QUIC payload 上限為 1252 bytes。adapter 的接收 worker 每讀 32 次 transport 就讓出一次排程，讓 endpoint driver 能在從不掛起的 transport 兩批讀取之間得到排程。佇列還是滿的時候，丟棄該 datagram 並計入 `transportRxDrops`，不會對 transport 施加背壓。缺少代理 registry 或 packet capability 時 fail-closed，不會繞成直連。直連 QUIC 每次撥號都重新繫結帶 bypass mark 的原生 endpoint，重撥不會繼承失效路徑的本機埠。
+代理 DoQ 和 DoH3 把固定 generation 的葉節點 `PacketTransport` 適配成 quinn 的 `AsyncUdpSocket`。每個池化的 QUIC connection 或 HTTP/3 session 持有一個有界 adapter 和 client endpoint，直到 retry 或 shutdown 關閉它們。datagram 邊界和 peer 中繼資料保持不變，內層 QUIC payload 上限為 1252 bytes。adapter 的接收 worker 每讀 32 次 transport 就讓出一次排程，讓 endpoint driver 能在從不掛起的 transport 兩批讀取之間得到排程。佇列還是滿的時候，丟棄該 datagram 並計入 `transportRxDrops`，不會對 transport 施加背壓。缺少出站 dialer 或 packet capability 時 fail-closed，不會繞成直連。直連 QUIC 每次撥號都重新繫結帶 bypass mark 的原生 endpoint，重撥不會繼承失效路徑的本機埠。
 
 DNS client task owner 和捕獲的 runtime owner 保留同一份 packet-adapter worker join，涵蓋 session 發布前握手失敗或被取消的路徑。關閉和暫停都會等這些 join；worker panic 在回收後仍保留，並讓暫停失敗。零 timeout 的 endpoint close 只請求關閉，不確認 joined cleanup；健康探測共用同一套 endpoint 關閉協定。
 
