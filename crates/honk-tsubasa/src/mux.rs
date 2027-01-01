@@ -300,7 +300,7 @@ struct TxStripe {
     sources: Vec<Vec<u8>>,
     next_repair_idx: u16,
     created: Instant,
-    last_extra_repair: Instant,
+    last_extra_repair: Option<Instant>,
 }
 
 /// State machine driving a [`StreamMux`] inside a client or server session loop.
@@ -1171,6 +1171,7 @@ impl MuxDriver {
                     self.unacked.retain(|_, u| u.stripe_first != Some(st.first));
                     self.recent_tx_stripes.remove(&st.first);
                 } else if self.fec {
+                    let repair_cooldown = self.tx_srtt.max(Duration::from_millis(25));
                     let burst = self
                         .recent_tx_stripes
                         .get_mut(&st.first)
@@ -1180,10 +1181,11 @@ impl MuxDriver {
                                 .len()
                                 .saturating_sub(st.packets + st.repairs);
                             if missing > 0
-                                && tx_stripe.last_extra_repair.elapsed()
-                                    >= Duration::from_millis(15)
+                                && tx_stripe
+                                    .last_extra_repair
+                                    .is_none_or(|t| t.elapsed() >= repair_cooldown)
                             {
-                                tx_stripe.last_extra_repair = Instant::now();
+                                tx_stripe.last_extra_repair = Some(Instant::now());
                                 Some(stripe_reactive_repairs(self.tx_loss_rate, missing))
                             } else {
                                 None
@@ -1308,7 +1310,7 @@ impl MuxDriver {
                 sources: Vec::with_capacity(STRIPE_MAX_PACKETS),
                 next_repair_idx: 0,
                 created: Instant::now(),
-                last_extra_repair: Instant::now(),
+                last_extra_repair: None,
             });
             let idx = stripe.sources.len();
             stripe_first = Some(stripe.first_pn);
