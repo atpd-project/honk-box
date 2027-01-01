@@ -1,7 +1,7 @@
 //! Lifetime authority comes from real accepted-FD adoption, never a fabricated pin.
 
 use super::*;
-use crate::control::connection::handoff::TcpFlowGuard;
+use crate::control::connection::tcp_flow::TcpFlowGuard;
 use honk_ebpf_common::{
     RedirectEntry,
     conn::{TCP_CONN_STATE_CLOSING_TIMEOUT_NS, TCP_CONN_STATE_ESTABLISHED_TIMEOUT_NS, TcpState},

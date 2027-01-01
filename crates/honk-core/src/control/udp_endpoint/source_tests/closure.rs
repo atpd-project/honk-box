@@ -29,7 +29,7 @@ async fn close_source_view_drains_admitted_io_without_aborting_sibling() {
         let backend: Arc<tokio::sync::RwLock<Box<dyn EbpfBackend>>> =
             Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
         let (fatal, mut failures) = mpsc::unbounded_channel();
-        let pins = Arc::new(crate::control::connection::handoff::TcpFlowPins::default());
+        let pins = Arc::new(crate::control::connection::tcp_flow::TcpFlowPins::default());
         let port = Arc::new(RetirementPort::default());
         let worker = spawn_retirement_worker(
             Arc::clone(&pool),

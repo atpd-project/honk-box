@@ -1,4 +1,4 @@
-use super::connection::handoff::{TcpFlowGuard, TcpFlowPins};
+use super::connection::tcp_flow::{TcpFlowGuard, TcpFlowPins};
 use super::udp_endpoint::{EndpointRemoval, RemovalReason};
 use super::*;
 use honk_ebpf_runtime::ebpf::{
@@ -344,7 +344,7 @@ mod tests {
     use crate::connection_tracker::{
         CloseCompletion, CloseOutcome, CloseRequest, CloseSignal, ConnectionEntry,
     };
-    use crate::control::connection::handoff::RetireAck;
+    use crate::control::connection::tcp_flow::RetireAck;
     use honk_ebpf_common::conn::{ConnState, TcpState};
     use honk_ebpf_runtime::ebpf::{TcpPin, mock::MockEbpfBackend};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

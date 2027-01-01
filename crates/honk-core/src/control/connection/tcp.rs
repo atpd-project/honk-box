@@ -1,6 +1,6 @@
-use super::handoff::RetireAck;
 use super::overall_dial_timeout;
 use super::routing::{build_connection_info, connection_chains};
+use super::tcp_flow::RetireAck;
 use crate::control::*;
 use honk_group::group::{OwnedTarget, SelectionNetwork, SelectionPlanMode};
 

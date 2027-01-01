@@ -4648,7 +4648,7 @@ async fn retirement_worker_retires_legacy_token_zero_conn_state() {
     let backend: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(mock)));
     let pool = Arc::new(UdpEndpointPool::new());
     let (fatal_tx, mut fatal_rx) = tokio::sync::mpsc::unbounded_channel();
-    let pins = Arc::new(connection::handoff::TcpFlowPins::default());
+    let pins = Arc::new(connection::tcp_flow::TcpFlowPins::default());
     let port = Arc::new(RetirementPort::default());
     let removal_task = spawn_retirement_worker(
         Arc::clone(&pool),
@@ -4710,7 +4710,7 @@ async fn retirement_worker_acknowledges_superseding_token() {
     let backend: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(mock)));
     let pool = Arc::new(UdpEndpointPool::new());
     let (fatal_tx, mut fatal_rx) = tokio::sync::mpsc::unbounded_channel();
-    let pins = Arc::new(connection::handoff::TcpFlowPins::default());
+    let pins = Arc::new(connection::tcp_flow::TcpFlowPins::default());
     let port = Arc::new(RetirementPort::default());
     let removal_task = spawn_retirement_worker(
         Arc::clone(&pool),
@@ -4783,7 +4783,7 @@ async fn retirement_worker_escalates_auxiliary_token_mismatch() {
     let backend: Arc<RwLock<Box<dyn EbpfBackend>>> = Arc::new(RwLock::new(Box::new(mock)));
     let pool = Arc::new(UdpEndpointPool::new());
     let (fatal_tx, mut fatal_rx) = tokio::sync::mpsc::unbounded_channel();
-    let pins = Arc::new(connection::handoff::TcpFlowPins::default());
+    let pins = Arc::new(connection::tcp_flow::TcpFlowPins::default());
     let port = Arc::new(RetirementPort::default());
     let removal_task = spawn_retirement_worker(
         Arc::clone(&pool),
