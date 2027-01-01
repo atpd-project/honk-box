@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 const MIN_RTO: Duration = Duration::from_millis(120);
+/// The shortest wait once a round trip is known.
+const MIN_MEASURED_RTO: Duration = Duration::from_millis(250);
 pub(crate) const MAX_RTO: Duration = Duration::from_secs(4);
 const MAX_USUAL_RTO: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: u32 = 3;
@@ -92,7 +94,7 @@ impl ResendTimer {
 
     fn usual_wait(&self) -> Duration {
         self.rtt.map_or(MIN_RTO, |(srtt, var)| {
-            (srtt + var * 4).clamp(MIN_RTO, MAX_USUAL_RTO)
+            (srtt + var * 4).clamp(MIN_MEASURED_RTO, MAX_USUAL_RTO)
         })
     }
 
@@ -150,14 +152,14 @@ mod tests {
     }
 
     /// Far longer than usual on a fast path.
-    const LONG: Duration = Duration::from_millis(300);
+    const LONG: Duration = Duration::from_millis(600);
 
     /// A timer that has measured a fast path with packet 1.
     fn fast_path() -> ResendTimer {
         let mut timer = ResendTimer::default();
         timer.on_sent(1);
         timer.on_report(1);
-        assert_eq!(timer.wait(), MIN_RTO);
+        assert_eq!(timer.wait(), MIN_MEASURED_RTO);
         timer
     }
 
@@ -168,7 +170,7 @@ mod tests {
         std::thread::sleep(LONG);
         timer.on_sent(3);
         timer.on_report(3);
-        assert_eq!(timer.wait(), MIN_RTO);
+        assert_eq!(timer.wait(), MIN_MEASURED_RTO);
     }
 
     #[test]
@@ -179,7 +181,7 @@ mod tests {
         timer.on_report(2);
         timer.on_sent(3);
         timer.on_report(3);
-        assert_eq!(timer.wait(), MIN_RTO);
+        assert_eq!(timer.wait(), MIN_MEASURED_RTO);
     }
 
     #[test]
@@ -190,7 +192,7 @@ mod tests {
         std::thread::sleep(LONG);
         timer.on_report(2);
         timer.on_report(3);
-        assert_eq!(timer.wait(), MIN_RTO);
+        assert_eq!(timer.wait(), MIN_MEASURED_RTO);
     }
 
     #[test]
@@ -219,7 +221,7 @@ mod tests {
         timer.on_sent(2);
         std::thread::sleep(LONG / 2);
         timer.on_report(2);
-        assert!(timer.wait() > MIN_RTO);
+        assert!(timer.wait() > MIN_MEASURED_RTO);
     }
 
     #[test]

@@ -9,6 +9,8 @@ use tokio::sync::mpsc;
 
 /// The wait before the first resend when no round trip is known.
 const FIRST: Duration = Duration::from_millis(120);
+/// The same once a short round trip is known.
+const SETTLED: Duration = Duration::from_millis(250);
 
 fn driver_pair() -> (
     StreamMux,
@@ -81,13 +83,13 @@ async fn an_answer_ends_the_backoff() {
     let (mux, mut client, mut server, _accepted) = driver_pair();
     let _before = settle(&mux, &mut client, &mut server).await;
     let _lost = mux.open_tcp("a.example:80").unwrap();
-    lose(&mut client, FIRST * 10).await;
+    lose(&mut client, SETTLED * 8).await;
     let _stream = settle(&mux, &mut client, &mut server).await;
 
     let _next = mux.open_tcp("a.example:80").unwrap();
-    // At 0, 1 and 3 times the first wait; with the old backoff, or the outage taken for a round trip,
+    // At 0, 1 and 3 times the usual wait; with the old backoff, or the outage taken for a round trip,
     // the first resend comes much later.
-    let sent = lose(&mut client, FIRST * 5).await;
+    let sent = lose(&mut client, SETTLED * 5).await;
     assert!(sent.len() >= 3, "{sent:?}");
 }
 
@@ -100,7 +102,7 @@ async fn a_second_lost_packet_does_not_wait_longer() {
 
     let _one = mux.open_tcp("one.example:80").unwrap();
     assert!(!client.poll_outbound().unwrap().is_empty(), "lost");
-    tokio::time::sleep(FIRST / 2).await;
+    tokio::time::sleep(SETTLED / 2).await;
     let _two = mux.open_tcp("two.example:80").unwrap();
     assert!(!client.poll_outbound().unwrap().is_empty(), "lost");
     let lost = Instant::now();
@@ -110,7 +112,7 @@ async fn a_second_lost_packet_does_not_wait_longer() {
         .iter()
         .any(|flow| matches!(flow, AcceptedFlow::Tcp { target, .. } if target == "two.example:80"))
     {
-        assert!(lost.elapsed() < FIRST * 19 / 10, "{:?}", lost.elapsed());
+        assert!(lost.elapsed() < SETTLED * 19 / 10, "{:?}", lost.elapsed());
         exchange(&mut client, &mut server);
         flows.extend(std::iter::from_fn(|| accepted.try_recv().ok()));
         tokio::time::sleep(Duration::from_millis(2)).await;
