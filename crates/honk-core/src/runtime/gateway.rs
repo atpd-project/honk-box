@@ -880,7 +880,6 @@ pub async fn run_with_apis(
         }
     };
     ebpf::record_pname_routing(prepared_cp.router(), ebpf_backend.as_ref(), &degradations);
-    let dns_upstream_pool = prepared_cp.dns_upstream_pool();
     let mut control_plane = crate::control::ControlPlane::finish_with_ebpf_and_state(
         prepared_cp,
         ebpf_backend,
@@ -949,9 +948,6 @@ pub async fn run_with_apis(
             handoff,
         )
     }));
-    dns_upstream_pool.set_group_manager(Some(control_plane.group_manager()));
-    dns_upstream_pool.set_traffic_router(Some(control_plane.traffic_router()));
-    drop(dns_upstream_pool);
     control_plane
         .init_cache_db(state_db, Some(legacy_cache))
         .await;
