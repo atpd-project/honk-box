@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
-use honk_adapter::PacketRejection;
+pub use honk_adapter::{FrameInterrupted, PacketRejection, TunnelUnsupported};
+
+mod dial;
+pub use dial::*;
 
 /// A proxy's explicit failure to open the requested target, not its carrier.
 #[derive(Debug, thiserror::Error)]
