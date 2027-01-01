@@ -751,7 +751,7 @@ async fn run_client_session(
                     for pkt in pkts {
                         for out_pkt in wrap_outbound_along(&mut along_tx, pkt) {
                             let now = Instant::now();
-                            let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                            let selected = path_mgr.path_for_now(est_len, now);
                             let tx_idx = if paths
                                 .get(usize::from(selected.0))
                                 .and_then(Option::as_ref)
@@ -775,7 +775,7 @@ async fn run_client_session(
             if let Some(tx) = along_tx.as_mut() {
                 for repair_frame in tx.poll_repairs() {
                     let now = Instant::now();
-                    let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                    let selected = path_mgr.path_for_now(est_len, now);
                     let tx_idx = if paths
                         .get(usize::from(selected.0))
                         .and_then(Option::as_ref)
@@ -796,7 +796,7 @@ async fn run_client_session(
             }
             if link.should_send_report() {
                 let now = Instant::now();
-                let selected = path_mgr.select_path(64, now).unwrap_or(PathId(0));
+                let selected = path_mgr.path_for_now(64, now);
                 let tx_idx = if paths
                     .get(usize::from(selected.0))
                     .and_then(Option::as_ref)

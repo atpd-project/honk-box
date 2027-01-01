@@ -775,7 +775,7 @@ async fn run_server_session<F, Fut>(
                     for pkt in pkts {
                         for out_pkt in wrap_outbound_along(&mut along_tx, pkt) {
                             let now = Instant::now();
-                            let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                            let selected = path_mgr.path_for_now(est_len, now);
                             let (pid, tx_sock_idx, tx_peer) = match path_endpoints
                                 .get(usize::from(selected.0))
                                 .copied()
@@ -810,7 +810,7 @@ async fn run_server_session<F, Fut>(
             if let Some(tx) = along_tx.as_mut() {
                 for repair_frame in tx.poll_repairs() {
                     let now = Instant::now();
-                    let selected = path_mgr.select_path(est_len, now).unwrap_or(PathId(0));
+                    let selected = path_mgr.path_for_now(est_len, now);
                     let (pid, tx_sock_idx, tx_peer) = match path_endpoints
                         .get(usize::from(selected.0))
                         .copied()
@@ -843,7 +843,7 @@ async fn run_server_session<F, Fut>(
             }
             if link.should_send_report() {
                 let now = Instant::now();
-                let selected = path_mgr.select_path(64, now).unwrap_or(PathId(0));
+                let selected = path_mgr.path_for_now(64, now);
                 let (pid, tx_sock_idx, tx_peer) = match path_endpoints
                     .get(usize::from(selected.0))
                     .copied()

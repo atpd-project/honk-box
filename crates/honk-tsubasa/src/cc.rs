@@ -117,6 +117,16 @@ pub trait CongestionController: Send {
     /// Return `true` if `bytes` may be sent right now under both cwnd and pacer.
     fn can_send(&self, now: Instant, bytes: usize) -> bool;
 
+    /// How many bytes may be sent right now under both cwnd and pacer.
+    fn send_allowance(&self, now: Instant) -> u64 {
+        if self.can_send(now, 0) {
+            self.cwnd_bytes()
+                .saturating_sub(self.stats().inflight_bytes)
+        } else {
+            0
+        }
+    }
+
     /// Evict stale unacknowledged packets from in-flight accounting if reports were lost.
     fn expire_inflight(&mut self, now: Instant) {
         let _ = now;
@@ -352,7 +362,7 @@ impl Pacer {
         if let Some(prev) = self.last_update {
             let elapsed = now.saturating_duration_since(prev).as_secs_f64();
             self.budget_bytes =
-                (self.budget_bytes + elapsed * bytes_per_sec).min(self.burst_bytes as f64);
+                (self.budget_bytes + elapsed * bytes_per_sec).min(self.burst_at(bytes_per_sec));
         }
         self.last_update = Some(now);
         self.budget_bytes -= bytes as f64;
@@ -363,6 +373,21 @@ impl Pacer {
         } else {
             self.next_deadline = None;
         }
+    }
+
+    /// Timers fire about once a millisecond, so a fast path needs more than the fixed burst.
+    fn burst_at(&self, bytes_per_sec: f64) -> f64 {
+        (self.burst_bytes as f64).max(bytes_per_sec * 0.002)
+    }
+
+    /// Bytes that may be sent back-to-back at `now` under `rate_bps`.
+    pub fn allowance(&self, rate_bps: u64, now: Instant) -> u64 {
+        let bytes_per_sec = (rate_bps as f64) / 8.0;
+        let elapsed = self.last_update.map_or(0.0, |prev| {
+            now.saturating_duration_since(prev).as_secs_f64()
+        });
+        (self.budget_bytes + elapsed * bytes_per_sec).clamp(0.0, self.burst_at(bytes_per_sec))
+            as u64
     }
 
     /// Return `true` if a packet of `bytes` may be sent at `now`.
@@ -715,6 +740,15 @@ impl CongestionController for OwdRateController {
             && self.pacer.can_send(bytes, now)
     }
 
+    fn send_allowance(&self, now: Instant) -> u64 {
+        if !self.pacer.can_send(0, now) {
+            return 0;
+        }
+        self.cwnd_bytes
+            .saturating_sub(self.inflight_bytes)
+            .min(self.pacer.allowance(self.pacing_rate_bps, now))
+    }
+
     fn next_send_time(&self, now: Instant) -> Option<Instant> {
         self.pacer.next_send_time(now)
     }
@@ -893,6 +927,25 @@ mod tests {
         assert!(deadline >= t0 + Duration::from_micros(1100));
         assert!(pacer.can_send(1200, deadline));
         assert!(pacer.next_send_time(deadline).is_none());
+    }
+
+    #[test]
+    fn pacer_allowance_is_what_may_go_out_back_to_back() {
+        let mut pacer = Pacer::new(2400);
+        let t0 = Instant::now();
+        let rate_bps = 8_000_000; // 1 byte/us
+        assert_eq!(pacer.allowance(rate_bps, t0), 2400);
+        pacer.on_send(2400, rate_bps, t0);
+        assert_eq!(pacer.allowance(rate_bps, t0), 0);
+        assert_eq!(
+            pacer.allowance(rate_bps, t0 + Duration::from_micros(1200)),
+            1200
+        );
+        assert_eq!(
+            pacer.allowance(rate_bps, t0 + Duration::from_secs(1)),
+            2400,
+            "idle time does not add up"
+        );
     }
 
     #[test]
