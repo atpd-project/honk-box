@@ -1,11 +1,10 @@
 use std::io;
 use std::sync::Arc;
 
-pub use honk_transport::error::{
-    NodeFailure, PacketErrorClass, TargetFailure, io_packet_rejection, is_packet_rejection,
-    packet_error_class, packet_rejection,
+use super::{
+    FrameInterrupted, NodeFailure, PacketRejection, TargetFailure, TunnelUnsupported, find_cause,
+    next_cause,
 };
-use honk_transport::error::{find_cause, next_cause};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.
@@ -23,11 +22,13 @@ pub struct ChainHopFailure {
 /// identifies the executing hop; attribution still requires a typed cause.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
-pub(super) struct UdpEntrySetupFailure(#[source] pub(super) ChainHopFailure);
+#[doc(hidden)]
+pub struct UdpEntrySetupFailure(#[source] pub ChainHopFailure);
 
 /// A target refusal from a hop that was asked to reach the next proxy.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum IntermediateTargetFailure {
+#[doc(hidden)]
+pub enum IntermediateTargetFailure {
     #[error("chain hop {hop} could not reach the next hop: {cause}")]
     Dial {
         hop: usize,
@@ -49,7 +50,7 @@ impl IntermediateTargetFailure {
         }
     }
 
-    pub(super) fn dial(hop: usize, error: anyhow::Error) -> anyhow::Error {
+    pub fn dial(hop: usize, error: anyhow::Error) -> anyhow::Error {
         if !is_local_dial_rejection(error.as_ref())
             && target_failure(&error)
             && intermediate_target_hop(error.as_ref()).is_none()
@@ -62,7 +63,7 @@ impl IntermediateTargetFailure {
     }
 
     /// Preserve typed causes while the intermediate boundary owns the I/O error.
-    pub(super) fn io(hop: usize, error: io::Error) -> io::Error {
+    pub fn io(hop: usize, error: io::Error) -> io::Error {
         if is_local_dial_rejection(&error) {
             return error;
         }
@@ -96,14 +97,15 @@ impl IntermediateTargetFailure {
 /// A typed carrier fault located at the hop whose codec produced it.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{cause}")]
-pub(super) struct HopIoFailure {
+#[doc(hidden)]
+pub struct HopIoFailure {
     hop: usize,
     #[source]
     cause: Arc<io::Error>,
 }
 
 impl HopIoFailure {
-    pub(super) fn io(hop: usize, error: io::Error, targets_next_hop: bool) -> io::Error {
+    pub fn io(hop: usize, error: io::Error, targets_next_hop: bool) -> io::Error {
         if is_local_dial_rejection(&error)
             || intermediate_target_hop(&error).is_some()
             || hop_io_failure(&error).is_some()
@@ -130,8 +132,6 @@ impl HopIoFailure {
         )
     }
 }
-
-pub use honk_adapter::{FrameInterrupted, PacketRejection, TunnelUnsupported};
 
 /// Local capability failure. Other candidates can still be tried.
 #[derive(Debug, thiserror::Error)]
@@ -220,11 +220,13 @@ pub fn failed_hop(error: &anyhow::Error) -> Option<&ChainHopFailure> {
     find_cause::<ChainHopFailure>(error.as_ref())
 }
 
-pub(crate) fn intermediate_target_hop(error: &(dyn std::error::Error + 'static)) -> Option<usize> {
+#[doc(hidden)]
+pub fn intermediate_target_hop(error: &(dyn std::error::Error + 'static)) -> Option<usize> {
     find_cause::<IntermediateTargetFailure>(error).map(IntermediateTargetFailure::hop)
 }
 
-pub(super) fn hop_io_failure(error: &(dyn std::error::Error + 'static)) -> Option<usize> {
+#[doc(hidden)]
+pub fn hop_io_failure(error: &(dyn std::error::Error + 'static)) -> Option<usize> {
     find_cause::<HopIoFailure>(error).map(|failure| failure.hop)
 }
 
@@ -253,7 +255,7 @@ pub fn dial_failure_scope(error: &(dyn std::error::Error + 'static)) -> DialFail
         DialFailureScope::Hop(hop)
     } else if is_target_failure(error) {
         DialFailureScope::Target
-    } else if find_cause::<honk_transport::util::ProxyConnectFailure>(error).is_some() {
+    } else if find_cause::<crate::util::ProxyConnectFailure>(error).is_some() {
         DialFailureScope::Hop(0)
     } else {
         match find_cause::<ChainHopFailure>(error) {
@@ -273,7 +275,8 @@ pub fn node_failure(error: &anyhow::Error) -> bool {
     node_failure_episode(error.as_ref()).is_some()
 }
 
-pub(crate) fn io_node_failure(error: &std::io::Error) -> bool {
+#[doc(hidden)]
+pub fn io_node_failure(error: &std::io::Error) -> bool {
     node_failure_episode(error).is_some()
 }
 
@@ -319,7 +322,8 @@ pub fn tunnel_unsupported(error: &anyhow::Error) -> bool {
 
 // Only proxy-owned QUIC carriers may add node provenance. End-to-end QUIC
 // (for example DoQ through a packet proxy) belongs to the requested target.
-pub(crate) fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
+#[doc(hidden)]
+pub fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
     if !node_failure(&error) && find_cause::<quinn::ConnectionError>(error.as_ref()).is_some() {
         NodeFailure(error).into()
     } else {
