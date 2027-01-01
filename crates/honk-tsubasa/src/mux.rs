@@ -26,7 +26,9 @@ use crate::datagram::{DatagramReassembler, TsubasaDatagram};
 pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
-use crate::mux_wire::{RESET_STOPPED, encode_report_only, frame_approx_len, remove_sending};
+use crate::mux_wire::{
+    RESET_STOPPED, encode_report_only, frame_approx_len, queue_udp_reset, remove_sending,
+};
 use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
 
@@ -474,11 +476,13 @@ impl MuxDriver {
                     let st = self.remove_tcp_stream(id);
                     self.conn_recv
                         .retire(id, st.map_or(0, |st| st.lock().recv_high));
+                    let reset = StreamFrame::Reset { id, code };
                     if let Some(u) = self.udp_streams.remove(&id) {
                         u.closed.store(true, Ordering::Release);
+                        queue_udp_reset(&mut self.pending_data, id, reset);
+                    } else {
+                        self.pending_control.push_back(reset);
                     }
-                    self.pending_control
-                        .push_back(StreamFrame::Reset { id, code });
                 }
                 MuxCommand::Ping => {
                     self.pending_control.push_back(StreamFrame::Ping);
@@ -1073,6 +1077,7 @@ impl MuxDriver {
                     }
                     self.conn_recv.retire(id, high);
                     self.give_back(unread);
+                    self.pending_early_dgrams.remove(&id);
                     if let Some(u) = self.udp_streams.remove(&id) {
                         u.closed.store(true, Ordering::Release);
                         let _ = u.tx.send(Err(Error::StreamReset(code)));
@@ -1094,6 +1099,7 @@ impl MuxDriver {
                 let _ = entry.tx.send(Ok(complete));
             }
         } else if !self.tcp_streams.contains_key(&stream_id)
+            && !self.conn_recv.is_retired(stream_id)
             && (self.pending_early_dgrams.contains_key(&stream_id)
                 || self.pending_early_dgrams.len() < MAX_EARLY_DGRAM_STREAMS)
         {
