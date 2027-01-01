@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -27,13 +27,16 @@ pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
 use crate::mux_wire::{
-    RESET_STOPPED, RxStripe, TxStripe, UnackedPacket, build_repair_packet, encode_report_only,
-    frame_approx_len, queue_udp_reset, remove_sending, stripe_proactive_repairs,
+    DATA_HEADERS, RESET_STOPPED, RxStripe, TxStripe, UnackedPacket, build_repair_packet, chunk_for,
+    cut_frame, encode_report_only, frame_approx_len, queue_udp_reset, remove_sending,
+    stripe_proactive_repairs,
 };
 use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
 
 const STRIPE_MAX_PACKETS: usize = 48;
+/// Frame type, length and token before a stream packet.
+const STREAM_FRAME_HEADER: usize = 7;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(3);
 const TALLY_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HIGH_MARKS: usize = 4096;
@@ -88,8 +91,8 @@ pub struct StreamMux {
     token: u32,
     next_stream_id: Arc<AtomicU64>,
     stream_window: u64,
-    max_stream_chunk: usize,
-    max_dgram_chunk: usize,
+    /// How much data fits into one packet. Shared by the mux and its streams.
+    chunk: Arc<AtomicUsize>,
     conn_window: Arc<ConnSendWindow>,
     cmd_tx: mpsc::UnboundedSender<MuxCommand>,
     wake: Arc<Notify>,
@@ -127,15 +130,15 @@ impl StreamMux {
             Role::Initiator => 1,
             Role::Responder => 2,
         };
-        let max_stream_chunk = usize::from(mtu).saturating_sub(80).clamp(256, 1360);
-        let max_dgram_chunk = usize::from(mtu).saturating_sub(80).clamp(256, 1360);
+        // The session sets the exact room once the headers of its packets are known.
+        let room = usize::from(mtu).saturating_sub(30);
+        let chunk = Arc::new(AtomicUsize::new(chunk_for(room)));
 
         let handle = Self {
             token,
             next_stream_id: Arc::new(AtomicU64::new(initial_id)),
             stream_window,
-            max_stream_chunk,
-            max_dgram_chunk,
+            chunk: Arc::clone(&chunk),
             conn_window: Arc::clone(&conn_window),
             cmd_tx: cmd_tx.clone(),
             wake: Arc::clone(&wake),
@@ -147,8 +150,8 @@ impl StreamMux {
             fec,
             use_datagram_packet,
             stream_window,
-            max_stream_chunk,
-            max_dgram_chunk,
+            chunk,
+            room,
             conn_window,
             conn_recv: ConnRecvWindow::new(conn_window_size),
             cmd_tx,
@@ -229,7 +232,7 @@ impl StreamMux {
             conn_window: Arc::clone(&self.conn_window),
             cmd_tx: self.cmd_tx.clone(),
             wake: Arc::clone(&self.wake),
-            max_chunk: self.max_stream_chunk,
+            chunk: Arc::clone(&self.chunk),
         })
     }
 
@@ -259,7 +262,7 @@ impl StreamMux {
 
         Ok(TsubasaDatagram {
             id,
-            max_chunk: self.max_dgram_chunk,
+            chunk: Arc::clone(&self.chunk),
             next_frag_id: AtomicU8::new(1),
             cmd_tx: self.cmd_tx.clone(),
             wake: Arc::clone(&self.wake),
@@ -295,8 +298,10 @@ pub struct MuxDriver {
     fec: bool,
     use_datagram_packet: bool,
     stream_window: u64,
-    max_stream_chunk: usize,
-    max_dgram_chunk: usize,
+    /// How much data fits into one packet. Shared by the mux and its streams.
+    chunk: Arc<AtomicUsize>,
+    /// How long the plaintext of a packet may be.
+    room: usize,
     conn_window: Arc<ConnSendWindow>,
     conn_recv: ConnRecvWindow,
     cmd_tx: mpsc::UnboundedSender<MuxCommand>,
@@ -379,6 +384,27 @@ impl MuxDriver {
     fn use_stripe_fec(&self) -> bool {
         self.fec && !self.tx_loss_rate.is_some_and(|l| l < 0.005)
     }
+
+    /// Set how long the plaintext of a packet may be. What is sent again is cut to fit.
+    pub fn set_room(&mut self, room: usize) {
+        if room == self.room {
+            return;
+        }
+        let shrunk = room < self.room;
+        self.room = room;
+        let chunk = chunk_for(room);
+        self.chunk.store(chunk, Ordering::Relaxed);
+        if !shrunk {
+            return;
+        }
+        // Parity is as long as the longest packet it covers.
+        let fits = |stripe: &TxStripe| {
+            (stripe.sources.iter()).all(|source| source.len() <= chunk + DATA_HEADERS / 2)
+        };
+        self.current_stripe = self.current_stripe.take().filter(fits);
+        self.recent_tx_stripes.retain(|_, stripe| fits(stripe));
+    }
+
     /// Wakeup notifier triggered whenever a stream/datagram queues a command.
     pub fn wake_notifier(&self) -> Arc<Notify> {
         Arc::clone(&self.wake)
@@ -599,12 +625,13 @@ impl MuxDriver {
         self.end_streams();
 
         // 2. Emit queued control frames first (OPEN/MAXDATA/RESET must precede datagrams/data).
+        let chunk = self.chunk.load(Ordering::Relaxed);
         while self.token != 0 && !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
             let mut batch = Vec::new();
             let mut approx_bytes = 0usize;
             while let Some(frame) = self.pending_control.front() {
                 let sz = frame_approx_len(frame);
-                if !batch.is_empty() && approx_bytes + sz > self.max_stream_chunk {
+                if !batch.is_empty() && approx_bytes + sz > chunk {
                     break;
                 }
                 approx_bytes += sz;
@@ -635,7 +662,10 @@ impl MuxDriver {
             && self.unacked.len() < MAX_IN_FLIGHT
             && out.len() < data_cap
         {
-            let frame = self.pending_data.pop_front().expect("front");
+            let mut frame = self.pending_data.pop_front().expect("front");
+            if let Some(rest) = cut_frame(&mut frame, chunk) {
+                self.pending_data.push_front(rest);
+            }
             let reliable = !matches!(frame, StreamFrame::Datagram { .. });
             self.emit_numbered_packet(vec![frame], reliable, &mut out)?;
         }
@@ -980,7 +1010,7 @@ impl MuxDriver {
                         );
                         let datagram = TsubasaDatagram {
                             id,
-                            max_chunk: self.max_dgram_chunk,
+                            chunk: Arc::clone(&self.chunk),
                             next_frag_id: AtomicU8::new(1),
                             cmd_tx: self.cmd_tx.clone(),
                             wake: Arc::clone(&self.wake),
@@ -1019,7 +1049,7 @@ impl MuxDriver {
                             conn_window: Arc::clone(&self.conn_window),
                             cmd_tx: self.cmd_tx.clone(),
                             wake: Arc::clone(&self.wake),
-                            max_chunk: self.max_stream_chunk,
+                            chunk: Arc::clone(&self.chunk),
                         };
                         if let Some(accept_tx) = &self.accept_tx {
                             let _ = accept_tx.send(AcceptedFlow::Tcp {
@@ -1253,7 +1283,7 @@ impl MuxDriver {
         let mut stripe_first = None;
         let mut should_flush_stripe = false;
 
-        let encoded = if self.use_stripe_fec() && reliable {
+        let membership = if self.use_stripe_fec() && reliable {
             let stripe = self.current_stripe.get_or_insert_with(|| TxStripe {
                 first_pn: pn,
                 last_pn: pn,
@@ -1265,42 +1295,41 @@ impl MuxDriver {
             });
             let idx = stripe.sources.len();
             stripe_first = Some(stripe.first_pn);
-            let membership = Some(StripeMembership {
+            Some(StripeMembership {
                 first: stripe.first_pn,
                 index: idx,
                 brief: false,
-            });
-            // Encode the exact packet body (without report prefix, with LAST/MEMBER)
-            // so stripe FEC symbols match the wire body bytes bit-for-bit.
-            let body = StreamPacket {
-                report: None,
-                number: Some(pn),
-                base,
-                frames: frames.clone(),
-                membership,
-                parity: None,
-            }
-            .encode(true)?;
+            })
+        } else {
+            None
+        };
+        // Encode the exact packet body (without report prefix, with LAST/MEMBER)
+        // so stripe FEC symbols match the wire body bytes bit-for-bit.
+        let body = StreamPacket {
+            report: None,
+            number: Some(pn),
+            base,
+            frames: frames.clone(),
+            membership,
+            parity: None,
+        }
+        .encode(true)?;
+        if membership.is_some()
+            && let Some(stripe) = &mut self.current_stripe
+        {
             stripe.sources.push(body.clone());
             stripe.last_pn = pn;
-            if stripe.sources.len() >= STRIPE_MAX_PACKETS {
-                should_flush_stripe = true;
+            should_flush_stripe = stripe.sources.len() >= STRIPE_MAX_PACKETS;
+        }
+        let mut encoded = body;
+        if let Some(report) = report {
+            let with_report = prepend_report_header(&report, &encoded)?;
+            if with_report.len() + STREAM_FRAME_HEADER <= self.room {
+                encoded = with_report;
+            } else {
+                out.push(encode_report_only(self.token, report)?);
             }
-            match report.as_ref() {
-                Some(rep) => prepend_report_header(rep, &body)?,
-                None => body,
-            }
-        } else {
-            StreamPacket {
-                report,
-                number: Some(pn),
-                base,
-                frames: frames.clone(),
-                membership: None,
-                parity: None,
-            }
-            .encode(true)?
-        };
+        }
         out.push(OuterPacket::new(OuterFrame::Stream {
             token: self.token,
             packet: encoded,
@@ -1464,7 +1493,7 @@ impl MuxDriver {
             {
                 continue;
             }
-            if stripes.len() >= 200 {
+            if stripes.len() >= (self.room / 6).min(200) {
                 more = true;
                 break;
             }

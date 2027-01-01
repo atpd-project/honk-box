@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -21,7 +21,7 @@ const MAX_ACTIVE_FRAGMENTS: usize = 64;
 /// Multiplexed UDP datagram flow over a Tsubasa v2 session.
 pub struct TsubasaDatagram {
     pub(crate) id: u64,
-    pub(crate) max_chunk: usize,
+    pub(crate) chunk: Arc<AtomicUsize>,
     pub(crate) next_frag_id: AtomicU8,
     pub(crate) cmd_tx: mpsc::UnboundedSender<MuxCommand>,
     pub(crate) wake: Arc<Notify>,
@@ -51,7 +51,8 @@ impl TsubasaDatagram {
             return Err(Error::Closed);
         }
 
-        if data.len() <= self.max_chunk {
+        let chunk = self.chunk.load(Ordering::Relaxed);
+        if data.len() <= chunk {
             let encoded = encode_datagram_fragment(&DatagramFragment::Whole(data))?;
             self.cmd_tx
                 .send(MuxCommand::SendDatagram {
@@ -63,7 +64,7 @@ impl TsubasaDatagram {
             return Ok(());
         }
 
-        let chunks: Vec<&[u8]> = data.chunks(self.max_chunk).collect();
+        let chunks: Vec<&[u8]> = data.chunks(chunk).collect();
         if chunks.len() > usize::from(u8::MAX) {
             return Err(Error::DatagramTooLarge(data.len()));
         }

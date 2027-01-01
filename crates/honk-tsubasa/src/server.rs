@@ -27,6 +27,7 @@ use crate::sliding_fec::{
     SlidingFecConfig, SlidingFecReceiver, SlidingFecSender, deliver_along_inner,
     wrap_outbound_along,
 };
+use crate::socket::{first_link_payload, unspecified_for};
 use crate::stream::TsubasaStream;
 
 /// Each handshake retry leaves a session the client never uses. Four default keepalive intervals
@@ -420,6 +421,12 @@ async fn run_server_session<F, Fut>(
         now,
     );
     path_mgr.set_status(PathId(0), PathStatus::Active);
+    let peer = SocketAddr::new(link.peer_addr.ip().to_canonical(), link.peer_addr.port());
+    if let Ok(spare) = UdpSocket::bind(unspecified_for(peer)).await
+        && let Some(size) = first_link_payload(&spare, peer).await
+    {
+        link.limit_to_first_link(size);
+    }
 
     let along_enabled = link.supports_along() && config.fec;
     let mut along_tx = along_enabled.then(|| SlidingFecSender::new(SlidingFecConfig::default()));
@@ -750,7 +757,32 @@ async fn run_server_session<F, Fut>(
 
         // §6: never send non-KEM frames until ML-KEM-768 completes.
         if link.is_ready() {
-            let est_len = usize::from(config.mtu);
+            let now = Instant::now();
+            path_mgr.watch_sizes(link.size_rules());
+            for (pid, packet) in path_mgr.size_packets(now) {
+                let Some((sock_idx, peer)) = path_endpoints[usize::from(pid.0)] else {
+                    continue;
+                };
+                if let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, packet) {
+                    let _ = sockets[sock_idx].send_to(&wire, peer).await;
+                    last_tx_counters[usize::from(pid.0)] = counter;
+                    path_mgr.record_tx(
+                        pid,
+                        SentPacket {
+                            counter,
+                            bytes: wire.len(),
+                            sent_at: now,
+                            app_limited: true,
+                        },
+                    );
+                }
+            }
+            link.set_path_limit(path_mgr.packet_limit());
+            mux.set_room(link.packet_room());
+            if link.avoids_a_range() {
+                along_tx = None; // Its packets cannot be padded out of the range.
+            }
+            let est_len = link.packet_limit();
             let data_budget = path_mgr.sendable_packet_budget(est_len, Instant::now(), 32);
             match mux.poll_outbound_budget(data_budget) {
                 Ok(pkts) => {

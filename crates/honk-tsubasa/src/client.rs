@@ -25,7 +25,7 @@ use crate::sliding_fec::{
     SlidingFecConfig, SlidingFecReceiver, SlidingFecSender, deliver_along_inner,
     wrap_outbound_along,
 };
-use crate::socket::UdpSocketFactory;
+use crate::socket::{UdpSocketFactory, first_link_payload, unspecified_for};
 use crate::stream::TsubasaStream;
 
 struct ActiveSession {
@@ -110,7 +110,16 @@ impl TsubasaClient {
             .bind_udp(bind_addr, self.config.server_addr)
             .await?;
 
-        let link = client_handshake(&socket, &self.config).await?;
+        let mut link = client_handshake(&socket, &self.config).await?;
+        let server = self.config.server_addr;
+        let server = SocketAddr::new(server.ip().to_canonical(), server.port());
+        if let Ok(spare) = (self.socket_factory)
+            .bind_udp(unspecified_for(server), server)
+            .await
+            && let Some(size) = first_link_payload(&spare, server).await
+        {
+            link.limit_to_first_link(size);
+        }
         let along_negotiated = link.supports_along();
         let token = random_token();
         let (mux, driver) = StreamMux::new(
@@ -154,13 +163,6 @@ struct ClientPathSlot {
     socket: Arc<UdpSocket>,
     remote_addr: SocketAddr,
     last_tx_counter: u64,
-}
-
-fn unspecified_for(target: SocketAddr) -> SocketAddr {
-    match target.ip() {
-        IpAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
-        IpAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
-    }
 }
 
 fn build_candidate_remotes(
@@ -740,7 +742,21 @@ async fn run_client_session(
 
         // §6: never send non-KEM frames (OPEN/STREAM/DATA) until ML-KEM-768 completes.
         if link.is_ready() {
-            let est_len = usize::from(config.mtu);
+            let now = Instant::now();
+            path_mgr.watch_sizes(link.size_rules());
+            for (pid, packet) in path_mgr.size_packets(now) {
+                if let Some(slot) = paths[usize::from(pid.0)].as_mut()
+                    && let Ok((wire, counter)) = link.seal_outer_on_path(pid.0, packet)
+                {
+                    send_on_path(slot, pid, wire, counter, &mut path_mgr, true, now).await;
+                }
+            }
+            link.set_path_limit(path_mgr.packet_limit());
+            mux.set_room(link.packet_room());
+            if link.avoids_a_range() {
+                along_tx = None; // Its packets cannot be padded out of the range.
+            }
+            let est_len = link.packet_limit();
             let data_budget = path_mgr.sendable_packet_budget(est_len, Instant::now(), 32);
             match mux.poll_outbound_budget(data_budget) {
                 Ok(pkts) => {

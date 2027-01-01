@@ -145,6 +145,33 @@ pub(crate) fn encode_report_only(
     }))
 }
 
+/// Room for all headers in front of the data of a packet, or of parity over it.
+pub(crate) const DATA_HEADERS: usize = 50;
+
+/// How much data fits into a packet with `room` bytes of plaintext.
+pub(crate) fn chunk_for(room: usize) -> usize {
+    room.saturating_sub(DATA_HEADERS).clamp(256, 1360)
+}
+
+/// Shorten stream data to `chunk` bytes; returns the rest.
+pub(crate) fn cut_frame(frame: &mut StreamFrame, chunk: usize) -> Option<StreamFrame> {
+    let StreamFrame::Stream {
+        id,
+        offset,
+        fin,
+        data,
+    } = frame
+    else {
+        return None;
+    };
+    (data.len() > chunk).then(|| StreamFrame::Stream {
+        id: *id,
+        offset: *offset + chunk as u64,
+        fin: std::mem::take(fin),
+        data: data.split_off(chunk),
+    })
+}
+
 pub(crate) fn frame_approx_len(frame: &StreamFrame) -> usize {
     match frame {
         StreamFrame::Stream { data, .. } => 16 + data.len(),

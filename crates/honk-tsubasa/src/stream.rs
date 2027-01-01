@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
@@ -149,7 +150,7 @@ pub struct TsubasaStream {
     pub(crate) conn_window: Arc<ConnSendWindow>,
     pub(crate) cmd_tx: mpsc::UnboundedSender<MuxCommand>,
     pub(crate) wake: Arc<Notify>,
-    pub(crate) max_chunk: usize,
+    pub(crate) chunk: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for TsubasaStream {
@@ -321,7 +322,7 @@ impl AsyncWrite for TsubasaStream {
 
         let want = buf
             .len()
-            .min(self.max_chunk)
+            .min(self.chunk.load(Ordering::Relaxed))
             .min(usize::try_from(stream_avail).unwrap_or(usize::MAX));
 
         let granted = self.conn_window.try_reserve(want as u64, cx.waker());
