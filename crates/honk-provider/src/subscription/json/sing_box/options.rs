@@ -7,6 +7,7 @@ use honk_config::node::{
     StreamTransportOptions, TlsOptions,
 };
 use honk_config::options::vocab::{optional_text, packet_network, stream_transport};
+use honk_config::types::NodeProtocol;
 use serde_json::{Map, Value};
 
 use super::super::{take_nonempty_string, take_optional_string};
