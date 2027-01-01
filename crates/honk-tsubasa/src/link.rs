@@ -80,7 +80,24 @@ struct PathRxStats {
     bytes_since_report: u64,
     report_due_now: bool,
     last_report_sent: Instant,
-    came: Option<[u64; 2]>,
+    /// Which of the last 128 packets arrived; the lowest bit is that of `highest_counter`.
+    arrived: u128,
+    /// A SOURCE or REPAIR came since the last report, so the next one tells what arrived.
+    came_due: bool,
+}
+
+impl PathRxStats {
+    fn came(&mut self) -> Option<[u64; 2]> {
+        std::mem::take(&mut self.came_due)
+            .then_some([self.arrived as u64, (self.arrived >> 64) as u64])
+    }
+}
+
+/// Shift `bits` left; those that leave are gone, however far the shift.
+fn shift_left(bits: u128, by: u64) -> u128 {
+    (u32::try_from(by).ok())
+        .and_then(|by| bits.checked_shl(by))
+        .unwrap_or(0)
 }
 
 fn should_send_report_for(ready: bool, peer_reports_wanted_us: u32, stats: &PathRxStats) -> bool {
@@ -403,13 +420,6 @@ impl LinkSession {
     #[inline]
     pub fn supports_along(&self) -> bool {
         (self.negotiated_caps & CAP_ALONG) != 0
-    }
-
-    /// Update the 128-bit `came` arrival bitmap attached to the next path report on `path_id`.
-    pub fn set_path_came(&mut self, path_id: u8, came: Option<[u64; 2]>) {
-        if let Some(Some(stats)) = self.rx_paths.get_mut(usize::from(path_id)) {
-            stats.came = came;
-        }
     }
 
     /// Emit initial client ML-KEM-768 encapsulation key pieces + proactive repairs (§6).
@@ -780,7 +790,7 @@ impl LinkSession {
                 bytes: stats.bytes,
                 received_at_us,
                 held_us,
-                came: stats.came.take(),
+                came: stats.came(),
             };
             if use_short {
                 fields.push(OuterField::ShortReport(ShortReportField::from_report(
@@ -910,11 +920,19 @@ impl LinkSession {
             } else {
                 raw.len() as u64
             };
+            let carries_along = matches!(
+                pkt.frame,
+                OuterFrame::Source { .. } | OuterFrame::Repair { .. }
+            );
             match self.rx_paths[path_idx].as_mut() {
                 Some(stats) => {
                     stats.packets = stats.packets.saturating_add(1);
                     stats.bytes = stats.bytes.saturating_add(raw.len() as u64);
-                    if opened.counter > stats.highest_counter {
+                    let newer_by = opened.counter.saturating_sub(stats.highest_counter);
+                    let older_by = stats.highest_counter.saturating_sub(opened.counter);
+                    stats.arrived = shift_left(stats.arrived, newer_by) | shift_left(1, older_by);
+                    stats.came_due |= carries_along;
+                    if newer_by > 0 {
                         stats.highest_counter = opened.counter;
                         stats.highest_at = now;
                     }
@@ -933,7 +951,8 @@ impl LinkSession {
                         bytes_since_report: payload_bytes,
                         report_due_now: pkt.report_requested,
                         last_report_sent: now,
-                        came: None,
+                        arrived: 1,
+                        came_due: carries_along,
                     });
                 }
             }
@@ -1569,11 +1588,33 @@ mod tests {
             let pkt = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
             server.seal_outer(pkt).unwrap()
         };
-        let (older, newer) = (keepalive(), keepalive());
+        let (older, newer, _lost) = (keepalive(), keepalive(), keepalive());
         client.open_outer(&newer).unwrap();
         let highest = client.rx_paths[0].unwrap().highest_counter;
         client.open_outer(&older).unwrap();
         assert_eq!(client.rx_paths[0].unwrap().highest_counter, highest);
+
+        // Packets 0 to 2 arrived, 3 is lost and 4 carries a SOURCE.
+        let mut came_after = |frame| {
+            let mut pkt = OuterPacket::new(frame);
+            pkt.report_requested = true;
+            client.open_outer(&server.seal_outer(pkt).unwrap()).unwrap();
+            let report = client.poll_standalone_report().unwrap().unwrap();
+            let fields = server.open_outer(&report).unwrap().fields;
+            (fields.iter())
+                .find_map(|field| match field {
+                    OuterField::Report(report) => Some(report.came),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let source = OuterFrame::Source {
+            n_lo: 70,
+            inner: vec![1],
+        };
+        assert_eq!(came_after(source), Some([0b11101, 0]));
+        let keepalive = OuterFrame::Keepalive(KeepaliveBody::Empty);
+        assert_eq!(came_after(keepalive), None, "only after a SOURCE or REPAIR");
     }
 
     #[test]

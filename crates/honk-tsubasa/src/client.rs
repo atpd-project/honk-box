@@ -266,7 +266,7 @@ fn feed_incoming_reports(
         return;
     }
     for report in reports {
-        let (pid, came) = match report {
+        match report {
             IncomingReport::Full(r) => {
                 let pid = PathId(r.path);
                 if path_mgr
@@ -276,7 +276,6 @@ fn feed_incoming_reports(
                     path_mgr.set_status(pid, PathStatus::Active);
                 }
                 path_mgr.on_path_report(pid, &PathFeedback::from_report(&r), now);
-                (pid, r.came)
             }
             IncomingReport::Short(sr) => {
                 let pid = PathId(sr.path);
@@ -291,14 +290,7 @@ fn feed_incoming_reports(
                     .and_then(Option::as_ref)
                     .map_or(0, |s| s.last_tx_counter);
                 path_mgr.on_short_report(pid, &sr, last_sent, now_us, now);
-                (pid, sr.came)
             }
-        };
-        if let Some(tx) = along_tx.as_mut() {
-            let loss = path_mgr
-                .get_path(pid)
-                .map_or(0.0, |p| p.cc.stats().loss_rate);
-            tx.apply_path_feedback(loss, came);
         }
     }
     let (srtt, loss) = path_mgr.aggregate_rtt_and_loss();
@@ -306,6 +298,9 @@ fn feed_incoming_reports(
         mux.set_rtt(rtt);
     }
     mux.set_loss_rate(loss);
+    if let Some(tx) = along_tx.as_mut() {
+        tx.update_loss_rate(loss);
+    }
 }
 
 async fn run_client_session(
@@ -513,33 +508,12 @@ async fn run_client_session(
                                 }
                                 OuterFrame::Probe { .. } => {}
                                 OuterFrame::Source { n_lo, inner } => {
-                                    if let Some(rx) = along_rx.as_mut() {
-                                        let (_, recovered) = rx.on_source(n_lo, inner.clone());
-                                        link.set_path_came(
-                                            rx_path,
-                                            rx.build_came_bitmap().map(|(_, b)| b),
-                                        );
-                                        deliver_along_inner(
-                                            &mut mux,
-                                            &inner,
-                                            link.session_id,
-                                            peer,
-                                        );
-                                        for (_, rec_inner) in recovered {
-                                            deliver_along_inner(
-                                                &mut mux,
-                                                &rec_inner,
-                                                link.session_id,
-                                                peer,
-                                            );
-                                        }
-                                    } else {
-                                        deliver_along_inner(
-                                            &mut mux,
-                                            &inner,
-                                            link.session_id,
-                                            peer,
-                                        );
+                                    let inners = match along_rx.as_mut() {
+                                        Some(rx) => rx.take_source(n_lo, inner),
+                                        None => vec![inner],
+                                    };
+                                    for inner in inners {
+                                        deliver_along_inner(&mut mux, &inner, link.session_id, peer);
                                     }
                                 }
                                 OuterFrame::Repair {
@@ -550,10 +524,6 @@ async fn run_client_session(
                                     if let Some(rx) = along_rx.as_mut() {
                                         match rx.on_repair(last_lo, how, coded) {
                                             Ok(recovered) => {
-                                                link.set_path_came(
-                                                    rx_path,
-                                                    rx.build_came_bitmap().map(|(_, b)| b),
-                                                );
                                                 for (_, rec_inner) in recovered {
                                                     deliver_along_inner(
                                                         &mut mux,
