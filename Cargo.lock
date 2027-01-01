@@ -2787,7 +2787,6 @@ dependencies = [
  "crypto_box",
  "honk-adapter",
  "honk-config",
- "honk-inbound",
  "honk-netstack",
  "honk-transport",
  "http",

@@ -243,6 +243,7 @@ impl BoxRuntime {
                             listen.clone(),
                             secret.clone(),
                             servers.clone(),
+                            Arc::new(InboundSsmRegistry),
                         )))?;
                 }
                 honk_config::experimental::SystemServiceConfig::Derp {
@@ -679,6 +680,55 @@ pub(crate) fn assemble_box_runtime_into(
     // [4] Cache init, health checks, and subscription supervisor.
     rt.register_component(Arc::new(assembly.background));
     rt
+}
+
+struct InboundSsmHandle(Arc<honk_inbound::ss_managed::ManagedShadowsocksHandle>);
+
+impl honk_service::ssmapi::SsmServerHandle for InboundSsmHandle {
+    fn users(&self) -> Vec<(String, String)> {
+        self.0.users()
+    }
+
+    fn update_users(&self, users: Vec<(String, String)>) {
+        self.0.update_users(users);
+    }
+
+    fn snapshot_traffic(
+        &self,
+        clear: bool,
+    ) -> std::collections::HashMap<String, honk_service::ssmapi::SsmUserTraffic> {
+        self.0
+            .snapshot_traffic(clear)
+            .into_iter()
+            .map(|(user, t)| {
+                (
+                    user,
+                    honk_service::ssmapi::SsmUserTraffic {
+                        uplink_bytes: t.uplink_bytes,
+                        downlink_bytes: t.downlink_bytes,
+                        tcp_sessions: t.tcp_sessions,
+                        udp_sessions: t.udp_sessions,
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+struct InboundSsmRegistry;
+
+impl honk_service::ssmapi::SsmServerRegistry for InboundSsmRegistry {
+    fn list_tags(&self) -> Vec<String> {
+        honk_inbound::ss_managed::managed_registry().list_tags()
+    }
+
+    fn get(&self, tag: &str) -> Option<Arc<dyn honk_service::ssmapi::SsmServerHandle>> {
+        honk_inbound::ss_managed::managed_registry()
+            .get(tag)
+            .map(|h| {
+                Arc::new(InboundSsmHandle(h)) as Arc<dyn honk_service::ssmapi::SsmServerHandle>
+            })
+    }
 }
 
 #[cfg(test)]
@@ -1941,5 +1991,40 @@ mod tests {
             err.to_string().contains("duplicate-ebpf-inbound"),
             "{err:#}"
         );
+    }
+
+    #[test]
+    fn inbound_ssm_registry_bridges_managed_shadowsocks_handles() {
+        use honk_service::ssmapi::{SsmServerRegistry, SsmUserTraffic};
+
+        let tag = "ss-ssm-bridge-test";
+        let handle = Arc::new(honk_inbound::ss_managed::ManagedShadowsocksHandle::new(
+            vec![("alice".into(), "pw1".into())],
+        ));
+        handle.record_tcp_session("alice");
+        handle.record_traffic("alice", 128, 512);
+        honk_inbound::ss_managed::managed_registry().register(tag, Arc::clone(&handle));
+
+        let reg = InboundSsmRegistry;
+        assert!(reg.list_tags().contains(&tag.to_owned()));
+        let bridged = reg.get(tag).expect("registered tag must be returned");
+        assert_eq!(bridged.users(), vec![("alice".into(), "pw1".into())]);
+        bridged.update_users(vec![("bob".into(), "pw2".into())]);
+        assert_eq!(handle.users(), vec![("bob".into(), "pw2".into())]);
+
+        let snap = bridged.snapshot_traffic(true);
+        assert_eq!(
+            snap.get("alice"),
+            Some(&SsmUserTraffic {
+                uplink_bytes: 128,
+                downlink_bytes: 512,
+                tcp_sessions: 1,
+                udp_sessions: 0,
+            })
+        );
+        assert!(bridged.snapshot_traffic(false).is_empty());
+
+        honk_inbound::ss_managed::managed_registry().unregister(tag);
+        assert!(reg.get(tag).is_none());
     }
 }
