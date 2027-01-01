@@ -356,6 +356,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 ci/check-shipped-recipes.py
+          python3 ci/test-check-arch-limits.py
           python3 ci/test-check-rustls-guard.py
           python3 .github/ci/test-prepare-kernel-test-bins.py
           python3 ci/test-android-ebpf-object-report.py
