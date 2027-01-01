@@ -142,7 +142,7 @@ pub(crate) fn stripe_proactive_repairs(
     } else {
         count.max(4)
     };
-    let max_r = (count.max(4) * 2).min(32).min(cap);
+    let max_r = (count.max(4) * 2).min(64).min(cap);
     let min_r = if tx_loss_rate.is_none() && count >= 4 {
         2
     } else {
@@ -207,6 +207,11 @@ mod tests {
         assert_eq!(stripe_proactive_repairs(Some(0.10), 24, false), 4);
         assert_eq!(stripe_proactive_repairs(Some(0.20), 24, false), 9);
         assert_eq!(stripe_proactive_repairs(Some(0.30), 24, false), 14);
+        // Bulk 48-packet stripes targeting bulkChance = 0.85.
+        assert_eq!(stripe_proactive_repairs(Some(0.05), 48, false), 4);
+        assert_eq!(stripe_proactive_repairs(Some(0.10), 48, false), 8);
+        assert_eq!(stripe_proactive_repairs(Some(0.20), 48, false), 16);
+        assert_eq!(stripe_proactive_repairs(Some(0.30), 48, false), 26);
         assert!(stripe_proactive_repairs(None, 8, false) >= 2);
 
         // Tail stripes (count 1 or 2) at 30% loss target tailChance = 0.995 (>= 3 repairs).

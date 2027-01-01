@@ -402,14 +402,14 @@ pub struct OwdRateConfig {
 impl Default for OwdRateConfig {
     fn default() -> Self {
         Self {
-            initial_rate_bps: 24_000_000,
+            initial_rate_bps: 22_000_000,
             min_rate_bps: 4_000_000,
             max_rate_bps: 2_000_000_000,
             min_cwnd_bytes: 128 * 1024,
             initial_cwnd_bytes: 256 * 1024,
             max_cwnd_bytes: 16 * 1024 * 1024,
             queue_delay_target: Duration::from_millis(25),
-            queue_delay_drain_threshold: Duration::from_millis(55),
+            queue_delay_drain_threshold: Duration::from_millis(40),
             delay_window: Duration::from_secs(10),
             probe_rtt_interval: Duration::from_secs(10),
             probe_rtt_duration: Duration::from_millis(200),
@@ -475,15 +475,15 @@ impl OwdRateController {
 
     fn update_rates(&mut self) {
         let (pacing_gain, cwnd_gain) = match self.phase {
-            CcPhase::Startup => (1.25, 1.65),
+            CcPhase::Startup => (1.15, 1.65),
             CcPhase::Cruise => {
                 if self.owd.queue_delay() <= Duration::from_millis(12) {
-                    (1.10, 1.65)
+                    (1.06, 1.65)
                 } else {
                     (1.00, 1.65)
                 }
             }
-            CcPhase::Drain => (0.78, 1.15),
+            CcPhase::Drain => (0.85, 1.25),
             CcPhase::ProbeRtt => (0.75, 0.50),
         };
 

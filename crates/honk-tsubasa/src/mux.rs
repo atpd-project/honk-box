@@ -33,8 +33,8 @@ use crate::mux_wire::{
 use crate::resend::{MAX_RTO, ResendTimer};
 use crate::stream::{StreamState, TsubasaStream};
 
-const STRIPE_MAX_PACKETS: usize = 24;
-const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
+const STRIPE_MAX_PACKETS: usize = 48;
+const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(3);
 const TALLY_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HIGH_MARKS: usize = 4096;
 const MAX_IN_FLIGHT: usize = 2048;
@@ -127,8 +127,8 @@ impl StreamMux {
             Role::Initiator => 1,
             Role::Responder => 2,
         };
-        let max_stream_chunk = usize::from(mtu).saturating_sub(112).clamp(256, 1280);
-        let max_dgram_chunk = usize::from(mtu).saturating_sub(104).clamp(256, 1280);
+        let max_stream_chunk = usize::from(mtu).saturating_sub(80).clamp(256, 1360);
+        let max_dgram_chunk = usize::from(mtu).saturating_sub(80).clamp(256, 1360);
 
         let handle = Self {
             token,

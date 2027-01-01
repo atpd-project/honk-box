@@ -7,7 +7,7 @@ use honk_proto_tsubasa::crypto::MAX_PATHS;
 use honk_proto_tsubasa::obfs::ObfsPrefix;
 
 /// Default MTU used when calculating payload budgets.
-pub const DEFAULT_MTU: u16 = 1350;
+pub const DEFAULT_MTU: u16 = 1440;
 /// Default per-stream flow-control window (8 MiB).
 pub const DEFAULT_STREAM_WINDOW: u64 = 8 * 1024 * 1024;
 /// Default connection-wide flow-control window (32 MiB).
