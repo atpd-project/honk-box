@@ -12,6 +12,21 @@ const COUNTER_NUMBER_MASK: u64 = (1u64 << 56) - 1;
 /// Packets stay in flight until a report on them is back, which takes more than the round trip.
 const REPORT_SLACK: Duration = Duration::from_millis(30);
 
+/// Reports can take this long on a slow path, so send times are kept as long.
+const MAX_SEND_RECORD_AGE: Duration = Duration::from_secs(10);
+
+/// Loss above the known path loss that is worth a check.
+const LOSS_SLACK: f64 = 0.05;
+/// How long a loss check lasts at least, and how many packets make it meaningful.
+const LOSS_CHECK_TIME: Duration = Duration::from_millis(100);
+const LOSS_CHECK_PACKETS: u64 = 60;
+
+/// Below this rate (bits per second), growing by a few percent per window takes minutes.
+const SLOW_RATE: u64 = 1_000_000;
+
+/// A rate measured over fewer packets says more about chance than about the path.
+const MIN_WINDOW_PACKETS: u64 = 10;
+
 /// Metadata recorded when a packet is transmitted on a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SentPacket {
@@ -216,6 +231,8 @@ impl DelayMin {
 pub struct OwdEstimator {
     min_rtt_window: DelayMin,
     base_owd_window: DelayMin,
+    /// Jitter delays single packets, a queue delays all of them.
+    queue_window: DelayMin,
     srtt: Duration,
     rttvar: Duration,
     min_rtt: Duration,
@@ -233,6 +250,7 @@ impl OwdEstimator {
         Self {
             min_rtt_window: DelayMin::new(window),
             base_owd_window: DelayMin::new(window),
+            queue_window: DelayMin::new(Duration::from_millis(100)),
             srtt: Duration::from_millis(50),
             rttvar: Duration::from_millis(25),
             min_rtt: Duration::from_millis(50),
@@ -285,8 +303,9 @@ impl OwdEstimator {
             .min(i64::MAX as u128) as i64;
         let rel_owd = (peer_received_at_us as i64).wrapping_sub(local_sent_us);
         let base_owd = self.base_owd_window.observe(rel_owd, received_at);
-        let q_us = rel_owd.saturating_sub(base_owd).max(0) as u64;
-        self.queue_delay = Duration::from_micros(q_us);
+        let q_us = rel_owd.saturating_sub(base_owd).max(0);
+        let q_us = self.queue_window.observe(q_us, received_at);
+        self.queue_delay = Duration::from_micros(q_us as u64);
 
         first_sample || self.min_rtt < prev_min_rtt
     }
@@ -399,6 +418,12 @@ impl Pacer {
             as u64
     }
 
+    /// Give up the saved burst, so that a slower rate shows at once.
+    fn drop_burst(&mut self, now: Instant) {
+        self.budget_bytes = self.budget_bytes.min(0.0);
+        self.last_update = Some(now);
+    }
+
     /// Return `true` if a packet of `bytes` may be sent at `now`.
     #[inline]
     pub fn can_send(&self, _bytes: usize, now: Instant) -> bool {
@@ -437,9 +462,9 @@ impl Default for OwdRateConfig {
     fn default() -> Self {
         Self {
             initial_rate_bps: 22_000_000,
-            min_rate_bps: 4_000_000,
+            min_rate_bps: 128_000,
             max_rate_bps: 2_000_000_000,
-            min_cwnd_bytes: 128 * 1024,
+            min_cwnd_bytes: 16 * 1024,
             initial_cwnd_bytes: 350 * 1024,
             max_cwnd_bytes: 16 * 1024 * 1024,
             queue_delay_target: Duration::from_millis(10),
@@ -448,9 +473,27 @@ impl Default for OwdRateConfig {
             probe_rtt_interval: Duration::from_secs(10),
             probe_rtt_duration: Duration::from_millis(200),
             burst_bytes: 16 * 1024,
-            send_history_limit: 2048,
+            send_history_limit: 16 * 1024,
         }
     }
+}
+
+/// A short, slower stretch of sending. Loss that stays is the path's own; loss that goes away
+/// came from sending too fast.
+#[derive(Debug, Clone, Copy)]
+struct LossCheck {
+    started: Instant,
+    rate_bps: u64,
+    /// Loss rate before the check.
+    loss: f64,
+    /// Packet number of the last packet before the check.
+    before: u64,
+    /// Packet number of its last packet, once it is over.
+    last: Option<u64>,
+    /// Packet number and packets received of the first report on the check.
+    first_report: Option<(u64, u64)>,
+    /// The same of the latest report that covers only packets of the check.
+    latest_report: Option<(u64, u64)>,
 }
 
 /// Clean-room OWD queue-delay and delivery-rate congestion controller.
@@ -479,9 +522,23 @@ pub struct OwdRateController {
     rate_confirmed: bool,
     /// Startup: windows in a row that delivered no more than before.
     flat_windows: u32,
-    /// Loss rate when the queue was last short.
+    /// Loss that sending slower does not avoid.
     path_loss: f64,
+    path_loss_checked: bool,
+    loss_check: Option<LossCheck>,
+    last_loss_check: Option<Instant>,
     sent_ring: VecDeque<SentPacket>,
+    /// How many packets at the front of `sent_ring` no longer count as in flight.
+    expired_records: usize,
+    last_sent: u64,
+    /// Bytes of the packets reported on in the current rate window.
+    window_sent_bytes: u64,
+    window_sent_packets: u64,
+    /// When the last packet of the previous rate window was sent.
+    window_sent_from: Option<Instant>,
+    sent_bps: Option<u64>,
+    /// Delivery rate by sending rate of the last windows; 1 means the path took everything.
+    delivered_shares: [f64; 3],
 }
 
 impl OwdRateController {
@@ -513,6 +570,16 @@ impl OwdRateController {
             rate_confirmed: false,
             flat_windows: 0,
             path_loss: 0.0,
+            path_loss_checked: false,
+            loss_check: None,
+            last_loss_check: None,
+            expired_records: 0,
+            last_sent: 0,
+            window_sent_bytes: 0,
+            window_sent_packets: 0,
+            window_sent_from: None,
+            sent_bps: None,
+            delivered_shares: [0.0; 3],
             sent_ring: VecDeque::with_capacity(config.send_history_limit.min(256)),
             phase: CcPhase::Startup,
             config,
@@ -523,7 +590,9 @@ impl OwdRateController {
     fn queue_gain(&self) -> f64 {
         let queue = self.owd.queue_delay().as_secs_f64();
         let target = self.config.queue_delay_target.as_secs_f64();
-        if queue <= target {
+        if queue <= target && self.bandwidth_bps < SLOW_RATE {
+            1.25
+        } else if queue <= target {
             1.0 + 0.06 * (1.0 - queue / target)
         } else {
             1.0 - (3.0 * (queue - target)).min(0.20)
@@ -540,26 +609,125 @@ impl OwdRateController {
             CcPhase::ProbeRtt => (0.75, 0.50),
         };
 
-        let raw_pacing = ((self.bandwidth_bps as f64) * pacing_gain).round() as u64;
+        let mut raw_pacing = ((self.bandwidth_bps as f64) * pacing_gain).round() as u64;
+        if let Some(check) = self.loss_check.filter(|check| check.last.is_none()) {
+            raw_pacing = raw_pacing.min(check.rate_bps);
+        }
         self.pacing_rate_bps = raw_pacing.clamp(self.config.min_rate_bps, self.config.max_rate_bps);
 
-        if self.phase == CcPhase::ProbeRtt {
-            self.cwnd_bytes = self.config.min_cwnd_bytes;
-        } else {
-            let min_rtt_s = self.owd.min_rtt().as_secs_f64().max(0.001);
-            let target_cwnd = (((self.bandwidth_bps as f64) / 8.0)
-                * (min_rtt_s * cwnd_gain + REPORT_SLACK.as_secs_f64()))
-            .round() as u64;
-            self.cwnd_bytes =
-                target_cwnd.clamp(self.config.min_cwnd_bytes, self.config.max_cwnd_bytes);
+        let min_rtt_s = self.owd.min_rtt().as_secs_f64().max(0.001);
+        let target_cwnd = (((self.bandwidth_bps as f64) / 8.0)
+            * (min_rtt_s * cwnd_gain + REPORT_SLACK.as_secs_f64()))
+        .round() as u64;
+        self.cwnd_bytes = target_cwnd.clamp(self.config.min_cwnd_bytes, self.config.max_cwnd_bytes);
+    }
+
+    /// Whether the sender uses enough of the estimated rate to tell anything about the path.
+    fn sends_enough(&self) -> bool {
+        self.sent_bps
+            .is_some_and(|sent| sent.saturating_mul(4) >= self.bandwidth_bps)
+    }
+
+    /// Learn how much of the loss is the path's own. Without this, a path that drops what it
+    /// cannot carry looks like a path with random loss, which needs a faster sender.
+    fn check_path_loss(&mut self, acked: u64, received: u64, now: Instant) {
+        let loss = self.owd.loss_rate();
+        let cruising = matches!(self.phase, CcPhase::Cruise | CcPhase::Drain);
+        if self.loss_check.is_none() && (cruising || self.window_app_limited) && self.sends_enough()
+        {
+            let suspicious = loss > self.path_loss + LOSS_SLACK
+                || (!self.path_loss_checked && loss > LOSS_SLACK);
+            let queue = self.owd.queue_delay();
+            // A short queue shows that the path takes what is sent.
+            let steady = queue >= self.config.queue_delay_target / 2
+                && queue < self.config.queue_delay_drain_threshold;
+            let pause = if suspicious {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_secs(2)
+            };
+            if (suspicious || (self.path_loss > LOSS_SLACK && !steady))
+                && self.last_loss_check.is_none_or(|last| {
+                    now.saturating_duration_since(last) >= pause.max(self.owd.srtt() * 4)
+                })
+            {
+                let rate = self.sent_bps.unwrap_or(u64::MAX).min(self.bandwidth_bps);
+                self.loss_check = Some(LossCheck {
+                    started: now,
+                    rate_bps: rate / 4 * 3,
+                    loss,
+                    before: self.last_sent,
+                    last: None,
+                    first_report: None,
+                    latest_report: None,
+                });
+                self.pacer.drop_burst(now);
+            }
         }
+        let Some(check) = &mut self.loss_check else {
+            return;
+        };
+        let age = now.saturating_duration_since(check.started);
+        if check.last.is_none()
+            && age >= LOSS_CHECK_TIME
+            && (self.last_sent.saturating_sub(check.before) >= LOSS_CHECK_PACKETS
+                || age >= Duration::from_secs(1))
+        {
+            check.last = Some(self.last_sent);
+        }
+        if check.first_report.is_none() {
+            if acked > check.before {
+                check.first_report = Some((acked, received));
+                check.loss = loss; // Only now it covers everything sent before the check.
+            }
+        } else if check.last.is_none_or(|last| acked <= last) {
+            check.latest_report = Some((acked, received));
+        }
+        if check.last.is_some_and(|last| acked >= last) {
+            let (acked, received) = check.latest_report.unwrap_or((acked, received));
+            if let Some((first, before)) = check.first_report
+                && acked > first
+            {
+                let arrived = received.saturating_sub(before) as f64 / (acked - first) as f64;
+                let mut found = (1.0 - arrived).clamp(0.0, 1.0);
+                if self.owd.queue_delay() >= self.config.queue_delay_drain_threshold
+                    && 1.0 - found > (1.0 - check.loss) * 1.1
+                {
+                    // Sending slower helped, but even the check was too fast.
+                    found = found.min(self.path_loss);
+                }
+                self.path_loss = found;
+                self.path_loss_checked = true;
+            }
+            self.loss_check = None;
+            self.last_loss_check = Some(now);
+        }
+    }
+
+    /// Remove the oldest send record.
+    fn pop_record(&mut self) -> Option<SentPacket> {
+        let pkt = self.sent_ring.pop_front()?;
+        if self.expired_records > 0 {
+            self.expired_records -= 1;
+        } else {
+            self.inflight_bytes = self.inflight_bytes.saturating_sub(pkt.bytes as u64);
+        }
+        Some(pkt)
     }
 
     /// Take the delivery rate of one window, as sent on the wire, into the estimate.
     fn on_rate_sample(&mut self, wire_bps: u64) {
         let rate = self.bandwidth_bps as f64;
         let sample = wire_bps as f64;
-        if self.window_app_limited {
+        // One window says little when packets arrive in bursts.
+        let all_arrived = self.delivered_shares.iter().any(|&share| share >= 0.9);
+        // Chance and one short check can differ by more than 10%, so an overload below 15% stays.
+        let overloaded = !all_arrived
+            && self.sends_enough()
+            && (self.owd.queue_delay() >= self.config.queue_delay_drain_threshold
+                || (self.path_loss_checked
+                    && self.owd.loss_rate() > self.path_loss + 3.0 * LOSS_SLACK));
+        if self.window_app_limited && !overloaded {
             // The path can do at least this; how much more is not known.
             self.bandwidth_bps = self.bandwidth_bps.max(wire_bps);
             return;
@@ -575,6 +743,10 @@ impl OwdRateController {
                 self.bandwidth_bps = self.bandwidth_bps.max(wire_bps);
                 return;
             }
+        }
+        if sample < rate && all_arrived {
+            // The path delivered what was sent; that it was little is the sender's choice.
+            return;
         }
         let weight = if sample >= rate { 0.5 } else { 0.25 };
         self.bandwidth_bps = (rate + weight * (sample - rate)).round() as u64;
@@ -594,13 +766,16 @@ impl CongestionController for OwdRateController {
             .srtt()
             .saturating_mul(3)
             .max(Duration::from_millis(350));
-        while let Some(&front) = self.sent_ring.front() {
-            if now.saturating_duration_since(front.sent_at) >= max_age {
-                let evicted = self.sent_ring.pop_front().expect("checked front");
-                self.inflight_bytes = self.inflight_bytes.saturating_sub(evicted.bytes as u64);
-            } else {
-                break;
-            }
+        while let Some(pkt) = self.sent_ring.get(self.expired_records)
+            && now.saturating_duration_since(pkt.sent_at) >= max_age
+        {
+            self.inflight_bytes = self.inflight_bytes.saturating_sub(pkt.bytes as u64);
+            self.expired_records += 1;
+        }
+        while self.sent_ring.front().is_some_and(|pkt| {
+            now.saturating_duration_since(pkt.sent_at) >= MAX_SEND_RECORD_AGE.max(max_age)
+        }) {
+            self.pop_record();
         }
     }
 
@@ -609,11 +784,10 @@ impl CongestionController for OwdRateController {
         // The window that covers this packet also covers the pause before it.
         pkt.app_limited |= self.inflight_bytes == 0;
         let limit = self.config.send_history_limit.max(1);
-        if self.sent_ring.len() >= limit
-            && let Some(evicted) = self.sent_ring.pop_front()
-        {
-            self.inflight_bytes = self.inflight_bytes.saturating_sub(evicted.bytes as u64);
+        if self.sent_ring.len() >= limit {
+            self.pop_record();
         }
+        self.last_sent = pkt.counter & COUNTER_NUMBER_MASK;
         self.inflight_bytes = self.inflight_bytes.saturating_add(pkt.bytes as u64);
         self.sent_ring.push_back(pkt);
         self.pacer
@@ -623,19 +797,20 @@ impl CongestionController for OwdRateController {
     fn on_path_report(&mut self, feedback: &PathFeedback, now: Instant) {
         self.expire_inflight(now);
         let ack_num = feedback.counter & COUNTER_NUMBER_MASK;
+        if ack_num > self.last_sent {
+            return; // A report on a packet that was never sent.
+        }
         let mut matched_pkt: Option<SentPacket> = None;
 
-        while let Some(&front) = self.sent_ring.front() {
-            let front_num = front.counter & COUNTER_NUMBER_MASK;
-            if front_num <= ack_num {
-                let pkt = self.sent_ring.pop_front().expect("checked front");
-                self.inflight_bytes = self.inflight_bytes.saturating_sub(pkt.bytes as u64);
-                self.window_app_limited |= pkt.app_limited;
-                if front_num == ack_num {
-                    matched_pkt = Some(pkt);
-                }
-            } else {
-                break;
+        while let Some(front) = self.sent_ring.front()
+            && front.counter & COUNTER_NUMBER_MASK <= ack_num
+            && let Some(pkt) = self.pop_record()
+        {
+            self.window_app_limited |= pkt.app_limited;
+            self.window_sent_bytes += pkt.bytes as u64;
+            self.window_sent_packets += 1;
+            if pkt.counter & COUNTER_NUMBER_MASK == ack_num {
+                matched_pkt = Some(pkt);
             }
         }
 
@@ -664,6 +839,7 @@ impl CongestionController for OwdRateController {
         }
 
         let q_delay = self.owd.queue_delay();
+        self.check_path_loss(ack_num, feedback.packets_received, now);
 
         if let (Some(prev_bytes), Some(prev_time), Some(prev_peer_us)) = (
             self.last_feedback_bytes,
@@ -678,23 +854,48 @@ impl CongestionController for OwdRateController {
                 .owd
                 .srtt()
                 .clamp(Duration::from_millis(50), Duration::from_millis(150));
-            if effective_dt >= rate_window {
+            if effective_dt >= rate_window
+                && (self.window_sent_packets >= MIN_WINDOW_PACKETS
+                    || effective_dt >= Duration::from_secs(1))
+            {
                 let delta_bytes = feedback.bytes_received.saturating_sub(prev_bytes);
-                if delta_bytes > 0 {
+                let sent_at = matched_pkt.map(|pkt| pkt.sent_at);
+                let sent_bps = (self.window_sent_from.zip(sent_at))
+                    .and_then(|(from, to)| to.checked_duration_since(from))
+                    .filter(|span| !span.is_zero())
+                    .map(|span| (self.window_sent_bytes as f64 * 8.0 / span.as_secs_f64()) as u64);
+                // Without a sending rate to compare with, a report could claim any speed.
+                if let Some(sent_bps) = sent_bps
+                    && delta_bytes > 0
+                {
                     self.delivered_bytes = self.delivered_bytes.saturating_add(delta_bytes);
                     let sample_bps =
                         ((delta_bytes as f64) * 8.0 / effective_dt.as_secs_f64()).round() as u64;
+                    // Startup is too short for a check, and cruising starts with one.
+                    self.path_loss = if self.phase == CcPhase::Startup && !self.window_app_limited {
+                        self.owd.loss_rate()
+                    } else {
+                        // Chance alone moves the measured loss by a few percent.
+                        self.path_loss.min(self.owd.loss_rate() + LOSS_SLACK)
+                    };
                     // Random loss needs a faster sender, loss from a full queue does not.
-                    if q_delay < self.config.queue_delay_drain_threshold {
-                        self.path_loss = self.owd.loss_rate();
-                    }
-                    let loss = self.owd.loss_rate().min(self.path_loss).clamp(0.0, 0.35);
-                    let wire_bps = ((sample_bps as f64) / (1.0 - loss)).round() as u64;
+                    let loss = self.path_loss.min(self.owd.loss_rate()).clamp(0.0, 0.35);
+                    // Nothing arrives faster than it was sent, except after a delay.
+                    let wire_bps =
+                        (((sample_bps as f64) / (1.0 - loss)).round() as u64).min(sent_bps);
+                    self.delivered_shares.rotate_left(1);
+                    self.delivered_shares[2] = wire_bps as f64 / sent_bps.max(1) as f64;
+                    self.sent_bps = Some(sent_bps);
                     self.on_rate_sample(
                         wire_bps.clamp(self.config.min_rate_bps, self.config.max_rate_bps),
                     );
                 }
                 self.window_app_limited = false;
+                if sent_at.is_some() {
+                    self.window_sent_bytes = 0;
+                    self.window_sent_packets = 0;
+                    self.window_sent_from = sent_at;
+                }
                 self.last_feedback_bytes = Some(feedback.bytes_received);
                 self.last_feedback_time = Some(now);
                 self.last_feedback_peer_rx_us = Some(feedback.peer_received_at_us);
@@ -703,6 +904,9 @@ impl CongestionController for OwdRateController {
             if feedback.bytes_received > 0 {
                 self.delivered_bytes = self.delivered_bytes.saturating_add(feedback.bytes_received);
             }
+            self.window_sent_bytes = 0;
+            self.window_sent_packets = 0;
+            self.window_sent_from = matched_pkt.map(|pkt| pkt.sent_at);
             self.last_feedback_bytes = Some(feedback.bytes_received);
             self.last_feedback_time = Some(now);
             self.last_feedback_peer_rx_us = Some(feedback.peer_received_at_us);
@@ -744,10 +948,6 @@ impl CongestionController for OwdRateController {
                     self.phase = CcPhase::Cruise;
                 }
             }
-        }
-
-        if self.owd.loss_rate() > 0.40 && self.phase != CcPhase::ProbeRtt {
-            self.phase = CcPhase::Drain;
         }
 
         self.update_rates();
@@ -817,6 +1017,9 @@ impl CongestionController for OwdRateController {
 }
 
 #[cfg(test)]
+mod link_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use honk_proto_tsubasa::crypto::pack_counter;
@@ -827,44 +1030,29 @@ mod tests {
         let t0 = Instant::now();
         let initial_bw = cc.stats().bandwidth_bps;
 
-        // Send two packets and acknowledge high delivery rate with zero queue delay.
-        cc.on_packet_sent(SentPacket {
-            counter: 1,
-            bytes: 1200,
-            sent_at: t0,
-            app_limited: false,
-        });
-        cc.on_path_report(
-            &PathFeedback {
-                counter: 1,
-                packets_received: 1,
-                bytes_received: 1200,
-                peer_received_at_us: 100_000,
-                peer_held_us: 500,
-                came: None,
-            },
-            t0 + Duration::from_millis(20),
-        );
-
-        let t1 = t0 + Duration::from_millis(20);
-        cc.on_packet_sent(SentPacket {
-            counter: 2,
-            bytes: 1200,
-            sent_at: t1,
-            app_limited: false,
-        });
-        // 250 KB delivered in 50 ms -> 40 Mbps (above 22 Mbps initial rate).
-        cc.on_path_report(
-            &PathFeedback {
-                counter: 2,
-                packets_received: 200,
-                bytes_received: 251_200,
-                peer_received_at_us: 120_000,
-                peer_held_us: 500,
-                came: None,
-            },
-            t1 + Duration::from_millis(50),
-        );
+        // 60 packets in 15 ms, all delivered without a queue: 40 Mbit/s and more.
+        for round in 0..6u64 {
+            let sent_at = t0 + Duration::from_millis(round * 15);
+            for n in 1..=60 {
+                cc.on_packet_sent(SentPacket {
+                    counter: round * 60 + n,
+                    bytes: 1200,
+                    sent_at,
+                    app_limited: false,
+                });
+            }
+            cc.on_path_report(
+                &PathFeedback {
+                    counter: round * 60 + 60,
+                    packets_received: round * 60 + 60,
+                    bytes_received: (round * 60 + 60) * 1200,
+                    peer_received_at_us: 100_000 + round * 15_000,
+                    peer_held_us: 500,
+                    came: None,
+                },
+                sent_at + Duration::from_millis(20),
+            );
+        }
 
         let stats = cc.stats();
         assert_eq!(stats.phase, CcPhase::Startup);
@@ -1222,6 +1410,14 @@ mod tests {
         );
         let bw_after_first = cc.stats().bandwidth_bps;
 
+        for counter in 2..=20 {
+            cc.on_packet_sent(SentPacket {
+                counter,
+                bytes: 1200,
+                sent_at: t0,
+                app_limited: false,
+            });
+        }
         // Second report arrives 10 microseconds later with +24 KB: must NOT divide by 10us.
         cc.on_path_report(
             &PathFeedback {
