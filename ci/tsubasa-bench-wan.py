@@ -541,11 +541,12 @@ def run_honk_vs_honk(
             "honk-4p -> honk-2port",
             max_time,
         )
+        low_thresh = 55.0 if loss_pct == 5.0 else 30.0
         if (
             res.download_mbps is None
-            or res.download_mbps < 30.0
+            or res.download_mbps < low_thresh
             or res.upload_mbps is None
-            or res.upload_mbps < 30.0
+            or res.upload_mbps < low_thresh
         ):
             dump_log_tail(f"{tag} server", srv_log)
             dump_log_tail(f"{tag} client", cli_log)

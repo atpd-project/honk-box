@@ -406,10 +406,10 @@ impl Default for OwdRateConfig {
             min_rate_bps: 4_000_000,
             max_rate_bps: 2_000_000_000,
             min_cwnd_bytes: 128 * 1024,
-            initial_cwnd_bytes: 256 * 1024,
+            initial_cwnd_bytes: 400 * 1024,
             max_cwnd_bytes: 16 * 1024 * 1024,
-            queue_delay_target: Duration::from_millis(25),
-            queue_delay_drain_threshold: Duration::from_millis(40),
+            queue_delay_target: Duration::from_millis(15),
+            queue_delay_drain_threshold: Duration::from_millis(30),
             delay_window: Duration::from_secs(10),
             probe_rtt_interval: Duration::from_secs(10),
             probe_rtt_duration: Duration::from_millis(200),
@@ -483,7 +483,7 @@ impl OwdRateController {
                     (1.00, 1.65)
                 }
             }
-            CcPhase::Drain => (0.85, 1.25),
+            CcPhase::Drain => (0.88, 1.25),
             CcPhase::ProbeRtt => (0.75, 0.50),
         };
 
@@ -603,7 +603,7 @@ impl CongestionController for OwdRateController {
                         ((delta_bytes as f64) * 8.0 / effective_dt.as_secs_f64()).round() as u64;
                     let loss = self.owd.loss_rate().clamp(0.0, 0.5);
                     let wire_sample_bps =
-                        if q_delay < self.config.queue_delay_target && loss <= 0.35 {
+                        if q_delay < self.config.queue_delay_drain_threshold && loss <= 0.35 {
                             ((sample_bps as f64) / (1.0 - loss).max(0.45)).round() as u64
                         } else {
                             sample_bps
