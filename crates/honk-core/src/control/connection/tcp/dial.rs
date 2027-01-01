@@ -1,6 +1,9 @@
+use super::super::{report_dial_failure_if_current, score_runtime_outcome};
 use super::*;
-use honk_group::alive::{RouteHealthRevision, RouteHealthStamp};
+use crate::pool::ConnectionPool;
+use honk_group::alive::{ProbeDomain, RouteHealthRevision, RouteHealthStamp};
 use honk_group::group::DialKey;
+use honk_outbound::proxy::ProxyRegistry;
 
 #[derive(Clone, Copy)]
 pub(super) struct RouteTraffic {

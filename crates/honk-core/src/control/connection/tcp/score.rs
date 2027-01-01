@@ -1,4 +1,5 @@
 use super::*;
+use honk_group::alive::ProbeDomain;
 use honk_group::alive::RouteHealthRevision;
 use honk_group::group::{DialKey, OwnedTarget};
 use std::collections::HashSet;

@@ -1,6 +1,9 @@
+use super::context::ControlPlaneHandle;
 use super::handoff::HandoffResult;
-use crate::control::*;
-use honk_router::SniffPlan;
+use honk_config::types::DialMode;
+use honk_ebpf_common::OutboundIndex;
+use honk_router::{ConnectionInfo, Router, SniffPlan};
+use tracing::debug;
 
 /// Clash lists captured hops exit first. A collapsed exit and the selected `direct` remain distinct.
 pub(super) fn connection_chains(
@@ -522,6 +525,7 @@ mod chains_tests {
 #[cfg(test)]
 mod native_tests {
     use super::*;
+    use crate::control::*;
 
     #[tokio::test]
     async fn native_final_handoff_does_not_wait_for_router_evidence() {
@@ -564,6 +568,7 @@ mod udp_sniff_routing_tests {
     use super::*;
     use crate::control::packet_sniffer::UdpSniffProtocol;
     use crate::control::quic::test_utils as quic_test_utils;
+    use crate::control::*;
     use honk_config::routing::{RoutingCondition, RoutingOutbound, RoutingRule};
 
     fn make_udp_sniff_config(rules: Vec<RoutingRule>) -> Config {

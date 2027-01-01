@@ -1,12 +1,24 @@
+use super::context::ControlPlaneHandle;
+use super::handoff::build_tuples_key;
 use super::overall_dial_timeout;
 #[cfg(test)]
 use super::routing::build_connection_info;
 use super::routing::{RoutingDecision, build_udp_connection_info, connection_chains};
+use super::score_runtime_outcome;
+use crate::control::probers::{is_broadcast_or_multicast, is_honk_internal_addr};
+use crate::control::reload::{OutboundConstraint, resolve_outbound_plan_for_target};
 use crate::control::udp_endpoint::{
     RawDnsRoute, UdpEndpoint, UdpInitLease, UdpTerminal, UdpTrafficEvidence,
 };
-use crate::control::*;
+use honk_config::Config;
+use honk_config::types::DialMode;
+use honk_ebpf_common::OutboundIndex;
+use honk_group::alive::{IpVersion, ProbeDomain};
 use honk_group::group::SelectionNetwork;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+use tracing::{debug, trace};
 
 use super::observation::ConnectionObservation;
 

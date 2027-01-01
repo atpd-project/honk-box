@@ -1,8 +1,12 @@
+use super::context::ControlPlaneHandle;
 use super::observation::ConnectionObservation;
 use super::routing::RoutingDecision;
 use super::tcp_flow::TcpFlowGuard;
 use super::udp_group::UdpGroupProof;
-use crate::control::*;
+use crate::control::reload::OutboundConstraint;
+use honk_ebpf_common::{OutboundIndex, RoutingHandoffEntry, TuplesKey};
+use std::sync::Arc;
+use tokio::net::TcpStream;
 
 /// Build the eBPF conntrack key for a flow: IPs as 16-byte v4-mapped
 /// addresses, ports in host byte order, `l4proto` as the IANA number.

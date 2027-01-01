@@ -4,6 +4,7 @@ use crate::control::tests::{
     store_active_tcp_flow,
     support::{canonical_socks5, test_dns_forwarder},
 };
+use crate::control::*;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

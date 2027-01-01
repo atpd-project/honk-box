@@ -1,4 +1,5 @@
 use super::*;
+use crate::control::*;
 
 #[tokio::test]
 async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::Result<()> {

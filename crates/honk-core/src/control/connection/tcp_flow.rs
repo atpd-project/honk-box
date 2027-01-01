@@ -1,9 +1,17 @@
 //! Ownership of one intercepted TCP flow: its kernel pin, its tracker entry and its retirement.
 
-use crate::control::*;
 use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
+use std::sync::Arc;
+
+#[cfg(test)]
+use honk_ebpf_common::RedirectTuple;
+use honk_ebpf_common::TuplesKey;
+use tokio::net::TcpStream;
+use tracing::error;
+
+use crate::connection_tracker::ConnectionTracker;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::control) struct TcpFlowKey {
