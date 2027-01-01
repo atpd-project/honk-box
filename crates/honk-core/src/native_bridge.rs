@@ -13,15 +13,15 @@ use async_trait::async_trait;
 use honk_config::Config;
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_config::diagnostic::DetailedDiagnostic;
-#[cfg(all(unix, feature = "ebpf"))]
-use tokio::sync::mpsc;
 use tracing_subscriber::{EnvFilter, reload};
 #[cfg(all(unix, feature = "ebpf"))]
 use tracing_subscriber::{Layer, Registry};
 
+#[cfg(all(unix, feature = "ebpf"))]
+use crate::configuration::ActivationPort;
 use crate::configuration::{ReloadAnswer, SourceUpdate};
 #[cfg(all(unix, feature = "ebpf"))]
-use crate::control::{ControlCommand, ControlPlane};
+use crate::control::ControlPlane;
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 
@@ -137,7 +137,7 @@ pub trait NativeApiBridge: Send + Sync {
         control_plane: &mut ControlPlane,
         sources: Option<SourceUpdate>,
         config_path: &Path,
-        commands: mpsc::Sender<ControlCommand>,
+        activation: Box<dyn ActivationPort>,
         subscriptions: SubscriptionSupervisorHandle,
         cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> NativeSighupHandle;

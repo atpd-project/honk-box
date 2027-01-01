@@ -197,10 +197,15 @@ async fn import_from_another_entry_than_the_recorded_tree_is_refused() {
         let state = root.join("state");
         std::fs::create_dir_all(&state).unwrap();
         let entry = old.join("main.json").canonicalize().unwrap();
-        DatabaseStartup::open(&entry, &state, &mut Vec::new())
-            .unwrap()
-            .record()
-            .unwrap();
+        DatabaseStartup::open(
+            &entry,
+            &state,
+            &honk_core::configuration::OperatorConfig,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .record()
+        .unwrap();
     })
     .await;
     let response = fixture

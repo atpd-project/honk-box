@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
-use honk_adapter::{DatapathCapability, Lifecycle, StartStage};
+use honk_adapter::{DatapathCapability, Lifecycle, OperatorConfigPort, StartStage};
 use honk_config::Config;
 use honk_core::engine::{EngineCore, EnginePhase};
 use honk_core::native_bridge::EngineLevel;
@@ -24,9 +24,10 @@ impl PortableDbStartup {
     pub fn open(
         entry: &Path,
         data_dir: &Path,
+        operator: &dyn OperatorConfigPort,
         diagnostics: &mut Vec<honk_config::diagnostic::DetailedDiagnostic>,
     ) -> anyhow::Result<Self> {
-        DatabaseStartup::open(entry, data_dir, diagnostics).map(Self)
+        DatabaseStartup::open(entry, data_dir, operator, diagnostics).map(Self)
     }
 
     pub fn config(&self) -> &Config {
@@ -48,6 +49,7 @@ impl PortableDbStartup {
 
 pub struct UnifiedNativeApiComponent {
     engine: Arc<EngineCore>,
+    operator: Arc<dyn OperatorConfigPort>,
     observation: Arc<NativeObservation>,
     listen: SocketAddr,
     config_path: PathBuf,
@@ -64,11 +66,13 @@ pub struct UnifiedNativeApiComponent {
 }
 
 impl UnifiedNativeApiComponent {
+    #[allow(clippy::too_many_arguments)]
     pub fn from_engine(
         cfg: &Config,
         config_path: &Path,
         own_config: bool,
         engine: Arc<EngineCore>,
+        operator: Arc<dyn OperatorConfigPort>,
         observation: Arc<NativeObservation>,
         datapath_cap: Option<Arc<dyn DatapathCapability>>,
         engine_level: EngineLevel,
@@ -90,6 +94,7 @@ impl UnifiedNativeApiComponent {
         );
         Ok(Some(Self {
             engine,
+            operator,
             observation,
             listen,
             config_path: config_path.to_path_buf(),
@@ -190,12 +195,10 @@ impl Lifecycle for UnifiedNativeApiComponent {
         } else {
             let store = SourceStore::File(self.config_path.clone().into());
             let initial = if self.own_config {
-                honk_core::configuration::load_operator_config_captured(
-                    &self.config_path,
-                    &mut Vec::new(),
-                )
-                .ok()
-                .and_then(|(_, sources)| sources)
+                self.operator
+                    .load_captured(&self.config_path, &mut Vec::new())
+                    .ok()
+                    .and_then(|(_, sources)| sources)
             } else {
                 None
             };
@@ -213,7 +216,8 @@ impl Lifecycle for UnifiedNativeApiComponent {
                 store,
                 initial,
                 PathBuf::from(data_dir),
-                Arc::clone(&self.engine),
+                &self.engine,
+                Arc::clone(&self.operator),
                 subs,
                 self.cli_tun.clone(),
             )

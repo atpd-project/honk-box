@@ -12,6 +12,7 @@ impl Worker {
         let accepted = self.service.sources.accepted.read().clone();
         let data_dir = self.data_dir.clone();
         let cli_tun = self.cli_tun.clone();
+        let operator = Arc::clone(&self.operator);
         let deferred = if request.mode == "syntax" {
             Vec::new()
         } else {
@@ -50,7 +51,7 @@ impl Worker {
                         return Ok(LoadedConfig {config:validated.config,sources:validated.sources});
                     }
                     // A save of this candidate would be refused; a dry run only warns.
-                    diagnostics.extend(restart_diagnostics(&active,&validated.config,&log_files,&startup_downgrades,&validated.sources[0].source,Severity::Warning));
+                    diagnostics.extend(restart_diagnostics(&*operator,&active,&validated.config,&log_files,&startup_downgrades,&validated.sources[0].source,Severity::Warning));
                     Ok(LoadedConfig {config:validated.config,sources:validated.sources})
                 })()};
             if let Err(error)=&result {
@@ -71,6 +72,7 @@ impl Worker {
             store: self.store.clone(),
             secrets: self.service.secrets_with(&active),
             active,
+            operator: Arc::clone(&self.operator),
             log_files: self.log_files.clone(),
             startup_downgrades: self.startup_downgrades.clone(),
             data_dir: self.data_dir.clone(),
@@ -86,6 +88,7 @@ pub(super) struct CandidateCheck {
     /// The set the source listing's `writable` uses, so a write it offers is not refused here.
     pub(super) secrets: ListenerSecrets,
     pub(super) active: Arc<Config>,
+    pub(super) operator: Arc<dyn OperatorConfigPort>,
     pub(super) log_files: LogFiles,
     pub(super) startup_downgrades: StartupDowngrades,
     pub(super) data_dir: PathBuf,
@@ -200,6 +203,7 @@ impl CandidateCheck {
         // The reload would reject these, and a rejected reload leaves the written file
         // ahead of the accepted hash; refuse before writing.
         let restart = restart_diagnostics(
+            &*self.operator,
             active,
             &validated.config,
             &self.log_files,
@@ -284,6 +288,7 @@ pub(super) fn tun_synthesis_error(
 /// Restart-only settings the candidate changes, as diagnostics on `source`. The reload
 /// transaction rejects such a candidate, so a write must not start with one.
 pub(super) fn restart_diagnostics(
+    operator: &dyn OperatorConfigPort,
     active: &Config,
     candidate: &Config,
     log_files: &LogFiles,
@@ -293,25 +298,21 @@ pub(super) fn restart_diagnostics(
 ) -> Vec<DetailedDiagnostic> {
     use honk_config::diagnostic::{SafeValue, SettingPath, SettingSegment};
 
-    honk_core::reload_policy::restart_required_fields_for_api(
-        active,
-        candidate,
-        log_files,
-        startup_downgrades,
-    )
-    .into_iter()
-    .map(|field| {
-        let mut diagnostic = DetailedDiagnostic::warning(
-            "restart-required",
-            source.clone(),
-            SettingPath(field.path.split('.').map(SettingSegment::Field).collect()),
-            SafeValue::Empty,
-            field.message,
-        );
-        diagnostic.severity = severity;
-        diagnostic
-    })
-    .collect()
+    operator
+        .restart_required(active, candidate, log_files, startup_downgrades)
+        .into_iter()
+        .map(|field| {
+            let mut diagnostic = DetailedDiagnostic::warning(
+                "restart-required",
+                source.clone(),
+                SettingPath(field.path.split('.').map(SettingSegment::Field).collect()),
+                SafeValue::Empty,
+                field.message,
+            );
+            diagnostic.severity = severity;
+            diagnostic
+        })
+        .collect()
 }
 
 fn is_limit(error: &honk_config::error::DetailedConfigError) -> bool {

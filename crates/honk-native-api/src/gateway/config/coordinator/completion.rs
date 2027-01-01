@@ -1,7 +1,7 @@
 use super::*;
 use crate::gateway::operations::OperationResult;
 use crate::gateway::store::Committed;
-use honk_core::configuration::{ActivationCompletion, ActivationFailure, ActivationRequest};
+use honk_adapter::{ActivationCompletion, ActivationFailure, ActivationRequest};
 
 pub(super) trait ActivationFailureExt: Sized {
     fn reason(self) -> (&'static str, &'static str);
@@ -123,7 +123,7 @@ impl Worker {
         };
         self.service.operations.accept(id);
         self.service.operations.running(id);
-        let completion = self.activation.complete(pending).await;
+        let completion = pending.await;
         let stored = match self.record(committed, &completion).await {
             Ok(stored) => stored,
             Err(details) => {

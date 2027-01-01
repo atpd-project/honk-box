@@ -63,7 +63,13 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     });
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
     let mut diagnostics = Vec::new();
-    let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut diagnostics).unwrap();
+    let mut startup = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut diagnostics,
+    )
+    .unwrap();
     assert_removed_warnings(&diagnostics);
     assert!(startup.sources.sources[0].content.contains(removed));
     assert!(
@@ -83,7 +89,13 @@ fn import_strips_secrets_and_a_later_start_reads_only_the_head() {
     drop(directory);
 
     diagnostics.clear();
-    let reopened = DatabaseStartup::open(&entry, &data_dir, &mut diagnostics).unwrap();
+    let reopened = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut diagnostics,
+    )
+    .unwrap();
     assert_removed_warnings(&diagnostics);
     assert!(reopened.sources.sources[0].content.contains(removed));
     assert_eq!(reopened.config, imported);
@@ -116,12 +128,24 @@ fn import_preserves_declared_nodes_groups_and_subscriptions() {
         "url": "http://127.0.0.1:9/feed"
     }]);
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
-    let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
+    let mut startup = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap();
     startup.record().unwrap();
     drop(startup);
     drop(directory);
 
-    let reopened = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
+    let reopened = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap();
     let edge = reopened
         .config
         .nodes()
@@ -182,9 +206,14 @@ fn data_dir_mismatch_refuses_startup() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (_directory, entry) = tree(&data_dir.join("elsewhere"));
-    let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
-        .err()
-        .expect("mismatched data_dir must refuse startup");
+    let error = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .err()
+    .expect("mismatched data_dir must refuse startup");
     assert!(error.to_string().contains("--data-dir"), "{error}");
     let store = DbStore::open_in(&data_dir, &entry).unwrap();
     assert_eq!(store.head(), Ok(None));
@@ -199,9 +228,14 @@ fn secret_copy_in_a_comment_refuses_import() {
         serde_json::from_str(&fs::read_to_string(&entry).unwrap()).unwrap();
     parsed["_note"] = serde_json::json!("old startup-token copied here");
     fs::write(&entry, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
-    let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
-        .err()
-        .expect("a secret copy must refuse the import");
+    let error = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .err()
+    .expect("a secret copy must refuse the import");
     assert!(error.to_string().contains("copies"), "{error}");
 }
 
@@ -210,11 +244,22 @@ fn head_moved_before_the_instance_lock_refuses_startup() {
     let state = tempfile::tempdir().unwrap();
     let data_dir = state.path().canonicalize().unwrap();
     let (_directory, entry) = tree(&data_dir);
-    DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
-        .unwrap()
-        .record()
-        .unwrap();
-    let mut waiting = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
+    DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .record()
+    .unwrap();
+    let mut waiting = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap();
     let running = DbStore::open_in(&data_dir, &entry).unwrap();
     let pin = running.pin(running.entry()).unwrap();
     let mut candidate = waiting.sources.sources.clone();
@@ -241,9 +286,14 @@ fn clash_controller_refuses_the_import() {
     let auth = directory.path().canonicalize().unwrap().join("auth.json");
     let content = fs::read_to_string(&auth).unwrap();
     fs::write(&auth, content.replace("\"native_api\": {", CONTROLLER)).unwrap();
-    let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
-        .err()
-        .expect("a Clash controller must refuse the import");
+    let error = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .err()
+    .expect("a Clash controller must refuse the import");
     assert!(
         error.to_string().contains("without the Clash API"),
         "{error}"
@@ -258,7 +308,13 @@ fn clash_controller_in_the_head_refuses_startup() {
     let data_dir = state.path().canonicalize().unwrap();
     let (_directory, entry) = tree(&data_dir);
     let startup = {
-        let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
+        let mut startup = DatabaseStartup::open(
+            &entry,
+            &data_dir,
+            &honk_core::configuration::OperatorConfig,
+            &mut Vec::new(),
+        )
+        .unwrap();
         startup.record().unwrap();
         startup
     };
@@ -277,9 +333,14 @@ fn clash_controller_in_the_head_refuses_startup() {
         .unwrap();
     assert_eq!(store.promote(pending), Ok(2));
     drop(store);
-    let error = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new())
-        .err()
-        .expect("a head with a Clash controller must refuse startup");
+    let error = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .err()
+    .expect("a head with a Clash controller must refuse startup");
     assert!(
         error.to_string().contains("without the Clash API"),
         "{error}"
@@ -338,10 +399,15 @@ const REFUSALS: &[Refusal] = &[
 ];
 
 fn refused(entry: &Path, data_dir: &Path) -> String {
-    DatabaseStartup::open(entry, data_dir, &mut Vec::new())
-        .err()
-        .expect("the start must be refused")
-        .to_string()
+    DatabaseStartup::open(
+        entry,
+        data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .err()
+    .expect("the start must be refused")
+    .to_string()
 }
 
 #[test]
@@ -398,7 +464,13 @@ fn a_good_config_creates_the_data_dir_and_records_revision_one() {
         .join("nested")
         .join("data");
     let (_directory, entry) = tree(&data_dir);
-    let mut startup = DatabaseStartup::open(&entry, &data_dir, &mut Vec::new()).unwrap();
+    let mut startup = DatabaseStartup::open(
+        &entry,
+        &data_dir,
+        &honk_core::configuration::OperatorConfig,
+        &mut Vec::new(),
+    )
+    .unwrap();
     assert!(data_dir.join("state").join("honk.db").exists());
     startup.record().unwrap();
     assert_eq!(startup.store.head(), Ok(Some(1)));

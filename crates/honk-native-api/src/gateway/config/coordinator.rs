@@ -12,13 +12,11 @@ use super::super::{
     store::{Committed, SourceStore},
 };
 use super::*;
+#[cfg(unix)]
+use honk_adapter::ActivationFailure;
+use honk_adapter::{ActivationPort, ActivationRequest, OperatorConfigPort};
 use honk_config::reload_policy::{LogFiles, StartupDowngrades};
 use honk_config::sources::LoadedConfig;
-#[cfg(unix)]
-use honk_core::configuration::ActivationFailure;
-use honk_core::configuration::{Activation, ActivationRequest};
-#[cfg(all(unix, feature = "ebpf"))]
-use honk_core::control::ControlCommand;
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use tokio::sync::watch;
 use validation::{config_error, not_included};
@@ -39,7 +37,8 @@ struct Worker {
     startup_downgrades: StartupDowngrades,
     diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
     subscriptions: Option<SubscriptionSupervisorHandle>,
-    activation: Activation,
+    activation: Box<dyn ActivationPort>,
+    operator: Arc<dyn OperatorConfigPort>,
     cli_tun: Option<honk_config::inbound::CliTunOptions>,
 }
 
@@ -58,7 +57,37 @@ impl Worker {
 }
 
 impl ConfigService {
-    #[cfg(all(unix, feature = "ebpf"))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_for_engine(
+        self: &Arc<Self>,
+        store: SourceStore,
+        initial: Option<SourceUpdate>,
+        data_dir: PathBuf,
+        engine: &Arc<honk_core::engine::EngineCore>,
+        operator: Arc<dyn OperatorConfigPort>,
+        subscriptions: Option<SubscriptionSupervisorHandle>,
+        cli_tun: Option<honk_config::inbound::CliTunOptions>,
+    ) -> ConfigCoordinator {
+        let active = engine.config_handle();
+        let diagnostics = engine.diagnostics();
+        let startup_downgrades = StartupDowngrades::default();
+        startup_downgrades.record_userspace_only();
+        self.start(
+            store,
+            initial,
+            data_dir,
+            active,
+            LogFiles::default(),
+            startup_downgrades,
+            diagnostics,
+            engine.activation(),
+            operator,
+            subscriptions,
+            cli_tun,
+        )
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn start(
         self: &Arc<Self>,
@@ -69,64 +98,8 @@ impl ConfigService {
         log_files: LogFiles,
         startup_downgrades: StartupDowngrades,
         diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
-        commands: mpsc::Sender<ControlCommand>,
-        subscriptions: SubscriptionSupervisorHandle,
-        cli_tun: Option<honk_config::inbound::CliTunOptions>,
-    ) -> ConfigCoordinator {
-        self.start_with_activation(
-            store,
-            initial,
-            data_dir,
-            active,
-            log_files,
-            startup_downgrades,
-            diagnostics,
-            Activation::new(commands, subscriptions.clone()),
-            Some(subscriptions),
-            cli_tun,
-        )
-        .await
-    }
-
-    pub(crate) async fn start_for_engine(
-        self: &Arc<Self>,
-        store: SourceStore,
-        initial: Option<SourceUpdate>,
-        data_dir: PathBuf,
-        engine: Arc<honk_core::engine::EngineCore>,
-        subscriptions: Option<SubscriptionSupervisorHandle>,
-        cli_tun: Option<honk_config::inbound::CliTunOptions>,
-    ) -> ConfigCoordinator {
-        let active = engine.config_handle();
-        let diagnostics = engine.diagnostics();
-        let startup_downgrades = StartupDowngrades::default();
-        startup_downgrades.record_userspace_only();
-        self.start_with_activation(
-            store,
-            initial,
-            data_dir,
-            active,
-            LogFiles::default(),
-            startup_downgrades,
-            diagnostics,
-            Activation::from_engine(engine),
-            subscriptions,
-            cli_tun,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn start_with_activation(
-        self: &Arc<Self>,
-        store: SourceStore,
-        initial: Option<SourceUpdate>,
-        data_dir: PathBuf,
-        active: Arc<tokio::sync::RwLock<Arc<Config>>>,
-        log_files: LogFiles,
-        startup_downgrades: StartupDowngrades,
-        diagnostics: honk_provider::config_diagnostics::SharedDiagnostics,
-        activation: Activation,
+        activation: Box<dyn ActivationPort>,
+        operator: Arc<dyn OperatorConfigPort>,
         subscriptions: Option<SubscriptionSupervisorHandle>,
         cli_tun: Option<honk_config::inbound::CliTunOptions>,
     ) -> ConfigCoordinator {
@@ -155,6 +128,7 @@ impl ConfigService {
                 startup_downgrades,
                 diagnostics,
                 activation,
+                operator,
                 subscriptions,
                 cli_tun,
             };
@@ -453,6 +427,7 @@ impl Worker {
         let store = self.store.clone();
         let source_managed = self.source_managed;
         let cli_tun = self.cli_tun.clone();
+        let operator = Arc::clone(&self.operator);
         // Diagnostics name the accepted source IDs, as a write to the same file would.
         let accepted = self
             .service
@@ -492,7 +467,7 @@ impl Worker {
             };
             let mut diagnostics = Vec::new();
             if !source_managed {
-                let mut config = honk_core::configuration::load_operator_config(
+                let mut config = operator.load(
                     store.entry().to_str().ok_or_else(invalid)?,
                     &mut diagnostics,
                 )
@@ -540,7 +515,7 @@ impl Worker {
                 None => Vec::new(),
             };
             let source = loaded.sources[0].source.clone();
-            let mut config = honk_core::configuration::admit_operator_config(
+            let mut config = operator.admit(
                 loaded.config,
                 source.clone(),
                 &mut diagnostics,

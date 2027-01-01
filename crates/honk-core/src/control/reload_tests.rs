@@ -2095,6 +2095,7 @@ async fn empty_subscription_merge_does_not_publish_runtime() {
 
 #[tokio::test]
 async fn reload_dispatch_assigns_worker_revision_and_accepts_only_that_revision() {
+    use crate::configuration::ActivationPort as _;
     use tokio::io::AsyncWriteExt as _;
 
     const BODY: &str = "c29ja3M1Oi8vMTI3LjAuMC4xOjEwODAjYg==";
@@ -2152,7 +2153,7 @@ async fn reload_dispatch_assigns_worker_revision_and_accepts_only_that_revision(
             .await
     );
     assert!(matches!(
-        activation.complete(pending).await.unwrap(),
+        pending.await.unwrap(),
         ReloadOutcome::Committed { .. }
     ));
     let revision = authorizations.revision(subscription_id).unwrap();
