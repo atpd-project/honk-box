@@ -9,16 +9,16 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use honk_adapter::{
-    CertificateProviderManager, HttpClientManager, HttpClientSpec, Lifecycle, ProviderManager,
-    ServiceManager, StartStage,
-};
+use honk_adapter::{HttpClientSpec, Lifecycle, StartStage};
 pub use honk_adapter::{PostCommitReport, PostCommitTask, PreparedReload, Reloadable};
 use honk_config::Config;
+pub use honk_service::{CertificateProviderManager, ServiceManager};
 
 #[path = "runtime/compiled.rs"]
 mod compiled;
 pub(crate) use compiled::CompiledFeatures;
+mod managers;
+pub use managers::{HttpClientManager, ProviderManager};
 
 /// Refuses a configuration that needs a Cargo feature this build lacks.
 pub fn admit_compiled_features(config: &Config) -> anyhow::Result<()> {
