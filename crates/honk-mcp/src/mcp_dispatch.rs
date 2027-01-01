@@ -3,16 +3,89 @@
 
 use std::future::Future;
 
+use honk_adapter::{drop_config_content, redact_mcp_result, refuse_placeholder};
 use serde_json::{Map, Value, json};
 
 use crate::mcp_tools::{
     DiagnosticsInputs, candidate_sources, evaluate_diagnostics, filter_connections, if_match,
     logs_path, summarize_trace_route,
 };
-use crate::{
-    drop_config_content, encode_path_segment, parse_sse_frame, redact_mcp_result,
-    refuse_placeholder,
-};
+
+/// Percent-encode a single URL path segment using the same control + delimiter
+/// set shared by `honk-native-api` and `honk-mcp` (`percent_encoding::CONTROLS`
+/// plus ` " # % / < > ? ` { }`).
+pub fn encode_path_segment(segment: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(segment.len());
+    for b in segment.bytes() {
+        if b <= 0x1F
+            || b >= 0x7F
+            || matches!(
+                b,
+                b' ' | b'"'
+                    | b'#'
+                    | b'%'
+                    | b'&'
+                    | b'+'
+                    | b'/'
+                    | b'<'
+                    | b'='
+                    | b'>'
+                    | b'?'
+                    | b'`'
+                    | b'{'
+                    | b'}'
+            )
+        {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Parsed Server-Sent Events (SSE) frame with borrowed slices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SseFrame {
+    pub id: Option<String>,
+    pub event: Option<String>,
+    pub data: String,
+}
+
+/// Parse one complete SSE frame (lines separated by `\n`, without trailing blank line).
+/// Comment lines starting with `:` and empty frames without `data` return `None`.
+pub fn parse_sse_frame(block: &str) -> Option<SseFrame> {
+    let mut id = None;
+    let mut event = None;
+    let mut data_lines = Vec::new();
+    for line in block.lines() {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() || line.starts_with(':') {
+            continue;
+        }
+        let (field, raw_val) = match line.split_once(':') {
+            Some((k, v)) => (k, v.strip_prefix(' ').unwrap_or(v)),
+            None => (line, ""),
+        };
+        match field {
+            "id" => id = Some(raw_val.to_owned()),
+            "event" => event = Some(raw_val.to_owned()),
+            "data" => data_lines.push(raw_val),
+            _ => {}
+        }
+    }
+    if data_lines.is_empty() {
+        return None;
+    }
+    Some(SseFrame {
+        id,
+        event,
+        data: data_lines.join("\n"),
+    })
+}
 
 /// One native API request. A body is JSON unless `headers` holds a `content-type`.
 pub struct ApiRequest {

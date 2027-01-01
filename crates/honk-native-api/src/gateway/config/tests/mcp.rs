@@ -216,7 +216,7 @@ async fn every_tool_reaches_the_api_from_both_servers() {
             ("reload_config", json!({}), ""),
         ];
         let mut called: Vec<&str> = calls.iter().map(|(name, _, _)| *name).collect();
-        let mut tools = honk_adapter::SHARED_MCP_TOOLS.to_vec();
+        let mut tools = honk_mcp::SHARED_MCP_TOOLS.to_vec();
         called.sort_unstable();
         tools.sort_unstable();
         assert_eq!(called, tools);

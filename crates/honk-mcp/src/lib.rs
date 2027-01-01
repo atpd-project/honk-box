@@ -1,18 +1,21 @@
 pub mod client;
 pub mod config;
+pub mod mcp_dispatch;
+pub mod mcp_tools;
 pub mod tools;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Args;
-use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi as _};
-use honk_adapter::mcp_tools;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::client::HonkApiClient;
 use crate::config::McpConfig;
+use crate::mcp_dispatch::{ApiRequest, McpApi as _};
+pub use crate::mcp_dispatch::{SseFrame, encode_path_segment, parse_sse_frame};
+pub use crate::mcp_tools::{SHARED_MCP_TOOLS, is_read_only_mcp_tool};
 
 pub const PROTOCOL_VERSION: &str = "2024-11-05";
 

@@ -5,7 +5,7 @@
 1. **内置 HTTP 端点（`POST /mcp`）**：内置于 `honk-core`（`honk-native-api`），进程内直接分发，无额外网络跳转。
 2. **Stdio 桥接器（`honk-mcp`）**：独立命令行二进制，通过 stdio 对接 MCP 客户端，并经由局域网或 Tailscale 代理至一个或多个远端 `honk-core` Native API。
 
-两种模式共享同一份单源工具定义（`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **43 个工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、对象型返回值的 `structuredContent`、只读资源（`SHARED_MCP_RESOURCES`）、可复用提示模板（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 只读白名单（`honk_adapter::is_read_only_mcp_tool`）。单元测试确保工具集与 `SHARED_MCP_TOOLS` 零漂移，并校验 `description`、`inputSchema`、resources 与 prompts。
+两种模式共享同一份单源工具定义（`honk_mcp::mcp_tools::SHARED_MCP_TOOL_SPECS`，共 **43 个工具**）、`annotations`（`readOnlyHint`、`destructiveHint`、`idempotentHint`、`openWorldHint`）、对象型返回值的 `structuredContent`、只读资源（`SHARED_MCP_RESOURCES`）、可复用提示模板（`SHARED_MCP_PROMPTS`），以及同一套 fail-closed 只读白名单（`honk_mcp::is_read_only_mcp_tool`）。单元测试确保工具集与 `SHARED_MCP_TOOLS` 零漂移，并校验 `description`、`inputSchema`、resources 与 prompts。
 
 ## 内置与 Stdio 差异
 

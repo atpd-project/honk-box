@@ -5,8 +5,8 @@ use reqwest::{Client, Method, RequestBuilder};
 use serde_json::Value;
 
 use crate::config::DeviceProfile;
-pub use honk_adapter::encode_path_segment;
-use honk_adapter::mcp_dispatch::{ApiRequest, EventWatch, McpApi, with_query};
+pub use crate::encode_path_segment;
+use crate::mcp_dispatch::{ApiRequest, EventWatch, McpApi, with_query};
 use honk_adapter::redact_sensitive_lines;
 
 pub struct HonkApiClient {

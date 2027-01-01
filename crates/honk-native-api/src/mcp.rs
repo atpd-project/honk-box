@@ -5,8 +5,9 @@ use axum::Json;
 use axum::body::Body;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use honk_adapter::mcp_dispatch::{self, ApiRequest, McpApi};
-use honk_adapter::{is_read_only_mcp_tool, mcp_tools, redact_sensitive_lines};
+use honk_adapter::redact_sensitive_lines;
+use honk_mcp::mcp_dispatch::{self, ApiRequest, McpApi};
+use honk_mcp::{is_read_only_mcp_tool, mcp_tools};
 use serde_json::{Value, json};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";

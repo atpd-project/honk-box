@@ -16,7 +16,7 @@ default = []
 tailscale = ["honk-core/tailscale"]
 clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf", "dep:honk-ebpf-common", "dep:honk-ebpf-runtime"]
-mcp = []
+mcp = ["dep:honk-mcp"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -24,6 +24,7 @@ honk-config.workspace = true
 honk-core = { workspace = true, default-features = false }
 honk-dns = { workspace = true, features = ["inspect"] }
 honk-group.workspace = true
+honk-mcp = { workspace = true, optional = true }
 honk-outbound = { workspace = true, default-features = false }
 honk-provider.workspace = true
 honk-platform.workspace = true
@@ -67,7 +68,6 @@ nix.workspace = true
 [dev-dependencies]
 honk-clash-api = { workspace = true, features = ["clash_api"] }
 honk-core = { workspace = true, default-features = false }
-honk-mcp.workspace = true
 h2.workspace = true
 jsonschema = { version = "0.64", default-features = false }
 regex.workspace = true
