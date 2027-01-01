@@ -34,6 +34,13 @@ fn find_packet_rejection(
             source = Some(arc_io.as_ref());
             continue;
         }
+        // h2::Error::source() skips its underlying I/O error; inspect get_io() directly.
+        if let Some(h2_err) = current.downcast_ref::<h2::Error>()
+            && let Some(inner) = h2_err.get_io()
+        {
+            source = Some(inner);
+            continue;
+        }
         source = current.source();
     }
     None
@@ -108,4 +115,56 @@ pub async fn send_with_admission_check(
         send.as_mut().poll(cx)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::pin::Pin;
+    use std::task::Context;
+
+    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+    use super::*;
+
+    struct RejectingIo(PacketRejection);
+
+    impl AsyncRead for RejectingIo {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(self.0.into()))
+        }
+    }
+
+    impl AsyncWrite for RejectingIo {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Err(self.0.into()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(self.0.into()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Err(self.0.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn packet_rejection_unwraps_h2_io_error() {
+        let Err(h2_err) = h2::client::handshake(RejectingIo(PacketRejection::Cancelled)).await
+        else {
+            panic!("rejecting I/O must fail h2 handshake");
+        };
+        assert!(h2_err.is_io(), "expected h2 I/O error, got {h2_err}");
+        let err = anyhow::Error::new(h2_err).context("DoH handshake");
+        assert_eq!(packet_rejection(&err), Some(PacketRejection::Cancelled));
+        assert!(is_packet_rejection(&err));
+    }
 }
