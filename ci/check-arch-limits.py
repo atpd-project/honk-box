@@ -39,7 +39,7 @@ API_CORE_EDGE_CEILINGS: dict[str, int] = {
 # Each B-series PR lowers the edge(s) it removes in the same PR.
 REVERSE_DEP_EDGE_CEILINGS: dict[tuple[str, str], int] = {
     ("honk-dns", "honk_outbound"): 0,
-    ("honk-dns", "honk_group"): 41,
+    ("honk-dns", "honk_group"): 0,
     ("honk-inbound", "honk_outbound"): 0,
     ("honk-ebpf-runtime", "honk_dns"): 0,
     ("honk-ebpf-runtime", "honk_group"): 0,

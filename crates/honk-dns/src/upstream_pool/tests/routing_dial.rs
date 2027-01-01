@@ -167,12 +167,6 @@ async fn implicit_quic_routes_use_data_udp_health() {
             route.node.as_ref().expect("UDP traffic route").node.id,
             node.id
         );
-        let context = route.feedback.expect("Score feedback").context().clone();
-        assert_eq!(context.network, honk_group::group::SelectionNetwork::Udp);
-        assert_eq!(
-            context.probe_domain,
-            honk_group::alive::ProbeDomain::DataUdp
-        );
     }
 }
 
@@ -222,9 +216,6 @@ async fn implicit_udp_route_follows_tcp_carrier_health() {
         route.node.as_ref().expect("TCP-carried route").node.id,
         node.id
     );
-    let context = route.feedback.expect("Score feedback").context().clone();
-    assert_eq!(context.network, honk_group::group::SelectionNetwork::Tcp);
-    assert_eq!(context.probe_domain, honk_group::alive::ProbeDomain::Tcp);
 }
 
 #[tokio::test]
@@ -359,65 +350,10 @@ async fn forced_score_route_keeps_target_and_nested_attribution() {
         .await
         .unwrap();
     assert_eq!(route.target, "192.0.2.53:53".parse().unwrap());
-    assert_eq!(route.node.unwrap().node.id, node.id);
-    let feedback = route.feedback.expect("score attribution");
-    assert_eq!(
-        feedback
-            .attributions()
-            .iter()
-            .map(|attribution| attribution.group.as_str())
-            .collect::<Vec<_>>(),
-        ["parent", "child"]
-    );
-}
-
-#[tokio::test]
-async fn tcp_fallback_keeps_selected_score_group_chain() {
-    let node = test_node("shared-leaf");
-    let selected = test_group("selected", GroupPolicy::Score, vec![node.id]);
-    let unrelated = test_group("unrelated", GroupPolicy::Score, vec![node.id]);
-    let manager = Arc::new(GroupManager::new(
-        &[selected, unrelated],
-        std::slice::from_ref(&node),
-    ));
-    let upstream = DnsUpstream {
-        outbound: Some("selected".into()),
-        ..make_upstream("google", "192.0.2.53:53", DnsProtocol::Udp)
-    };
-    let pool = UpstreamPool::new_with_proxy(&[upstream], make_router(), vec![node], vec![])
-        .unwrap()
-        .with_group_manager_snapshot(manager);
-    let entry = &pool.entries["google"];
-    let route = pool.resolve_dial_route(entry).await.unwrap();
-    assert_eq!(
-        route
-            .feedback
-            .as_ref()
-            .unwrap()
-            .attributions()
-            .iter()
-            .map(|attribution| attribution.group.as_str())
-            .collect::<Vec<_>>(),
-        ["selected"]
-    );
-    let _business = route.feedback.as_ref().unwrap().begin().unwrap();
-    let feedback = pool.tcp_feedback_for_route(entry, &route).unwrap().unwrap();
-    assert_eq!(
-        feedback
-            .attributions()
-            .iter()
-            .map(|attribution| attribution.group.as_str())
-            .collect::<Vec<_>>(),
-        ["selected"]
-    );
-    assert_eq!(
-        feedback.context().network,
-        honk_group::group::SelectionNetwork::Tcp
-    );
-    assert_eq!(
-        feedback.context().probe_domain,
-        honk_group::alive::ProbeDomain::Tcp
-    );
+    let path = route.node.unwrap();
+    assert_eq!(path.node.id, node.id);
+    assert_eq!(path.chain, ["parent", "child", "proxy-leaf"]);
+    assert!(path.evidence.is_some());
 }
 
 #[tokio::test]
@@ -437,8 +373,10 @@ async fn implicit_score_route_keeps_target_and_attribution() {
         .await
         .unwrap();
     assert_eq!(route.target, "192.0.2.53:53".parse().unwrap());
-    assert_eq!(route.node.unwrap().node.id, node.id);
-    assert_eq!(route.feedback.unwrap().attributions()[0].group, "proxy");
+    let path = route.node.unwrap();
+    assert_eq!(path.node.id, node.id);
+    assert_eq!(path.chain, ["proxy", "proxy-leaf"]);
+    assert!(path.evidence.is_some());
 }
 
 #[tokio::test]
@@ -474,7 +412,7 @@ async fn an_exit_group_without_a_group_manager_resolves_to_no_node() {
 
 #[tokio::test]
 async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
-    use honk_group::group::{OwnedTarget, RoutedTarget};
+    use honk_adapter::DnsPath;
 
     use crate::upstream_pool::transports::PooledTransport;
 
@@ -493,15 +431,11 @@ async fn routed_and_bare_dns_slots_retire_without_splitting_waiting_lookups() {
     ))
     .unwrap();
     let entry = pool.entries.get("tcp").unwrap();
-    let direct = OwnedTarget::node(leaf.clone());
+    let direct = DnsPath::node(leaf.clone());
     let routed = match honk_config::group_graph::compose(leaf.id, &[leaf.id], [exit.id]) {
-        honk_config::group_graph::Composed::Routed(route) => OwnedTarget {
-            node: leaf.clone(),
-            route: Some(Box::new(RoutedTarget {
-                route,
-                hop_names: [leaf.name.clone(), exit.name.clone()].into(),
-            })),
-            collapse: honk_group::group::ExitCollapse::None,
+        honk_config::group_graph::Composed::Routed(route) => DnsPath {
+            route: Some(route),
+            ..direct.clone()
         },
         other => panic!("expected a route, got {other:?}"),
     };

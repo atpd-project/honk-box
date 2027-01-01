@@ -1,6 +1,6 @@
 //! Shared DNS stream framing helpers (RFC 7766 length-prefix).
 
-use honk_group::group::ScoreReporter;
+use honk_adapter::DnsProgress;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -20,7 +20,7 @@ pub(super) async fn exchange_length_prefixed_reported<S>(
     stream: &mut S,
     raw_query: &[u8],
     query_timeout: Duration,
-    reporter: Option<&ScoreReporter>,
+    progress: Option<&dyn DnsProgress>,
     routed_id: Option<u16>,
 ) -> anyhow::Result<Vec<u8>>
 where
@@ -40,8 +40,8 @@ where
         } else {
             write_length_prefixed(stream, raw_query).await?;
         }
-        if let Some(reporter) = reporter {
-            reporter.tx(raw_query.len() as u64);
+        if let Some(progress) = progress {
+            progress.tx(raw_query.len() as u64);
         }
         let mut response = Vec::new();
         read_length_prefixed_into(stream, &mut response, None).await?;
@@ -52,11 +52,11 @@ where
             );
             response[..2].copy_from_slice(&raw_query[..2]);
         }
-        if let Some(reporter) = reporter
+        if let Some(progress) = progress
             && super::is_valid_response(raw_query, &response)
         {
-            reporter.first_response();
-            reporter.rx(response.len() as u64);
+            progress.first_response();
+            progress.rx(response.len() as u64);
         }
         Ok::<_, anyhow::Error>(response)
     })

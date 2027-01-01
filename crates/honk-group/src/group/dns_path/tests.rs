@@ -20,22 +20,27 @@ fn admit(path: &DnsPath, carrier: DnsCarrier) -> Result<Box<dyn DnsAttempt>, Pac
 
 /// A group whose member leaves through an exit, so its path is a two-hop route.
 fn exit_manager() -> Arc<GroupManager> {
+    manager_through("land").0
+}
+
+fn manager_through(exit: &str) -> (Arc<GroupManager>, Arc<AliveDialerSet>, [Node; 2]) {
     let nodes = ["leaf", "land"]
         .map(|name| Node::from_share_link(&format!("socks5://{name}.test:1080#{name}")).unwrap());
     let group = Group {
         name: "exited".into(),
         policy: GroupPolicy::Selector,
         nodes: vec![nodes[0].id],
-        exit: Some("land".into()),
+        exit: Some(exit.into()),
         ..Default::default()
     };
+    let alive = Arc::new(AliveDialerSet::new());
     let manager = Arc::new(GroupManager::with_alive_set(
         &[group],
         &nodes,
-        Some(Arc::new(AliveDialerSet::new())),
+        Some(Arc::clone(&alive)),
     ));
     manager.publish_route_health();
-    manager
+    (manager, alive, nodes)
 }
 
 fn available(manager: &GroupManager, path: &DnsPath) -> bool {
@@ -185,18 +190,36 @@ fn a_tcp_fallback_follows_an_admitted_exchange_of_the_same_groups() {
         admit(&path, DnsCarrier::TcpFallback).err(),
         Some(PacketRejection::Cancelled)
     );
-    for (carrier, expected) in [(DnsCarrier::Selected, 1), (DnsCarrier::TcpFallback, 2)] {
+    // One DNS query is one business, however many exchanges it takes.
+    for carrier in [DnsCarrier::Selected, DnsCarrier::TcpFallback] {
         let mut attempt = admit(&path, carrier).unwrap();
         assert!(attempt.begin().is_some());
         attempt.settle(DnsExchange::Answered, None);
-        assert_eq!(starts("parent"), [expected, 0]);
-        assert_eq!(starts("child"), [expected, 0]);
+        assert_eq!(starts("parent"), [1, 0]);
+        assert_eq!(starts("child"), [1, 0]);
     }
     assert_eq!(starts("unrelated"), [0, 0]);
 
+    // Neither is a later selection of the same query, on any carrier.
     let path = select(&query, "child", DnsProtocol::Quic);
     admit(&path, DnsCarrier::Selected).unwrap().begin();
-    assert_eq!(starts("child"), [2, 1]);
+    assert_eq!(starts("child"), [1, 0]);
+    assert_eq!(manager.score_state().root_business_starts(), 1);
+}
+
+#[test]
+fn a_member_that_is_its_own_exit_is_blamed_without_a_locator() {
+    let (manager, alive, [leaf, _]) = manager_through("leaf");
+    let failure = anyhow::Error::new(NodeFailure(anyhow::anyhow!("refused")));
+    for _ in 0..STRIKES {
+        let query = (Arc::clone(&manager) as Arc<dyn DnsPaths>).query();
+        let path = select(&query, "exited", DnsProtocol::Tcp);
+        assert_eq!((path.route, path.collapse), (None, ExitCollapse::Member));
+        let mut attempt = admit(&path, DnsCarrier::Selected).unwrap();
+        attempt.begin();
+        attempt.settle(DnsExchange::Failed(&failure), None);
+    }
+    assert!(!alive.is_alive_for(leaf.id, ProbeDomain::Tcp, IpVersion::V4));
 }
 
 #[test]
@@ -264,7 +287,19 @@ fn a_packet_chain_is_debited_only_for_a_hop_it_contains() {
         ScoreOutcome::RouteFailure
     );
 
-    let plain = evidence(OwnedTarget::node(front), false);
+    let plain = evidence(OwnedTarget::node(front.clone()), false);
     assert_eq!(plain.outcome(DnsExchange::Invalid), ScoreOutcome::Other);
     assert_eq!(plain.outcome(DnsExchange::Answered), ScoreOutcome::Success);
+
+    let mut collapsed = OwnedTarget::node(front);
+    let error = anyhow::anyhow!("no locator");
+    let unmapped = ScoreOutcome::from_error(&error);
+    assert_eq!(plain.setup_outcome(&error), unmapped);
+    assert_eq!(chain.setup_outcome(&error), unmapped);
+    collapsed.collapse = ExitCollapse::Direct;
+    assert_eq!(
+        evidence(collapsed, false).setup_outcome(&error),
+        ScoreOutcome::RouteFailure
+    );
+    assert_ne!(unmapped, ScoreOutcome::RouteFailure);
 }

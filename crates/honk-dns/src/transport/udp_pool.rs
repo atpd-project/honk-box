@@ -353,7 +353,7 @@ impl UdpPool {
     pub async fn exchange(
         &self,
         query: &[u8],
-        reporter: Option<&honk_group::group::ScoreReporter>,
+        progress: Option<&dyn honk_adapter::DnsProgress>,
     ) -> anyhow::Result<Vec<u8>> {
         if query.len() < 12 {
             anyhow::bail!("malformed DNS query");
@@ -406,9 +406,9 @@ impl UdpPool {
                 }
                 return Err(error.into());
             }
-            if let Some(reporter) = reporter {
-                reporter.setup_succeeded();
-                reporter.tx(query.len() as u64);
+            if let Some(progress) = progress {
+                progress.setup_succeeded();
+                progress.tx(query.len() as u64);
             }
             Self::received_reply(receiver.await)
         })

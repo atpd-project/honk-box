@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use honk_adapter::{DnsAttempt, DnsProgress};
 use quinn::{ClientConfig, Connection};
 
 #[cfg(feature = "quic")]
@@ -16,7 +17,7 @@ use super::framing::{
 };
 use super::lifecycle::{LifecycleSlot, SessionFailure, SessionObservation};
 use super::quic::{QuicEndpoint, with_packet_cause};
-use super::{DialContext, RouteExchange, SharedQuicEndpoint, quic_connect_endpoint};
+use super::{DialContext, SharedQuicEndpoint, quic_connect_endpoint};
 
 /// One physical DoQ connection and its socket/driver owner.
 struct DoqConnection {
@@ -80,21 +81,12 @@ impl DoqClient {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
+        attempt: Option<Box<dyn DnsAttempt>>,
     ) -> anyhow::Result<Vec<u8>> {
-        self.exchange_routed(raw_query, feedback, None).await
-    }
-
-    pub async fn exchange_routed(
-        self: &Arc<Self>,
-        raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
-        route: Option<RouteExchange<'_>>,
-    ) -> anyhow::Result<Vec<u8>> {
-        super::retry::exchange_with_route_retry(
+        super::retry::exchange_with_retry(
             "DoQ",
             raw_query,
-            |reporter| async move { self.exchange_once(raw_query, reporter.as_ref()).await },
+            |progress| async move { self.exchange_once(raw_query, progress.as_deref()).await },
             |error| {
                 let connection = SessionFailure::<DoqConnection>::session(error);
                 async move {
@@ -103,8 +95,7 @@ impl DoqClient {
                     }
                 }
             },
-            feedback,
-            route,
+            attempt,
         )
         .await
     }
@@ -112,11 +103,11 @@ impl DoqClient {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_group::group::ScoreReporter>,
+        progress: Option<&dyn DnsProgress>,
     ) -> anyhow::Result<Vec<u8>> {
         let conn = self.get_conn().await?;
-        if let Some(reporter) = reporter {
-            reporter.setup_succeeded();
+        if let Some(progress) = progress {
+            progress.setup_succeeded();
         }
         let io_error = |error| with_packet_cause(conn.endpoint.packet(), error);
         tokio::time::timeout(self.dial.query_timeout, async {
@@ -132,18 +123,18 @@ impl DoqClient {
             send.finish().map_err(|error| {
                 with_packet_cause(conn.endpoint.packet(), error.into()).context("DoQ finish send")
             })?;
-            if let Some(reporter) = reporter {
-                reporter.tx(raw_query.len() as u64);
+            if let Some(progress) = progress {
+                progress.tx(raw_query.len() as u64);
             }
 
             let mut resp = read_length_prefixed(&mut recv, self.dial.query_timeout)
                 .await
                 .map_err(io_error)?;
-            if let Some(reporter) = reporter
+            if let Some(progress) = progress
                 && super::is_valid_response(raw_query, &resp)
             {
-                reporter.first_response();
-                reporter.rx(resp.len() as u64);
+                progress.first_response();
+                progress.rx(resp.len() as u64);
             }
             restore_dns_id(&mut resp, orig_id);
             Ok::<_, anyhow::Error>(resp)

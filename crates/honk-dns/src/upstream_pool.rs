@@ -411,7 +411,6 @@ use std::time::Duration;
 use honk_config::dns::{DnsStrategy, DnsUpstream};
 use honk_config::node::{Group, Node};
 use honk_config::types::DnsProtocol;
-use honk_group::group::GroupManager;
 #[cfg(test)]
 use tokio::sync::Notify;
 
@@ -481,7 +480,7 @@ pub struct UpstreamPool {
     dialer: std::sync::OnceLock<Arc<dyn honk_adapter::DnsDialer>>,
     nodes: Vec<Node>,
     groups: Vec<Group>,
-    group_manager_snapshot: parking_lot::RwLock<Option<Arc<GroupManager>>>,
+    group_manager_snapshot: parking_lot::RwLock<Option<Arc<dyn honk_adapter::DnsPaths>>>,
     traffic_router_snapshot: parking_lot::RwLock<Option<Arc<Router>>>,
     dns_query_timeout: Duration,
     dns_dial_timeout: Duration,
@@ -715,11 +714,17 @@ impl UpstreamPool {
                 .is_some_and(|dialer| dialer.tasks_failed())
     }
 
-    pub fn set_group_manager_snapshot(&self, group_manager: Arc<GroupManager>) {
+    pub fn set_group_manager_snapshot<P: honk_adapter::DnsPaths + 'static>(
+        &self,
+        group_manager: Arc<P>,
+    ) {
         *self.group_manager_snapshot.write() = Some(group_manager);
     }
 
-    pub fn with_group_manager_snapshot(self, group_manager: Arc<GroupManager>) -> Self {
+    pub fn with_group_manager_snapshot<P: honk_adapter::DnsPaths + 'static>(
+        self,
+        group_manager: Arc<P>,
+    ) -> Self {
         self.set_group_manager_snapshot(group_manager);
         self
     }

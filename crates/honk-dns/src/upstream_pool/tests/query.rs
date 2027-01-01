@@ -748,7 +748,7 @@ async fn replacing_same_family_pool_preserves_in_flight_exchange() {
     server_task.await.unwrap();
 }
 
-async fn spawn_dual_stack_bootstrap(
+pub(super) async fn spawn_dual_stack_bootstrap(
     requests: usize,
 ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();

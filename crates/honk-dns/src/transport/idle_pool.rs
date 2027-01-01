@@ -22,7 +22,7 @@ pub(super) async fn idle_pool_exchange<S, Dial, DialFut>(
     dial: Dial,
     raw_query: &[u8],
     query_timeout: Duration,
-    reporter: Option<&honk_group::group::ScoreReporter>,
+    progress: Option<&dyn honk_adapter::DnsProgress>,
     routed: bool,
 ) -> anyhow::Result<Vec<u8>>
 where
@@ -46,14 +46,14 @@ where
             next_id: 0,
         },
     };
-    if let Some(reporter) = reporter {
-        reporter.setup_succeeded();
+    if let Some(progress) = progress {
+        progress.setup_succeeded();
     }
     let resp = super::framing::exchange_length_prefixed_reported(
         &mut stream.io,
         raw_query,
         query_timeout,
-        reporter,
+        progress,
         routed.then_some(stream.next_id),
     )
     .await?;
