@@ -1,7 +1,9 @@
 use std::io;
 use std::sync::Arc;
 
-pub use honk_transport::error::{NodeFailure, TargetFailure};
+pub use honk_transport::error::{
+    NodeFailure, TargetFailure, is_packet_rejection, packet_rejection,
+};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.
@@ -357,16 +359,6 @@ pub(crate) fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
 /// Whether an I/O error reports a stream already torn by an earlier frame.
 pub fn is_frame_interrupted(error: &std::io::Error) -> bool {
     find_cause::<FrameInterrupted>(error).is_some()
-}
-
-/// Whether an error contains a terminal, health-neutral local refusal.
-pub fn is_packet_rejection(error: &anyhow::Error) -> bool {
-    packet_rejection(error).is_some()
-}
-
-/// Recover local refusal details without losing them through error wrappers.
-pub fn packet_rejection(error: &anyhow::Error) -> Option<PacketRejection> {
-    find_cause::<PacketRejection>(error.as_ref()).copied()
 }
 
 /// Recover a typed packet rejection retained inside an I/O error chain.
