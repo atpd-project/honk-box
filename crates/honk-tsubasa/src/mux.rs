@@ -28,7 +28,7 @@ pub use crate::mux_wire::{
 };
 use crate::mux_wire::{
     RESET_STOPPED, RxStripe, TxStripe, UnackedPacket, build_repair_packet, encode_report_only,
-    frame_approx_len, queue_udp_reset, remove_sending, stripe_proactive_repairs, stripe_reactive_repairs,
+    frame_approx_len, queue_udp_reset, remove_sending, stripe_proactive_repairs,
 };
 use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
@@ -37,7 +37,7 @@ const STRIPE_MAX_PACKETS: usize = 48;
 const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(3);
 const TALLY_INTERVAL: Duration = Duration::from_millis(5);
 const MAX_HIGH_MARKS: usize = 4096;
-const MAX_IN_FLIGHT: usize = 2048;
+const MAX_IN_FLIGHT: usize = 8192;
 const MAX_TX_BURST: usize = 64;
 const MAX_RECENT_TX_STRIPES: usize = 512;
 const MAX_RX_STRIPES: usize = 512;
@@ -1148,30 +1148,29 @@ impl MuxDriver {
             self.recent_tx_stripes
                 .retain(|_, s| s.last_pn >= tally.next);
 
+            let whole: BTreeSet<u64> = (tally.stripes.iter().filter(|st| st.whole))
+                .map(|st| st.first)
+                .collect();
+            if !whole.is_empty() {
+                self.unacked
+                    .retain(|_, u| u.stripe_first.is_none_or(|f| !whole.contains(&f)));
+            }
+            // A repair takes a round trip to show up in a report.
+            let repair_cooldown = self.tx_srtt.max(Duration::from_millis(25)) * 5 / 4;
             for st in tally.stripes {
                 if st.whole {
-                    self.unacked.retain(|_, u| u.stripe_first != Some(st.first));
                     self.recent_tx_stripes.remove(&st.first);
                 } else if self.fec {
-                    let repair_cooldown = self.tx_srtt.max(Duration::from_millis(25));
                     let burst = self
                         .recent_tx_stripes
                         .get_mut(&st.first)
-                        .and_then(|tx_stripe| {
-                            let missing = tx_stripe
-                                .sources
-                                .len()
-                                .saturating_sub(st.packets + st.repairs);
-                            if missing > 0
-                                && tx_stripe
-                                    .last_extra_repair
-                                    .is_none_or(|t| t.elapsed() >= repair_cooldown)
-                            {
-                                tx_stripe.last_extra_repair = Some(Instant::now());
-                                Some(stripe_reactive_repairs(self.tx_loss_rate, missing))
-                            } else {
-                                None
-                            }
+                        .and_then(|stripe| {
+                            stripe.repairs_due(
+                                &st,
+                                tally.settled,
+                                repair_cooldown,
+                                self.tx_loss_rate,
+                            )
                         });
                     if let Some(count) = burst {
                         for _ in 0..count {
@@ -1180,12 +1179,13 @@ impl MuxDriver {
                     }
                 }
             }
-            if tally.next < tally.settled && self.tx_loss_rate.is_some_and(|l| l < 0.01) {
+            if tally.next < tally.settled {
                 let min_age = self.tx_srtt.max(Duration::from_millis(20));
                 let fast: Vec<u64> = self
                     .unacked
                     .range(tally.next..tally.settled)
                     .filter(|(_, u)| u.sent_at.elapsed() >= min_age)
+                    .filter(|(_, u)| self.stripe_of(u).is_none())
                     .map(|(&pn, _)| pn)
                     .collect();
                 self.requeue_unacked(fast);
@@ -1398,12 +1398,15 @@ impl MuxDriver {
         let expired: Vec<u64> = self
             .unacked
             .iter()
+            .take_while(|(_, u)| now.saturating_duration_since(u.sent_at) >= wait)
             .filter(|(_, u)| {
-                let covered = u
-                    .stripe_first
-                    .is_some_and(|f| self.recent_tx_stripes.contains_key(&f));
-                let wait = if covered { covered_wait } else { wait };
-                now.saturating_duration_since(u.sent_at) >= wait
+                self.stripe_of(u).is_none_or(|stripe| {
+                    // While repairs are on their way, a resend would send the data twice.
+                    // A peer that gave the stripe up can use only a resend, though.
+                    let last = stripe.last_extra_repair.unwrap_or(u.sent_at);
+                    now.saturating_duration_since(last) >= covered_wait
+                        || now.saturating_duration_since(u.sent_at) >= covered_wait * 4
+                })
             })
             .map(|(&pn, _)| pn)
             .collect();
@@ -1411,6 +1414,11 @@ impl MuxDriver {
             self.resend.on_expired(self.unacked[newest].sent_at);
         }
         self.requeue_unacked(expired);
+    }
+
+    /// The stripe that can still repair this packet.
+    fn stripe_of(&self, packet: &UnackedPacket) -> Option<&TxStripe> {
+        self.recent_tx_stripes.get(&packet.stripe_first?)
     }
 
     fn requeue_unacked(&mut self, pns: Vec<u64>) {

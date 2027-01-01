@@ -1,11 +1,11 @@
 //! Pure stream-mux wire encoding and length-estimation helpers.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::fec::{CoeffMode, encode_repair, repair_seed};
 use honk_proto_tsubasa::stream_wire::{
-    StreamFrame, StreamPacket, StreamParity, StreamReportHeader,
+    StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StripeStatus,
 };
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use rand::RngExt as _;
@@ -59,6 +59,34 @@ pub(crate) struct TxStripe {
     pub(crate) next_repair_idx: u16,
     pub(crate) created: Instant,
     pub(crate) last_extra_repair: Option<Instant>,
+}
+
+impl TxStripe {
+    /// The peer no longer waits for anything sent with this stripe, so what it lacks is lost.
+    /// Nothing may follow a stripe at the end of the data; `report_time` decides then.
+    fn has_settled(&self, settled: u64, report_time: Duration) -> bool {
+        settled > self.last_pn + u64::from(self.next_repair_idx)
+            || self.created.elapsed() >= report_time
+    }
+
+    /// How many more repairs to send now that the peer reports `status` for this stripe.
+    pub(crate) fn repairs_due(
+        &mut self,
+        status: &StripeStatus,
+        settled: u64,
+        report_time: Duration,
+        loss_rate: Option<f64>,
+    ) -> Option<usize> {
+        let missing = (self.sources.len()).saturating_sub(status.packets + status.repairs);
+        let asked = self
+            .last_extra_repair
+            .is_some_and(|t| t.elapsed() < report_time);
+        if missing == 0 || asked || !self.has_settled(settled, report_time) {
+            return None;
+        }
+        self.last_extra_repair = Some(Instant::now());
+        Some(stripe_reactive_repairs(loss_rate, missing))
+    }
 }
 
 pub(crate) fn build_repair_packet(
@@ -206,7 +234,7 @@ pub(crate) fn stripe_proactive_repairs(
     max_r
 }
 
-pub(crate) fn stripe_reactive_repairs(tx_loss_rate: Option<f64>, missing: usize) -> usize {
+fn stripe_reactive_repairs(tx_loss_rate: Option<f64>, missing: usize) -> usize {
     if missing == 0 {
         return 0;
     }
@@ -249,6 +277,24 @@ impl RxStripe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stripe_still_on_its_way_is_not_repaired() {
+        let report_time = Duration::from_millis(150);
+        let mut stripe = TxStripe {
+            first_pn: 10,
+            last_pn: 19,
+            sources: Vec::new(),
+            next_repair_idx: 2,
+            created: Instant::now(),
+            last_extra_repair: None,
+        };
+        // Packets 10 to 19 and the repairs 20 and 21.
+        assert!(!stripe.has_settled(21, report_time));
+        assert!(stripe.has_settled(22, report_time));
+        stripe.created -= report_time;
+        assert!(stripe.has_settled(12, report_time), "nothing may follow it");
+    }
 
     #[test]
     fn binomial_proactive_and_tail_repair_counts() {

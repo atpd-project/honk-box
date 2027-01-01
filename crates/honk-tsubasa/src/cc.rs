@@ -291,7 +291,9 @@ impl OwdEstimator {
             return;
         }
         let sample = (lost as f64 / total as f64).clamp(0.0, 1.0);
-        self.loss_rate = (0.75 * self.loss_rate + 0.25 * sample).clamp(0.0, 1.0);
+        // A report on a few packets says little about the path.
+        let weight = (total as f64 / 256.0).min(0.25);
+        self.loss_rate += weight * (sample - self.loss_rate);
     }
 
     #[inline]
