@@ -13,8 +13,8 @@ path = "src/lib.rs"
 
 [features]
 default = []
-native_api = ["honk-dns/native_api", "honk-router/native_api"]
-test_support = ["honk-dns/test_support"]
+native_api = ["honk-router/native_api"]
+test_support = []
 # Mirrors of the `honk-core` features that gate provider code paths.
 clash_api = ["dep:tracing-subscriber"]
 tailscale = []
@@ -23,7 +23,6 @@ ebpf = ["dep:honk-ebpf-runtime"]
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-dns.workspace = true
 honk-ebpf-common.workspace = true
 honk-group = { workspace = true, default-features = false }
 honk-outbound = { workspace = true, default-features = false }

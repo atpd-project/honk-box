@@ -46,7 +46,7 @@ pub mod audit;
 #[cfg_attr(not(feature = "native_api"), path = "observe/inert.rs")]
 pub mod observe;
 
-pub mod stats;
+pub use honk_adapter::dns_stats as stats;
 
 pub mod cache;
 pub mod ecs;
