@@ -1,5 +1,11 @@
 use super::*;
 
+#[cfg(feature = "ebpf")]
+pub(in crate::control) type PacketRoute =
+    Result<honk_ebpf_runtime::kernel::CapturedKernelRoute, &'static str>;
+#[cfg(not(feature = "ebpf"))]
+pub(in crate::control) type PacketRoute = Result<(), &'static str>;
+
 /// At most 256 datagrams, including the initializer's first packet, may be
 /// retained for one flow.
 pub(super) const FLOW_QUEUE_CAPACITY: usize = 256;
@@ -335,7 +341,7 @@ pub(in crate::control) struct UdpInitLease {
     _initializer_guard: UdpInitializerGuard,
     connection_guard: Option<ActiveConnectionGuard>,
     committed: bool,
-    packet_route: Option<crate::control::udp_ingress::PacketRoute>,
+    packet_route: Option<PacketRoute>,
     packet_trace_id: Option<u32>,
 }
 
@@ -349,16 +355,11 @@ impl UdpInitLease {
         self.packet_trace_id
     }
 
-    pub(in crate::control) fn set_packet_route(
-        &mut self,
-        capture: Option<crate::control::udp_ingress::PacketRoute>,
-    ) {
+    pub(in crate::control) fn set_packet_route(&mut self, capture: Option<PacketRoute>) {
         self.packet_route = capture;
     }
 
-    pub(in crate::control) fn take_packet_route(
-        &mut self,
-    ) -> Option<crate::control::udp_ingress::PacketRoute> {
+    pub(in crate::control) fn take_packet_route(&mut self) -> Option<PacketRoute> {
         self.packet_route.take()
     }
 
