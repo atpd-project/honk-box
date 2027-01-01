@@ -11,7 +11,7 @@ pub async fn run_from_args(args: McpArgs) -> anyhow::Result<()> {
     honk_mcp::run_from_args(args).await
 }
 
-/// First-class [`Service`] adapter for hosting `honk-mcp` inside a [`honk_adapter::ServiceManager`].
+/// First-class [`Service`] adapter for hosting `honk-mcp` inside a [`honk_service::ServiceManager`].
 pub struct McpService {
     tag: String,
     args: McpArgs,

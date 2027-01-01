@@ -5,8 +5,11 @@
 
 pub mod cert_provider;
 pub mod derp;
+pub mod manager;
 pub mod oomkiller;
 pub mod resolved;
+
+pub use manager::{CertificateProviderManager, ServiceManager};
 
 #[cfg(feature = "ssmapi")]
 pub mod ssmapi;

@@ -469,7 +469,7 @@ pub fn build_provider(config: CertificateProviderConfig) -> Arc<dyn CertificateP
 #[cfg(test)]
 mod tests {
     use super::*;
-    use honk_adapter::CertificateProviderManager;
+    use crate::CertificateProviderManager;
 
     #[tokio::test]
     async fn certificate_provider_loads_inline_origin_ca_and_registers_in_manager() {
