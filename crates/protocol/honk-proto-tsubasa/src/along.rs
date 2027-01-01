@@ -455,7 +455,9 @@ impl AlongDecoder {
             }
         }
 
-        if unknown.is_empty() {
+        // A source below the floor may have been received and forgotten; it must not come twice.
+        let floor = self.eviction_floor().unwrap_or(0);
+        if unknown.is_empty() || unknown.iter().any(|&(seq, _)| seq < floor) {
             return Ok(Vec::new());
         }
 
@@ -720,6 +722,22 @@ pub const fn came_contains(highest: u64, came: [u64; 2], seq: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forgotten_source_is_not_recovered_again() {
+        let mut encoder = AlongEncoder::new(64);
+        let mut decoder = AlongDecoder::new(8);
+        for byte in 0..10u8 {
+            let (seq, _) = encoder.push_source(vec![byte; 32]);
+            assert!(decoder.add_source(seq, vec![byte; 32]).is_empty());
+        }
+        // All ten arrived, but the decoder keeps only the newest: source 0 is the one it lacks.
+        let (last, how, coded) = encoder
+            .generate_next_repair(AlongHow::new(10, 0, 0))
+            .unwrap();
+        let recovered = decoder.add_repair_wire(last, how.raw(), coded).unwrap();
+        assert!(recovered.is_empty(), "{recovered:?}");
+    }
 
     #[test]
     fn along_how_reach_and_thin_decoding() {
