@@ -24,11 +24,8 @@ HONK_CORE_SOFT = 45_000
 HONK_CORE_HARD = 48_000
 FILE_LIMIT = 1_500
 
-# Pre-existing file exposed by fixing prod_lines(); ratcheted at its current SLOC
-# until split by #382 A3 (bindings.rs).
-FILE_LIMIT_EXCEPTIONS: dict[str, int] = {
-    "honk-ebpf-runtime/src/ebpf/real/bindings.rs": 1_676,
-}
+# Files still above FILE_LIMIT, each ratcheted at its current SLOC.
+FILE_LIMIT_EXCEPTIONS: dict[str, int] = {}
 
 API_CORE_EDGE_CEILINGS: dict[str, int] = {
     "honk-adapter": 0,
