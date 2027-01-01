@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::task::Waker;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -69,8 +70,12 @@ impl ConnSendWindow {
     }
 }
 
-/// How many streams that ended early are remembered for data still on its way.
-const MAX_RETIRED_STREAMS: usize = 4096;
+/// Ended streams are remembered for packets still on their way: a late copy of an `OPEN` would
+/// start a forgotten stream again. The newest `MIN_RETIRED_STREAMS` stay, older ones for
+/// `RETIRED_TIME`, but never more than `MAX_RETIRED_STREAMS`, because a peer can end any number.
+const MIN_RETIRED_STREAMS: usize = 4096;
+const MAX_RETIRED_STREAMS: usize = 65536;
+const RETIRED_TIME: Duration = Duration::from_secs(60);
 
 /// Receive side of the connection window. The peer paid for every byte it sent, so every byte
 /// must be given back once, whether it was read or not.
@@ -78,9 +83,9 @@ pub(crate) struct ConnRecvWindow {
     size: u64,
     consumed: u64,
     advertised: u64,
-    /// Highest offset already given back for each stream that was reset.
+    /// Highest offset already given back for each stream that ended.
     retired: HashMap<u64, u64>,
-    retired_order: VecDeque<u64>,
+    retired_order: VecDeque<(u64, Instant)>,
 }
 
 impl ConnRecvWindow {
@@ -110,17 +115,26 @@ impl ConnRecvWindow {
         })
     }
 
-    /// Remember a stream that was reset after receiving data up to `high`.
+    /// Remember a stream that ended after receiving data up to `high`.
     pub(crate) fn retire(&mut self, id: u64, high: u64) {
         if let Some(known) = self.retired.get_mut(&id) {
             *known = high.max(*known);
             return;
         }
         self.retired.insert(id, high);
-        self.retired_order.push_back(id);
-        if self.retired_order.len() > MAX_RETIRED_STREAMS
-            && let Some(oldest) = self.retired_order.pop_front()
-        {
+        let now = Instant::now();
+        self.retired_order.push_back((id, now));
+        self.forget_old(now);
+    }
+
+    fn forget_old(&mut self, now: Instant) {
+        while self.retired_order.len() > MIN_RETIRED_STREAMS {
+            let full = self.retired_order.len() > MAX_RETIRED_STREAMS;
+            let Some((oldest, _)) = (self.retired_order)
+                .pop_front_if(|(_, at)| full || now.duration_since(*at) >= RETIRED_TIME)
+            else {
+                return;
+            };
             self.retired.remove(&oldest);
         }
     }
@@ -129,7 +143,7 @@ impl ConnRecvWindow {
         self.retired.contains_key(&id)
     }
 
-    /// Bytes up to `end` not given back yet, or `None` if the stream was not reset.
+    /// Bytes up to `end` not given back yet, or `None` if the stream has not ended.
     pub(crate) fn late_data(&mut self, id: u64, end: u64) -> Option<u64> {
         let high = self.retired.get_mut(&id)?;
         let new = end.saturating_sub(*high);
@@ -155,14 +169,28 @@ mod tests {
     }
 
     #[test]
-    fn only_the_oldest_reset_streams_are_forgotten() {
+    fn only_the_oldest_ended_streams_are_forgotten() {
         let mut window = ConnRecvWindow::new(4000);
-        // A stream opened early can be reset late: order by reset, not by ID.
-        for id in (1..=MAX_RETIRED_STREAMS as u64 + 1).rev() {
+        // A stream opened early can end late: order by end, not by ID.
+        for id in (1..=MIN_RETIRED_STREAMS as u64 + 1).rev() {
             window.retire(id, 0);
         }
-        assert!(!window.is_retired(MAX_RETIRED_STREAMS as u64 + 1));
-        assert!(window.is_retired(MAX_RETIRED_STREAMS as u64));
+        assert!(window.is_retired(MIN_RETIRED_STREAMS as u64 + 1));
+        window.forget_old(Instant::now() + RETIRED_TIME);
+        assert!(!window.is_retired(MIN_RETIRED_STREAMS as u64 + 1));
+        assert!(window.is_retired(MIN_RETIRED_STREAMS as u64));
         assert!(window.is_retired(1));
+    }
+
+    #[test]
+    fn a_flood_of_ended_streams_is_limited() {
+        let mut window = ConnRecvWindow::new(4000);
+        for id in 1..=MAX_RETIRED_STREAMS as u64 + 10 {
+            window.retire(id, 0);
+        }
+        assert_eq!(window.retired.len(), MAX_RETIRED_STREAMS);
+        assert_eq!(window.retired_order.len(), MAX_RETIRED_STREAMS);
+        assert!(!window.is_retired(10));
+        assert!(window.is_retired(11));
     }
 }

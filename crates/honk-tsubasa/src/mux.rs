@@ -26,7 +26,7 @@ use crate::datagram::{DatagramReassembler, TsubasaDatagram};
 pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
-use crate::mux_wire::{RESET_STOPPED, encode_report_only, frame_approx_len, streams_in};
+use crate::mux_wire::{RESET_STOPPED, encode_report_only, frame_approx_len, remove_sending};
 use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
 
@@ -158,6 +158,8 @@ impl StreamMux {
             early_tcp_streams: BTreeMap::new(),
             udp_streams: HashMap::new(),
             unwanted: BTreeSet::new(),
+            ending: BTreeSet::new(),
+            check_ending: false,
             pending_early_dgrams: HashMap::new(),
             tx_next_pn: 1,
             tx_dgram_seq: 0,
@@ -326,6 +328,10 @@ pub struct MuxDriver {
     udp_streams: HashMap<u64, UdpStreamEntry>,
     /// Dropped TCP streams the peer still sends to.
     unwanted: BTreeSet<u64>,
+    /// Streams whose FIN is queued or sent.
+    ending: BTreeSet<u64>,
+    /// Something happened that can complete a stream in `ending`.
+    check_ending: bool,
     /// TCP streams whose data overtook their `OPEN`. The data is already acknowledged, so the
     /// peer will not send it again.
     early_tcp_streams: BTreeMap<u64, StreamState>,
@@ -378,6 +384,11 @@ impl MuxDriver {
         self.token
     }
 
+    /// TCP streams that have not ended in both directions yet.
+    pub fn open_tcp_streams(&self) -> usize {
+        self.tcp_streams.len()
+    }
+
     /// Drain incoming commands from [`TsubasaStream`] / [`TsubasaDatagram`] handles.
     pub fn drain_commands(&mut self) {
         while let Ok(cmd) = self.cmd_rx.try_recv() {
@@ -422,6 +433,10 @@ impl MuxDriver {
                     data,
                     fin,
                 } => {
+                    if fin && self.tcp_streams.contains_key(&id) {
+                        self.ending.insert(id);
+                        self.check_ending = true;
+                    }
                     self.pending_data.push_back(StreamFrame::Stream {
                         id,
                         offset,
@@ -453,9 +468,10 @@ impl MuxDriver {
                             .push_back(StreamFrame::MaxData { id, max });
                     }
                     self.give_back(bytes);
+                    self.check_ending |= self.ending.contains(&id);
                 }
                 MuxCommand::Reset { id, code } => {
-                    let st = self.tcp_streams.remove(&id);
+                    let st = self.remove_tcp_stream(id);
                     self.conn_recv
                         .retire(id, st.map_or(0, |st| st.lock().recv_high));
                     if let Some(u) = self.udp_streams.remove(&id) {
@@ -555,7 +571,7 @@ impl MuxDriver {
 
         // 1. Check RTO retransmissions.
         self.check_retransmits();
-        self.stop_unwanted_streams();
+        self.end_streams();
 
         // 2. Emit queued control frames first (OPEN/MAXDATA/RESET must precede datagrams/data).
         while self.token != 0 && !self.pending_control.is_empty() && out.len() < MAX_TX_BURST {
@@ -1002,6 +1018,7 @@ impl MuxDriver {
                             self.unwanted.insert(id);
                             self.give_back(unread);
                         }
+                        self.check_ending |= self.ending.contains(&id);
                     } else if let Some(unread) = self.conn_recv.late_data(id, end) {
                         self.give_back(unread);
                     } else if self.accept_tx.is_some() && !self.udp_streams.contains_key(&id) {
@@ -1049,7 +1066,7 @@ impl MuxDriver {
                     if let Some(mut st) = self.early_tcp_streams.remove(&id) {
                         (high, unread) = (st.recv_high, st.release_credit());
                     }
-                    if let Some(st) = self.tcp_streams.remove(&id) {
+                    if let Some(st) = self.remove_tcp_stream(id) {
                         let mut st = st.lock();
                         st.on_reset(code);
                         (high, unread) = (st.recv_high, st.release_credit());
@@ -1103,6 +1120,7 @@ impl MuxDriver {
                 "tsubasa mux rx TALLY"
             );
             self.resend.on_report(tally.largest);
+            self.check_ending = true;
             // Only packets strictly below `next` are contiguously received by the peer;
             // packets in `[next, settled)` are missing and may still need repair/retransmit.
             self.unacked.retain(|&pn, _| pn >= tally.next);
@@ -1339,29 +1357,33 @@ impl MuxDriver {
         Ok(())
     }
 
-    /// Reset dropped streams the peer still sends to, but only once it has everything we wrote:
-    /// a RESET that overtakes the last resend would make it discard that data.
-    fn stop_unwanted_streams(&mut self) {
-        if self.unwanted.is_empty() {
+    fn remove_tcp_stream(&mut self, id: u64) -> Option<Arc<Mutex<StreamState>>> {
+        self.ending.remove(&id);
+        self.unwanted.remove(&id);
+        self.tcp_streams.remove(&id)
+    }
+
+    /// Forget streams that ended in both directions, and reset dropped ones the peer still sends
+    /// to. Both only once the peer has everything we wrote: the last resend needs the stream, and
+    /// a RESET that overtakes it would make the peer discard that data.
+    fn end_streams(&mut self) {
+        if !std::mem::take(&mut self.check_ending) {
             return;
         }
-        let unacked = self.unacked.values().flat_map(|u| &u.frames);
-        let sending = streams_in(unacked.chain(&self.pending_data));
-        for id in std::mem::take(&mut self.unwanted) {
-            if sending.contains(&id) {
-                self.unwanted.insert(id);
-                continue;
+        let mut ended = BTreeMap::new();
+        for &id in &self.ending {
+            if let Some(st) = self.tcp_streams.get(&id).map(|st| st.lock())
+                && (st.is_received() || self.unwanted.contains(&id))
+            {
+                ended.insert(id, (st.recv_high, st.is_received()));
             }
-            let Some(st) = self.tcp_streams.get(&id) else {
-                continue;
-            };
-            let (finished, high) = {
-                let st = st.lock();
-                (st.recv_fin_offset.is_some(), st.recv_high)
-            };
-            if !finished {
-                self.tcp_streams.remove(&id);
-                self.conn_recv.retire(id, high);
+        }
+        let unacked = self.unacked.values().flat_map(|u| &u.frames);
+        remove_sending(&mut ended, unacked.chain(&self.pending_data));
+        for (id, (high, received)) in ended {
+            self.remove_tcp_stream(id);
+            self.conn_recv.retire(id, high);
+            if !received {
                 self.pending_control.push_back(StreamFrame::Reset {
                     id,
                     code: RESET_STOPPED,

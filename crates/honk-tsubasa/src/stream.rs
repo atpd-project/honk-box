@@ -95,6 +95,12 @@ impl StreamState {
         0
     }
 
+    /// Nothing more is expected from the peer: all its data has been read, or nobody wants it.
+    pub(crate) fn is_received(&self) -> bool {
+        self.recv_fin_offset
+            .is_some_and(|fin| self.credit_released || self.recv_next_offset >= fin)
+    }
+
     /// Stop charging this stream to the connection window; returns the unread bytes.
     pub(crate) fn release_credit(&mut self) -> u64 {
         if std::mem::replace(&mut self.credit_released, true) {
