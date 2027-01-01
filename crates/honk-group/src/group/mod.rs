@@ -815,6 +815,7 @@ impl GroupManager {
 mod alternatives;
 #[cfg(feature = "flow_observation")]
 pub mod catalog;
+mod dns_path;
 mod exit;
 mod filter;
 pub mod observation;
