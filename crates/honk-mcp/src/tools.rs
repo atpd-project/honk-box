@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use crate::client::HonkApiClient;
 use crate::config::McpConfig;
-use honk_adapter::{is_read_only_mcp_tool, mcp_dispatch, mcp_tools};
+use crate::{is_read_only_mcp_tool, mcp_dispatch, mcp_tools};
 
 pub fn list_tools_json(read_only: bool) -> Vec<Value> {
     let mut tools = Vec::with_capacity(mcp_tools::SHARED_MCP_TOOL_SPECS.len() + 1);

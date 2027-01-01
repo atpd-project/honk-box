@@ -5,7 +5,7 @@
 1. **Embedded HTTP endpoint (`POST /mcp`)** — built directly into `honk-core` (`honk-native-api`), dispatching in-process with zero extra hops.
 2. **Stdio bridge (`honk-mcp`)** — standalone CLI binary that speaks MCP over stdio and proxies calls to one or more remote `honk-core` Native API endpoints over LAN or Tailscale.
 
-Both modes share the same canonical tool definitions (`honk_adapter::mcp_tools::SHARED_MCP_TOOL_SPECS`, **43 tools**), `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `structuredContent` on object tool results, read-only resources (`SHARED_MCP_RESOURCES`), reusable prompts (`SHARED_MCP_PROMPTS`), and the same fail-closed read-only allowlist (`honk_adapter::is_read_only_mcp_tool`). Automated unit tests assert zero drift against `SHARED_MCP_TOOLS` and validate descriptions, `inputSchema`, resources, and prompts.
+Both modes share the same canonical tool definitions (`honk_mcp::mcp_tools::SHARED_MCP_TOOL_SPECS`, **43 tools**), `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `structuredContent` on object tool results, read-only resources (`SHARED_MCP_RESOURCES`), reusable prompts (`SHARED_MCP_PROMPTS`), and the same fail-closed read-only allowlist (`honk_mcp::is_read_only_mcp_tool`). Automated unit tests assert zero drift against `SHARED_MCP_TOOLS` and validate descriptions, `inputSchema`, resources, and prompts.
 
 ## Embedded vs. Stdio
 

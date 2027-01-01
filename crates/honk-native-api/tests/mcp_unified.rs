@@ -9,15 +9,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use honk_adapter::{Lifecycle, StartStage, is_read_only_mcp_tool};
+use honk_adapter::{Lifecycle, StartStage};
 use honk_config::Config;
 use honk_core::engine::EngineCore;
 use honk_core::native_bridge::EngineLevel;
+use honk_mcp::is_read_only_mcp_tool;
 use honk_native_api::gateway::{NativeObservation, UnifiedNativeApiComponent};
 use serde_json::{Value, json};
 
 /// Independent frozen manifest of the 28 read-only shared MCP tools (B0 `944cf5afc`).
-/// Never generated from `honk_adapter::SHARED_MCP_TOOLS`.
+/// Never generated from `honk_mcp::SHARED_MCP_TOOLS`.
 const FROZEN_READ_ONLY: &[&str] = &[
     "get_status",
     "get_datapath_diagnostics",
@@ -248,7 +249,7 @@ fn frozen_43_tool_manifest_registration_and_partition() {
         );
     }
 
-    let registered: Vec<(&str, bool)> = honk_adapter::SHARED_MCP_TOOLS
+    let registered: Vec<(&str, bool)> = honk_mcp::SHARED_MCP_TOOLS
         .iter()
         .map(|&name| (name, is_read_only_mcp_tool(name)))
         .collect();
@@ -528,25 +529,22 @@ async fn mcp_negative_checks_catch_duplicate_rename_swap_injection_and_handler_s
 
     // 5. Handler swap check: distinct tools must dispatch to distinct REST paths
     struct PathCapture;
-    impl honk_adapter::mcp_dispatch::McpApi for PathCapture {
-        async fn call(
-            &self,
-            request: honk_adapter::mcp_dispatch::ApiRequest,
-        ) -> Result<Value, String> {
+    impl honk_mcp::mcp_dispatch::McpApi for PathCapture {
+        async fn call(&self, request: honk_mcp::mcp_dispatch::ApiRequest) -> Result<Value, String> {
             Ok(json!({ "method": request.method, "path": request.path }))
         }
 
         async fn watch_events(
             &self,
-            _watch: honk_adapter::mcp_dispatch::EventWatch,
+            _watch: honk_mcp::mcp_dispatch::EventWatch,
         ) -> Result<Value, String> {
             Ok(json!({ "path": "/api/v1/events" }))
         }
     }
-    let status_res = honk_adapter::mcp_dispatch::dispatch(&PathCapture, "get_status", &json!({}))
+    let status_res = honk_mcp::mcp_dispatch::dispatch(&PathCapture, "get_status", &json!({}))
         .await
         .unwrap();
-    let memory_res = honk_adapter::mcp_dispatch::dispatch(&PathCapture, "get_memory", &json!({}))
+    let memory_res = honk_mcp::mcp_dispatch::dispatch(&PathCapture, "get_memory", &json!({}))
         .await
         .unwrap();
     assert_ne!(status_res["path"], memory_res["path"]);

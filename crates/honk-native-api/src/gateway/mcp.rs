@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, post};
 use futures::StreamExt as _;
-use honk_adapter::mcp_dispatch::{ApiRequest, EventWatch, McpApi};
+use honk_mcp::mcp_dispatch::{ApiRequest, EventWatch, McpApi};
 use serde_json::Value;
 use tower::ServiceExt as _;
 

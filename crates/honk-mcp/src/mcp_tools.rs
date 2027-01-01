@@ -2,7 +2,92 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 
-use crate::is_read_only_mcp_tool;
+/// Canonical list of MCP tools shared between the embedded HTTP endpoint
+/// (`POST /mcp` in `honk-native-api`) and the `honk-mcp` stdio bridge.
+/// `list_devices` is intentionally stdio-only.
+pub const SHARED_MCP_TOOLS: &[&str] = &[
+    // --- Read-only diagnostic tools ---
+    "get_status",
+    "get_datapath_diagnostics",
+    "get_tailscale_status",
+    "list_groups",
+    "get_group",
+    "list_connections",
+    "get_dns_logs",
+    "trace_route",
+    "get_logs",
+    "get_config",
+    "validate_config",
+    "list_config_revisions",
+    "list_providers",
+    "list_nodes",
+    "get_node",
+    "list_rules",
+    "list_rule_sets",
+    "list_dns_rules",
+    "query_dns",
+    "list_dns_cache",
+    "list_flows",
+    "get_flow",
+    "get_memory",
+    "get_outbounds",
+    "get_runtime_settings",
+    "get_operation",
+    "run_diagnostics",
+    "watch_events",
+    // --- Mutating control tools ---
+    "set_mode",
+    "select_group_node",
+    "probe_delay",
+    "set_tailscale_exit_node",
+    "flush_dns_cache",
+    "close_connection",
+    "close_all_connections",
+    "reload_config",
+    "update_config_source",
+    "patch_config_source",
+    "activate_config_revision",
+    "patch_group_config",
+    "refresh_provider",
+    "patch_runtime_settings",
+    "reauth_tailscale",
+];
+
+/// Fail-closed allowlist of read-only diagnostic MCP tools permitted when
+/// `read_only` mode is enabled (`services[type="mcp"].read_only` or `--read-only`).
+pub fn is_read_only_mcp_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "get_status"
+            | "get_datapath_diagnostics"
+            | "get_tailscale_status"
+            | "list_groups"
+            | "get_group"
+            | "list_connections"
+            | "get_dns_logs"
+            | "trace_route"
+            | "get_logs"
+            | "get_config"
+            | "validate_config"
+            | "list_config_revisions"
+            | "list_providers"
+            | "list_nodes"
+            | "get_node"
+            | "list_rules"
+            | "list_rule_sets"
+            | "list_dns_rules"
+            | "query_dns"
+            | "list_dns_cache"
+            | "list_flows"
+            | "get_flow"
+            | "get_memory"
+            | "get_outbounds"
+            | "get_runtime_settings"
+            | "get_operation"
+            | "run_diagnostics"
+            | "watch_events"
+    )
+}
 
 #[derive(Clone, Copy)]
 pub struct McpToolSpec {
