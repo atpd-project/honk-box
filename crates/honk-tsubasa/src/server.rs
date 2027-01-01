@@ -29,6 +29,12 @@ use crate::stream::TsubasaStream;
 /// are enough for a client that did pick the session but has nothing to send yet.
 const UNCONFIRMED_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Packets waiting for a second look at whether they are handshakes; clients retry what is dropped.
+const MAX_UNOPENED: usize = 64;
+
+/// A received datagram, its sender and the index of the socket it came to.
+type Received = (Vec<u8>, SocketAddr, usize);
+
 /// An incoming stream or datagram flow accepted by [`TsubasaServer`].
 #[derive(Debug)]
 pub enum IncomingStream {
@@ -52,7 +58,7 @@ struct SessionSlot {
     /// A packet under this session's keys has arrived, so the client has our handshake response.
     confirmed: bool,
     last_activity: Instant,
-    pkt_tx: mpsc::Sender<(Vec<u8>, SocketAddr, usize)>,
+    pkt_tx: mpsc::Sender<Received>,
     shutdown: CancellationToken,
 }
 
@@ -198,9 +204,12 @@ async fn serve_socket<F, Fut>(
     let mut buf = vec![0u8; 65536];
     let mut cleanup = tokio::time::interval(Duration::from_secs(10));
     cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // What a session cannot open may be a handshake: a client that lost its session can come back
+    // from the same address, and obfuscation hides which of the two a packet is.
+    let (unopened_tx, mut unopened_rx) = mpsc::channel::<Received>(MAX_UNOPENED);
 
     loop {
-        tokio::select! {
+        let (datagram, peer, sock_idx) = tokio::select! {
             biased;
 
             _ = shutdown.cancelled() => break,
@@ -220,7 +229,10 @@ async fn serve_socket<F, Fut>(
                         slot.shutdown.cancel();
                     }
                 }
+                continue;
             }
+
+            Some(unopened) = unopened_rx.recv() => unopened,
 
             recv_res = socket.recv_from(&mut buf) => {
                 let (n, peer) = match recv_res {
@@ -272,81 +284,84 @@ async fn serve_socket<F, Fut>(
                     continue;
                 }
 
-                // 2. Try handshake authentication across all configured users.
-                let accepted = {
-                    let mut st = state.lock();
-                    let used_sids: Vec<u32> = st.sessions.keys().copied().collect();
-                    let result = st.auth.try_accept_handshake(&datagram, peer, || {
-                        loop {
-                            let cand: u32 = rand::rng().random();
-                            if cand != 0 && !used_sids.contains(&cand) {
-                                return cand;
-                            }
-                        }
-                    });
-
-                    if let Some((link, resp_wire)) = result {
-                        // Enforce max_sessions with v314.03 heaviest-user oldest-idle eviction.
-                        while st.sessions.len() >= config.max_sessions.max(1) {
-                            let victim = select_eviction_victim(
-                                st.sessions
-                                    .iter()
-                                    .map(|(&sid, s)| (sid, s.user.as_str(), s.last_activity)),
-                            );
-                            if let Some(vsid) = victim {
-                                if let Some(evicted) = st.remove_session(vsid) {
-                                    evicted.shutdown.cancel();
-                                }
-                            } else {
-                                break;
-                            }
-                        }
-
-                        let sid = link.session_id;
-                        let user = link.user.clone().unwrap_or_default();
-                        let (pkt_tx, pkt_rx) = mpsc::channel(512);
-                        let sess_shutdown = shutdown.child_token();
-                        let mut path_peers = [None; MAX_PATHS];
-                        path_peers[0] = Some(peer);
-                        st.sessions.insert(
-                            sid,
-                            SessionSlot {
-                                user: user.clone(),
-                                path_peers,
-                                confirmed: false,
-                                last_activity: Instant::now(),
-                                pkt_tx,
-                                shutdown: sess_shutdown.clone(),
-                            },
-                        );
-                        st.by_peer.insert(peer, sid);
-                        Some((link, resp_wire, pkt_rx, sess_shutdown, user))
-                    } else {
-                        None
-                    }
-                };
-
-                if let Some((link, resp_wire, pkt_rx, sess_shutdown, user)) = accepted {
-                    let _ = socket.send_to(&resp_wire, peer).await;
-                    let state_ref = Arc::clone(&state);
-                    let cfg_ref = Arc::clone(&config);
-                    let handler_ref = Arc::clone(&handler);
-                    let socks_ref = Arc::clone(&sockets);
-                    tokio::spawn(run_server_session(
-                        link,
-                        user,
-                        sock_idx,
-                        socks_ref,
-                        pkt_rx,
-                        state_ref,
-                        cfg_ref,
-                        handler_ref,
-                        sess_shutdown,
-                    ));
-                }
-                // Unauthenticated packets are silently dropped.
+                (datagram, peer, sock_idx)
             }
+        };
+
+        // 2. Try handshake authentication across all configured users.
+        let accepted = {
+            let mut st = state.lock();
+            let used_sids: Vec<u32> = st.sessions.keys().copied().collect();
+            let result = st.auth.try_accept_handshake(&datagram, peer, || {
+                loop {
+                    let cand: u32 = rand::rng().random();
+                    if cand != 0 && !used_sids.contains(&cand) {
+                        return cand;
+                    }
+                }
+            });
+
+            if let Some((link, resp_wire)) = result {
+                // Enforce max_sessions with v314.03 heaviest-user oldest-idle eviction.
+                while st.sessions.len() >= config.max_sessions.max(1) {
+                    let victim = select_eviction_victim(
+                        st.sessions
+                            .iter()
+                            .map(|(&sid, s)| (sid, s.user.as_str(), s.last_activity)),
+                    );
+                    if let Some(vsid) = victim {
+                        if let Some(evicted) = st.remove_session(vsid) {
+                            evicted.shutdown.cancel();
+                        }
+                    } else {
+                        break;
+                    }
+                }
+
+                let sid = link.session_id;
+                let user = link.user.clone().unwrap_or_default();
+                let (pkt_tx, pkt_rx) = mpsc::channel(512);
+                let sess_shutdown = shutdown.child_token();
+                let mut path_peers = [None; MAX_PATHS];
+                path_peers[0] = Some(peer);
+                st.sessions.insert(
+                    sid,
+                    SessionSlot {
+                        user: user.clone(),
+                        path_peers,
+                        confirmed: false,
+                        last_activity: Instant::now(),
+                        pkt_tx,
+                        shutdown: sess_shutdown.clone(),
+                    },
+                );
+                st.by_peer.insert(peer, sid);
+                Some((link, resp_wire, pkt_rx, sess_shutdown, user))
+            } else {
+                None
+            }
+        };
+
+        if let Some((link, resp_wire, pkt_rx, sess_shutdown, user)) = accepted {
+            let _ = sockets[sock_idx].send_to(&resp_wire, peer).await;
+            let state_ref = Arc::clone(&state);
+            let cfg_ref = Arc::clone(&config);
+            let handler_ref = Arc::clone(&handler);
+            let socks_ref = Arc::clone(&sockets);
+            tokio::spawn(run_server_session(
+                link,
+                user,
+                sock_idx,
+                socks_ref,
+                pkt_rx,
+                unopened_tx.clone(),
+                state_ref,
+                cfg_ref,
+                handler_ref,
+                sess_shutdown,
+            ));
         }
+        // Unauthenticated packets are silently dropped.
     }
 }
 
@@ -356,7 +371,8 @@ async fn run_server_session<F, Fut>(
     user: String,
     initial_sock_idx: usize,
     sockets: Arc<Vec<Arc<UdpSocket>>>,
-    mut pkt_rx: mpsc::Receiver<(Vec<u8>, SocketAddr, usize)>,
+    mut pkt_rx: mpsc::Receiver<Received>,
+    unopened_tx: mpsc::Sender<Received>,
     server_state: Arc<Mutex<ServerState>>,
     config: Arc<ServerConfig>,
     handler: Arc<F>,
@@ -554,6 +570,9 @@ async fn run_server_session<F, Fut>(
                             error = %err,
                             "tsubasa server open_outer error"
                         );
+                        if !matches!(err, Error::Proto(honk_proto_tsubasa::Error::Replay)) {
+                            let _ = unopened_tx.try_send((wire, peer, sock_idx));
+                        }
                     }
                 }
             }
