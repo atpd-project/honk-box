@@ -7,10 +7,13 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use honk_proto_tsubasa::crypto::MAX_PATHS;
-use honk_proto_tsubasa::wire::{ReportField, ShortReportField, SizesField};
+use honk_proto_tsubasa::wire::{
+    KeepaliveBody, OuterFrame, OuterPacket, ReportField, ShortReportField, SizesField,
+};
 
 use crate::Error;
 use crate::cc::{CcStats, CongestionController, PathFeedback, SentPacket};
+use crate::packet_size::{PathSize, SizeRules};
 
 /// Validated Tsubasa path identifier (`0..MAX_PATHS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -111,6 +114,7 @@ pub struct PathState {
     pub last_heard: Instant,
     pub sizes: Option<SizesField>,
     pub last_report: Option<ReportField>,
+    size: PathSize,
 }
 
 impl PathState {
@@ -325,6 +329,7 @@ impl PathScheduler for PrimaryFailoverScheduler {
 pub struct PathManager {
     scheduler: Box<dyn PathScheduler>,
     paths: Vec<PathState>,
+    size_rules: Option<SizeRules>,
 }
 
 impl PathManager {
@@ -333,6 +338,7 @@ impl PathManager {
         Self {
             scheduler,
             paths: Vec::new(),
+            size_rules: None,
         }
     }
 
@@ -371,6 +377,7 @@ impl PathManager {
             last_heard: now,
             sizes: None,
             last_report: None,
+            size: PathSize::default(),
         });
         self.paths.sort_by_key(|p| p.id);
         Ok(())
@@ -454,11 +461,48 @@ impl PathManager {
 
     /// Record a transmitted packet on `id` and update its congestion controller.
     pub fn record_tx(&mut self, id: PathId, pkt: SentPacket) {
+        let rules = self.size_rules;
         if let Some(path) = self.get_path_mut(id) {
             path.tx_packets = path.tx_packets.saturating_add(1);
             path.tx_bytes = path.tx_bytes.saturating_add(pkt.bytes as u64);
+            if rules.is_some() {
+                path.size.on_sent(pkt.counter, pkt.bytes, pkt.sent_at);
+            }
             path.cc.on_packet_sent(pkt);
         }
+    }
+
+    /// Find out on every path how long packets may be (§5.4).
+    pub(crate) fn watch_sizes(&mut self, rules: SizeRules) {
+        self.size_rules = Some(rules);
+    }
+
+    /// The longest packet that all paths are known to take, if one takes less than the session
+    /// wants to send.
+    pub(crate) fn packet_limit(&self) -> Option<usize> {
+        self.paths.iter().filter_map(|p| p.size.limit()).min()
+    }
+
+    /// Packets to send now, in this order, to find out what a path takes.
+    pub(crate) fn size_packets(&mut self, now: Instant) -> Vec<(PathId, OuterPacket)> {
+        let mut packets = Vec::new();
+        let Some(rules) = &self.size_rules else {
+            return packets;
+        };
+        for p in &mut self.paths {
+            let rtt = || p.cc.stats().srtt;
+            let mut sizes = p.size.poll_probes(now, rtt, rules).into_iter().peekable();
+            while let Some(size) = sizes.next() {
+                let probe = OuterPacket::mtu_probe_packet(size as u16, sizes.peek().is_none());
+                packets.push((p.id, probe));
+            }
+            if p.size.should_ask(now, rtt) {
+                let mut question = OuterPacket::new(OuterFrame::Keepalive(KeepaliveBody::Empty));
+                question.report_requested = true;
+                packets.push((p.id, question));
+            }
+        }
+        packets
     }
 
     /// Record a received packet on `id`.
@@ -472,9 +516,10 @@ impl PathManager {
 
     /// Feed a normalized [`PathFeedback`] into `id`'s congestion controller.
     pub fn on_path_report(&mut self, id: PathId, feedback: &PathFeedback, now: Instant) {
+        let rules = self.size_rules;
         if let Some(path) = self.get_path_mut(id) {
             path.last_heard = now;
-            path.last_report = Some(ReportField {
+            let report = ReportField {
                 path: id.0,
                 counter: feedback.counter,
                 packets: feedback.packets_received,
@@ -482,8 +527,12 @@ impl PathManager {
                 received_at_us: feedback.peer_received_at_us,
                 held_us: feedback.peer_held_us,
                 came: feedback.came,
-            });
+            };
+            path.last_report = Some(report);
             path.cc.on_path_report(feedback, now);
+            if let Some(rules) = &rules {
+                path.size.on_report(&report, rules, now);
+            }
         }
     }
 
@@ -497,6 +546,7 @@ impl PathManager {
         now_us: u64,
         now: Instant,
     ) {
+        let rules = self.size_rules;
         if let Some(path) = self.get_path_mut(id) {
             let (fb, full) = PathFeedback::from_short_report(
                 sr,
@@ -507,6 +557,9 @@ impl PathManager {
             path.last_heard = now;
             path.last_report = Some(full);
             path.cc.on_path_report(&fb, now);
+            if let Some(rules) = &rules {
+                path.size.on_report(&full, rules, now);
+            }
         }
     }
 

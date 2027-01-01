@@ -17,23 +17,26 @@ use honk_proto_tsubasa::caps::{
     CAP_STREAM, CAP_WIDE_TALLY, WIRE_VERSION, negotiate_caps, negotiate_version,
 };
 use honk_proto_tsubasa::crypto::{
-    EphemeralKeyPair, MAX_PATHS, MLKEM768_CT_LEN, MLKEM768_EK_LEN, MlKem768KeyPair, NONCE_LEN,
-    PSK_LEN, PacketCipher, Role, SHORT_HEADER_LEN, derive_pq_keys, derive_session_keys,
-    mlkem768_encapsulate, open_handshake_init, open_handshake_response, seal_handshake_init,
-    seal_handshake_response,
+    EphemeralKeyPair, LONG_HEADER_LEN, MAX_PATHS, MLKEM768_CT_LEN, MLKEM768_EK_LEN,
+    MlKem768KeyPair, NONCE_LEN, PSK_LEN, PacketCipher, Role, SHORT_HEADER_LEN, TAG_LEN,
+    derive_pq_keys, derive_session_keys, mlkem768_encapsulate, open_handshake_init,
+    open_handshake_response, seal_handshake_init, seal_handshake_response,
 };
 use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed, split_kem_pieces};
-use honk_proto_tsubasa::obfs::{ObfsKey, ObfsPrefix, has_tls_prefix};
+use honk_proto_tsubasa::obfs::{
+    LONG_OBFS_OVERHEAD, ObfsKey, ObfsPrefix, TLS_PREFIX_LEN, has_tls_prefix,
+};
 use honk_proto_tsubasa::wire::{
     FIELD_CARRY, FIELD_FLOWS_CARRY, FIELD_IN_PLACE_OF, FIELD_PORTS, FIELD_REPAIRS,
     FIELD_REPORTS_WANTED, FIELD_SIZES, HelloPayload, KeepaliveBody, OuterField, OuterFrame,
-    OuterPacket, ReportField, ShortReportField,
+    OuterPacket, ReportField, ShortReportField, SizesField,
 };
 use rand::RngExt as _;
 use tokio::net::UdpSocket;
 
 use crate::Error;
 use crate::config::{ClientConfig, ObfsMode, ServerConfig};
+use crate::packet_size::{FLOOR, SizeRules};
 use crate::psk_cache::derive_obfs_key_cached;
 
 /// Maximum clock skew tolerated in handshake timestamps (§3.1: ±120 s).
@@ -126,7 +129,7 @@ pub fn unix_now_secs() -> u64 {
 }
 
 /// Tracks outgoing declarations and incoming peer declarations to acknowledge via `Seen`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct DeclarationSync {
     local_sizes: Option<(u16, u16)>, // (version, mtu)
     local_sizes_acked: bool,
@@ -148,6 +151,13 @@ impl DeclarationSync {
             local_ports_acked: false,
             peer_seen_to_echo: Vec::new(),
         }
+    }
+
+    fn is_due(&self) -> bool {
+        !self.peer_seen_to_echo.is_empty()
+            || (!self.local_sizes_acked && self.local_sizes.is_some())
+            || (!self.local_carry_acked && self.local_carry.is_some())
+            || (!self.local_ports_acked && self.local_ports.is_some())
     }
 
     fn attach_outgoing(&mut self, fields: &mut Vec<OuterField>) {
@@ -287,6 +297,12 @@ pub struct LinkSession {
     tx_phase1: bool,
     kem: KemState,
     decl: DeclarationSync,
+    /// The longest UDP payload this end wants to send.
+    mtu: usize,
+    /// The longest one that every path takes, once known to be shorter.
+    path_limit: Option<usize>,
+    /// What the peer asked not to be sent.
+    peer_sizes: Option<SizesField>,
 }
 
 impl LinkSession {
@@ -361,7 +377,103 @@ impl LinkSession {
             tx_phase1: false,
             kem,
             decl: DeclarationSync::new(mtu, carry_paths, advertised_ports),
+            mtu: usize::from(mtu),
+            path_limit: None,
+            peer_sizes: None,
         })
+    }
+
+    /// The first link takes only `size` bytes: send no more, and ask the peer for no more.
+    /// Call this before the first data packet.
+    pub(crate) fn limit_to_first_link(&mut self, size: usize) {
+        if size < self.mtu {
+            self.mtu = size;
+            self.decl.local_sizes = Some((1, size as u16));
+        }
+    }
+
+    pub(crate) fn set_path_limit(&mut self, limit: Option<usize>) {
+        self.path_limit = limit;
+    }
+
+    pub(crate) fn size_rules(&self) -> SizeRules {
+        let largest = self
+            .peer_sizes
+            .map_or(0, |sizes| usize::from(sizes.largest));
+        SizeRules {
+            max: if largest == 0 {
+                self.mtu
+            } else {
+                largest.min(self.mtu)
+            },
+            uncounted: self.obfs_overhead(),
+            probed: (self.negotiated_caps & CAP_PROBED) != 0,
+        }
+    }
+
+    /// The longest UDP payload to send now.
+    pub(crate) fn packet_limit(&self) -> usize {
+        let limit = self.path_limit.map_or(self.mtu, |n| n.min(self.mtu));
+        self.peer_sizes.map_or(limit, |sizes| {
+            let (low, high) = (usize::from(sizes.low), usize::from(sizes.high));
+            let limit = match usize::from(sizes.largest) {
+                0 => limit,
+                largest => limit.min(largest),
+            };
+            if low > 0 && (low..=high).contains(&limit) {
+                low - 1
+            } else {
+                limit
+            }
+        })
+    }
+
+    /// Room for the plaintext in the longest packet.
+    pub(crate) fn packet_room(&self) -> usize {
+        self.packet_limit() - self.overhead()
+    }
+
+    /// The peer named a range of lengths that it does not want. Only some packets can be padded.
+    pub(crate) fn avoids_a_range(&self) -> bool {
+        self.peer_sizes.is_some_and(|sizes| sizes.low > 0)
+    }
+
+    fn take_peer_sizes(&mut self, field: &OuterField) {
+        let Ok(Some(sizes)) = SizesField::from_outer_field(field) else {
+            return;
+        };
+        let newer = self
+            .peer_sizes
+            .is_none_or(|old| sizes.version > old.version);
+        let (low, high) = (usize::from(sizes.low), usize::from(sizes.high));
+        let largest = match usize::from(sizes.largest) {
+            0 => self.mtu,
+            largest => largest.min(self.mtu),
+        };
+        // Nobody needs less than that, and it would leave no room for data.
+        let too_little = largest < FLOOR || (low > 0 && low <= FLOOR && high >= FLOOR);
+        if newer && !too_little {
+            self.peer_sizes = Some(sizes);
+        }
+    }
+
+    /// Bytes around a sealed packet.
+    fn obfs_overhead(&self) -> usize {
+        match (self.obfs, self.short_header) {
+            (ObfsMode::None, _) | (ObfsMode::Random, true) => 0,
+            (ObfsMode::Tls, true) => TLS_PREFIX_LEN,
+            (_, false) => LONG_OBFS_OVERHEAD,
+        }
+    }
+
+    /// Bytes of a UDP payload that are not plaintext.
+    fn overhead(&self) -> usize {
+        let header = if self.short_header {
+            SHORT_HEADER_LEN
+        } else {
+            LONG_HEADER_LEN
+        };
+        self.obfs_overhead() + header + TAG_LEN
     }
 
     /// Path ID carried by the most recently decoded packet from [`Self::open_outer`].
@@ -820,14 +932,11 @@ impl LinkSession {
         path_id: u8,
         mut pkt: OuterPacket,
     ) -> Result<(Vec<u8>, u64), Error> {
-        let is_kem = matches!(pkt.frame, OuterFrame::Kem { .. });
-        let pad_to = if is_kem {
+        let plain = if matches!(pkt.frame, OuterFrame::Kem { .. }) {
             // §6: never attach declarations to KEM packets, and pad KEM datagrams
             // into the 128..=280 byte range.
-            128
+            pkt.encode(128)?
         } else {
-            self.decl.attach_outgoing(&mut pkt.fields);
-            self.attach_due_reports(&mut pkt.fields);
             let pidx = usize::from(path_id);
             if pidx < MAX_PATHS && !matches!(pkt.frame, OuterFrame::None | OuterFrame::Keepalive(_))
             {
@@ -839,12 +948,8 @@ impl LinkSession {
                     self.tx_since_report_req[pidx] = cnt;
                 }
             }
-            match pkt.frame {
-                OuterFrame::Probe { size, .. } => usize::from(size).min(2048),
-                _ => 0,
-            }
+            self.encode_with_fields(pkt)?
         };
-        let plain = pkt.encode(pad_to)?;
         let cipher = if self.tx_phase1 {
             self.phase1.as_mut().unwrap_or(&mut self.phase0)
         } else {
@@ -854,6 +959,45 @@ impl LinkSession {
         self.last_tx = Instant::now();
         let wire = self.wrap_data_packet(&raw)?;
         Ok((wire, counter))
+    }
+
+    /// Encode a packet with the declarations and reports that are due, unless they make it too
+    /// long. Then a later packet carries them.
+    fn encode_with_fields(&mut self, mut pkt: OuterPacket) -> Result<Vec<u8>, Error> {
+        let overhead = self.overhead();
+        let probe = match pkt.frame {
+            OuterFrame::Probe { size, .. } => Some(usize::from(size).min(2048)),
+            _ => None,
+        };
+        let limit = probe.unwrap_or_else(|| self.packet_limit());
+        let pad_to = probe.map_or(0, |size| size.saturating_sub(overhead));
+
+        let due = self.decl.is_due() || self.should_send_report();
+        let before = due.then(|| (self.decl.clone(), self.rx_paths));
+        self.decl.attach_outgoing(&mut pkt.fields);
+        self.attach_due_reports(&mut pkt.fields);
+        let mut plain = pkt.encode(pad_to)?;
+        if let Some((decl, rx_paths)) = before
+            && plain.len() + overhead > limit
+            && !matches!(pkt.frame, OuterFrame::None)
+        {
+            (self.decl, self.rx_paths) = (decl, rx_paths);
+            pkt.fields.clear();
+            plain = pkt.encode(pad_to)?;
+        }
+        let size = plain.len() + overhead;
+        if size > limit && matches!(pkt.frame, OuterFrame::Repair { .. }) {
+            // It covers packets from before the limit was known.
+            return Err(Error::DatagramTooLarge(size));
+        }
+        if probe.is_none()
+            && let Some(sizes) = self.peer_sizes
+            && (sizes.low..=sizes.high).contains(&(size as u16))
+            && usize::from(sizes.high) < limit
+        {
+            plain = pkt.encode(usize::from(sizes.high) + 1 - overhead)?;
+        }
+        Ok(plain)
     }
 
     /// Seal an [`OuterPacket`] on path 0 into an obfuscation-wrapped wire datagram.
@@ -988,6 +1132,9 @@ impl LinkSession {
                 }
                 _ => {}
             }
+        }
+        for field in &pkt.fields {
+            self.take_peer_sizes(field);
         }
         self.decl.on_incoming_fields(&pkt.fields);
         if matches!(
@@ -1469,6 +1616,123 @@ mod tests {
         assert_eq!(select_eviction_victim(sessions), Some(2));
     }
 
+    /// Both ends of a session that needs no key exchange.
+    fn ready_pair(obfs: ObfsMode, caps: u64) -> [LinkSession; 2] {
+        let (_, obfs_key) = derive_obfs_key_cached(b"packet-size-test-pw");
+        [Role::Initiator, Role::Responder].map(|role| {
+            LinkSession::new(
+                7,
+                role,
+                None,
+                "127.0.0.1:39901".parse().unwrap(),
+                obfs,
+                obfs_key.clone(),
+                caps,
+                &[0x11; 32],
+                &[0x22; 32],
+                None,
+                1440,
+                1,
+                Vec::new(),
+            )
+            .unwrap()
+        })
+    }
+
+    fn stream_packet(len: usize) -> OuterPacket {
+        OuterPacket::new(OuterFrame::Stream {
+            token: 9,
+            packet: vec![7; len],
+        })
+    }
+
+    #[test]
+    fn a_probe_is_as_long_as_it_says() {
+        for obfs in [ObfsMode::None, ObfsMode::Random, ObfsMode::Tls] {
+            for caps in [local_caps(false), local_caps(false) & !CAP_SHORT] {
+                let [_, mut server] = ready_pair(obfs, caps);
+                let asked = [(1440, 1), (700, 1)];
+                let probes = server.build_probe_replies(0, 1, &asked).unwrap();
+                let sizes: Vec<usize> = probes.iter().map(|(wire, _)| wire.len()).collect();
+                assert_eq!(sizes, [1440, 700], "{obfs:?}");
+                let counted = server.unwrap_data_packet(&probes[0].0).unwrap().len();
+                assert_eq!(server.size_rules().uncounted, 1440 - counted, "{obfs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn packets_keep_to_the_sizes_the_peer_declared() {
+        let [mut client, mut server] = ready_pair(ObfsMode::Tls, local_caps(false));
+        let mut declare = |version, low, high, largest| {
+            client.take_peer_sizes(&OuterField::Sizes {
+                version,
+                low,
+                high,
+                largest,
+            });
+            client.packet_limit()
+        };
+        assert_eq!(declare(1, 100, 1440, 1440), 1440, "leaves nothing to send");
+        assert_eq!(declare(1, 0, 0, 200), 1440, "too small");
+        assert_eq!(declare(2, 1000, 1400, 1300), 999);
+        assert_eq!(declare(1, 0, 0, 1440), 999, "older than the last one");
+        assert_eq!(declare(3, 600, 900, 1300), 1300);
+        assert_eq!(client.size_rules().max, 1300);
+
+        let (wire, _) = client.seal_outer_on_path(0, stream_packet(650)).unwrap();
+        assert_eq!(wire.len(), 901);
+        let opened = server.open_outer(&wire).unwrap();
+        assert_eq!(opened.frame, stream_packet(650).frame);
+        client.set_path_limit(Some(1100));
+        assert_eq!(client.packet_limit(), 1100);
+    }
+
+    #[test]
+    fn a_small_first_link_limits_both_directions() {
+        let [mut client, mut server] = ready_pair(ObfsMode::Tls, local_caps(false));
+        client.limit_to_first_link(1500);
+        assert_eq!(client.packet_limit(), 1440);
+        client.limit_to_first_link(1000);
+        assert_eq!(client.packet_limit(), 1000);
+        let (wire, _) = client.seal_outer_on_path(0, stream_packet(20)).unwrap();
+        server.open_outer(&wire).unwrap();
+        assert_eq!(server.packet_limit(), 1000);
+    }
+
+    #[test]
+    fn declarations_and_reports_wait_for_a_packet_with_room() {
+        let [mut client, mut server] = ready_pair(ObfsMode::None, local_caps(false));
+        let full = client.packet_room() - 7;
+        let (wire, _) = client.seal_outer_on_path(0, stream_packet(full)).unwrap();
+        assert_eq!(wire.len(), 1440);
+        assert_eq!(server.open_outer(&wire).unwrap().fields, []);
+        let (wire, _) = client.seal_outer_on_path(0, stream_packet(20)).unwrap();
+        let fields = server.open_outer(&wire).unwrap().fields;
+        assert!(matches!(
+            fields[..],
+            [OuterField::Sizes { largest: 1440, .. }]
+        ));
+
+        server.owe_report();
+        assert!(server.should_send_report());
+        server.seal_outer_on_path(0, stream_packet(full)).unwrap();
+        assert!(server.should_send_report());
+        server.seal_outer_on_path(0, stream_packet(20)).unwrap();
+        assert!(!server.should_send_report());
+
+        let repair = OuterFrame::Repair {
+            last_lo: 1,
+            how: 1,
+            coded: vec![7; 1440],
+        };
+        assert!(
+            client
+                .seal_outer_on_path(0, OuterPacket::new(repair))
+                .is_err()
+        );
+    }
+
     #[test]
     fn phase1_report_excludes_kem_packets_and_sets_phase_bit() {
         let peer: SocketAddr = "127.0.0.1:39900".parse().unwrap();
@@ -1800,7 +2064,7 @@ mod tests {
         let replies = server.build_probe_replies(1, 42, &[(256, 2)]).unwrap();
         assert_eq!(replies.len(), 2);
         for (wire, _) in replies {
-            assert!(wire.len() >= 256);
+            assert_eq!(wire.len(), 256);
             let pkt = client.open_outer(&wire).unwrap();
             assert_eq!(
                 pkt.frame,
