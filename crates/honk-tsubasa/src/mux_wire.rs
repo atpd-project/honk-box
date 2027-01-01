@@ -1,6 +1,6 @@
 //! Pure stream-mux wire encoding and length-estimation helpers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use honk_proto_tsubasa::stream_wire::{StreamFrame, StreamPacket, StreamReportHeader};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
@@ -82,4 +82,12 @@ pub(crate) fn remove_sending<'a, T>(
             streams.remove(id);
         }
     }
+}
+
+/// Queue the RESET of UDP flow `id` right behind its datagrams: the peer drops what comes later.
+pub(crate) fn queue_udp_reset(queue: &mut VecDeque<StreamFrame>, id: u64, reset: StreamFrame) {
+    let last = queue
+        .iter()
+        .rposition(|f| matches!(f, StreamFrame::Datagram { id: sent, .. } if *sent == id));
+    queue.insert(last.map_or(0, |at| at + 1), reset);
 }
