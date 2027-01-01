@@ -243,6 +243,36 @@ async fn merge_sub(
 }
 
 #[tokio::test]
+async fn a_degraded_component_keeps_unchanged_reloads_off_the_noop_path() {
+    let ads = serde_json::json!({
+        "tag": "ads", "type": "inline", "rules": [{ "domain_suffix": ["ads.example"] }]
+    });
+    let core = build_core(&dns_rule_set_config(ads, serde_json::json!([]), 1080));
+    let fetched = "socks5://192.0.2.9:1080#fetched";
+    merge_sub(&core, fetched).await;
+    let unchanged = || async {
+        let config = core.view().config.as_ref().clone();
+        let reload = core.reload_config(config, Vec::new()).await.unwrap();
+        (reload, merge_sub(&core, fetched).await.outcome)
+    };
+    let noop = |outcome: &ReloadOutcome| matches!(outcome, ReloadOutcome::Noop { .. });
+    let committed = |outcome: &ReloadOutcome| matches!(outcome, ReloadOutcome::Committed { .. });
+
+    let (reload, merge) = unchanged().await;
+    assert!(noop(&reload) && noop(&merge), "{reload:?} {merge:?}");
+
+    let runtime = crate::box_runtime::degraded_runtime();
+    core.attach_box_runtime(&runtime);
+    let (reload, merge) = unchanged().await;
+    assert!(committed(&reload), "{reload:?}");
+    assert!(committed(&merge), "{merge:?}");
+
+    drop(runtime);
+    let (reload, merge) = unchanged().await;
+    assert!(noop(&reload) && noop(&merge), "{reload:?} {merge:?}");
+}
+
+#[tokio::test]
 async fn dns_rule_sets_survive_reloads_that_reuse_the_traffic_router() {
     use honk_dns::routing::DnsRequestDecision::Reject;
     let ads = serde_json::json!({
