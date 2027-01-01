@@ -51,7 +51,7 @@ REVERSE_DEP_EDGE_CEILINGS: dict[tuple[str, str], int] = {
     ("honk-provider", "honk_group"): 6,
     ("honk-provider", "honk_dns"): 0,
     ("honk-provider", "honk_ebpf_runtime"): 1,
-    ("honk-service", "honk_inbound"): 1,
+    ("honk-service", "honk_inbound"): 0,
 }
 
 HONK_CORE_REF_RE = re.compile(r"\bhonk_core::")

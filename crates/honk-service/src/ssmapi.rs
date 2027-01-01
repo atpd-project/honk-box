@@ -1,10 +1,10 @@
 //! Shadowsocks Server Management API HTTP service (`services[type="ssmapi"]`).
 //!
 //! Exposes `/v1/servers`, `/v1/servers/{tag}/users` (`GET`/`PUT`), and
-//! `/v1/servers/{tag}/stats` (`?clear=true`) backed by
-//! [`honk_inbound::ss_managed::managed_registry`].
+//! `/v1/servers/{tag}/stats` (`?clear=true`) backed by an injected
+//! [`SsmServerRegistry`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,12 +34,35 @@ struct UpdateUsersBody {
     users: Vec<SsmUserSpec>,
 }
 
+/// Per-user traffic counters returned by a managed Shadowsocks server (`GET /stats`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SsmUserTraffic {
+    pub uplink_bytes: u64,
+    pub downlink_bytes: u64,
+    pub tcp_sessions: u64,
+    pub udp_sessions: u64,
+}
+
+/// Live handle to one managed Shadowsocks server exposed over `ssmapi`.
+pub trait SsmServerHandle: Send + Sync {
+    fn users(&self) -> Vec<(String, String)>;
+    fn update_users(&self, users: Vec<(String, String)>);
+    fn snapshot_traffic(&self, clear: bool) -> HashMap<String, SsmUserTraffic>;
+}
+
+/// Injected server registry backing [`SsmApiService`].
+pub trait SsmServerRegistry: Send + Sync {
+    fn list_tags(&self) -> Vec<String>;
+    fn get(&self, tag: &str) -> Option<Arc<dyn SsmServerHandle>>;
+}
+
 /// HTTP management server for `managed: true` Shadowsocks inbounds.
 pub struct SsmApiService {
     tag: String,
     listen: String,
     secret: String,
     allowed_servers: Arc<HashSet<String>>,
+    registry: Arc<dyn SsmServerRegistry>,
     ready: Arc<AtomicBool>,
     bound_addr: Arc<Mutex<Option<SocketAddr>>>,
     task: Mutex<Option<JoinHandle<()>>>,
@@ -51,12 +74,14 @@ impl SsmApiService {
         listen: impl Into<String>,
         secret: impl Into<String>,
         servers: Vec<String>,
+        registry: Arc<dyn SsmServerRegistry>,
     ) -> Self {
         Self {
             tag: tag.into(),
             listen: listen.into(),
             secret: secret.into(),
             allowed_servers: Arc::new(servers.into_iter().collect()),
+            registry,
             ready: Arc::new(AtomicBool::new(false)),
             bound_addr: Arc::new(Mutex::new(None)),
             task: Mutex::new(None),
@@ -149,6 +174,7 @@ async fn handle_client(
     mut stream: TcpStream,
     secret: Arc<str>,
     allowed_servers: Arc<HashSet<String>>,
+    registry: Arc<dyn SsmServerRegistry>,
 ) {
     let Ok(Some((method, target, headers, body))) = read_http_request(&mut stream).await else {
         return;
@@ -173,7 +199,6 @@ async fn handle_client(
     }
 
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
-    let registry = honk_inbound::ss_managed::managed_registry();
 
     if method == "GET" && path == "/v1/servers" {
         let servers: Vec<String> = registry
@@ -313,6 +338,7 @@ impl Service for SsmApiService {
 
                 let secret: Arc<str> = Arc::from(self.secret.as_str());
                 let allowed = Arc::clone(&self.allowed_servers);
+                let registry = Arc::clone(&self.registry);
                 let tag = self.tag.clone();
                 let handle = tokio::spawn(async move {
                     // Dropped with this task, which ends the open requests.
@@ -323,9 +349,10 @@ impl Service for SsmApiService {
                                 Ok((stream, _peer)) => {
                                     let secret = Arc::clone(&secret);
                                     let allowed = Arc::clone(&allowed);
+                                    let registry = Arc::clone(&registry);
                                     clients.spawn(tokio::time::timeout(
                                         REQUEST_TIMEOUT,
-                                        handle_client(stream, secret, allowed),
+                                        handle_client(stream, secret, allowed, registry),
                                     ));
                                 }
                                 Err(err) => {
@@ -365,17 +392,77 @@ mod tests {
         out
     }
 
+    struct MockHandle {
+        users: Mutex<Vec<(String, String)>>,
+        traffic: Mutex<HashMap<String, SsmUserTraffic>>,
+    }
+
+    impl SsmServerHandle for MockHandle {
+        fn users(&self) -> Vec<(String, String)> {
+            self.users.lock().clone()
+        }
+
+        fn update_users(&self, users: Vec<(String, String)>) {
+            *self.users.lock() = users;
+        }
+
+        fn snapshot_traffic(&self, clear: bool) -> HashMap<String, SsmUserTraffic> {
+            let mut guard = self.traffic.lock();
+            if clear {
+                std::mem::take(&mut *guard)
+            } else {
+                guard.clone()
+            }
+        }
+    }
+
+    struct MockRegistry {
+        handles: Mutex<HashMap<String, Arc<MockHandle>>>,
+    }
+
+    impl SsmServerRegistry for MockRegistry {
+        fn list_tags(&self) -> Vec<String> {
+            let mut tags: Vec<String> = self.handles.lock().keys().cloned().collect();
+            tags.sort();
+            tags
+        }
+
+        fn get(&self, tag: &str) -> Option<Arc<dyn SsmServerHandle>> {
+            self.handles
+                .lock()
+                .get(tag)
+                .map(|h| Arc::clone(h) as Arc<dyn SsmServerHandle>)
+        }
+    }
+
     #[tokio::test]
     async fn ssmapi_updates_users_reads_stats_and_enforces_auth() {
-        let handle = Arc::new(honk_inbound::ss_managed::ManagedShadowsocksHandle::new(
-            vec![("alice".into(), "pw1".into())],
-        ));
-        handle.record_tcp_session("alice");
-        handle.record_traffic("alice", 512, 2048);
+        let mut initial_traffic = HashMap::new();
+        initial_traffic.insert(
+            "alice".into(),
+            SsmUserTraffic {
+                uplink_bytes: 512,
+                downlink_bytes: 2048,
+                tcp_sessions: 1,
+                udp_sessions: 0,
+            },
+        );
+        let handle = Arc::new(MockHandle {
+            users: Mutex::new(vec![("alice".into(), "pw1".into())]),
+            traffic: Mutex::new(initial_traffic),
+        });
         let tag = "ss-ssm-test";
-        honk_inbound::ss_managed::managed_registry().register(tag, Arc::clone(&handle));
+        let registry = Arc::new(MockRegistry {
+            handles: Mutex::new(HashMap::from([(tag.to_owned(), Arc::clone(&handle))])),
+        });
 
-        let svc = SsmApiService::new("ssmapi-test", "127.0.0.1:0", "topsecret", vec![tag.into()]);
+        let svc = SsmApiService::new(
+            "ssmapi-test",
+            "127.0.0.1:0",
+            "topsecret",
+            vec![tag.into()],
+            registry,
+        );
         for stage in StartStage::ALL {
             svc.start(stage).await.unwrap();
         }
@@ -401,6 +488,5 @@ mod tests {
         assert!(handle.snapshot_traffic(false).is_empty());
 
         svc.close().await.unwrap();
-        honk_inbound::ss_managed::managed_registry().unregister(tag);
     }
 }

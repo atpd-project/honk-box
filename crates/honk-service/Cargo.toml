@@ -13,13 +13,12 @@ path = "src/lib.rs"
 
 [features]
 default = []
-ssmapi = ["dep:honk-inbound", "dep:serde", "dep:serde_json"]
+ssmapi = ["dep:serde", "dep:serde_json"]
 acme = ["dep:base64", "dep:bytes", "dep:honk-transport", "dep:http", "dep:instant-acme", "dep:serde", "dep:serde_json"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-inbound = { workspace = true, default-features = false, optional = true }
 honk-netstack.workspace = true
 honk-transport = { workspace = true, optional = true }
 anyhow.workspace = true
