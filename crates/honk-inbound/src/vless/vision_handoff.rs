@@ -196,7 +196,7 @@ where
                     let boxed = *(Box::new(upstream) as Box<dyn Any>)
                         .downcast::<Box<dyn AsyncReadWrite>>()
                         .expect("checked Box<dyn AsyncReadWrite>");
-                    match honk_outbound::proxy::try_unwrap_plain_tcp(boxed) {
+                    match honk_transport::stream::try_unwrap_plain_tcp(boxed) {
                         Ok((tcp, guard)) => Ok((tcp, guard)),
                         Err(boxed) => Err(*(Box::new(boxed) as Box<dyn Any>)
                             .downcast::<U>()

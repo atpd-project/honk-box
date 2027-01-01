@@ -2,6 +2,7 @@
 
 use std::future::Future;
 use std::io;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 
@@ -17,38 +18,48 @@ pub struct TargetFailure(#[source] pub anyhow::Error);
 #[error("{0}")]
 pub struct NodeFailure(#[source] pub anyhow::Error);
 
-fn find_packet_rejection(
-    mut source: Option<&(dyn std::error::Error + 'static)>,
-) -> Option<PacketRejection> {
-    while let Some(current) = source {
-        if let Some(rejection) = current.downcast_ref::<PacketRejection>() {
-            return Some(*rejection);
-        }
-        if let Some(io_err) = current.downcast_ref::<io::Error>()
-            && let Some(inner) = io_err.get_ref()
-        {
-            source = Some(inner);
-            continue;
-        }
-        if let Some(arc_io) = current.downcast_ref::<std::sync::Arc<io::Error>>() {
-            source = Some(arc_io.as_ref());
-            continue;
-        }
-        // h2::Error::source() skips its underlying I/O error; inspect get_io() directly.
-        if let Some(h2_err) = current.downcast_ref::<h2::Error>()
-            && let Some(inner) = h2_err.get_io()
-        {
-            source = Some(inner);
-            continue;
-        }
-        source = current.source();
+/// Walk one step down an error chain, unwrapping `io::Error::get_ref()`,
+/// `Arc<io::Error>`, and `h2::Error::get_io()` which `Error::source()` skips.
+pub fn next_cause<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a (dyn std::error::Error + 'static)> {
+    if let Some(io_err) = error.downcast_ref::<io::Error>()
+        && let Some(source) = io_err.get_ref()
+    {
+        return Some(source);
     }
-    None
+    if let Some(arc_io) = error.downcast_ref::<Arc<io::Error>>() {
+        return Some(arc_io.as_ref());
+    }
+    // h2::Error::source() skips its underlying I/O error; inspect get_io() directly.
+    if let Some(h2_err) = error.downcast_ref::<h2::Error>()
+        && let Some(source) = h2_err.get_io()
+    {
+        return Some(source);
+    }
+    error.source()
+}
+
+/// Find the first cause of type `T` along an error chain.
+pub fn find_cause<'a, T: std::error::Error + 'static>(
+    mut error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a T> {
+    loop {
+        if let Some(cause) = error.downcast_ref::<T>() {
+            return Some(cause);
+        }
+        error = next_cause(error)?;
+    }
 }
 
 /// Recover local refusal details without losing them through error wrappers.
 pub fn packet_rejection(error: &anyhow::Error) -> Option<PacketRejection> {
-    find_packet_rejection(Some(error.as_ref()))
+    find_cause::<PacketRejection>(error.as_ref()).copied()
+}
+
+/// Recover a typed packet rejection retained inside an I/O error chain.
+pub fn io_packet_rejection(error: &io::Error) -> Option<PacketRejection> {
+    find_cause::<PacketRejection>(error).copied()
 }
 
 /// Whether an error contains a terminal, health-neutral local refusal.
@@ -60,6 +71,64 @@ pub fn is_packet_rejection(error: &anyhow::Error) -> bool {
 const EMSGSIZE_OS_CODE: i32 = libc::EMSGSIZE;
 #[cfg(windows)]
 const EMSGSIZE_OS_CODE: i32 = 10040; // WSAEMSGSIZE
+
+#[cfg(unix)]
+const ENOBUFS_OS_CODE: i32 = libc::ENOBUFS;
+#[cfg(windows)]
+const ENOBUFS_OS_CODE: i32 = 10055; // WSAENOBUFS
+
+/// Coarse classification for packet-send failures shared with the control plane.
+///
+/// Congestion is deliberately separate from a dead tunnel: dropping one UDP
+/// packet under backpressure must not demote an otherwise live outbound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PacketErrorClass {
+    Congestion,
+    Rejected,
+    ConnectionDead,
+    Other,
+}
+
+/// Classify an error returned by a [`honk_adapter::PacketTransport`] operation.
+pub fn packet_error_class(error: &io::Error) -> PacketErrorClass {
+    if io_packet_rejection(error).is_some() {
+        return PacketErrorClass::Rejected;
+    }
+    if matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    ) || error.raw_os_error() == Some(ENOBUFS_OS_CODE)
+    {
+        return PacketErrorClass::Congestion;
+    }
+
+    if let Some(quic_error) = find_cause::<quinn::SendDatagramError>(error) {
+        return match quic_error {
+            quinn::SendDatagramError::ConnectionLost(_) => PacketErrorClass::ConnectionDead,
+            quinn::SendDatagramError::TooLarge => PacketErrorClass::Congestion,
+            quinn::SendDatagramError::UnsupportedByPeer | quinn::SendDatagramError::Disabled => {
+                PacketErrorClass::Other
+            }
+        };
+    }
+
+    if matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::AddrNotAvailable
+    ) {
+        PacketErrorClass::ConnectionDead
+    } else {
+        PacketErrorClass::Other
+    }
+}
 
 /// A datagram the native UDP send refuses as too large is a local size refusal
 /// that must not end a shared association or demote the node.
@@ -74,26 +143,9 @@ pub fn send_size_refusal(error: io::Error) -> io::Error {
 /// Wrap a proxy-owned QUIC `ConnectionError` inside an `io::Error` in
 /// [`NodeFailure`] if it is not already marked as one.
 pub fn quic_carrier_io_error(error: io::Error) -> io::Error {
-    fn has_cause<T: std::error::Error + 'static>(
-        mut error: &(dyn std::error::Error + 'static),
-    ) -> bool {
-        loop {
-            if error.is::<T>() {
-                return true;
-            }
-            if let Some(io_err) = error.downcast_ref::<io::Error>()
-                && let Some(source) = io_err.get_ref()
-            {
-                error = source;
-                continue;
-            }
-            let Some(source) = error.source() else {
-                return false;
-            };
-            error = source;
-        }
-    }
-    if !has_cause::<NodeFailure>(&error) && has_cause::<quinn::ConnectionError>(&error) {
+    if find_cause::<NodeFailure>(&error).is_none()
+        && find_cause::<quinn::ConnectionError>(&error).is_some()
+    {
         io::Error::new(error.kind(), NodeFailure(error.into()))
     } else {
         error
@@ -166,5 +218,29 @@ mod tests {
         let err = anyhow::Error::new(h2_err).context("DoH handshake");
         assert_eq!(packet_rejection(&err), Some(PacketRejection::Cancelled));
         assert!(is_packet_rejection(&err));
+    }
+
+    #[test]
+    fn packet_error_class_distinguishes_rejection_congestion_and_dead() {
+        assert_eq!(
+            packet_error_class(&PacketRejection::InvalidSize.into()),
+            PacketErrorClass::Rejected
+        );
+        assert_eq!(
+            packet_error_class(&io::Error::from(io::ErrorKind::WouldBlock)),
+            PacketErrorClass::Congestion
+        );
+        assert_eq!(
+            packet_error_class(&io::Error::from_raw_os_error(ENOBUFS_OS_CODE)),
+            PacketErrorClass::Congestion
+        );
+        assert_eq!(
+            packet_error_class(&io::Error::from(io::ErrorKind::BrokenPipe)),
+            PacketErrorClass::ConnectionDead
+        );
+        assert_eq!(
+            packet_error_class(&io::Error::other("opaque")),
+            PacketErrorClass::Other
+        );
     }
 }

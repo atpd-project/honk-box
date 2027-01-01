@@ -2188,6 +2188,8 @@ dependencies = [
  "honk-adapter",
  "honk-config",
  "honk-outbound",
+ "honk-proto-hysteria2",
+ "honk-proto-snell",
  "honk-proto-trusttunnel",
  "honk-transport",
  "honk-tsubasa",

@@ -3,14 +3,12 @@
 
 #[cfg(feature = "quic")]
 mod enabled;
-#[cfg(feature = "quic")]
-pub use enabled::{Hy2UdpTransport, Hysteria2Handler, codec};
 #[cfg(all(feature = "quic", windows))]
-pub(crate) use enabled::{ReadDefer, is_tcp_stream};
+pub(crate) use enabled::ReadDefer;
+#[cfg(feature = "quic")]
+pub use enabled::{Hy2UdpTransport, Hysteria2Handler};
 
 #[cfg(not(feature = "quic"))]
 mod disabled;
-#[cfg(all(not(feature = "quic"), windows))]
-pub(crate) use disabled::is_tcp_stream;
 #[cfg(not(feature = "quic"))]
 pub use disabled::{Hy2UdpTransport, Hysteria2Handler};

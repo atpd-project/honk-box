@@ -97,54 +97,6 @@ use std::time::Duration;
 /// zero-copy `splice(2)` datapath.
 pub use honk_adapter::{AsyncReadWrite, RuntimeOwnedIo, SpliceGuard};
 
-/// Returns `true` when `stream` is a plain-TCP VLESS wrapper that can unwrap
-/// into a raw [`tokio::net::TcpStream`] once its request/response header
-/// exchange completes.
-pub fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
-    vless::is_plain_vless_tcp(stream)
-}
-
-/// Runtime that should run the relay of `stream`, when it is not the caller's.
-///
-/// Windows QUIC streams (Hysteria2, TUIC) relay on [`crate::quic::quic_thread`]
-/// beside their QUIC connection driver.
-pub fn relay_runtime(stream: &dyn AsyncReadWrite) -> Option<tokio::runtime::Handle> {
-    #[cfg(windows)]
-    if hysteria2::is_tcp_stream(stream) || tuic::is_tcp_stream(stream) {
-        return Some(crate::quic::quic_thread().clone());
-    }
-    let _ = stream;
-    None
-}
-
-/// Unwraps a raw or handshake-completed plain-TCP stream into a
-/// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
-pub fn try_unwrap_plain_tcp(
-    stream: Box<dyn AsyncReadWrite>,
-) -> Result<(tokio::net::TcpStream, Option<SpliceGuard>), Box<dyn AsyncReadWrite>> {
-    if (*stream).as_any().is::<tokio::net::TcpStream>() {
-        let tcp = *stream
-            .into_any()
-            .downcast::<tokio::net::TcpStream>()
-            .expect("checked TcpStream");
-        return Ok((tcp, None));
-    }
-    if (*stream)
-        .as_any()
-        .is::<honk_transport::transport_quality::tcp::ObservedTcp>()
-    {
-        let observed = *stream
-            .into_any()
-            .downcast::<honk_transport::transport_quality::tcp::ObservedTcp>()
-            .expect("checked ObservedTcp");
-        return match observed.try_into_tcp() {
-            Ok(tcp) => Ok((tcp, None)),
-            Err(observed) => Err(observed),
-        };
-    }
-    vless::try_unwrap_plain_vless_tcp(stream)
-}
-
 pub use honk_transport::ProxyStream;
 
 #[cfg(all(test, feature = "flow_observation"))]

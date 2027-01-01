@@ -15,7 +15,6 @@ use crate::proxy::AsyncReadWrite;
 
 pub(super) use direct_io::DirectIo;
 pub(super) use header::ResponseHeaderStrip;
-pub(crate) use header::{is_plain_vless_tcp, try_unwrap_plain_vless_tcp};
 pub use splice::VisionSplice;
 pub(super) use vision::VisionStream;
 use vision::vision_request;
@@ -53,4 +52,42 @@ where
         ResponseHeaderStrip::new(inner),
         uuid,
     )))
+}
+
+/// Completes a plain-TCP VLESS request wrapped in [`honk_transport::stream::DeferredPlainTcp`]
+/// so relay code can unwrap the underlying `TcpStream` once the response header
+/// has been stripped.
+pub(super) async fn start_plain_tcp(
+    mut inner: honk_transport::transport_quality::tcp::ObservedTcp,
+    header: &[u8],
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    defer_header: bool,
+) -> io::Result<Box<dyn AsyncReadWrite>> {
+    match permit {
+        Some(permit) => {
+            let mut inner = crate::proxy::RuntimeOwnedIo::new(inner, permit);
+            let strip = if defer_header {
+                ResponseHeaderStrip::with_request_header(inner, header.to_vec())
+            } else {
+                inner.write_all(header).await?;
+                inner.flush().await?;
+                ResponseHeaderStrip::new(inner)
+            };
+            Ok(Box::new(honk_transport::stream::DeferredPlainTcp::new(
+                strip,
+            )))
+        }
+        None => {
+            let strip = if defer_header {
+                ResponseHeaderStrip::with_request_header(inner, header.to_vec())
+            } else {
+                inner.write_all(header).await?;
+                inner.flush().await?;
+                ResponseHeaderStrip::new(inner)
+            };
+            Ok(Box::new(honk_transport::stream::DeferredPlainTcp::new(
+                strip,
+            )))
+        }
+    }
 }

@@ -10,15 +10,13 @@ use std::time::{Duration, Instant};
 
 use honk_adapter::{PacketTransport, constant_time_eq, normalize_ip};
 use honk_config::inbound::{InboundUser, SnellInboundConfig};
-use honk_outbound::proxy::snell::protocol::{
+use honk_proto_snell::protocol::{
     COMMAND_CONNECT, COMMAND_CONNECT_V2, COMMAND_UDP, COMMAND_UDP_FORWARD, HEADER_VERSION,
     RESPONSE_ERROR, RESPONSE_PONG, RESPONSE_TUNNEL, is_zero_chunk,
 };
-use honk_outbound::proxy::snell::quic_proxy::{decode_quic_proxy_init, is_quic_looking};
-use honk_outbound::proxy::snell::v4::{MAX_PAYLOAD_LENGTH as V4_MAX_PAYLOAD, V4Conn};
-use honk_outbound::proxy::snell::v6::{
-    MAX_RECORD_PAYLOAD as V6_MAX_PAYLOAD, SnellV6Mode, V6Codec, V6Conn,
-};
+use honk_proto_snell::quic_proxy::{decode_quic_proxy_init, is_quic_looking};
+use honk_proto_snell::v4::{MAX_PAYLOAD_LENGTH as V4_MAX_PAYLOAD, V4Conn};
+use honk_proto_snell::v6::{MAX_RECORD_PAYLOAD as V6_MAX_PAYLOAD, SnellV6Mode, V6Codec, V6Conn};
 use honk_transport::tasks::AbortOnDrop;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::UdpSocket;
@@ -854,8 +852,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use honk_adapter::AsyncReadWrite;
-    use honk_outbound::proxy::snell::protocol::{Snell, write_udp_header_with_user};
-    use honk_outbound::proxy::snell::quic_proxy::encode_quic_proxy_init;
+    use honk_proto_snell::protocol::{Snell, write_udp_header_with_user};
+    use honk_proto_snell::quic_proxy::encode_quic_proxy_init;
     use std::sync::Mutex as StdMutex;
 
     #[derive(Debug)]

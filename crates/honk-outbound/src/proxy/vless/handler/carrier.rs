@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpStream;
 
-use super::stream::start;
+use super::stream::{start, start_plain_tcp};
 use super::{CMD_TCP, VLessHandler};
 use crate::proxy::{AsyncReadWrite, ProxyStream, TunnelDialOptions, TunnelUnsupported};
 
@@ -94,7 +94,7 @@ impl VLessHandler {
                         .await?
                     }
                     crate::proxy::transport::MaybeFastTls::Plain(plain) => {
-                        start_maybe_owned(*plain, &header, permit, defer_header).await?
+                        start_plain_tcp(*plain, &header, permit, defer_header).await?
                     }
                 },
             );

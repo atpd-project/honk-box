@@ -260,7 +260,7 @@ async fn serve_h3_connection(
                 return;
             }
 
-            match honk_outbound::proxy::try_unwrap_plain_tcp(outbound) {
+            match honk_transport::stream::try_unwrap_plain_tcp(outbound) {
                 Ok((tcp, _guard)) => {
                     let (out_read, out_write) = tcp.into_split();
                     relay_h3_direct_quinn(send, recv, out_read, out_write, stream_shutdown).await;

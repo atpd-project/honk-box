@@ -16,11 +16,6 @@ fn hysteria2_disabled_error() -> anyhow::Error {
     anyhow::anyhow!("quic is not included in this build, rebuild with --features quic")
 }
 
-#[cfg(windows)]
-pub(crate) fn is_tcp_stream(_stream: &dyn crate::proxy::AsyncReadWrite) -> bool {
-    false
-}
-
 #[derive(Debug)]
 pub struct Hy2UdpTransport {
     target: SocketAddr,
