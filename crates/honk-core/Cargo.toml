@@ -15,6 +15,7 @@ honk-config.workspace = true
 honk-dns = { workspace = true, features = ["native_api"] }
 honk-ebpf-common.workspace = true
 honk-group = { workspace = true, features = ["flow_observation", "owned_tasks"] }
+honk-observe = { workspace = true, features = ["native_api"] }
 honk-outbound = { workspace = true, default-features = false, features = ["flow_observation", "owned_tasks"] }
 honk-platform.workspace = true
 honk-provider = { workspace = true, features = ["native_api"] }
@@ -103,7 +104,7 @@ reload_bench = []
 reload_alloc_bench = ["reload_bench"]
 reload_bench_counters = ["reload_bench", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/reload_bench_counters"]
 # Expose narrow ControlPlane test hooks for sibling integration tests (no global allocator).
-test_support = ["honk-dns/test_support", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/test_support", "honk-provider/test_support"]
+test_support = ["honk-dns/test_support", "honk-observe/test_support", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/test_support", "honk-provider/test_support"]
 
 [dev-dependencies]
 honk-dns = { workspace = true, features = ["test_support"] }

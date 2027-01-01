@@ -2,16 +2,10 @@
 //! uninhabited or zero-sized types keep fields free and every hook folds away,
 //! so engine call sites need no feature gates.
 
-#[path = "vocab.rs"]
-#[allow(
-    dead_code,
-    reason = "only the variants engine call sites name are built"
-)]
-pub mod vocab;
+pub use honk_observe::vocab;
 
 #[cfg(feature = "inspect")]
-#[path = "rules.rs"]
-pub mod rules;
+pub use honk_observe::rules;
 
 #[derive(Clone, Default)]
 pub struct DnsObserver;
