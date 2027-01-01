@@ -2147,6 +2147,7 @@ dependencies = [
  "criterion",
  "futures-util",
  "h2",
+ "honk-adapter",
  "honk-config",
  "honk-outbound",
  "honk-transport",

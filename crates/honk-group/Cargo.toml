@@ -7,6 +7,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+honk-adapter.workspace = true
 honk-config.workspace = true
 honk-outbound = { workspace = true, default-features = false }
 honk-transport.workspace = true
@@ -22,6 +23,7 @@ parking_lot.workspace = true
 quinn.workspace = true
 rand.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -35,7 +37,6 @@ boring.workspace = true
 jiff.workspace = true
 criterion = { version = "0.8", features = ["async_tokio", "html_reports"] }
 rcgen.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 stats_alloc = "0.1.10"

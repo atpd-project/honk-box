@@ -1,5 +1,9 @@
 use super::*;
+use honk_config::group::{Group, GroupPolicy};
 use honk_config::{Config, node::Node};
+use honk_group::group::catalog::{member_id, selection};
+use honk_group::group::{GroupManager, SelectionNetwork};
+use serde_json::Value;
 use uuid::Uuid;
 
 pub(crate) fn fixture() -> Config {
@@ -68,7 +72,7 @@ fn cold_nested_selection_keeps_member_without_inventing_leaf() {
         &manager,
         manager.group("parent").unwrap(),
         SelectionNetwork::Tcp,
-        &identity,
+        &identity.groups,
     );
     assert_eq!(value["member_id"], identity.groups["child"]);
     assert_eq!(value["resolved_leaf_node_id"], Value::Null);
@@ -103,7 +107,7 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
     assert_eq!(
         probes
             .iter()
-            .map(|(member, _)| member_id(*member, &identity).unwrap())
+            .map(|(member, _)| member_id(*member, &identity.groups).unwrap())
             .collect::<Vec<_>>(),
         vec![
             nodes[0].id.to_string(),
@@ -130,7 +134,7 @@ fn native_probe_context_keeps_exact_members_without_expanding_probe_set() {
     assert_eq!(
         probes
             .iter()
-            .map(|(member, _)| member_id(*member, &identity).unwrap())
+            .map(|(member, _)| member_id(*member, &identity.groups).unwrap())
             .collect::<Vec<_>>(),
         vec![nodes[0].id.to_string(), nodes[1].id.to_string()]
     );
@@ -147,7 +151,7 @@ fn manual_selector_reports_runtime_selection_source() {
         &manager,
         manager.group("child").unwrap(),
         SelectionNetwork::Tcp,
-        &identity,
+        &identity.groups,
     );
     assert_eq!(value["member_id"], nodes[1].id.to_string());
     assert_eq!(value["source"], "runtime");

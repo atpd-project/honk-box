@@ -9,6 +9,7 @@ pub mod contracts;
 pub mod dns_stats;
 pub mod outbound;
 pub mod redact;
+pub mod selection;
 pub mod transport;
 pub use contracts::{
     AtomicModeProvider, CacheStoreError, ControlError, DatapathCapability,

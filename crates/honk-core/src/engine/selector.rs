@@ -160,9 +160,9 @@ impl super::EngineCore {
         .map_err(selection_error)?;
         let revision = update.revision;
         let selection = match (&member, &native) {
-            (None, Some(obs)) => Some(crate::observe::catalog::runtime_selection(
+            (None, Some(obs)) => Some(honk_group::group::catalog::runtime_selection(
                 &manager,
-                &obs.catalog.snapshot(),
+                &obs.catalog.snapshot().groups,
                 &name,
             )),
             _ => None,

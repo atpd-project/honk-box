@@ -1,4 +1,4 @@
-//! Flow-producer helpers that map `honk-group` selection observations onto
+//! Flow-producer helpers that map group selection observations onto
 //! [`honk_observe::flows::record::Selection`].
 
 use honk_transport::flow_observation::{FlowEvent, FlowObserver, GapReason};
@@ -7,19 +7,19 @@ pub use honk_observe::flows::producer::{bounded, captured_selection};
 
 use super::MAX_RULE_VALUES;
 
-pub fn ip_family(version: honk_group::alive::IpVersion) -> &'static str {
+pub fn ip_family(version: honk_config::types::IpVersion) -> &'static str {
     match version {
-        honk_group::alive::IpVersion::V4 => "ipv4",
-        honk_group::alive::IpVersion::V6 => "ipv6",
+        honk_config::types::IpVersion::V4 => "ipv4",
+        honk_config::types::IpVersion::V6 => "ipv6",
     }
 }
 
 pub fn map_selection_observation(
-    observation: &honk_group::group::observation::SelectionObservation,
+    observation: &honk_adapter::selection::SelectionObservation,
     catalog: &crate::observe::catalog::CatalogIdentity,
     observer: &FlowObserver,
 ) -> Vec<super::record::Selection> {
-    use honk_group::group::observation::ObservedMember;
+    use honk_adapter::selection::ObservedMember;
     fn member(
         value: &ObservedMember,
         catalog: &crate::observe::catalog::CatalogIdentity,

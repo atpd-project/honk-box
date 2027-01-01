@@ -1,7 +1,9 @@
 use std::future::Future;
 
-use honk_group::alive::{IpVersion, RouteHealthRevision};
-use honk_group::group::{DialKey, ExitCollapse, GroupManager, OwnedTarget, ScoreOutcome};
+use honk_config::route::{DialKey, ExitCollapse};
+use honk_config::types::IpVersion;
+use honk_group::alive::RouteHealthRevision;
+use honk_group::group::{GroupManager, OwnedTarget, ScoreOutcome};
 use honk_transport::error::{DialFailureScope, dial_failure_scope};
 
 /// A DNS query can redial the same path in both its transport and address retry.

@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use honk_config::route::{DialKey, ExitCollapse};
 use honk_config::types::DnsProtocol;
-use honk_group::group::{DialKey, ExitCollapse, OwnedTarget, ScoreBusinessGuard};
+use honk_group::group::{OwnedTarget, ScoreBusinessGuard};
 
 use super::UpstreamPool;
 use super::entries::UpstreamEntry;

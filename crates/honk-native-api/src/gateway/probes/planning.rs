@@ -1,7 +1,7 @@
 use super::*;
 use honk_config::group::GroupPolicy;
 use honk_dns::PinnedNameResolver;
-use honk_dns::observe::catalog::member_id;
+use honk_group::group::catalog::member_id;
 use honk_outbound::runtime::PinnedServers;
 
 pub(super) struct Specification {
@@ -155,7 +155,7 @@ fn plan(
                 let mut members = Vec::new();
                 for member in manager.group_members(group) {
                     if let Some(Members::Ids(ids)) = &request.members {
-                        let id = member_id(member, &identity).ok_or_else(not_found)?;
+                        let id = member_id(member, &identity.groups).ok_or_else(not_found)?;
                         if !ids.contains(&id) {
                             continue;
                         }
@@ -212,7 +212,7 @@ fn plan(
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut unique: HashMap<(Uuid, Transport, Family), usize> = HashMap::new();
     for member in members {
-        let member_id = member_id(member, &identity).ok_or_else(not_found)?;
+        let member_id = member_id(member, &identity.groups).ok_or_else(not_found)?;
         if let GroupMember::Node(node) = member {
             if request.kind == Kind::TcpConnect && (group.is_none() || node.has_raw_address()) {
                 tcp_connect_target(node)?;
@@ -433,7 +433,7 @@ pub(super) fn selections(
     let pick = |network| {
         group
             .and_then(|name| manager.peek_selection(name, network))
-            .and_then(|selection| member_id(selection.member, identity))
+            .and_then(|selection| member_id(selection.member, &identity.groups))
     };
     TransportMap {
         tcp: pick(SelectionNetwork::Tcp),

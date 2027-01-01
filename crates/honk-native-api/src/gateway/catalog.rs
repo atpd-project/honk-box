@@ -26,7 +26,7 @@ use honk_group::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use honk_dns::observe::catalog::{member_id, selection};
+use honk_group::group::catalog::{member_id, selection};
 use honk_observe::{
     catalog::{CatalogIdentity, check_url, interrupt_connections, tolerance},
     timestamp,
@@ -447,8 +447,8 @@ fn group_value(
     alive: &AliveDialerSet,
     full: bool,
 ) -> Value {
-    let tcp = selection(manager, group, SelectionNetwork::Tcp, identity);
-    let udp = selection(manager, group, SelectionNetwork::Udp, identity);
+    let tcp = selection(manager, group, SelectionNetwork::Tcp, &identity.groups);
+    let udp = selection(manager, group, SelectionNetwork::Udp, &identity.groups);
     let mut result = json!({
         "id": identity.groups[&group.name], "name": group.name, "icon": group.icon,
         "config_revision": identity.revision,
@@ -463,7 +463,7 @@ fn group_value(
     let members: Vec<_> = manager
         .group_members(&group.name)
         .filter_map(|member| {
-            let id = member_id(member, identity)?;
+            let id = member_id(member, &identity.groups)?;
             let (name, kind) = match member {
                 GroupMember::Node(node) => (&node.name, "node"),
                 GroupMember::Group(group) => (&group.name, "group"),

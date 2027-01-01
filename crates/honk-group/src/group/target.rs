@@ -4,7 +4,7 @@
 
 use honk_config::config::{Config, DIRECT_NODE_ID};
 use honk_config::node::Node;
-use honk_config::route::Route;
+use honk_config::route::{DialKey, ExitCollapse, Route};
 use honk_config::types::NodeProtocol;
 use uuid::Uuid;
 
@@ -36,15 +36,6 @@ impl<'a> Target<'a> {
             ExitCollapse::Direct
         }
     }
-}
-
-/// A single physical exit still has a distinct route-health role even when it is the selected leaf.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
-pub enum ExitCollapse {
-    #[default]
-    None,
-    Member,
-    Direct,
 }
 
 /// A target captured with the selection that produced it, so dials and
@@ -200,55 +191,6 @@ impl OwnedTarget {
             }
             (DialFailureScope::Hop(hop), Some(route)) => route.hops().get(hop).copied(),
             (DialFailureScope::Unattributed, Some(_)) => None,
-        }
-    }
-}
-
-/// Identity of a dial within one plan: a node dialed as itself and the same
-/// node as a route's leaf are different entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DialKey {
-    Node(Uuid),
-    Route(Route),
-}
-
-impl DialKey {
-    /// Every node the dial goes through, entry first.
-    pub fn hops(&self) -> &[Uuid] {
-        match self {
-            Self::Node(id) => std::slice::from_ref(id),
-            Self::Route(route) => route.hops(),
-        }
-    }
-
-    pub fn success_owner(&self) -> Uuid {
-        match self {
-            Self::Node(id) => *id,
-            Self::Route(route) => route.exit(),
-        }
-    }
-
-    /// In addition to the exit, a response proves the logical chain leaf and distinct inner exits.
-    pub fn proven(&self) -> impl Iterator<Item = Uuid> + '_ {
-        let exit = self.success_owner();
-        let (leaf, inner) = match self {
-            Self::Route(route) => {
-                let last = route.hops().len() - 1;
-                let leaf = (route.leaf_hops() != 0 && route.leaf() != exit).then_some(route.leaf());
-                (leaf, &route.hops()[route.leaf_hops().min(last)..last])
-            }
-            Self::Node(_) => (None, &[][..]),
-        };
-        leaf.into_iter()
-            .chain(inner.iter().enumerate().filter_map(move |(index, &id)| {
-                (id != exit && Some(id) != leaf && !inner[..index].contains(&id)).then_some(id)
-            }))
-    }
-
-    pub(super) fn of(node: &Node, route: Option<&Route>) -> Self {
-        match route {
-            Some(route) => Self::Route(*route),
-            None => Self::Node(node.id),
         }
     }
 }
