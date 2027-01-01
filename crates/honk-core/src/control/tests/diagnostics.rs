@@ -421,6 +421,48 @@ async fn c14_equal_reload_replaces_provenance_without_new_generation() {
 }
 
 #[tokio::test]
+async fn a_degraded_component_keeps_unchanged_reloads_off_the_noop_path() {
+    let (config, buckets) = provider_config();
+    let provider = config.subscriptions[0].clone();
+    let node = config.nodes().next().unwrap().clone();
+    let cp = fixture(config.clone(), buckets.clone()).await;
+    assert!(cp.reload_runtime_config(config, buckets.clone()).await);
+    let reload = || async {
+        let before = snapshot(&cp).await.generation;
+        let config = cp.core.state.config.read().await.as_ref().clone();
+        assert!(cp.reload_runtime_config(config, buckets.clone()).await);
+        snapshot(&cp).await.generation != before
+    };
+    let merge = || async {
+        let before = snapshot(&cp).await.generation;
+        let nodes = vec![node.clone()];
+        assert!(
+            refresh(&cp, &provider, nodes, Vec::new(), false)
+                .await
+                .unwrap()
+        );
+        snapshot(&cp).await.generation != before
+    };
+    assert!(!reload().await);
+    assert!(!merge().await);
+
+    let runtime = crate::box_runtime::degraded_runtime();
+    cp.core.attach_box_runtime(&runtime);
+    assert!(
+        reload().await,
+        "the full reload skipped a degraded component"
+    );
+    assert!(
+        merge().await,
+        "the subscription merge skipped a degraded component"
+    );
+
+    drop(runtime);
+    assert!(!reload().await);
+    assert!(!merge().await);
+}
+
+#[tokio::test]
 async fn c14_provider_refresh_replaces_only_its_bucket() {
     let (config, buckets) = provider_config();
     let provider = config.subscriptions[0].clone();

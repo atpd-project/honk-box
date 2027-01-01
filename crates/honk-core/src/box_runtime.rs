@@ -731,6 +731,46 @@ impl honk_service::ssmapi::SsmServerRegistry for InboundSsmRegistry {
     }
 }
 
+/// A runtime whose one component never heals its delayed-bind degradation.
+#[cfg(test)]
+pub(crate) fn degraded_runtime() -> Arc<BoxRuntime> {
+    struct Degraded;
+
+    #[async_trait::async_trait]
+    impl Lifecycle for Degraded {
+        fn name(&self) -> &str {
+            "degraded"
+        }
+        async fn start(&self, _: StartStage) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn close(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn as_reloadable(&self) -> Option<&dyn Reloadable> {
+            Some(self)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Reloadable for Degraded {
+        async fn prepare_reload(
+            &self,
+            _: &Config,
+            _: &Config,
+        ) -> anyhow::Result<Option<Box<dyn PreparedReload>>> {
+            Ok(None)
+        }
+        fn has_reload_degradation(&self) -> bool {
+            true
+        }
+    }
+
+    let mut runtime = BoxRuntime::new();
+    runtime.register_component(Arc::new(Degraded));
+    Arc::new(runtime)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
