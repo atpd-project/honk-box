@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use super::idle_pool::IdleStream;
-use super::retry::exchange_with_route_retry;
-use super::{DialContext, IdlePoolState, RouteExchange, close_idle_pool, idle_pool_exchange};
+use super::retry::exchange_with_retry;
+use super::{DialContext, IdlePoolState, close_idle_pool, idle_pool_exchange};
+use honk_adapter::{DnsAttempt, DnsProgress};
 use parking_lot::Mutex;
 
 /// Direct or proxied pooled TCP stream.
@@ -29,28 +30,26 @@ impl TcpPool {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
+        attempt: Option<Box<dyn DnsAttempt>>,
     ) -> anyhow::Result<Vec<u8>> {
-        self.exchange_routed(raw_query, feedback, None).await
+        self.exchange_routed(raw_query, attempt, false).await
     }
 
     pub async fn exchange_routed(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
-        route: Option<RouteExchange<'_>>,
+        attempt: Option<Box<dyn DnsAttempt>>,
+        routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
-        let routed = route.is_some();
-        exchange_with_route_retry(
+        exchange_with_retry(
             "TCP DNS",
             raw_query,
-            |reporter| async move {
-                self.exchange_once(raw_query, reporter.as_ref(), routed)
+            |progress| async move {
+                self.exchange_once(raw_query, progress.as_deref(), routed)
                     .await
             },
             |_| async {},
-            feedback,
-            route,
+            attempt,
         )
         .await
     }
@@ -58,7 +57,7 @@ impl TcpPool {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_group::group::ScoreReporter>,
+        progress: Option<&dyn DnsProgress>,
         routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
         idle_pool_exchange(
@@ -67,7 +66,7 @@ impl TcpPool {
             || self.dial_new(),
             raw_query,
             self.dial.query_timeout,
-            reporter,
+            progress,
             routed,
         )
         .await

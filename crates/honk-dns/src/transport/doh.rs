@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h2::client::{SendRequest, handshake};
+use honk_adapter::{DnsAttempt, DnsProgress};
 use honk_transport::SharedError;
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -21,10 +22,10 @@ use super::doh_message::DeterministicResponse;
 use super::framing::force_dns_id_zero;
 use super::lifecycle::{LifecycleSlot, SessionFailure, SessionObservation};
 use super::owned_task::OwnedTask;
-use super::retry::exchange_with_route_retry;
+use super::retry::exchange_with_retry;
 use super::{
-    DialContext, DnsMessageBody, RouteExchange, build_doh_request, check_doh_status,
-    doh_content_length, finish_doh_response,
+    DialContext, DnsMessageBody, build_doh_request, check_doh_status, doh_content_length,
+    finish_doh_response,
 };
 use honk_transport::tls::TlsConnector;
 
@@ -80,23 +81,22 @@ impl DohClient {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
+        attempt: Option<Box<dyn DnsAttempt>>,
     ) -> anyhow::Result<Vec<u8>> {
-        self.exchange_routed(raw_query, feedback, None).await
+        self.exchange_routed(raw_query, attempt, false).await
     }
 
     pub async fn exchange_routed(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
-        route: Option<RouteExchange<'_>>,
+        attempt: Option<Box<dyn DnsAttempt>>,
+        routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
-        let routed = route.is_some();
-        exchange_with_route_retry(
+        exchange_with_retry(
             "DoH",
             raw_query,
-            |reporter| async move {
-                self.exchange_once(raw_query, reporter.as_ref(), routed)
+            |progress| async move {
+                self.exchange_once(raw_query, progress.as_deref(), routed)
                     .await
             },
             |error| {
@@ -107,8 +107,7 @@ impl DohClient {
                     }
                 }
             },
-            feedback,
-            route,
+            attempt,
         )
         .await
     }
@@ -116,12 +115,12 @@ impl DohClient {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_group::group::ScoreReporter>,
+        progress: Option<&dyn DnsProgress>,
         routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
         let (session, mut sender) = self.get_sender(routed).await?;
-        if let Some(reporter) = reporter {
-            reporter.setup_succeeded();
+        if let Some(progress) = progress {
+            progress.setup_succeeded();
         }
 
         tokio::time::timeout(self.dial.query_timeout, async {
@@ -140,8 +139,8 @@ impl DohClient {
                     .send_data(Bytes::from(wire), true)
                     .map_err(|error| session.h2_error("DoH send_data", error))?;
             }
-            if let Some(reporter) = reporter {
-                reporter.tx(raw_query.len() as u64);
+            if let Some(progress) = progress {
+                progress.tx(raw_query.len() as u64);
             }
 
             let response = response_fut
@@ -168,11 +167,11 @@ impl DohClient {
                 .into());
             }
             let response = finish_doh_response("DoH", body, orig_id)?;
-            if let Some(reporter) = reporter
+            if let Some(progress) = progress
                 && super::is_valid_response(raw_query, &response)
             {
-                reporter.first_response();
-                reporter.rx(response.len() as u64);
+                progress.first_response();
+                progress.rx(response.len() as u64);
             }
             Ok::<_, anyhow::Error>(response)
         })

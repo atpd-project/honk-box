@@ -111,7 +111,18 @@ fn selection_context(
     // DoH3 run QUIC over the leaf's packet transport.
     let (network, probe_domain) = match protocol {
         DnsProtocol::Quic | DnsProtocol::H3 => (SelectionNetwork::Udp, ProbeDomain::DataUdp),
-        _ => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
+        DnsProtocol::Udp
+        | DnsProtocol::Tcp
+        | DnsProtocol::Tls
+        | DnsProtocol::Https
+        | DnsProtocol::Tailscale
+        | DnsProtocol::Local
+        | DnsProtocol::Resolved
+        | DnsProtocol::Dhcp
+        | DnsProtocol::Mdns
+        | DnsProtocol::Group
+        | DnsProtocol::Hosts
+        | DnsProtocol::Rcode => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
     };
     let family = if target.is_ipv4() {
         IpVersion::V4
@@ -154,9 +165,6 @@ impl DnsPathEvidence for Evidence {
                 let mut context = feedback.context().clone();
                 context.network = SelectionNetwork::Tcp;
                 context.probe_domain = ProbeDomain::Tcp;
-                if let Some(health) = &self.health {
-                    context.health_family = health.family;
-                }
                 Some(feedback.clone().with_context(context)?)
             }
             (feedback, _) => feedback.clone(),
@@ -186,6 +194,17 @@ impl Evidence {
             DnsExchange::Invalid if self.attributes_path() => ScoreOutcome::RouteFailure,
             DnsExchange::Invalid => ScoreOutcome::Other,
             DnsExchange::Failed(error) => self.score_failure(error),
+        }
+    }
+
+    /// No packet chain was dialed yet, so unlike [`Self::score_failure`] this
+    /// does not debit one.
+    fn setup_outcome(&self, error: &anyhow::Error) -> ScoreOutcome {
+        let outcome = ScoreOutcome::from_error(error);
+        if self.target.uses_route_evidence() {
+            self.target.score_failure(outcome, error.as_ref())
+        } else {
+            outcome
         }
     }
 
@@ -256,13 +275,7 @@ impl DnsAttempt for Attempt {
 
     fn setup_failed(self: Box<Self>, error: &anyhow::Error) {
         if let Some(business) = self.business {
-            let outcome = ScoreOutcome::from_error(error);
-            let target = &self.evidence.target;
-            business.finish(if target.uses_route_evidence() {
-                target.score_failure(outcome, error.as_ref())
-            } else {
-                outcome
-            });
+            business.finish(self.evidence.setup_outcome(error));
         }
     }
 

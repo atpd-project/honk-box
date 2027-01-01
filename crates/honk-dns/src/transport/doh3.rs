@@ -10,17 +10,18 @@ use std::time::Duration;
 use bytes::{Buf, Bytes};
 use h3::client::SendRequest;
 use h3_quinn::Connection as H3QuinnConnection;
+use honk_adapter::{DnsAttempt, DnsProgress};
 use quinn::ClientConfig;
 use tokio::sync::Mutex;
 use tracing::debug;
 
+use super::DialContext;
 #[cfg(feature = "quic")]
 use super::dns_quic_config;
 use super::framing::force_dns_id_zero;
 use super::lifecycle::{LifecycleSlot, SessionFailure, SessionObservation};
 use super::owned_task::OwnedTask;
 use super::quic::{QuicEndpoint, with_packet_cause};
-use super::{DialContext, RouteExchange};
 use super::{
     DnsMessageBody, SharedQuicEndpoint, build_doh_request, check_doh_status, doh_content_length,
     finish_doh_response, quic_connect_endpoint,
@@ -110,21 +111,12 @@ impl Doh3Client {
     pub async fn exchange(
         self: &Arc<Self>,
         raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
+        attempt: Option<Box<dyn DnsAttempt>>,
     ) -> anyhow::Result<Vec<u8>> {
-        self.exchange_routed(raw_query, feedback, None).await
-    }
-
-    pub async fn exchange_routed(
-        self: &Arc<Self>,
-        raw_query: &[u8],
-        feedback: Option<honk_group::group::ScoreBusinessGuard>,
-        route: Option<RouteExchange<'_>>,
-    ) -> anyhow::Result<Vec<u8>> {
-        super::retry::exchange_with_route_retry(
+        super::retry::exchange_with_retry(
             "DoH3",
             raw_query,
-            |reporter| async move { self.exchange_once(raw_query, reporter.as_ref()).await },
+            |progress| async move { self.exchange_once(raw_query, progress.as_deref()).await },
             |error| {
                 let session = SessionFailure::<H3Session>::session(error);
                 async move {
@@ -133,8 +125,7 @@ impl Doh3Client {
                     }
                 }
             },
-            feedback,
-            route,
+            attempt,
         )
         .await
     }
@@ -142,11 +133,11 @@ impl Doh3Client {
     async fn exchange_once(
         &self,
         raw_query: &[u8],
-        reporter: Option<&honk_group::group::ScoreReporter>,
+        progress: Option<&dyn DnsProgress>,
     ) -> anyhow::Result<Vec<u8>> {
         let (session, mut sender) = self.get_sender().await?;
-        if let Some(reporter) = reporter {
-            reporter.setup_succeeded();
+        if let Some(progress) = progress {
+            progress.setup_succeeded();
         }
 
         tokio::time::timeout(self.dial.query_timeout, async {
@@ -169,8 +160,8 @@ impl Doh3Client {
             stream.finish().await.map_err(|error| {
                 with_packet_cause(session.endpoint.packet(), error.into()).context("DoH3 finish")
             })?;
-            if let Some(reporter) = reporter {
-                reporter.tx(raw_query.len() as u64);
+            if let Some(progress) = progress {
+                progress.tx(raw_query.len() as u64);
             }
 
             let response = stream.recv_response().await.map_err(|error| {
@@ -193,11 +184,11 @@ impl Doh3Client {
             }
 
             let response = finish_doh_response("DoH3", buf.into_bytes(), orig_id)?;
-            if let Some(reporter) = reporter
+            if let Some(progress) = progress
                 && super::is_valid_response(raw_query, &response)
             {
-                reporter.first_response();
-                reporter.rx(response.len() as u64);
+                progress.first_response();
+                progress.rx(response.len() as u64);
             }
             Ok::<_, anyhow::Error>(response)
         })
@@ -332,8 +323,8 @@ impl Doh3Client {
 #[cfg(all(unix, test))]
 pub(super) mod tests {
     use super::super::{
-        DnsMessageBody, DnsMessageTooLarge, MAX_DNS_MESSAGE_SIZE, exchange_with_retry,
-        is_valid_response,
+        DnsMessageBody, DnsMessageTooLarge, MAX_DNS_MESSAGE_SIZE, is_valid_response,
+        retry::exchange_with_retry,
     };
     use super::{Doh3Client, LifecycleSlot, OwnedTask, SharedQuicEndpoint};
     use bytes::{Buf, Bytes};

@@ -806,9 +806,7 @@ pub fn selection_evaluated(
 
 pub fn selection_path(
     selections: &[super::record::Selection],
-    chain: &[String],
-    dialed: &honk_group::group::OwnedTarget,
-    family: honk_config::types::IpVersion,
+    path: &honk_adapter::DnsPath,
 ) -> SelectionPath {
     let Some(observer) = flow_observation::current() else {
         return Vec::new();
@@ -817,9 +815,9 @@ pub fn selection_path(
         observer.publish(FlowEvent::Gap(GapReason::NotInstrumented));
         return Vec::new();
     };
-    let family = Some(super::producer::ip_family(family));
-    let (member_id, member_name) = dialed.selected_member();
-    let Some((_, groups)) = chain.split_last() else {
+    let family = Some(super::producer::ip_family(path.health_family));
+    let (member_id, member_name) = &path.member;
+    let Some((_, groups)) = path.chain.split_last() else {
         return Vec::new();
     };
     if groups.len() > MAX_RULE_VALUES {
@@ -855,7 +853,7 @@ pub fn outbound_evidence(
     outbound: &str,
     routing_source: RoutingSource,
     evaluation_id: Option<String>,
-    dialed: Option<&honk_group::group::OwnedTarget>,
+    dialed: Option<&honk_adapter::DnsPath>,
     target: SocketAddr,
     selection_path: SelectionPath,
 ) -> Option<super::record::OutboundAttempt> {

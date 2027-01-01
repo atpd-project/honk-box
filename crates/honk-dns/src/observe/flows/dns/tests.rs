@@ -595,9 +595,14 @@ async fn selection_evidence_keeps_the_consumed_catalog_after_group_recreation() 
                 let rows = selection_evaluated(plan.observation.as_deref());
                 assert_eq!(rows[0].group_id, consumed.groups["dns-root"]);
                 let picked = plan.entries.first().unwrap();
-                let dialed = honk_group::group::OwnedTarget::node(picked.node.clone());
-                let path =
-                    selection_path(&rows, &picked.selection_chain, &dialed, plan.health_family);
+                let path = selection_path(
+                    &rows,
+                    &honk_adapter::DnsPath {
+                        chain: picked.selection_chain.clone(),
+                        health_family: plan.health_family,
+                        ..honk_adapter::DnsPath::node(picked.node.clone())
+                    },
+                );
                 assert_eq!(
                     path[0].member_id.as_deref(),
                     Some(picked.node.id.to_string().as_str())
@@ -1191,10 +1196,8 @@ async fn truncated_udp_keeps_both_wire_lookups_and_tcp_fallback_reason() {
 /// address of the target's own.
 #[tokio::test]
 async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
-    use honk_group::{
-        alive::{IpVersion, ProbeDomain},
-        group::{GroupManager, ScoreSelectionContext, SelectionNetwork, Target},
-    };
+    use honk_adapter::DnsPaths as _;
+    use honk_group::group::GroupManager;
     let mut config = honk_config::Config::default();
     config.ensure_builtin_nodes();
     let socks5 = |name: &str, port: u16| {
@@ -1224,7 +1227,7 @@ async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
         exit: Some("outer-exit".into()),
         ..Default::default()
     });
-    let manager = GroupManager::new(&config.groups_vec(), &config.nodes_vec());
+    let manager = Arc::new(GroupManager::new(&config.groups_vec(), &config.nodes_vec()));
     let instance = Uuid::new_v4().to_string();
     let store = Arc::new(FlowStore::new(
         instance.clone(),
@@ -1236,22 +1239,11 @@ async fn a_routed_dns_flow_reports_the_leaf_not_the_route() {
     let evidence = scope_api(
         Arc::downgrade(&api),
         observer.scope(async {
-            let plan = manager.selection_plan_for_target_with_health_fallback(
-                "dns-root",
-                &ScoreSelectionContext {
-                    network: SelectionNetwork::Tcp,
-                    probe_domain: ProbeDomain::Tcp,
-                    target_family: Some(IpVersion::V4),
-                    health_family: IpVersion::V4,
-                    target: None,
-                },
-                None,
-            );
-            let picked = plan.entries.into_iter().next().unwrap();
-            let dialed = manager.own_target(Target {
-                node: picked.node,
-                route: picked.route,
-            });
+            let dialed = manager
+                .query()
+                .select("dns-root", DnsProtocol::Tcp, "192.0.2.53", target)
+                .path
+                .unwrap();
             assert!(dialed.route.is_some(), "the leaf dials through the exit");
             outbound_evidence(
                 "dns-root",

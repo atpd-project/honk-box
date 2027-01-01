@@ -40,9 +40,6 @@ use idle_pool::{IdlePoolState, close_idle_pool, idle_pool_exchange};
 #[cfg(feature = "quic")]
 use quic::dns_quic_config;
 use quic::{SharedQuicEndpoint, quic_connect_endpoint};
-#[cfg(test)]
-use retry::exchange_with_retry;
-pub use retry::{RouteExchange, RouteFailures, TcpRouteExchange};
 fn is_valid_response(query: &[u8], response: &[u8]) -> bool {
     crate::query::QueryContext::parse(query)
         .is_ok_and(|query| crate::response::ResponseTemplate::check(&query, response).is_ok())

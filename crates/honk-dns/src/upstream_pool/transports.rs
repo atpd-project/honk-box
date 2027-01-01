@@ -2,15 +2,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use honk_adapter::{DnsAttempt, DnsPath};
 use honk_config::route::{DialKey, ExitCollapse};
 use honk_config::types::DnsProtocol;
-use honk_group::group::{OwnedTarget, ScoreBusinessGuard};
 
 use super::UpstreamPool;
 use super::entries::UpstreamEntry;
 use crate::transport::{
-    DialContext, Doh3Client, DohClient, DoqClient, DotPool, LifecycleSlot, ProxyDial,
-    RouteExchange, TcpPool,
+    DialContext, Doh3Client, DohClient, DoqClient, DotPool, LifecycleSlot, ProxyDial, TcpPool,
 };
 
 impl super::DnsIdleResources {
@@ -185,8 +184,8 @@ impl PooledTransport {
     pub(super) async fn exchange(
         &self,
         raw_query: &[u8],
-        feedback: Option<ScoreBusinessGuard>,
-        route: Option<RouteExchange<'_>>,
+        attempt: Option<Box<dyn DnsAttempt>>,
+        routed: bool,
     ) -> anyhow::Result<Vec<u8>> {
         let (upstream, carrier) = match self {
             Self::Tcp(_) => ("tcp", "tcp"),
@@ -197,11 +196,11 @@ impl PooledTransport {
         };
         crate::observe::flows::dns::transport(upstream, carrier);
         match self {
-            Self::Tcp(transport) => transport.exchange_routed(raw_query, feedback, route).await,
-            Self::Dot(transport) => transport.exchange_routed(raw_query, feedback, route).await,
-            Self::Doh(transport) => transport.exchange_routed(raw_query, feedback, route).await,
-            Self::Doq(transport) => transport.exchange_routed(raw_query, feedback, route).await,
-            Self::Doh3(transport) => transport.exchange_routed(raw_query, feedback, route).await,
+            Self::Tcp(transport) => transport.exchange_routed(raw_query, attempt, routed).await,
+            Self::Dot(transport) => transport.exchange_routed(raw_query, attempt, routed).await,
+            Self::Doh(transport) => transport.exchange_routed(raw_query, attempt, routed).await,
+            Self::Doq(transport) => transport.exchange(raw_query, attempt).await,
+            Self::Doh3(transport) => transport.exchange(raw_query, attempt).await,
         }
     }
 }
@@ -210,7 +209,7 @@ impl UpstreamPool {
     pub(super) fn dial_context(
         &self,
         entry: &UpstreamEntry,
-        proxy_node: Option<&OwnedTarget>,
+        proxy_node: Option<&DnsPath>,
         target: std::net::SocketAddr,
     ) -> anyhow::Result<DialContext> {
         let proxy = match (proxy_node, self.dialer.get()) {
@@ -222,7 +221,7 @@ impl UpstreamPool {
             (Some(target), Some(dialer)) => Some(ProxyDial {
                 dialer: Arc::clone(dialer),
                 node: target.node.clone(),
-                route: target.route().copied(),
+                route: target.route,
             }),
             _ => None,
         };
@@ -238,7 +237,7 @@ impl UpstreamPool {
     async fn build_transport(
         &self,
         entry: &UpstreamEntry,
-        proxy_node: Option<&OwnedTarget>,
+        proxy_node: Option<&DnsPath>,
         target: std::net::SocketAddr,
     ) -> anyhow::Result<PooledTransport> {
         let dial = self.dial_context(entry, proxy_node, target)?;
@@ -272,11 +271,11 @@ impl UpstreamPool {
     pub(super) async fn get_transport(
         &self,
         entry: &UpstreamEntry,
-        proxy_node: Option<&OwnedTarget>,
+        proxy_node: Option<&DnsPath>,
         target: std::net::SocketAddr,
     ) -> anyhow::Result<Arc<PooledTransport>> {
         let key = TransportKey {
-            dialed: proxy_node.map(OwnedTarget::key),
+            dialed: proxy_node.map(DnsPath::key),
             collapse: proxy_node.map_or(ExitCollapse::None, |target| target.collapse),
             target,
         };

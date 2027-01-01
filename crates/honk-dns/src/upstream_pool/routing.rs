@@ -1,20 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use honk_adapter::PacketRejection;
+use honk_adapter::{DnsPath, DnsPathQuery, DnsPaths, PacketRejection};
 use honk_config::node::Node;
-use honk_config::types::{DnsProtocol, IpVersion, NodeProtocol};
-use honk_group::alive::{ProbeDomain, RouteHealthRevision};
-use honk_group::group::GroupManager;
-use honk_group::group::{
-    OwnedTarget, ScoreAttempt, ScoreContinuation, ScoreSelectionContext, ScoreTarget,
-    SelectionNetwork, Target,
-};
+use honk_config::types::{DnsProtocol, NodeProtocol};
 use tracing::debug;
 
 use super::UpstreamPool;
 use super::entries::UpstreamEntry;
-use crate::transport::{RouteExchange, RouteFailures, TcpRouteExchange};
 use honk_router::ConnectionInfo;
 
 fn policy_block(reason: &'static str) -> anyhow::Error {
@@ -40,48 +33,23 @@ impl UpstreamEntry {
 pub(super) struct DnsDialRoute {
     pub(super) target: SocketAddr,
     /// The selected node or route; `None` dials direct.
-    pub(super) node: Option<OwnedTarget>,
-    pub(super) feedback: Option<ScoreAttempt>,
+    pub(super) node: Option<DnsPath>,
     pub(super) observation: Option<crate::observe::flows::record::OutboundAttempt>,
-    health: Option<SelectedRouteHealth>,
-}
-
-struct SelectedRouteHealth {
-    manager: Arc<GroupManager>,
-    group: String,
-    family: IpVersion,
-    revision: RouteHealthRevision,
 }
 
 impl DnsDialRoute {
-    pub(super) fn route_exchange<'a>(
-        &'a self,
-        protocol: DnsProtocol,
-        reported_failures: &'a mut RouteFailures,
-    ) -> Option<RouteExchange<'a>> {
-        let target = self.node.as_ref()?;
-        let Some(health) = self.health.as_ref() else {
-            return (target.uses_route_evidence()
-                || matches!(protocol, DnsProtocol::Quic | DnsProtocol::H3)
-                    && target.node.resolved_chain_hops().is_some())
-            .then_some(RouteExchange::Packet(target));
-        };
-        Some(RouteExchange::Tcp(TcpRouteExchange {
-            manager: &health.manager,
-            group: &health.group,
-            family: health.family,
-            revision: health.revision,
-            target,
-            reported_failures,
-        }))
+    /// Whether the transport keeps what attributing a failure along the path needs.
+    pub(super) fn routed(&self) -> bool {
+        self.node.as_ref().is_some_and(DnsPath::uses_route_evidence)
     }
 }
 
+/// The group selections of one DNS query, created by its first.
+pub(super) type QueryPaths = Option<Arc<dyn DnsPathQuery>>;
+
 #[derive(Default)]
 struct SelectedLeaf {
-    node: Option<OwnedTarget>,
-    feedback: Option<ScoreAttempt>,
-    health: Option<SelectedRouteHealth>,
+    node: Option<DnsPath>,
     path: crate::observe::flows::dns::SelectionPath,
 }
 
@@ -91,111 +59,37 @@ impl SelectedLeaf {
             return Err(policy_block("DNS upstream outbound selected block"));
         }
         Ok(Self {
-            node: Some(OwnedTarget::node(node.clone())),
+            node: Some(DnsPath::node(node.clone())),
             ..Self::default()
         })
     }
 }
 
-pub(super) fn target_context(entry: &UpstreamEntry, target: SocketAddr) -> ScoreSelectionContext {
-    // Health gate and score bucket follow the carrier the dial actually
-    // exercises: proxied udp:// is pooled TCP-DNS (never real UDP through
-    // the node), while DoQ/DoH3 run QUIC over the leaf's PacketTransport.
-    // Direct dials never reach this context.
-    let (network, probe_domain) = match entry.protocol {
-        DnsProtocol::Udp
-        | DnsProtocol::Tailscale
-        | DnsProtocol::Local
-        | DnsProtocol::Resolved
-        | DnsProtocol::Dhcp
-        | DnsProtocol::Mdns
-        | DnsProtocol::Group
-        | DnsProtocol::Hosts
-        | DnsProtocol::Rcode => (SelectionNetwork::Tcp, ProbeDomain::Tcp),
-        DnsProtocol::Quic | DnsProtocol::H3 => (SelectionNetwork::Udp, ProbeDomain::DataUdp),
-        DnsProtocol::Tcp | DnsProtocol::Tls | DnsProtocol::Https => {
-            (SelectionNetwork::Tcp, ProbeDomain::Tcp)
-        }
-    };
-    let family = if target.is_ipv4() {
-        IpVersion::V4
-    } else {
-        IpVersion::V6
-    };
-    ScoreSelectionContext {
-        network,
-        probe_domain,
-        target_family: Some(family),
-        health_family: family,
-        target: Some(if entry.endpoint.host.parse::<IpAddr>().is_ok() {
-            ScoreTarget::from(target)
-        } else {
-            ScoreTarget::domain(&entry.endpoint.host, target.port())
-        }),
-    }
-}
-pub(super) fn tcp_target_context(
+fn select_group_leaf(
+    groups: &Arc<dyn DnsPaths>,
+    group: &str,
     entry: &UpstreamEntry,
     target: SocketAddr,
-) -> ScoreSelectionContext {
-    let mut context = target_context(entry, target);
-    context.network = SelectionNetwork::Tcp;
-    context.probe_domain = ProbeDomain::Tcp;
-    context
-}
-
-fn select_group_leaf_for_target(
-    group_manager: &Arc<GroupManager>,
-    outbound: &str,
-    entry: &UpstreamEntry,
-    target: SocketAddr,
-    original: Option<&ScoreContinuation>,
-) -> anyhow::Result<Option<SelectedLeaf>> {
-    if group_manager.get_group_policy(outbound).is_none() {
-        return Ok(None);
-    }
-    let context = target_context(entry, target);
-    let select = || match entry.protocol {
-        DnsProtocol::Quic | DnsProtocol::H3 => {
-            group_manager.node_packet_dial_plan(outbound, &context, original)
-        }
-        _ => group_manager.dial_plan_for_target(outbound, &context, original),
-    };
-    let (plan, revision) = match honk_transport::flow_observation::current() {
+    paths: &mut QueryPaths,
+) -> anyhow::Result<SelectedLeaf> {
+    let query = paths.get_or_insert_with(|| Arc::clone(groups).query());
+    let select = || Arc::clone(query).select(group, entry.protocol, &entry.endpoint.host, target);
+    let selection = match honk_transport::flow_observation::current() {
         Some(observer) => observer.sync_scope(select),
         None => select(),
     };
-    let selections = crate::observe::flows::dns::selection_evaluated(plan.observation.as_deref());
-    let family = plan.health_family;
-    let Some(selected) = plan.entries.into_iter().next() else {
-        return Ok(None);
+    let selections =
+        crate::observe::flows::dns::selection_evaluated(selection.observation.as_deref());
+    let Some(path) = selection.path else {
+        return Ok(SelectedLeaf::default());
     };
-    if selected.node.protocol() == NodeProtocol::Block {
+    if path.node.protocol() == NodeProtocol::Block {
         return Err(policy_block("DNS outbound group selected block"));
     }
-    let mut dialed = group_manager.own_target(Target {
-        node: selected.node,
-        route: selected.route,
-    });
-    dialed.collapse = selected.collapse;
-    Ok(Some(SelectedLeaf {
-        path: crate::observe::flows::dns::selection_path(
-            &selections,
-            &selected.selection_chain,
-            &dialed,
-            family,
-        ),
-        health: (context.network == SelectionNetwork::Tcp && dialed.uses_route_evidence()).then(
-            || SelectedRouteHealth {
-                manager: Arc::clone(group_manager),
-                group: outbound.to_owned(),
-                family,
-                revision,
-            },
-        ),
-        node: Some(dialed),
-        feedback: selected.feedback,
-    }))
+    Ok(SelectedLeaf {
+        path: crate::observe::flows::dns::selection_path(&selections, &path),
+        node: Some(path),
+    })
 }
 
 impl UpstreamPool {
@@ -204,21 +98,16 @@ impl UpstreamPool {
         outbound: &str,
         entry: &UpstreamEntry,
         target: SocketAddr,
-        original: Option<&ScoreContinuation>,
+        paths: &mut QueryPaths,
     ) -> anyhow::Result<SelectedLeaf> {
         if outbound.eq_ignore_ascii_case("direct") {
             return Ok(SelectedLeaf::default());
         }
 
-        if let Some(group_manager) = self.group_manager_snapshot.read().as_ref() {
-            if let Some(selected) =
-                select_group_leaf_for_target(group_manager, outbound, entry, target, original)?
-            {
-                return Ok(selected);
-            }
-            if group_manager.get_group_policy(outbound).is_some() {
-                return Ok(SelectedLeaf::default());
-            }
+        if let Some(groups) = self.group_manager_snapshot.read().as_ref()
+            && groups.has_group(outbound)
+        {
+            return select_group_leaf(groups, outbound, entry, target, paths);
         }
 
         if let Some(node) = self.nodes.iter().find(|node| node.name == outbound) {
@@ -239,31 +128,14 @@ impl UpstreamPool {
         debug!("DNS outbound '{}' resolved to no node", outbound);
         Ok(SelectedLeaf::default())
     }
-    pub(super) fn tcp_feedback_for_route(
-        &self,
-        entry: &UpstreamEntry,
-        route: &DnsDialRoute,
-    ) -> anyhow::Result<Option<ScoreAttempt>> {
-        route
-            .feedback
-            .clone()
-            .map(|feedback| {
-                let mut context = tcp_target_context(entry, route.target);
-                if let Some(health) = &route.health {
-                    context.health_family = health.family;
-                }
-                feedback.with_context(context)
-            })
-            .transpose()
-            .map_err(Into::into)
-    }
+
     #[cfg(test)]
     pub(super) async fn resolve_dial_route(
         &self,
         entry: &UpstreamEntry,
     ) -> anyhow::Result<DnsDialRoute> {
         let target = self.resolve_upstream_addr(entry).await?;
-        self.resolve_dial_route_for_address(entry, target, None)
+        self.resolve_dial_route_for_address(entry, target, &mut None)
             .await
     }
 
@@ -271,11 +143,11 @@ impl UpstreamPool {
         &self,
         entry: &UpstreamEntry,
         target: SocketAddr,
-        original: Option<&ScoreContinuation>,
+        paths: &mut QueryPaths,
     ) -> anyhow::Result<DnsDialRoute> {
         if let Some(tag) = entry.outbound.as_deref() {
             entry.check_explicit_block()?;
-            let selected = self.resolve_outbound_for_target(tag, entry, target, original)?;
+            let selected = self.resolve_outbound_for_target(tag, entry, target, paths)?;
             if selected.node.is_none() && !tag.eq_ignore_ascii_case("direct") {
                 crate::observe::flows::dns::decision("rejected", Some("no_available_outbound"));
                 anyhow::bail!("DNS upstream outbound '{tag}' has no available node");
@@ -299,8 +171,6 @@ impl UpstreamPool {
                 ),
                 target,
                 node: selected.node,
-                feedback: selected.feedback,
-                health: selected.health,
             });
         }
 
@@ -349,8 +219,6 @@ impl UpstreamPool {
                 ),
                 target,
                 node: None,
-                feedback: None,
-                health: None,
             });
         };
         let (outbound_name, evaluation_id) =
@@ -379,11 +247,9 @@ impl UpstreamPool {
                 ),
                 target,
                 node: None,
-                feedback: None,
-                health: None,
             });
         }
-        let selected = self.resolve_outbound_for_target(&outbound_name, entry, target, original)?;
+        let selected = self.resolve_outbound_for_target(&outbound_name, entry, target, paths)?;
         if selected.node.is_none() {
             crate::observe::flows::dns::decision("rejected", Some("no_available_outbound"));
             anyhow::bail!(
@@ -409,8 +275,6 @@ impl UpstreamPool {
             ),
             target,
             node: selected.node,
-            feedback: selected.feedback,
-            health: selected.health,
         })
     }
 
@@ -434,7 +298,7 @@ impl UpstreamPool {
     ) -> anyhow::Result<crate::transport::DialContext> {
         let entry = &self.entries[upstream];
         let route = self
-            .resolve_dial_route_for_address(entry, target, None)
+            .resolve_dial_route_for_address(entry, target, &mut None)
             .await?;
         self.dial_context(entry, route.node.as_ref(), route.target)
     }
