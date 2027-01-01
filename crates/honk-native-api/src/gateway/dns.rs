@@ -20,7 +20,7 @@ use super::{
     ApiError, ErrorCode, NativeState, error, full_detail, invalid_query, secrets::ListenerSecrets,
     timestamp, types::RequestId,
 };
-use honk_core::observe::{DnsRecorder, flows::FlowStore};
+use honk_dns::observe::DnsRecorder;
 use honk_dns::{
     DiagnosticError, DiagnosticFailure,
     forwarder::{CacheAccess, ResolveOptions},
@@ -28,6 +28,7 @@ use honk_dns::{
     planner::UpstreamTag,
     query::IngressProfile,
 };
+use honk_observe::flows::FlowStore;
 
 mod cache;
 pub(super) mod log;
@@ -234,7 +235,7 @@ pub(super) async fn query(
     for result in results {
         let question =
             records::question(&result.query, IngressProfile::Api).map_err(|_| unavailable(id))?;
-        let mut row = json!({"type": question.rtype, "question": question, "elapsed_ms": result.elapsed.as_millis().min(u128::from(honk_core::observe::MAX_SAFE_UINT)) as u64});
+        let mut row = json!({"type": question.rtype, "question": question, "elapsed_ms": result.elapsed.as_millis().min(u128::from(honk_observe::MAX_SAFE_UINT)) as u64});
         match result.outcome {
             Ok(outcome) => {
                 let cached = outcome.is_cached();

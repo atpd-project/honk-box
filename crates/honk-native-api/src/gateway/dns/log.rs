@@ -13,7 +13,7 @@ use crate::gateway::{
     ApiError, ErrorCode, NativeState, error, invalid_query, parse_query, secrets::ListenerSecrets,
     timestamp, types::RequestId,
 };
-use honk_core::observe::dns::history::{DnsHistory, Entry, MAX_RECORDS};
+use honk_dns::observe::dns::history::{DnsHistory, Entry, MAX_RECORDS};
 use honk_dns::outcome::RequestRoute;
 
 pub(crate) const MAX_PAGE_SIZE: usize = 500;

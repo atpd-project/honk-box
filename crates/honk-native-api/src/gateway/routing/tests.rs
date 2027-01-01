@@ -2,7 +2,7 @@ use super::*;
 use honk_config::routing::{
     RoutingCondition, RoutingNotCondition, RoutingOutbound, RoutingRule as ConfigRule,
 };
-use honk_core::observe::rules::observed_rule_evaluations;
+use honk_observe::rules::observed_rule_evaluations;
 use honk_router::native::MatchResult;
 
 fn rule(condition: RoutingCondition, outbound: &str, priority: u32) -> ConfigRule {

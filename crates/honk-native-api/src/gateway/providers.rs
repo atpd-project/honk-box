@@ -628,10 +628,7 @@ fn not_found() -> ApiError {
 }
 
 /// The API id of the group named `name`, while it exists.
-pub(crate) fn group_id(
-    catalog: &honk_core::observe::catalog::Catalog,
-    name: &str,
-) -> Option<String> {
+pub(crate) fn group_id(catalog: &honk_observe::catalog::Catalog, name: &str) -> Option<String> {
     catalog.snapshot().groups.get(name).cloned()
 }
 

@@ -26,8 +26,9 @@ use honk_group::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use honk_core::observe::{
-    catalog::{CatalogIdentity, check_url, interrupt_connections, member_id, selection, tolerance},
+use honk_dns::observe::catalog::{member_id, selection};
+use honk_observe::{
+    catalog::{CatalogIdentity, check_url, interrupt_connections, tolerance},
     timestamp,
 };
 
@@ -111,7 +112,7 @@ fn health(observation: HealthObservation, averages: HealthAverages) -> Value {
     json!({
         "transport": observation.transport,
         "purpose": observation.purpose,
-        "ip_version": honk_core::observe::flows::producer::ip_family(observation.ip_version),
+        "ip_version": honk_dns::observe::flows::producer::ip_family(observation.ip_version),
         "warmth": observation.warmth,
         "measurement": observation.measurement,
         "sample_source": "probe",

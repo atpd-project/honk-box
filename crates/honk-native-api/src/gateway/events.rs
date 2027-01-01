@@ -27,7 +27,7 @@ use tokio::time::{Instant, Interval, MissedTickBehavior};
 use uuid::Uuid;
 
 use super::{ApiError, ErrorCode, error, timestamp, types::RequestId};
-use honk_core::observe::MAX_SAFE_UINT;
+use honk_observe::MAX_SAFE_UINT;
 
 pub(super) mod http;
 
@@ -884,7 +884,7 @@ fn expired(id: &RequestId) -> ApiError {
     )
 }
 
-impl honk_core::observe::Events for EventHub {
+impl honk_observe::Events for EventHub {
     fn publish(&self, kind: &'static str, data: Value, flow_id: Option<&str>) {
         EventHub::publish(self, kind, data, flow_id);
     }

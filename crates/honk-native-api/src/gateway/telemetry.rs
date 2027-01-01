@@ -20,7 +20,7 @@ use super::{
     ApiError, ErrorCode, NativeState, error, invalid_query, parse_query, timestamp,
     types::{RequestId, TrafficSummary},
 };
-use honk_core::observe::MAX_SAFE_UINT;
+use honk_observe::MAX_SAFE_UINT;
 
 pub(super) const RETENTION: Duration = Duration::from_secs(600);
 pub(super) const MAX_POINTS: usize = 600;

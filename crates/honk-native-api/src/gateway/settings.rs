@@ -136,9 +136,9 @@ impl Values {
             level: Level::configured(config.log.effective_level()),
             level_overridden: false,
             logs: super::logs::MAX_RECORDS,
-            dns: honk_core::observe::dns::history::MAX_RECORDS,
-            flows: honk_core::observe::flows::MAX_RECORDS,
-            retention: honk_core::observe::flows::TERMINAL_TTL.as_secs(),
+            dns: honk_dns::observe::dns::history::MAX_RECORDS,
+            flows: honk_observe::flows::MAX_RECORDS,
+            retention: honk_observe::flows::TERMINAL_TTL.as_secs(),
             overridden: false,
             allowed: [
                 config.experimental.native_api.record_flows,
@@ -438,7 +438,7 @@ impl Settings {
             let Some(count) = dns.max_records else {
                 return Err(invalid(id));
             };
-            if !(MIN_RECORDS..=honk_core::observe::dns::history::MAX_RECORDS).contains(&count) {
+            if !(MIN_RECORDS..=honk_dns::observe::dns::history::MAX_RECORDS).contains(&count) {
                 return Err(invalid(id));
             }
             unadvertised |= !settings.record_dns_log;
@@ -450,13 +450,13 @@ impl Settings {
             }
             unadvertised |= !settings.record_flows;
             if let Some(count) = flows.max_flows {
-                if !(MIN_RECORDS..=honk_core::observe::flows::MAX_RECORDS).contains(&count) {
+                if !(MIN_RECORDS..=honk_observe::flows::MAX_RECORDS).contains(&count) {
                     return Err(invalid(id));
                 }
                 next.flows = count;
             }
             if let Some(seconds) = flows.retention_seconds {
-                if !(1..=honk_core::observe::flows::TERMINAL_TTL.as_secs()).contains(&seconds) {
+                if !(1..=honk_observe::flows::TERMINAL_TTL.as_secs()).contains(&seconds) {
                     return Err(invalid(id));
                 }
                 next.retention = seconds;

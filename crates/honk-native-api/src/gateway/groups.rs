@@ -130,13 +130,13 @@ fn field(operation: &serde_json::Map<String, Value>, key: &'static str) -> Resul
 fn integer(value: &Value) -> Option<u64> {
     value
         .as_u64()
-        .filter(|value| *value <= honk_core::observe::MAX_SAFE_UINT)
+        .filter(|value| *value <= honk_observe::MAX_SAFE_UINT)
         .or_else(|| {
             value
                 .as_f64()
                 .filter(|value| {
                     *value >= 0.0
-                        && *value <= honk_core::observe::MAX_SAFE_UINT as f64
+                        && *value <= honk_observe::MAX_SAFE_UINT as f64
                         && value.fract() == 0.0
                 })
                 .map(|value| value as u64)
@@ -182,7 +182,7 @@ fn check_url(value: &str) -> Option<String> {
     {
         return None;
     }
-    honk_core::observe::catalog::normalized_check_url(value).filter(|url| {
+    honk_observe::catalog::normalized_check_url(value).filter(|url| {
         url.len() <= MAX_CHECK_URL_BYTES
             && !url.contains(',')
             && !(url.contains('\'') && url.contains('"'))
@@ -242,12 +242,10 @@ impl GroupPatch {
             json!({"kind":policy,"native":policy}),
             json!(default),
             json!(self.group.final_outbound),
-            json!(honk_core::observe::catalog::tolerance(&self.group)),
+            json!(honk_observe::catalog::tolerance(&self.group)),
             json!(self.group.idle_timeout),
-            json!(honk_core::observe::catalog::interrupt_connections(
-                &self.group
-            )),
-            json!(honk_core::observe::catalog::check_url(&self.group)),
+            json!(honk_observe::catalog::interrupt_connections(&self.group)),
+            json!(honk_observe::catalog::check_url(&self.group)),
         ];
         let mut values = initial.clone().map(Some);
         let operations = operation_list(&self.operations)?;

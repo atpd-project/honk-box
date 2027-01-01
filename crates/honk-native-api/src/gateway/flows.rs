@@ -1,4 +1,4 @@
-//! HTTP projection of `honk_core::observe::flows`.
+//! HTTP projection of `honk_observe::flows`.
 
 use axum::{
     Json,
@@ -10,7 +10,7 @@ use super::{
     NativeState, error, full_detail, invalid_query, parse_query,
     types::{ApiError, ErrorCode, RequestId},
 };
-use honk_core::observe::flows::{Filters, FlowMissing, PageRefusal};
+use honk_observe::flows::{Filters, FlowMissing, PageRefusal};
 
 pub(super) fn list(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Response, ApiError> {
     let query = parse_query(
@@ -30,7 +30,7 @@ pub(super) fn list(state: &NativeState, uri: &Uri, id: &RequestId) -> Result<Res
     let limit = super::pages::limit(&query, id)?;
     if !matches!(network, "tcp" | "udp" | "all")
         || !(state_filter == "all"
-            || honk_core::observe::vocab::ConnectionState::ALL
+            || honk_observe::vocab::ConnectionState::ALL
                 .iter()
                 .any(|state| state.as_str() == state_filter))
         || query

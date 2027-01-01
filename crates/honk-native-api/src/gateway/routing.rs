@@ -14,7 +14,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use honk_core::observe::{
+use honk_observe::{
     rules::{RuleEvaluation, rule_evaluation, rule_id},
     timestamp,
 };
@@ -398,7 +398,7 @@ fn dictionary(
     rules.push(RoutingRule {
         rule_id: rule_id(instance, generation, None),
         index: rules.len(),
-        expression: honk_core::observe::rules::fallback_expression(router),
+        expression: honk_observe::rules::fallback_expression(router),
         outbound: router.fallback().outbound.clone(),
         must: router.fallback().must,
         source: None,
