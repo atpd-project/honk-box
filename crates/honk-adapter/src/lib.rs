@@ -6,6 +6,7 @@
 
 pub mod clock;
 pub mod contracts;
+pub mod dns_path;
 pub mod dns_stats;
 pub mod outbound;
 pub mod redact;
@@ -16,6 +17,10 @@ pub use contracts::{
     DatapathDiagnosticsProvider, DnsCacheRow, DnsCacheStore, DnsWriteOutcome, ModeProvider,
     ReloadOutcome, RuntimeControlPort, RuntimeModeSnapshot, SelectionNetworkScope, SelectionResult,
     global_mode_provider, publish_mode_id, published_mode_id,
+};
+pub use dns_path::{
+    DnsAttempt, DnsCarrier, DnsExchange, DnsPath, DnsPathEvidence, DnsPathQuery, DnsPaths,
+    DnsProgress, DnsSelection,
 };
 pub use outbound::{
     Dialer, DirectMark, DnsDialer, FrameInterrupted, MultiTargetTransport, OutboundLifetime,
