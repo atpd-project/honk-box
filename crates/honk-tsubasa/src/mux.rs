@@ -173,6 +173,7 @@ impl StreamMux {
             }]),
             pending_data: VecDeque::new(),
             pending_outer_dgrams: VecDeque::new(),
+            pending_repairs: VecDeque::new(),
             current_stripe: None,
             recent_tx_stripes: BTreeMap::new(),
             rx_largest: 0,
@@ -323,6 +324,8 @@ pub struct MuxDriver {
     pending_control: VecDeque<StreamFrame>,
     pending_data: VecDeque<StreamFrame>,
     pending_outer_dgrams: VecDeque<OuterPacket>,
+    /// Stripes with repairs waiting to be sent.
+    pending_repairs: VecDeque<u64>,
     current_stripe: Option<TxStripe>,
     recent_tx_stripes: BTreeMap<u64, TxStripe>,
     rx_largest: u64,
@@ -362,6 +365,7 @@ impl MuxDriver {
     #[inline]
     pub fn has_pending_data(&self) -> bool {
         !self.pending_outer_dgrams.is_empty()
+            || !self.pending_repairs.is_empty()
             || (!self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT)
     }
 
@@ -609,13 +613,21 @@ impl MuxDriver {
             self.emit_numbered_packet(batch, true, &mut out)?;
         }
 
-        // 3. Drain §5.13 outer DATA datagrams and on-demand extra repairs within budget.
+        // 3. Drain §5.13 outer DATA datagrams, then on-demand extra repairs, within budget.
         let data_cap = max_data_packets.min(MAX_TX_BURST);
         while out.len() < data_cap {
             let Some(dpkt) = self.pending_outer_dgrams.pop_front() else {
                 break;
             };
             out.push(dpkt);
+        }
+        while out.len() < data_cap
+            && let Some(&first) = self.pending_repairs.front()
+        {
+            match self.next_extra_repair(first)? {
+                Some(repair) => out.push(repair),
+                None => drop(self.pending_repairs.pop_front()),
+            }
         }
 
         // 4. Emit queued data frames (counting stripe flush repairs inside max_data_packets).
@@ -1144,42 +1156,39 @@ impl MuxDriver {
             self.check_ending = true;
             // Only packets strictly below `next` are contiguously received by the peer;
             // packets in `[next, settled)` are missing and may still need repair/retransmit.
-            self.unacked.retain(|&pn, _| pn >= tally.next);
+            self.unacked = self.unacked.split_off(&tally.next);
             self.recent_tx_stripes
                 .retain(|_, s| s.last_pn >= tally.next);
 
-            let whole: BTreeSet<u64> = (tally.stripes.iter().filter(|st| st.whole))
-                .map(|st| st.first)
-                .collect();
-            if !whole.is_empty() {
-                self.unacked
-                    .retain(|_, u| u.stripe_first.is_none_or(|f| !whole.contains(&f)));
-            }
             // A repair takes a round trip to show up in a report.
             let repair_cooldown = self.tx_srtt.max(Duration::from_millis(25)) * 5 / 4;
+            let mut forgotten = BTreeSet::new();
             for st in tally.stripes {
                 if st.whole {
-                    self.recent_tx_stripes.remove(&st.first);
-                } else if self.fec {
-                    let burst = self
-                        .recent_tx_stripes
-                        .get_mut(&st.first)
-                        .and_then(|stripe| {
-                            stripe.repairs_due(
-                                &st,
-                                tally.settled,
-                                repair_cooldown,
-                                self.tx_loss_rate,
-                            )
-                        });
-                    if let Some(count) = burst {
-                        for _ in 0..count {
-                            let _ = self.emit_extra_stripe_repair(st.first);
-                        }
-                    }
+                    let Some(stripe) = self.recent_tx_stripes.remove(&st.first) else {
+                        forgotten.insert(st.first);
+                        continue;
+                    };
+                    self.unacked
+                        .extract_if(st.first..=stripe.last_pn.max(st.first), |_, u| {
+                            u.stripe_first == Some(st.first)
+                        })
+                        .for_each(drop);
+                } else if self.fec
+                    && let Some(stripe) = self.recent_tx_stripes.get_mut(&st.first)
+                    && stripe.ask_repairs(&st, tally.settled, repair_cooldown, self.tx_loss_rate)
+                    && !self.pending_repairs.contains(&st.first)
+                {
+                    self.pending_repairs.push_back(st.first);
                 }
             }
-            if tally.next < tally.settled {
+            if !forgotten.is_empty() {
+                self.unacked.retain(|_, u| {
+                    !u.stripe_first
+                        .is_some_and(|first| forgotten.contains(&first))
+                });
+            }
+            if tally.next < tally.settled && self.tx_loss_rate.is_some_and(|l| l < 0.01) {
                 let min_age = self.tx_srtt.max(Duration::from_millis(20));
                 let fast: Vec<u64> = self
                     .unacked
@@ -1201,33 +1210,23 @@ impl MuxDriver {
         base.min(pn)
     }
 
-    fn emit_extra_stripe_repair(&mut self, stripe_first: u64) -> Result<(), Error> {
-        let Some(stripe) = self.recent_tx_stripes.get_mut(&stripe_first) else {
-            return Ok(());
-        };
-        if stripe.sources.is_empty() || self.token == 0 {
-            return Ok(());
-        }
+    /// Build the next waiting repair of a stripe, unless it is complete or has none left.
+    fn next_extra_repair(&mut self, stripe_first: u64) -> Result<Option<OuterPacket>, Error> {
         let pn = self.tx_next_pn;
+        let base = self.tx_base(pn).min(stripe_first);
+        let Some(stripe) = (self.recent_tx_stripes.get_mut(&stripe_first))
+            .filter(|stripe| stripe.repairs_waiting > 0 && self.token != 0)
+        else {
+            return Ok(None);
+        };
         self.tx_next_pn += 1;
-        // Not timed: it waits behind queued datagrams before it is sent.
-        let base = self
-            .unacked
-            .keys()
-            .next()
-            .copied()
-            .unwrap_or(pn)
-            .min(stripe.first_pn)
-            .min(pn);
-        if stripe.last_pn >= pn {
-            return Ok(());
-        }
+        self.resend.on_sent(pn);
+        stripe.repairs_waiting -= 1;
+        stripe.last_extra_repair = Some(Instant::now());
         let idx = stripe.next_repair_idx;
         stripe.next_repair_idx = idx.wrapping_add(1);
         let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
-        let out_pkt = build_repair_packet(self.token, pn, base, stripe, idx, &refs)?;
-        self.pending_outer_dgrams.push_back(out_pkt);
-        Ok(())
+        build_repair_packet(self.token, pn, base, stripe, idx, &refs).map(Some)
     }
 
     fn emit_numbered_packet(
@@ -1260,6 +1259,7 @@ impl MuxDriver {
                 sources: Vec::with_capacity(STRIPE_MAX_PACKETS),
                 next_repair_idx: 0,
                 created: Instant::now(),
+                repairs_waiting: 0,
                 last_extra_repair: None,
             });
             let idx = stripe.sources.len();
@@ -1405,7 +1405,8 @@ impl MuxDriver {
                     // While repairs are on their way, a resend would send the data twice.
                     // A peer that gave the stripe up can use only a resend, though.
                     let last = stripe.last_extra_repair.unwrap_or(u.sent_at);
-                    now.saturating_duration_since(last) >= covered_wait
+                    (stripe.repairs_waiting == 0
+                        && now.saturating_duration_since(last) >= covered_wait)
                         || now.saturating_duration_since(u.sent_at) >= covered_wait * 4
                 })
             })
@@ -1590,5 +1591,64 @@ mod tests {
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await.expect("read buffered");
         assert_eq!(buf, b"hello-before-open");
+    }
+
+    fn report_on_stripe(packets: usize, whole: bool) -> StreamReportHeader {
+        StreamReportHeader {
+            tally: Some(StreamTally {
+                largest: 20,
+                settled: 20,
+                next: 1,
+                more: false,
+                stripes: vec![StripeStatus {
+                    first: 10,
+                    packets,
+                    repairs: 0,
+                    whole,
+                }],
+                again_per_mille: None,
+                paths: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_stripe_waits_for_repairs_only_once() {
+        let (_mux, mut driver) =
+            StreamMux::new(Role::Initiator, 7, 1350, true, true, 1 << 16, 1 << 18, None);
+        driver.recent_tx_stripes.insert(
+            10,
+            TxStripe {
+                first_pn: 10,
+                last_pn: 17,
+                sources: vec![Vec::new(); 8],
+                next_repair_idx: 0,
+                created: Instant::now(),
+                repairs_waiting: 0,
+                last_extra_repair: None,
+            },
+        );
+        for _ in 0..5 {
+            driver.on_report(report_on_stripe(5, false));
+            driver.on_report(report_on_stripe(8, false));
+        }
+        assert_eq!(driver.pending_repairs, [10]);
+    }
+
+    #[test]
+    fn a_complete_stripe_is_done_even_without_its_record() {
+        let (_mux, mut driver) =
+            StreamMux::new(Role::Initiator, 7, 1350, true, true, 1 << 16, 1 << 18, None);
+        for (number, stripe_first) in [(10, Some(10)), (11, Some(10)), (12, Some(12)), (13, None)] {
+            let packet = UnackedPacket {
+                frames: Vec::new(),
+                sent_at: Instant::now(),
+                stripe_first,
+            };
+            driver.unacked.insert(number, packet);
+        }
+        driver.on_report(report_on_stripe(2, true));
+        assert!(driver.unacked.keys().eq(&[12, 13]));
     }
 }
