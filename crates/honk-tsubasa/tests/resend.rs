@@ -60,39 +60,33 @@ fn exchange(client: &mut MuxDriver, server: &mut MuxDriver) -> bool {
     answered
 }
 
-/// Open streams until the time the server takes to answer is known to be short.
-async fn settle(
-    mux: &StreamMux,
-    client: &mut MuxDriver,
-    server: &mut MuxDriver,
-) -> Vec<TsubasaStream> {
-    let mut streams = Vec::new();
+/// Open a stream and let the server answer.
+async fn settle(mux: &StreamMux, client: &mut MuxDriver, server: &mut MuxDriver) -> TsubasaStream {
+    let stream = mux.open_tcp("a.example:80").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    // An outage before this counts as one very long round trip, and takes about 60 to fade.
-    for _ in 0..60 {
-        streams.push(mux.open_tcp("a.example:80").unwrap());
-        while !exchange(client, server) {
-            assert!(Instant::now() < deadline, "no answer");
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+    while !exchange(client, server) {
+        assert!(Instant::now() < deadline, "no answer");
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    // Let the reports about the last of them pass.
+    // Let the last reports pass.
     for _ in 0..20 {
         exchange(client, server);
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    streams
+    stream
 }
 
 #[tokio::test]
 async fn an_answer_ends_the_backoff() {
     let (mux, mut client, mut server, _accepted) = driver_pair();
+    let _before = settle(&mux, &mut client, &mut server).await;
     let _lost = mux.open_tcp("a.example:80").unwrap();
     lose(&mut client, FIRST * 10).await;
-    let _streams = settle(&mux, &mut client, &mut server).await;
+    let _stream = settle(&mux, &mut client, &mut server).await;
 
     let _next = mux.open_tcp("a.example:80").unwrap();
-    // At 0, 1 and 3 times the first wait; with the old backoff the first resend is at 8.
+    // At 0, 1 and 3 times the first wait; with the old backoff, or the outage taken for a round trip,
+    // the first resend comes much later.
     let sent = lose(&mut client, FIRST * 5).await;
     assert!(sent.len() >= 3, "{sent:?}");
 }
@@ -102,7 +96,7 @@ async fn an_answer_ends_the_backoff() {
 #[tokio::test]
 async fn a_second_lost_packet_does_not_wait_longer() {
     let (mux, mut client, mut server, mut accepted) = driver_pair();
-    let _streams = settle(&mux, &mut client, &mut server).await;
+    let _stream = settle(&mux, &mut client, &mut server).await;
 
     let _one = mux.open_tcp("one.example:80").unwrap();
     assert!(!client.poll_outbound().unwrap().is_empty(), "lost");

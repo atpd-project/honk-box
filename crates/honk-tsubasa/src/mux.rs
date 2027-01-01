@@ -1145,6 +1145,7 @@ impl MuxDriver {
         }
         let pn = self.tx_next_pn;
         self.tx_next_pn += 1;
+        // Not timed: it waits behind queued datagrams before it is sent.
         let base = self
             .unacked
             .keys()
@@ -1200,6 +1201,7 @@ impl MuxDriver {
         }
         let pn = self.tx_next_pn;
         self.tx_next_pn += 1;
+        self.resend.on_sent(pn);
         let base = self.tx_base(pn);
 
         let report = if self.rx_dirty_count > 0 {
@@ -1264,7 +1266,6 @@ impl MuxDriver {
         }));
 
         if reliable {
-            self.resend.on_sent(pn);
             self.unacked.insert(
                 pn,
                 UnackedPacket {
@@ -1298,6 +1299,7 @@ impl MuxDriver {
         for _ in 0..repair_count {
             let pn = self.tx_next_pn;
             self.tx_next_pn += 1;
+            self.resend.on_sent(pn);
             let base = self.tx_base(pn).min(stripe.first_pn);
             let idx = stripe.next_repair_idx;
             stripe.next_repair_idx = stripe.next_repair_idx.wrapping_add(1);
