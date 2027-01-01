@@ -3,8 +3,7 @@
 //!
 //! Standalone vocabulary, rule-evaluation, catalog-identity, and flow-store
 //! primitives live in [`honk_observe`] and are re-exported here so DNS-internal
-//! instrumentation and existing callers (`honk-ebpf-runtime` until #382 B6) keep
-//! stable module paths.
+//! instrumentation and existing callers keep stable module paths.
 
 pub mod catalog;
 pub mod dns;

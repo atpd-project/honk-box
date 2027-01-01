@@ -288,7 +288,9 @@ impl ControlPlane {
         if config_unchanged && group_slots_reusable && !manager_matches_config {
             // The public config handle may have been edited without rebuilding a manager.
             let manager = prepare_manager(&new_config);
-            let capable = routing_matcher::ActiveRoutingPlan::composition(&old_plan, &manager);
+            let capable = routing_matcher::ActiveRoutingPlan::composition(&old_plan, |name| {
+                manager.group_can_compose_udp(name)
+            });
             uncommitted_composition = self
                 .active_routing_plan
                 .read()
@@ -611,8 +613,9 @@ impl ControlPlane {
                 new_runtime_registry.retains_dial_path(&previous, id)
             })
         };
-        let new_composition =
-            routing_matcher::ActiveRoutingPlan::composition(&new_plan, &new_group_manager);
+        let new_composition = routing_matcher::ActiveRoutingPlan::composition(&new_plan, |name| {
+            new_group_manager.group_can_compose_udp(name)
+        });
         let generation = honk_dns::runtime::RuntimeGeneration::new(
             self.dns_controller
                 .runtime_provider()

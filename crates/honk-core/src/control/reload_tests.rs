@@ -1176,7 +1176,12 @@ async fn final_only_leaf_health_push_updates_all_ancestor_datapath_slots() {
     let router = Router::from_config(&config.routing).unwrap();
     let plan = Arc::new(ControlPlane::compile_routing_plan(&config, &router).unwrap());
     let config = Arc::new(config);
-    let plan = routing_matcher::ActiveRoutingPlan::new(plan, &manager.read(), 1, &config);
+    let plan = routing_matcher::ActiveRoutingPlan::new(
+        plan,
+        |name| manager.read().group_can_compose_udp(name),
+        1,
+        &config,
+    );
     let publisher = Arc::new(super::runtime::OutboundHealthPublisher::new(
         backend.clone(),
         Arc::new(RwLock::new(config)),

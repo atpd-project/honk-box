@@ -104,29 +104,7 @@ pub use state::{RuntimeGeneration, RuntimeState};
 mod tests;
 
 #[cfg(unix)]
-#[derive(Debug, Clone)]
-pub struct RoutingProjectionSnapshot {
-    generation: u64,
-    pub matcher: Arc<honk_router::Router>,
-}
-
-#[cfg(unix)]
-impl RoutingProjectionSnapshot {
-    pub fn new(generation: u64, matcher: Arc<honk_router::Router>) -> Self {
-        Self {
-            generation,
-            matcher,
-        }
-    }
-
-    pub const fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    pub fn bitmap_for(&self, domain: &str) -> Option<honk_router::DomainRouting> {
-        self.matcher.domain_bitmap(domain)
-    }
-}
+pub use honk_router::RoutingProjectionSnapshot;
 
 pub struct DnsRuntimeParts {
     pub generation: RuntimeGeneration,

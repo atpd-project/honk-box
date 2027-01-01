@@ -5,6 +5,14 @@ use honk_config::group_graph::GroupGraph;
 use super::*;
 use crate::group_health::{group_leaf_ids, idle_groups};
 
+/// Answers the routing plan from a manager the caller already holds; takes no lock.
+fn group_udp(manager: &GroupManager) -> impl Fn(&str) -> routing_matcher::GroupUdp {
+    move |name| routing_matcher::GroupUdp {
+        present: manager.group(name).is_some(),
+        composes: manager.group_can_compose_udp(name),
+    }
+}
+
 /// Nodes reachable through group membership or explicit finals are probed
 /// for alive display and recovery, including Selector leaves. Ungrouped
 /// nodes are skipped unless no reachable leaves exist. An exit-only node
@@ -484,9 +492,11 @@ impl ControlPlane {
                     .alive_set
                     .sync_registrations_retaining_delays(targets, retain_delay)
             };
-            self.active_routing_plan
-                .write()
-                .rebind_manager(&group_manager, &new_gm, &config);
+            self.active_routing_plan.write().rebind_manager(
+                group_udp(&group_manager),
+                group_udp(&new_gm),
+                &config,
+            );
             *group_manager = new_gm;
             let endpoints_guard = self.core.state.endpoints.read();
             let mut published_guard = self.core.state.published_view.write();

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use honk_config::types::IpVersion;
 use honk_ebpf_common::DomainRouting;
-use honk_group::alive::IpVersion;
 
 use crate::ebpf::EbpfBackend;
 
@@ -98,7 +98,7 @@ struct CacheHitHint {
     applied_at: tokio::time::Instant,
 }
 
-pub use honk_dns::runtime::RoutingProjectionSnapshot;
+pub use honk_router::RoutingProjectionSnapshot;
 
 /// A/AAAA results own only their address family; NXDOMAIN clears the name.
 #[derive(Debug, Clone, Copy)]
@@ -281,8 +281,8 @@ impl RoutingProjection {
     ) -> bool {
         self.try_mutate(snapshot.generation(), |state| {
             if !state.update_snapshot(snapshot) {
-                honk_dns::stats::record_dns_event(
-                    honk_dns::stats::DnsStatEvent::ProjectionStaleGeneration,
+                honk_adapter::dns_stats::record_dns_event(
+                    honk_adapter::dns_stats::DnsStatEvent::ProjectionStaleGeneration,
                 );
                 tracing::debug!(
                     reason = "older_snapshot",
@@ -329,8 +329,8 @@ impl RoutingProjection {
         }
         self.try_mutate(snapshot.generation(), |state| {
             if !state.update_snapshot(snapshot) {
-                honk_dns::stats::record_dns_event(
-                    honk_dns::stats::DnsStatEvent::ProjectionStaleGeneration,
+                honk_adapter::dns_stats::record_dns_event(
+                    honk_adapter::dns_stats::DnsStatEvent::ProjectionStaleGeneration,
                 );
                 return 0;
             }
