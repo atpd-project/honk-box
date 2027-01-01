@@ -6,6 +6,7 @@
 
 pub mod clock;
 pub mod contracts;
+pub mod dns_stats;
 pub mod mcp_dispatch;
 pub mod mcp_tools;
 pub mod outbound;

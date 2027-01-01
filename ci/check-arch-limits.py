@@ -49,7 +49,7 @@ REVERSE_DEP_EDGE_CEILINGS: dict[tuple[str, str], int] = {
     ("honk-ebpf-runtime", "honk_group"): 6,
     ("honk-provider", "honk_outbound"): 13,
     ("honk-provider", "honk_group"): 6,
-    ("honk-provider", "honk_dns"): 1,
+    ("honk-provider", "honk_dns"): 0,
     ("honk-provider", "honk_ebpf_runtime"): 1,
     ("honk-service", "honk_inbound"): 1,
 }
