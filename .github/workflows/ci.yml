@@ -83,19 +83,23 @@ jobs:
               - '!doc/**'
               - '!changes/**'
               - '!LICENSE*'
-              - '!.github/ISSUE_TEMPLATE/**'
-              - '!.github/PULL_REQUEST_TEMPLATE.md'
               - '!.github/workflows/cache-gc.yml'
               - '!.github/workflows/bench.yml'
               - '!.github/workflows/bench-*.yml'
               - '!.github/workflows/stress-compare.yml'
               - '!.github/workflows/nfqueue-bench.yml'
-              - '!.github/workflows/reload-benchmark.yml'
             scripts:
               - 'ci/**'
               - '.github/ci/**'
               - '.github/workflows/**'
               - 'tools/**'
+              - 'install/**'
+              - 'CHANGELOG.md'
+              - 'Justfile'
+            # Read by crates/honk-config/tests/doc_examples.rs.
+            doc-examples:
+              - 'doc/*/configuration.md'
+              - 'doc/*/reference/groups.md'
             docs:
               - '*.md'
               - '.agents/**'
@@ -107,32 +111,35 @@ jobs:
               - 'crates/honk-ebpf/rust-toolchain.toml'
               - 'crates/honk-ebpf/Cargo.lock'
               - '.github/ci/pins.env'
-            ebpf:
+            # Sources the kernel VM gate tests; a pull request touching them runs it.
+            datapath: &datapath
               - 'crates/honk-ebpf*/**'
-              - 'crates/honk-core/src/ebpf/**'
               - 'crates/honk-core/src/ebpf_routing_tests.rs'
               - 'crates/honk-core/src/ebpf_routing_tests/**'
               - 'crates/honk-router/**'
-              - 'crates/honk-core/src/control/routing_matcher/**'
-              - 'crates/honk-core/src/control/routing_matcher.rs'
-              - 'crates/honk-core/src/control/tests.rs'
-              - 'crates/honk-core/src/control/tests/**'
-              - 'crates/honk-core/src/routing/**'
+              - 'crates/honk-core/src/control/**'
+              - 'crates/honk-core/src/runtime/ebpf_component.rs'
+              - 'crates/honk-core/src/network_namespace_tests.rs'
               - 'crates/honk-config/src/routing.rs'
               - 'crates/honk-core/build.rs'
-              - 'crates/honk-core/tests/**'
-              - 'crates/honk-outbound/src/util.rs'
+              - 'crates/honk-core/tests/ebpf_datapath_test.rs'
               - 'crates/honk-outbound/src/proxy/direct.rs'
               - 'crates/honk-outbound/src/proxy/packet/**'
+              - 'crates/honk-transport/src/util.rs'
+              - 'crates/honk-transport/src/util/**'
               - 'crates/honk-nfqueue/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - 'Justfile'
-              - '.github/ci/pins.env'
               - '.github/ci/run-vm-gate.sh'
               - '.github/ci/prepare-kernel-test-bins.sh'
               - '.github/ci/install-vm-deps.sh'
               - '.github/ci/ebpf-vm-tests.sh'
+            # Also runs it on pushes, but on a pull request needs a label.
+            ebpf:
+              - *datapath
+              - 'crates/honk-core/tests/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'Justfile'
+              - '.github/ci/pins.env'
               - 'rust-toolchain.toml'
               - '.cargo/**'
               - '.github/workflows/ci.yml'
@@ -197,16 +204,18 @@ jobs:
             const filterFailed = (pr || (push && process.env.EVENT_FORCED !== "true" && process.env.EVENT_BEFORE !== "0000000000000000000000000000000000000000")) && !filterRan;
             const pushFallback = push && !filterRan;
             const full = labels.includes("ci:full");
-            const code = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || full) : (pushFallback || filters.code === "true");
+            const codeChanged = filters.code === "true" || filters["doc-examples"] === "true";
+            const code = schedule ? false : dispatch ? true : pr ? (filterFailed || codeChanged || full) : (pushFallback || codeChanged);
             const scripts = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.scripts === "true" || full) : (pushFallback || filters.scripts === "true");
             const docs = schedule ? false : dispatch ? true : pr ? (filterFailed || filters.code === "true" || filters.docs === "true" || full) : (pushFallback || filters.code === "true" || filters.docs === "true");
             const releaseBranch = context.ref === "refs/heads/main" || context.ref === "refs/heads/stable";
             const protectedBranch = releaseBranch || context.ref === "refs/heads/testing";
-            // Fast gate on PRs and testing pushes keeps fmt/clippy/unit tests/scripts/eBPF object cache only.
+            // Fast gate on PRs and testing pushes keeps fmt/clippy/unit tests/scripts/eBPF object cache,
+            // plus the floor-kernel gate when datapath sources change.
             // Heavy lanes (smoke/aarch64/features-*/windows/android/ebpf-recent) are decoupled from testing pushes
             // and run on main/stable pushes, manual dispatch (full=true), or opt-in PR labels.
             const heavy = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full || labels.includes("ci:heavy")) : (releaseBranch && (pushFallback || filters.code === "true"));
-            const floor = schedule ? false : dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
+            const floor = schedule ? false : dispatch ? Boolean(inputs.ebpf || inputs.full) : pr ? (filterFailed || filters.datapath === "true" || labels.includes("ci:ebpf") || full) : (protectedBranch && (pushFallback || filters.ebpf === "true"));
             const ebpfRecent = schedule ? false : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || full) : (releaseBranch && (pushFallback || filters.ebpf === "true"));
             const windows = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:windows") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
             const android = schedule ? true : dispatch ? Boolean(inputs.full) : pr ? (filterFailed || labels.includes("ci:android") || labels.includes("ci:heavy") || full) : (releaseBranch && (pushFallback || filters.code === "true"));
@@ -259,7 +268,7 @@ jobs:
             fs.mkdirSync("target/ci-report", { recursive: true });
             fs.writeFileSync("target/ci-report/selection.json", JSON.stringify({
               event: context.eventName, inputs, labels,
-              filters: { code: filters.code ?? null, scripts: filters.scripts ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
+              filters: { code: filters.code ?? null, scripts: filters.scripts ?? null, docs: filters.docs ?? null, ebpf: filters.ebpf ?? null, datapath: filters.datapath ?? null, doc_examples: filters["doc-examples"] ?? null, ebpf_object: filters["ebpf-object"] ?? null, parser: "false" },
               ebpf_cache: { main_hit: process.env.EBPF_CACHE_HIT, rt_hit: process.env.EBPF_RT_CACHE_HIT, force: ebpfForce, build_main: buildMain, build_rt: buildRt },
               filter_outcome: process.env.FILTER_OUTCOME,
               intended_lanes: lanes, run_id: context.runId, run_attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
@@ -414,6 +423,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check architecture & file-size limits
         run: python3 ci/check-arch-limits.py --strict-files
+      # Here and not in `scripts`: moving a source file can leave a path filter behind.
+      - name: Check lane selection
+        run: python3 ci/test-ci-lanes.py
       - name: Read Rust toolchain
         id: toolchain
         run: |
