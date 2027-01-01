@@ -574,10 +574,11 @@ impl PathManager {
             .collect()
     }
 
-    /// Aggregate `(min_srtt, max_loss_rate)` across active paths for mux RTO and adaptive FEC.
+    /// Aggregate `(min_srtt, mean_loss_rate)` across active paths for mux RTO and adaptive FEC.
     pub fn aggregate_rtt_and_loss(&self) -> (Option<Duration>, f64) {
         let mut min_srtt: Option<Duration> = None;
-        let mut max_loss = 0.0f64;
+        // A stripe is spread over all paths by their rates, so its loss is their mean.
+        let (mut lost, mut sent) = (0.0f64, 0.0f64);
         for p in &self.paths {
             if !matches!(p.status, PathStatus::Active | PathStatus::Degraded) {
                 continue;
@@ -587,10 +588,12 @@ impl PathManager {
                 min_srtt = Some(min_srtt.map_or(stats.srtt, |cur| cur.min(stats.srtt)));
             }
             if stats.loss_rate.is_finite() {
-                max_loss = max_loss.max(stats.loss_rate);
+                let rate = stats.pacing_rate_bps.max(1) as f64;
+                lost += rate * stats.loss_rate;
+                sent += rate;
             }
         }
-        (min_srtt, max_loss)
+        (min_srtt, if sent > 0.0 { lost / sent } else { 0.0 })
     }
 
     /// Summarize active/probing path counts, aggregate bandwidth, inflight, loss, and RTT.
