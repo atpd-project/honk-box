@@ -9,7 +9,7 @@ use honk_transport::flow_observation::{
 use uuid::Uuid;
 
 use super::{
-    FlowGuard, MAX_RULE_VALUES, MAX_STEPS, MAX_TEXT, bounded_display,
+    FlowGuard, MAX_STEPS, MAX_TEXT, bounded_display,
     record::{FlowError, Input, InputValues, OutboundAttempt, Selection, StepData},
     safe_optional, safe_text, timestamp,
 };
