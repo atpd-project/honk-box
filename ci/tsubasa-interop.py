@@ -7,10 +7,11 @@ AFK-in-RL/yamabiko (yamabiko) v314.03 binaries:
 1. honk-box Outbound (TsubasaHandler) <-> official tsubasa-tun v314.03 Server
    - Both obfs=none and obfs=tls
    - HTTP 64 KiB + 4 MiB SHA-256 integrity over SOCKS5
-   - UDP echo via honk-box SOCKS5 UDP ASSOCIATE
+   - UDP echo via honk-box SOCKS5 UDP ASSOCIATE, also of a datagram longer than a packet
 2. official yamabiko v314.03 Client <-> honk-box Inbound (TsubasaInbound)
    - Both obfs=none and obfs=tls
    - HTTP 64 KiB + 4 MiB SHA-256 integrity via curl --socks5-hostname
+   - UDP echo over SOCKS5, also of a datagram longer than a packet
 3. honk-box Outbound <-> honk-box Inbound under 10% bidirectional tc netem loss
    (enabled with --with-netem when running as root)
    - 4 MiB SHA-256 download completes cleanly without stall
@@ -37,6 +38,9 @@ from typing import Sequence
 
 PASSWORD = "honk-tsubasa-interop-v314-03-secret"
 
+UDP_PAYLOAD = b"tsubasa-socks5-udp-echo-v314.03"
+# Longer than a packet. Official programs drop such a one if bit 6 of its first byte is set.
+UDP_LONG_PAYLOAD = b"0123456789" * 300
 PAYLOAD_64K = bytes((i * 31 + 17) & 0xFF for i in range(64 * 1024))
 PAYLOAD_64K_SHA256 = hashlib.sha256(PAYLOAD_64K).hexdigest()
 
@@ -105,6 +109,9 @@ class UdpEchoServer:
                 continue
             except OSError:
                 break
+            if data not in (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
+                print(f"  UDP echo target got {data[:64]!r}", flush=True)
+                continue
             try:
                 self.sock.sendto(data, addr)
             except OSError:
@@ -246,6 +253,7 @@ def verify_socks5_udp_echo(
     socks_port: int,
     target_ip: str,
     target_port: int,
+    payload: bytes = UDP_PAYLOAD,
     timeout: float = 10.0,
 ) -> None:
     ctrl = socket.create_connection((socks_host, socks_port), timeout=timeout)
@@ -279,7 +287,6 @@ def verify_socks5_udp_echo(
         bnd_port = struct.unpack("!H", recv_exact(ctrl, 2))[0]
         relay_host = socks_host if bnd_ip in ("0.0.0.0", "::", "") else bnd_ip
 
-        payload = b"tsubasa-socks5-udp-echo-v314.03"
         pkt = b"\x00\x00\x00\x01" + socket.inet_aton(target_ip) + struct.pack("!H", target_port) + payload
 
         last_err: Exception | None = None
@@ -291,8 +298,8 @@ def verify_socks5_udp_echo(
                     raise RuntimeError(f"invalid SOCKS5 UDP reply header: {reply[:10]!r}")
                 reply_payload = reply[10:]
                 if reply_payload != payload:
-                    raise AssertionError(f"UDP echo mismatch: got {reply_payload!r}, expected {payload!r}")
-                print(f"  [PASS] {label} SOCKS5 UDP echo verified (attempt {attempt + 1})", flush=True)
+                    raise AssertionError(f"UDP echo mismatch: got {reply_payload[:64]!r}, expected {payload[:64]!r}")
+                print(f"  [PASS] {label} SOCKS5 UDP echo of {len(payload)} bytes verified (attempt {attempt + 1})", flush=True)
                 return
             except socket.timeout as exc:
                 last_err = exc
@@ -485,7 +492,8 @@ def run_direction_1(
                 )
                 wait_tcp("127.0.0.1", socks_port, timeout=15.0)
                 verify_http_downloads(label, "127.0.0.1", socks_port, tun_ip, http_port, client_log_path)
-                verify_socks5_udp_echo(label, "127.0.0.1", socks_port, tun_ip, udp_port)
+                for payload in (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
+                    verify_socks5_udp_echo(label, "127.0.0.1", socks_port, tun_ip, udp_port, payload)
             except Exception:
                 dump_log_tail(f"{label} honk-box client", client_log_path)
                 dump_log_tail(f"{label} tsubasa-tun server", server_log_path)
@@ -508,6 +516,7 @@ def run_direction_2(
     honk_bin: str,
     yamabiko_bin: str,
     http_port: int,
+    udp_port: int,
 ) -> None:
     print("\n=== Direction 2: official yamabiko v314.03 Client <-> honk-box Inbound ===", flush=True)
     server_port = 39910
@@ -545,6 +554,8 @@ def run_direction_2(
             )
             wait_tcp("127.0.0.1", socks_port, timeout=15.0)
             verify_http_downloads(label, "127.0.0.1", socks_port, "127.0.0.1", http_port, server_log_path)
+            for payload in (UDP_PAYLOAD, UDP_LONG_PAYLOAD):
+                verify_socks5_udp_echo(label, "127.0.0.1", socks_port, "127.0.0.1", udp_port, payload)
         except Exception:
             dump_log_tail(f"{label} honk-box server", server_log_path)
             dump_log_tail(f"{label} yamabiko client", client_log_path)
@@ -706,7 +717,7 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="tsubasa-interop-") as tmp:
             workdir = Path(tmp)
             run_direction_1(workdir, args.honk, args.tsubasa_tun, http_port, udp_echo.port)
-            run_direction_2(workdir, args.honk, args.yamabiko, http_port)
+            run_direction_2(workdir, args.honk, args.yamabiko, http_port, udp_echo.port)
             run_direction_3(workdir, args.honk, http_port, args.with_netem)
     finally:
         udp_echo.close()
