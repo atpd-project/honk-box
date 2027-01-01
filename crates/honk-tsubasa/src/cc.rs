@@ -475,15 +475,15 @@ impl OwdRateController {
 
     fn update_rates(&mut self) {
         let (pacing_gain, cwnd_gain) = match self.phase {
-            CcPhase::Startup => (1.15, 1.65),
+            CcPhase::Startup => (1.15, 1.15),
             CcPhase::Cruise => {
                 if self.owd.queue_delay() <= Duration::from_millis(12) {
-                    (1.06, 1.65)
+                    (1.06, 1.15)
                 } else {
-                    (1.00, 1.65)
+                    (1.00, 1.15)
                 }
             }
-            CcPhase::Drain => (0.88, 1.25),
+            CcPhase::Drain => (0.88, 0.85),
             CcPhase::ProbeRtt => (0.75, 0.50),
         };
 
