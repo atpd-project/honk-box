@@ -228,7 +228,7 @@ async fn udp_datagram_echo_and_oversized_fragmentation() {
         .unwrap();
     assert_eq!(&reply[..], b"dns-query-payload");
 
-    // Oversized datagram (8 KiB) requiring DatagramFragment splitting & reassembly.
+    // Oversized datagram (8 KiB) requiring splitting & reassembly.
     let big: Vec<u8> = (0..8192).map(|i| (i * 17 + 3) as u8).collect();
     dgram.send(&big).await.unwrap();
     let big_reply = tokio::time::timeout(Duration::from_secs(5), dgram.recv())
