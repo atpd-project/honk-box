@@ -1,8 +1,8 @@
 //! Shared configuration activation; native HTTP only projects its typed completion.
 
-mod accepted;
-pub use accepted::*;
 mod operator;
+pub use honk_config::accepted::*;
+pub use honk_config::digest::{digest, encode_digest};
 pub use operator::load_operator_config;
 pub use operator::{admit_operator_config, load_operator_config_captured};
 
@@ -270,5 +270,3 @@ pub async fn load_and_prepare_file_reload(
     honk_provider::rule_set_remote::prepare_remote_rule_sets(&mut new_cfg).await?;
     Ok(new_cfg)
 }
-
-pub use crate::digest::{digest, encode_digest};

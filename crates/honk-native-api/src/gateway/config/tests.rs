@@ -17,8 +17,8 @@ use super::ConfigService;
 use super::coordinator::ConfigCoordinator;
 use crate::gateway::store::{DatabaseStartup, DbStore, SourceStore};
 use crate::gateway::{NativeServer, NativeState};
+use honk_config::accepted::SourceUpdate;
 use honk_config::{Config, sources::SourceLimits};
-use honk_core::configuration::SourceUpdate;
 use honk_core::control::{ControlCommand, ControlPlane, ReloadBehavior, StartupDowngrades};
 use honk_dns::DnsResolver;
 use honk_dns::cache::DnsCache;
@@ -505,7 +505,7 @@ async fn reload(fixture: &Fixture) {
 }
 
 fn sha256(content: &str) -> String {
-    honk_core::configuration::digest(content.as_bytes())
+    honk_config::digest::digest(content.as_bytes())
 }
 fn source_path(source: &Value) -> String {
     format!("/api/v1/config/sources/{}", source["id"].as_str().unwrap())
@@ -615,7 +615,7 @@ fn disk(root: &Path) -> Vec<DiskEntry> {
     fn visit(root: &Path, path: &Path, entries: &mut Vec<DiskEntry>) {
         let metadata = std::fs::symlink_metadata(path).unwrap();
         let hash = if metadata.is_file() {
-            honk_core::configuration::digest(&std::fs::read(path).unwrap())
+            honk_config::digest::digest(&std::fs::read(path).unwrap())
         } else {
             String::new()
         };

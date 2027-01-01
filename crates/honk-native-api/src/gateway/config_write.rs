@@ -105,7 +105,7 @@ mod unix_impl {
                 if std::str::from_utf8(&bytes).is_err() {
                     return Err(WriteError::InvalidUtf8);
                 }
-                (honk_core::configuration::digest(&bytes), bytes.len() as u64)
+                (honk_config::digest::digest(&bytes), bytes.len() as u64)
             } else {
                 // Only text needs its bytes whole; binary files are hashed as they are read.
                 stream_digest(&file, max_bytes)?
@@ -203,7 +203,7 @@ mod unix_impl {
             Ok(StagedFile {
                 source: self,
                 temporary,
-                hash: honk_core::configuration::digest(content),
+                hash: honk_config::digest::digest(content),
                 target,
             })
         }
@@ -256,7 +256,7 @@ mod unix_impl {
             digest.update(&buffer[..count]);
         }
         Ok((
-            honk_core::configuration::encode_digest(&digest.finalize()),
+            honk_config::digest::encode_digest(&digest.finalize()),
             total,
         ))
     }

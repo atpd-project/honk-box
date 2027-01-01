@@ -39,11 +39,11 @@ use super::{
     timestamp,
     types::{RequestId, WriteRefusal},
 };
-#[cfg(unix)]
-use honk_core::configuration::ReloadAnswer;
-use honk_core::configuration::{
+use honk_config::accepted::{
     Accepted, AcceptedSources, MAX_SOURCE_BYTES, MAX_SOURCES, SourceUpdate,
 };
+#[cfg(unix)]
+use honk_core::configuration::ReloadAnswer;
 
 /// Replacement and creation content bound: the body limit less the creation
 /// envelope with a 1024-byte path, even if JSON escapes every path byte.

@@ -47,7 +47,7 @@ impl SourceFile {
         if std::str::from_utf8(&bytes).is_err() {
             return Err(WriteError::InvalidUtf8);
         }
-        let hash = honk_core::configuration::digest(&bytes);
+        let hash = honk_config::digest::digest(&bytes);
         secure_fs::verify_path_identity(&abs, identity).map_err(|_| WriteError::Conflict)?;
         Ok(Self {
             path: abs,
@@ -73,7 +73,7 @@ impl SourceFile {
         if bytes.len() > self.max_bytes {
             return Err(WriteError::TooLarge);
         }
-        if honk_core::configuration::digest(&bytes) != self.hash {
+        if honk_config::digest::digest(&bytes) != self.hash {
             return Err(WriteError::Conflict);
         }
         Ok(())

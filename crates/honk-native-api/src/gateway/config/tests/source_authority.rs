@@ -27,7 +27,7 @@ async fn metadata_defaults_and_anonymous_never_grant_source_authority() {
         // Full validation also counts dependencies read from disk, not only the request body.
         assert_eq!(
             capabilities["resources"]["config_validate"]["max_bytes"],
-            honk_core::configuration::MAX_SOURCE_BYTES
+            honk_config::accepted::MAX_SOURCE_BYTES
         );
         assert_eq!(capabilities["resources"]["groups"]["config_patch"], false);
         for resource in [

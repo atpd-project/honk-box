@@ -4,6 +4,7 @@ use super::{ControlMutationCommand, EngineCore};
 use crate::box_runtime::PreparedBoxReload;
 use crate::reload_policy::{groups_changed, normalize_reload_metadata};
 use honk_adapter::{PostCommitReport, ReloadOutcome};
+pub use honk_config::subscription::rebase_subscription_nodes;
 use honk_config::{
     Config,
     diagnostic::{DetailedDiagnostic, DiagnosticSources, SafeValue, SettingPath},
@@ -12,9 +13,7 @@ use honk_config::{
 };
 use honk_dns::{forwarder::HostsSourceSet, routing::DnsRouter};
 use honk_provider::config_diagnostics::DiagnosticUpdate;
-use honk_provider::subscription::{
-    SubscriptionMergeReply, drop_nodes_published_elsewhere, same_subscription_fetch_identity,
-};
+use honk_provider::subscription::{SubscriptionMergeReply, drop_nodes_published_elsewhere};
 use honk_router::{Router, SharedMatchers};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, atomic::Ordering};
@@ -102,56 +101,6 @@ pub(crate) fn routing_policy_changed(
     current.routing != candidate.routing
         || current.ebpf_inbound().dial_mode != candidate.ebpf_inbound().dial_mode
         || groups_changed(&current.groups_vec(), &candidate.groups_vec(), survives)
-}
-
-/// Preserves in-memory subscription nodes and IDs when fetch identity and `override_dialer` match.
-pub fn rebase_subscription_nodes(current: &Config, candidate: &mut Config) -> HashSet<uuid::Uuid> {
-    let (mut static_nodes, mut candidate_sub_nodes, mut remaining) = (
-        Vec::with_capacity(candidate.node_count()),
-        HashMap::<uuid::Uuid, Vec<Node>>::new(),
-        Vec::with_capacity(candidate.outbounds.len()),
-    );
-    for item in std::mem::take(&mut candidate.outbounds) {
-        match item {
-            honk_config::OutboundItem::Node(node) => match node.subscription_id {
-                Some(id) => candidate_sub_nodes.entry(id).or_default().push(*node),
-                None => static_nodes.push(*node),
-            },
-            group => remaining.push(group),
-        }
-    }
-    candidate.outbounds = remaining;
-    let (mut matched, mut retained) = (HashSet::new(), HashSet::new());
-    for sub in candidate.subscriptions.iter_mut().filter(|s| s.enabled) {
-        let candidate_id = sub.id;
-        if let Some(prev) = current
-            .subscriptions
-            .iter()
-            .find(|p| same_subscription_fetch_identity(p, sub) && !matched.contains(&p.id))
-        {
-            matched.insert(prev.id);
-            sub.id = prev.id;
-            let same_dialer = prev.override_dialer == sub.override_dialer;
-            let cur: Vec<_> = current
-                .nodes()
-                .filter(|n| same_dialer && n.subscription_id == Some(prev.id))
-                .cloned()
-                .collect();
-            if !cur.is_empty() {
-                retained.insert(prev.id);
-                static_nodes.extend(cur);
-                continue;
-            }
-        }
-        if let Some(mut nodes) = candidate_sub_nodes.remove(&candidate_id) {
-            for node in &mut nodes {
-                node.subscription_id = Some(sub.id);
-            }
-            static_nodes.extend(nodes);
-        }
-    }
-    candidate.extend_nodes(static_nodes);
-    retained
 }
 
 pub(crate) fn config_with_subscription_nodes(

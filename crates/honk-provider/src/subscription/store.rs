@@ -508,21 +508,6 @@ pub fn legacy_store_roots() -> [PathBuf; 3] {
     ]
 }
 
-fn subscription_cache_user_agent(sub: &Subscription) -> &str {
-    // The request UA may change with the binary; the cache identity must not.
-    sub.user_agent.as_deref().unwrap_or_default()
-}
-
-/// Full fetch identity, matching the cache filename key: URL plus configured
-/// UA plus headers. URL-only reload matching can swap identities between
-/// same-URL subscriptions with different fetch options.
-pub fn same_subscription_fetch_identity(a: &Subscription, b: &Subscription) -> bool {
-    a.kind == b.kind
-        && a.url == b.url
-        && subscription_cache_user_agent(a) == subscription_cache_user_agent(b)
-        && a.headers == b.headers
-}
-
 fn subscription_filename(sub: &Subscription) -> String {
     fn add_part(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
@@ -531,7 +516,7 @@ fn subscription_filename(sub: &Subscription) -> String {
 
     let mut hasher = Sha256::new();
     add_part(&mut hasher, sub.url.as_bytes());
-    add_part(&mut hasher, subscription_cache_user_agent(sub).as_bytes());
+    add_part(&mut hasher, sub.cache_user_agent().as_bytes());
     for header in &sub.headers {
         add_part(&mut hasher, header.key.as_bytes());
         add_part(&mut hasher, header.value.as_bytes());

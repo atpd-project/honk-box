@@ -47,7 +47,6 @@ serde_json.workspace = true
 quinn.workspace = true
 rand.workspace = true
 serde.workspace = true
-sha2.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -107,6 +106,7 @@ reload_bench_counters = ["reload_bench", "dep:honk-ebpf-runtime", "honk-ebpf-run
 test_support = ["honk-dns/test_support", "honk-observe/test_support", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/test_support", "honk-provider/test_support"]
 
 [dev-dependencies]
+sha2.workspace = true
 honk-dns = { workspace = true, features = ["test_support"] }
 honk-provider = { workspace = true, features = ["test_support"] }
 honk-router = { workspace = true, features = ["test_support"] }

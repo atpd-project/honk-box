@@ -25,7 +25,8 @@ use serde::{Deserialize, Serialize};
 use super::super::ApiError;
 use super::super::config_write::WriteError;
 use super::super::secrets::ListenerSecrets;
-use honk_core::configuration::{MAX_SOURCE_BYTES, MAX_SOURCES, digest};
+use honk_config::accepted::{MAX_SOURCE_BYTES, MAX_SOURCES};
+use honk_config::digest::digest;
 use honk_provider::state::{StateDb, StateError, log_sql};
 
 pub(crate) const MAX_REVISIONS: usize = 50;

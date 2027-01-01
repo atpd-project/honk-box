@@ -490,7 +490,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
             "max_json_body_bytes": super::security::MAX_BODY_BYTES,
         },
         "resources": {
-            "config": {"available":config.sources.available(),"writable":config.editable(),"create":config.editable(),"max_bytes":super::config::MAX_CONTENT_BYTES,"max_sources":honk_core::configuration::MAX_SOURCES,"x-honk":{"store":config.store_value()["kind"]}},
+            "config": {"available":config.sources.available(),"writable":config.editable(),"create":config.editable(),"max_bytes":super::config::MAX_CONTENT_BYTES,"max_sources":honk_config::accepted::MAX_SOURCES,"x-honk":{"store":config.store_value()["kind"]}},
             "x-honk": {
                 "config_export": {"available":config.sources.available()},
                 "config_import": config.import_capability(),
@@ -498,7 +498,7 @@ pub(super) async fn capabilities(state: &super::NativeState) -> Value {
                 "datapath_diagnostics": super::datapath::x_honk_capability(),
                 "runtime_mode": {"available": state.has_runtime_mode()},
             },
-            "config_validate": {"available":config.running(),"modes":["syntax","full"],"max_bytes":honk_core::configuration::MAX_SOURCE_BYTES,"max_sources":honk_core::configuration::MAX_SOURCES},
+            "config_validate": {"available":config.running(),"modes":["syntax","full"],"max_bytes":honk_config::accepted::MAX_SOURCE_BYTES,"max_sources":honk_config::accepted::MAX_SOURCES},
             "runtime": {"available": true},
             "runtime_memory": {"available":true,"metrics":telemetry.metrics()},
             "runtime_outbounds": {"available":true},

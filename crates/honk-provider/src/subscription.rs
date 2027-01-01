@@ -22,10 +22,10 @@ mod route;
 mod store;
 mod supervisor;
 
+pub use honk_config::subscription::same_subscription_fetch_identity;
 #[cfg(feature = "native_api")]
 pub use store::StoredBodies;
 pub use store::SubscriptionStore;
-pub use store::same_subscription_fetch_identity;
 pub use store::{LegacySubscriptionStore, legacy_store_roots, prune_bodies};
 pub use supervisor::MergeSubscriptionCommand;
 
