@@ -39,12 +39,7 @@ pub struct GroupSelection<'a> {
 impl GroupManager {
     /// Apply the same last-definition and cycle rules as the runtime graph.
     pub fn effective_groups(groups: &[Group]) -> HashMap<String, Group> {
-        let mut groups = groups
-            .iter()
-            .map(|group| (group.name.clone(), group.clone()))
-            .collect();
-        honk_config::group_graph::cut_cycles(&mut groups);
-        groups
+        honk_config::group_graph::effective_groups(groups)
     }
 
     pub fn group_members(&self, name: &str) -> impl Iterator<Item = GroupMember<'_>> {

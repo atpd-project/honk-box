@@ -352,5 +352,15 @@ pub fn cut_cycles<G: BorrowMut<Group>>(groups: &mut HashMap<String, G>) {
     }
 }
 
+/// Apply the same last-definition and cycle-cutting rules as the runtime group graph.
+pub fn effective_groups(groups: &[Group]) -> HashMap<String, Group> {
+    let mut effective = groups
+        .iter()
+        .map(|group| (group.name.clone(), group.clone()))
+        .collect();
+    cut_cycles(&mut effective);
+    effective
+}
+
 #[cfg(test)]
 mod tests;
