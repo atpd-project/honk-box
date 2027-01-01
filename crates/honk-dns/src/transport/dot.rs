@@ -10,7 +10,7 @@ use honk_transport::tls::{TlsConnector, TlsStream};
 use parking_lot::Mutex;
 
 /// TLS stream over either a direct or proxied base connection.
-type PooledStream = TlsStream<CarrierIo<Box<dyn honk_outbound::proxy::AsyncReadWrite>>>;
+type PooledStream = TlsStream<CarrierIo<Box<dyn honk_adapter::AsyncReadWrite>>>;
 
 /// Idle-pool DoT client for one upstream.
 pub struct DotPool {

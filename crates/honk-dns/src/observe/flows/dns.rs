@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use honk_outbound::runtime::flow_observation::{
+use honk_transport::flow_observation::{
     self, DnsLookup, FlowEvent, FlowObserver, GapReason, SessionEvent, TransportStatus,
 };
 use parking_lot::Mutex;
@@ -676,7 +676,7 @@ async fn observed_exchange<F: Future<Output = anyhow::Result<Vec<u8>>>>(
         }
         Err(error) => {
             let code = guard.state.data.lock().error.unwrap_or_else(|| {
-                if honk_outbound::proxy::is_packet_rejection(error) {
+                if honk_transport::error::is_packet_rejection(error) {
                     "local_refusal"
                 } else {
                     "upstream_failed"
@@ -731,7 +731,7 @@ pub fn route_upstream(
             rules,
             outbound: Some(bounded(outbound)),
             must: Some(action.must),
-            mark: Some(action.mark.map_or(0, honk_outbound::proxy::DirectMark::get)),
+            mark: Some(action.mark.map_or(0, honk_adapter::DirectMark::get)),
             input: Some(EvaluationInput::Traffic({
                 let mut traffic = super::record::RouteInput::from(input);
                 for text in [
@@ -883,7 +883,7 @@ pub fn outbound_evidence(
         target_kind: "ip",
         dial_ip: Some(target.ip()),
         server_addr: direct.then_some(target),
-        resolution_location: honk_outbound::runtime::flow_observation::ResolutionLocation::Unknown,
+        resolution_location: honk_transport::flow_observation::ResolutionLocation::Unknown,
     })
 }
 
@@ -960,7 +960,7 @@ pub async fn outbound_scope<T, F: Future<Output = anyhow::Result<T>>>(
         result.as_ref().err().map(|error| {
             if was_cancelled {
                 super::record::FlowError::Cancelled
-            } else if honk_outbound::proxy::is_packet_rejection(error) {
+            } else if honk_transport::error::is_packet_rejection(error) {
                 super::record::FlowError::LocalRefusal
             } else {
                 super::record::FlowError::DialFailed
@@ -971,8 +971,7 @@ pub async fn outbound_scope<T, F: Future<Output = anyhow::Result<T>>>(
 }
 
 fn cancelled(error: &anyhow::Error) -> bool {
-    honk_outbound::proxy::packet_rejection(error)
-        == Some(honk_outbound::proxy::PacketRejection::Cancelled)
+    honk_transport::error::packet_rejection(error) == Some(honk_adapter::PacketRejection::Cancelled)
 }
 
 #[cfg(test)]

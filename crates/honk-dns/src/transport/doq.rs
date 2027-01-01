@@ -22,7 +22,7 @@ use super::{DialContext, RouteExchange, SharedQuicEndpoint, quic_connect_endpoin
 struct DoqConnection {
     connection: Connection,
     endpoint: QuicEndpoint,
-    _metrics: honk_outbound::quic::QuicConnectionMonitor,
+    _metrics: honk_transport::quic::QuicConnectionMonitor,
 }
 
 impl DoqConnection {
@@ -163,12 +163,10 @@ impl DoqClient {
         let result = async {
             let (connection, reused) = self.connection.acquire(|| self.dial()).await?;
             if connection.connection.close_reason().is_some() {
-                observation.record(
-                    honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionReadyFailed,
-                );
-                observation.record(
-                    honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionRetryStarted,
-                );
+                observation
+                    .record(honk_transport::flow_observation::SessionEvent::DnsSessionReadyFailed);
+                observation
+                    .record(honk_transport::flow_observation::SessionEvent::DnsSessionRetryStarted);
                 self.retire_connection(&connection).await;
                 // Closed Quinn handles still retain their socket and admission credit.
                 drop(connection);
@@ -186,7 +184,7 @@ impl DoqClient {
         .await;
         observation.finish(
             result,
-            honk_outbound::runtime::flow_observation::SessionEvent::DnsSessionAcquired,
+            honk_transport::flow_observation::SessionEvent::DnsSessionAcquired,
         )
     }
     async fn dial(&self) -> anyhow::Result<DoqConnection> {
@@ -199,7 +197,7 @@ impl DoqClient {
             "DoQ",
         )
         .await?;
-        let metrics = honk_outbound::quic::monitor_quic_connection(&connection);
+        let metrics = honk_transport::quic::monitor_quic_connection(&connection);
         Ok(DoqConnection {
             connection,
             endpoint,

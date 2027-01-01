@@ -35,7 +35,7 @@ impl RefreshTasks {
         }
 
         #[cfg(feature = "native_api")]
-        let task = honk_outbound::runtime::TaskScope::capture().scope_owned(task);
+        let task = honk_transport::tasks::TaskScope::capture().scope_owned(task);
         registry.tasks.spawn(task);
         true
     }

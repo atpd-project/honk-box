@@ -18,12 +18,12 @@ pub(super) async fn dns_quic_config(
     if insecure && let Some(tls) = node.tls_mut() {
         tls.skip_cert_verify = true;
     }
-    honk_outbound::quic::client_config(
+    honk_transport::quic::client_config(
         &node,
         alpn,
-        honk_outbound::quic::QuicClientOptions {
+        honk_transport::quic::QuicClientOptions {
             keep_alive: Some(Duration::from_secs(15)),
-            ..honk_outbound::quic::QuicClientOptions::with_congestion(Some("cubic"))
+            ..honk_transport::quic::QuicClientOptions::with_congestion(Some("cubic"))
         },
     )
     .await
@@ -33,7 +33,7 @@ pub(super) async fn dns_quic_config(
 pub(super) enum QuicEndpoint {
     Direct {
         endpoint: quinn::Endpoint,
-        drivers: std::sync::Arc<honk_outbound::runtime::TaskOwner>,
+        drivers: std::sync::Arc<honk_transport::tasks::TaskOwner>,
     },
     Packet(honk_outbound::quic::PacketTransportEndpoint),
 }
@@ -71,14 +71,14 @@ impl QuicEndpoint {
 
 /// Retains native and packet-backed driver joins, including unpublished setup.
 pub(super) struct SharedQuicEndpoint {
-    tasks: std::sync::Arc<honk_outbound::runtime::TaskOwner>,
+    tasks: std::sync::Arc<honk_transport::tasks::TaskOwner>,
 }
 
 impl SharedQuicEndpoint {
     #[cfg(any(feature = "quic", all(unix, test), all(test, feature = "native_api")))]
     pub(super) fn new() -> Self {
         Self {
-            tasks: std::sync::Arc::new(honk_outbound::runtime::TaskOwner::production()),
+            tasks: std::sync::Arc::new(honk_transport::tasks::TaskOwner::production()),
         }
     }
 
@@ -88,8 +88,8 @@ impl SharedQuicEndpoint {
         ipv6: bool,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> anyhow::Result<QuicEndpoint> {
-        let drivers = std::sync::Arc::new(honk_outbound::runtime::TaskOwner::production());
-        let endpoint = honk_outbound::quic::client_endpoint_with_owner_and_tasks(
+        let drivers = std::sync::Arc::new(honk_transport::tasks::TaskOwner::production());
+        let endpoint = honk_transport::quic::client_endpoint_with_owner_and_tasks(
             ipv6,
             permit,
             &drivers,
@@ -155,7 +155,7 @@ pub(super) fn with_packet_cause(
     endpoint: Option<&honk_outbound::quic::PacketTransportEndpoint>,
     error: anyhow::Error,
 ) -> anyhow::Error {
-    if honk_outbound::proxy::is_packet_rejection(&error) || !endpoint_lost(error.as_ref()) {
+    if honk_transport::error::is_packet_rejection(&error) || !endpoint_lost(error.as_ref()) {
         return error;
     }
     match endpoint.and_then(honk_outbound::quic::PacketTransportEndpoint::terminal_error) {
@@ -200,9 +200,9 @@ async fn quic_connect(
         )?
     };
     let endpoint = owner.endpoint();
-    let mut observation = honk_outbound::runtime::flow_observation::TransportAttempt::start(
+    let mut observation = honk_transport::flow_observation::TransportAttempt::start(
         Some(addr),
-        honk_outbound::runtime::flow_observation::ResolutionLocation::Unknown,
+        honk_transport::flow_observation::ResolutionLocation::Unknown,
     );
     let handshake = async {
         let connecting = endpoint
@@ -223,13 +223,14 @@ async fn quic_connect(
     if let Some(observation) = &mut observation {
         observation.finish(
             if handshake.is_ok() {
-                honk_outbound::runtime::flow_observation::TransportStatus::Succeeded
+                honk_transport::flow_observation::TransportStatus::Succeeded
             } else {
-                honk_outbound::runtime::flow_observation::TransportStatus::Failed
+                honk_transport::flow_observation::TransportStatus::Failed
             },
-            handshake.as_ref().err().map(|_| {
-                honk_outbound::runtime::flow_observation::TransportError::QuicConnectFailed
-            }),
+            handshake
+                .as_ref()
+                .err()
+                .map(|_| honk_transport::flow_observation::TransportError::QuicConnectFailed),
         );
     }
     let connection = handshake?;
@@ -454,8 +455,8 @@ mod direct_endpoint_tests {
         .await
         .unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         let mut wire = [0; 1500];
         assert_eq!(

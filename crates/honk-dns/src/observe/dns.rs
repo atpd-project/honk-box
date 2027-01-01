@@ -36,7 +36,7 @@ impl DnsRecorder {
 
     pub fn record_flow(
         &self,
-        context: honk_outbound::runtime::flow_observation::FlowContext,
+        context: honk_transport::flow_observation::FlowContext,
         data: StepData,
     ) -> bool {
         self.flows.upgrade().is_some_and(|flows| {
@@ -89,13 +89,11 @@ impl DnsObserver {
 
     /// Captures the recorder for one operation, only inside an observed flow.
     pub fn operation(&self) -> DnsOperation {
-        DnsOperation(
-            if honk_outbound::runtime::flow_observation::current().is_some() {
-                self.0.read().clone()
-            } else {
-                Weak::new()
-            },
-        )
+        DnsOperation(if honk_transport::flow_observation::current().is_some() {
+            self.0.read().clone()
+        } else {
+            Weak::new()
+        })
     }
 }
 

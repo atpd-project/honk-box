@@ -286,9 +286,9 @@ impl DnsForwarder {
             .socket_budget
             .acquire_until(tokio::time::Instant::now() + self.dial_timeout)
             .await?;
-        let mut observation = honk_outbound::runtime::flow_observation::TransportAttempt::start(
+        let mut observation = honk_transport::flow_observation::TransportAttempt::start(
             Some(destination),
-            honk_outbound::runtime::flow_observation::ResolutionLocation::OriginalIp,
+            honk_transport::flow_observation::ResolutionLocation::OriginalIp,
         );
         let socket = async {
             let sock2 = new_asis_socket_with_mark(destination, |socket| {
@@ -318,13 +318,14 @@ impl DnsForwarder {
         if let Some(observation) = &mut observation {
             observation.finish(
                 if socket.is_ok() {
-                    honk_outbound::runtime::flow_observation::TransportStatus::Succeeded
+                    honk_transport::flow_observation::TransportStatus::Succeeded
                 } else {
-                    honk_outbound::runtime::flow_observation::TransportStatus::Failed
+                    honk_transport::flow_observation::TransportStatus::Failed
                 },
-                socket.as_ref().err().map(|_| {
-                    honk_outbound::runtime::flow_observation::TransportError::UdpSocketFailed
-                }),
+                socket
+                    .as_ref()
+                    .err()
+                    .map(|_| honk_transport::flow_observation::TransportError::UdpSocketFailed),
             );
         }
         let socket = socket?;

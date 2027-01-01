@@ -51,9 +51,9 @@ wire_enum! {
     }
 }
 
-impl From<honk_outbound::runtime::flow_observation::Milestone> for ConnectionMilestone {
-    fn from(milestone: honk_outbound::runtime::flow_observation::Milestone) -> Self {
-        use honk_outbound::runtime::flow_observation::Milestone;
+impl From<honk_transport::flow_observation::Milestone> for ConnectionMilestone {
+    fn from(milestone: honk_transport::flow_observation::Milestone) -> Self {
+        use honk_transport::flow_observation::Milestone;
         match milestone {
             Milestone::TransportReady => Self::TransportReady,
             Milestone::TargetRequestSent => Self::TargetRequestSent,

@@ -85,10 +85,8 @@ impl DnsSocketBudget {
     ) -> anyhow::Result<OwnedSemaphorePermit> {
         if self.limit < credits as usize {
             crate::stats::record_dns_event(crate::stats::DnsStatEvent::SocketAdmissionRefused);
-            return Err(
-                anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
-                    .context(format!("DNS bootstrap requires {credits} socket credit(s)")),
-            );
+            return Err(anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
+                .context(format!("DNS bootstrap requires {credits} socket credit(s)")));
         }
         self.acquire_socket_credits_until(credits, deadline).await
     }
@@ -110,11 +108,11 @@ impl DnsSocketBudget {
         .await
         .map_err(|_| {
             crate::stats::record_dns_event(crate::stats::DnsStatEvent::SocketAdmissionTimeout);
-            anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
+            anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                 .context("DNS socket admission timed out")
         })?
         .map_err(|_| {
-            anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
+            anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                 .context("DNS socket admission is closed")
         })
     }
@@ -132,11 +130,11 @@ impl DnsSocketBudget {
             .await
             .map_err(|_| {
                 crate::stats::record_dns_event(crate::stats::DnsStatEvent::ProxyAdmissionTimeout);
-                anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
+                anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                     .context("DNS proxy stream admission timed out")
             })?
             .map_err(|_| {
-                anyhow::Error::new(honk_outbound::proxy::PacketRejection::Capacity)
+                anyhow::Error::new(honk_adapter::PacketRejection::Capacity)
                     .context("DNS proxy stream admission is closed")
             })
     }
@@ -238,8 +236,8 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(
-            honk_outbound::proxy::packet_rejection(&error),
-            Some(honk_outbound::proxy::PacketRejection::Capacity)
+            honk_transport::error::packet_rejection(&error),
+            Some(honk_adapter::PacketRejection::Capacity)
         );
         let delta = crate::stats::dns_snapshot().delta(before);
         assert_eq!(delta.socket_admission_timeout, 1);
@@ -276,8 +274,8 @@ mod tests {
             }
             .unwrap_err();
             assert_eq!(
-                honk_outbound::proxy::packet_rejection(&error),
-                Some(honk_outbound::proxy::PacketRejection::Capacity)
+                honk_transport::error::packet_rejection(&error),
+                Some(honk_adapter::PacketRejection::Capacity)
             );
             let delta = crate::stats::dns_snapshot().delta(before);
             assert_eq!(

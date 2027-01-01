@@ -173,7 +173,7 @@ impl DnsServiceProvider {
         let state = self.state.read();
         if state.paused || state.stopped || state.current.state() != RuntimeState::Active {
             return Err(DnsUnavailable {
-                reason: honk_outbound::proxy::PacketRejection::Cancelled,
+                reason: honk_adapter::PacketRejection::Cancelled,
             });
         }
         Ok(DnsRuntime::acquire(&state.current))

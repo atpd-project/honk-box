@@ -7,7 +7,7 @@ use std::{
 };
 
 use honk_config::types::DialMode;
-use honk_outbound::runtime::flow_observation::DnsLookup;
+use honk_transport::flow_observation::DnsLookup;
 use serde::Serialize;
 
 use super::{MAX_RULE_VALUES, MAX_STEPS, display_text, safe_text};
@@ -15,7 +15,7 @@ use crate::observe::rules::RuleEvaluation;
 use crate::observe::vocab::{
     ConnectionMilestone, ConnectionState, DomainSource, Network, Plane, RoutingSource, RuleSource,
 };
-use honk_outbound::runtime::flow_observation::{ResolutionLocation, TransportStatus};
+use honk_transport::flow_observation::{ResolutionLocation, TransportStatus};
 
 /// Wire shape of a DNS lookup step; outbound captures the facts, the
 /// recorder owns how they serialize.

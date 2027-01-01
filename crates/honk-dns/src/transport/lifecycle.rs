@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
-use honk_outbound::SharedError;
+use honk_transport::SharedError;
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
@@ -367,35 +367,34 @@ impl<T> LifecycleSlot<T> {
 }
 
 pub(super) fn attached() {
-    if let Some(observer) = honk_outbound::runtime::flow_observation::current() {
+    if let Some(observer) = honk_transport::flow_observation::current() {
         observer.publish(
-            honk_outbound::runtime::flow_observation::FlowEvent::TransportAttached {
+            honk_transport::flow_observation::FlowEvent::TransportAttached {
                 server_addr: None,
-                resolution_location:
-                    honk_outbound::runtime::flow_observation::ResolutionLocation::Unknown,
+                resolution_location: honk_transport::flow_observation::ResolutionLocation::Unknown,
             },
         );
     }
 }
 
-use honk_outbound::runtime::flow_observation::SessionEvent;
+use honk_transport::flow_observation::SessionEvent;
 
 pub(super) struct SessionObservation {
-    observer: Option<honk_outbound::runtime::flow_observation::FlowObserver>,
+    observer: Option<honk_transport::flow_observation::FlowObserver>,
     finished: bool,
 }
 
 impl SessionObservation {
     pub(super) fn start() -> Self {
         Self {
-            observer: honk_outbound::runtime::flow_observation::current(),
+            observer: honk_transport::flow_observation::current(),
             finished: false,
         }
     }
 
     pub(super) fn record(&self, event: SessionEvent) {
         if let Some(observer) = &self.observer {
-            observer.publish(honk_outbound::runtime::flow_observation::FlowEvent::Session(event));
+            observer.publish(honk_transport::flow_observation::FlowEvent::Session(event));
         }
     }
 
@@ -407,8 +406,8 @@ impl SessionObservation {
         if self.observer.is_some() {
             self.record(match &result {
                 Ok(_) => success,
-                Err(error) => match honk_outbound::proxy::packet_rejection(error) {
-                    Some(honk_outbound::proxy::PacketRejection::Cancelled) => {
+                Err(error) => match honk_transport::error::packet_rejection(error) {
+                    Some(honk_adapter::PacketRejection::Cancelled) => {
                         SessionEvent::DnsSessionReadyCancelled
                     }
                     Some(_) => SessionEvent::DnsSessionReadyRefused,
