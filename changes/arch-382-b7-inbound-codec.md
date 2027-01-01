@@ -1,0 +1,3 @@
+Changed
+
+- Move shared plain-TCP unwrap (`PlainTcpUnwrap`, `DeferredPlainTcp`, `try_unwrap_plain_tcp`, `is_deferred_plain_tcp`), Windows QUIC relay-runtime tagging (`RelayRuntimeStream`, `try_take_relay_runtime`), and packet error classification (`PacketErrorClass`, `packet_error_class`, `io_packet_rejection`) down into `honk-transport`, point `honk-inbound` directly at `honk-proto-snell`, `honk-proto-hysteria2` (optional under `quic`), and `honk-transport`, remove `honk-outbound` from `honk-inbound`'s `[dependencies]`/`[features]`, and ratchet `honk-inbound -> honk_outbound::` from `17` to `0` (#382 B7).
