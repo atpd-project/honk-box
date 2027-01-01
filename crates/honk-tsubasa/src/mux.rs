@@ -27,6 +27,7 @@ pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
 use crate::mux_wire::{RESET_STOPPED, encode_report_only, frame_approx_len, streams_in};
+use crate::resend::ResendTimer;
 use crate::stream::{StreamState, TsubasaStream};
 
 const STRIPE_MAX_PACKETS: usize = 8;
@@ -34,8 +35,6 @@ const STRIPE_FLUSH_DELAY: Duration = Duration::from_millis(8);
 const TALLY_INTERVAL: Duration = Duration::from_millis(20);
 const GAP_SETTLE_WAIT: Duration = Duration::from_millis(25);
 const MAX_HIGH_MARKS: usize = 4096;
-const MIN_RTO: Duration = Duration::from_millis(120);
-const MAX_RTO: Duration = Duration::from_secs(4);
 const MAX_IN_FLIGHT: usize = 64;
 const MAX_TX_BURST: usize = 24;
 const MAX_RECENT_TX_STRIPES: usize = 64;
@@ -163,8 +162,7 @@ impl StreamMux {
             tx_next_pn: 1,
             tx_dgram_seq: 0,
             unacked: BTreeMap::new(),
-            rtt_probe: None,
-            rtt: None,
+            resend: ResendTimer::default(),
             pending_control: VecDeque::from([StreamFrame::Windows {
                 id: stream_window,
                 window: conn_window_size,
@@ -287,7 +285,6 @@ struct UdpStreamEntry {
 struct UnackedPacket {
     frames: Vec<StreamFrame>,
     sent_at: Instant,
-    retransmits: u8,
     stripe_first: Option<u64>,
 }
 
@@ -337,11 +334,7 @@ pub struct MuxDriver {
     tx_next_pn: u64,
     tx_dgram_seq: u32,
     unacked: BTreeMap<u64, UnackedPacket>,
-    /// Packet being timed until the peer reports it. It outlives a resend, or a round trip above
-    /// the RTO would never be measured and every packet would be resent forever.
-    rtt_probe: Option<(u64, Instant)>,
-    /// Smoothed round trip and its variation.
-    rtt: Option<(Duration, Duration)>,
+    resend: ResendTimer,
     pending_control: VecDeque<StreamFrame>,
     pending_data: VecDeque<StreamFrame>,
     pending_outer_dgrams: VecDeque<OuterPacket>,
@@ -1109,19 +1102,7 @@ impl MuxDriver {
                 unacked = self.unacked.len(),
                 "tsubasa mux rx TALLY"
             );
-            if let Some((pn, sent_at)) = self.rtt_probe
-                && tally.largest >= pn
-            {
-                self.rtt_probe = None;
-                let sample = sent_at.elapsed();
-                self.rtt = Some(match self.rtt {
-                    None => (sample, sample / 2),
-                    Some((srtt, var)) => (
-                        (srtt * 7 + sample) / 8,
-                        (var * 3 + srtt.abs_diff(sample)) / 4,
-                    ),
-                });
-            }
+            self.resend.on_report(tally.largest);
             // Only packets strictly below `next` are contiguously received by the peer;
             // packets in `[next, settled)` are missing and may still need repair/retransmit.
             self.unacked.retain(|&pn, _| pn >= tally.next);
@@ -1283,13 +1264,12 @@ impl MuxDriver {
         }));
 
         if reliable {
-            self.rtt_probe.get_or_insert_with(|| (pn, Instant::now()));
+            self.resend.on_sent(pn);
             self.unacked.insert(
                 pn,
                 UnackedPacket {
                     frames,
                     sent_at: Instant::now(),
-                    retransmits: 0,
                     stripe_first,
                 },
             );
@@ -1390,23 +1370,18 @@ impl MuxDriver {
 
     fn check_retransmits(&mut self) {
         let now = Instant::now();
-        let base_rto = self
-            .rtt
-            .map_or(MIN_RTO, |(srtt, var)| (srtt + var * 4).max(MIN_RTO));
-        let mut expired = Vec::new();
-        for (&pn, u) in &self.unacked {
-            let rto = base_rto
-                .saturating_mul(1u32 << u.retransmits.min(3))
-                .min(MAX_RTO);
-            if now.saturating_duration_since(u.sent_at) >= rto {
-                expired.push(pn);
-            }
+        let wait = self.resend.wait();
+        let expired: Vec<u64> = self
+            .unacked
+            .iter()
+            .filter(|(_, u)| now.saturating_duration_since(u.sent_at) >= wait)
+            .map(|(&pn, _)| pn)
+            .collect();
+        if let Some(newest) = expired.last() {
+            self.resend.on_expired(self.unacked[newest].sent_at);
         }
         for pn in expired {
             if let Some(u) = self.unacked.remove(&pn) {
-                if u.retransmits >= 20 {
-                    continue;
-                }
                 for f in u.frames.into_iter().rev() {
                     match f {
                         StreamFrame::Stream { .. } => self.pending_data.push_front(f),
