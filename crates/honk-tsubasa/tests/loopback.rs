@@ -363,8 +363,8 @@ async fn stripe_fec_recovers_simulated_packet_loss_without_retransmit() {
     );
 
     let mut client_stream = tx_mux.open_tcp("fec.example:443").await_or_sync_open();
-    // Write 40 KiB (> 32 packets -> 4+ full 8-packet stripes).
-    let payload: Vec<u8> = (0..40_960).map(|i| (i * 13 + 7) as u8).collect();
+    // Write 128 KiB (> 100 packets -> 4+ full 24-packet stripes).
+    let payload: Vec<u8> = (0..131_072).map(|i| (i * 13 + 7) as u8).collect();
     client_stream.write_all(&payload).await.unwrap();
     client_stream.shutdown().await.unwrap();
 
