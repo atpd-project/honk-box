@@ -468,7 +468,8 @@ impl ControlPlane {
                 };
                 let authorized = if outcome.accepted() {
                     info!(?outcome, "SIGHUP reload request {request_id} applied");
-                    *self.core.authorizations.lock() = subscription_authorizations.clone();
+                    *self.core.subscriptions.authorizations.lock() =
+                        subscription_authorizations.clone();
                     let config = self.core.state.config.read().await;
                     subscription_authorizations.committed(&config.subscriptions)
                 } else {
@@ -632,7 +633,7 @@ impl ControlPlane {
                     .apply_sighup_config(*config, diagnostics, drain, authorizations, None, None)
                     .await;
                 if matches!(reply, Ok(outcome) if outcome.accepted()) {
-                    *self.core.authorizations.lock() = authorizations.clone();
+                    *self.core.subscriptions.authorizations.lock() = authorizations.clone();
                 }
                 let _ = result.send(reply);
             }

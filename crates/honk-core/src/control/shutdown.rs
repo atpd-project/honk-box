@@ -22,7 +22,7 @@ impl ControlPlane {
 
     /// Stop the retained DNS/persistence owners and clean up backend state.
     pub(crate) async fn finalize_shutdown(&mut self) -> anyhow::Result<()> {
-        let tick = self.core.state_tick.lock().take();
+        let tick = self.core.persistence.state_tick.lock().take();
         let state_tick = if let Some(mut tick) = tick {
             tick.stop_and_join().await
         } else {

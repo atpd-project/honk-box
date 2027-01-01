@@ -131,7 +131,7 @@ impl EbpfDatapathHandle {
         let (mut_tx, mut mut_rx) = mpsc::channel::<ControlMutationCommand>(64);
         self.core.set_datapath_executor(Some(mut_tx));
         let mut commands = plane.take_command_rx();
-        let mut authorizations = self.core.authorizations.lock().clone();
+        let mut authorizations = self.core.subscriptions.authorizations.lock().clone();
         let (stop_tx, mut stop_rx) = oneshot::channel::<bool>();
         let core = Arc::clone(&self.core);
         let fatal_tx = self.fatal_tx.lock().take();

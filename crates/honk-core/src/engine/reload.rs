@@ -409,6 +409,7 @@ impl EngineCore {
             reject_merge(code)
         };
         if !self
+            .subscriptions
             .authorizations
             .lock()
             .authorizes(subscription_id, revision)
@@ -439,7 +440,7 @@ impl EngineCore {
                 Err(e) => return rejected(e),
             };
         if unchanged && !self.has_reload_degradation() {
-            self.delivered_subscriptions.lock().insert(subscription_id);
+            self.subscriptions.delivered.lock().insert(subscription_id);
             self.diagnostics.write().buckets.apply(update);
             return SubscriptionMergeReply {
                 outcome: ReloadOutcome::Noop {
@@ -486,7 +487,7 @@ impl EngineCore {
         let degraded = box_rt
             .as_ref()
             .is_some_and(|rt| rt.has_reload_degradation());
-        let current_dns_fwd = self.dns_provider.current().forwarder().clone();
+        let current_dns_fwd = self.dns.provider.current().forwarder().clone();
         let rule_sets_unchanged = current_router.rule_set_fingerprint()
             == honk_router::rule_set_files_fingerprint(&next_cfg.routing.rule_set);
         // C2: Never take the Noop fast path while any reloadable component is degraded.
@@ -567,8 +568,8 @@ impl EngineCore {
             self.resource_budget,
             &self.alive_set,
             &self.proxy_registry,
-            &self.dns_cache,
-            &self.dns_socket_budget,
+            &self.dns.cache,
+            &self.dns.socket_budget,
             Some(PrevGeneration {
                 cfg: &current_cfg,
                 router: &current_router,
@@ -618,14 +619,15 @@ impl EngineCore {
             if let Some(identity) = &b.prepared_catalog {
                 b.dns_runtime.bind_flow_catalog(Arc::clone(identity));
             }
-            self.dns_provider
+            self.dns
+                .provider
                 .prepare_publication(b.dns_runtime)
                 .commit();
             self.state
                 .dns_service
                 .reverse
                 .set_enabled(next_cfg_arc.dns.reverse_mapping);
-            *self.dns_pool.write() = b.dns_pool;
+            *self.dns.pool.write() = b.dns_pool;
             *runtime_guard = Arc::clone(&b.runtimes);
             old_runtimes.mark_moved_out(b.reused_ids);
             b.runtimes.activate_background_dial_admission();
@@ -696,7 +698,7 @@ impl EngineCore {
         old_runtimes.begin_retirement();
         self.connection_pool
             .retire_generation(old_runtimes.generation());
-        let supervisor_handle = self.supervisor_handle.read().clone();
+        let supervisor_handle = self.subscriptions.supervisor_handle.read().clone();
         if let Some(handle) = supervisor_handle
             && let Err(error) = handle
                 .reconcile(self.committed_subscriptions(&next_cfg_arc.subscriptions))
@@ -729,11 +731,12 @@ impl EngineCore {
     ) {
         if replaces_sources {
             // D1: SubscriptionAuthorizations::publish uses same_worker_spec verbatim.
-            self.authorizations
+            self.subscriptions
+                .authorizations
                 .lock()
                 .publish(&current_cfg.subscriptions, &next_cfg.subscriptions);
         }
-        let mut delivered = self.delivered_subscriptions.lock();
+        let mut delivered = self.subscriptions.delivered.lock();
         if let Some(retained) = retained_providers {
             delivered.retain(|id| retained.contains(id));
         }

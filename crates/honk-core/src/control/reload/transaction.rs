@@ -1016,7 +1016,7 @@ impl ControlPlane {
                 self.core
                     .generation
                     .store(generation.get(), std::sync::atomic::Ordering::Relaxed);
-                *self.core.dns_pool.write() = next_dns_pool;
+                *self.core.dns.pool.write() = next_dns_pool;
                 self.core.publish_sync_view(
                     &mut published_guard,
                     Arc::clone(&config_guard),

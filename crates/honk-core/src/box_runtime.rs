@@ -483,7 +483,7 @@ impl EngineBackgroundComponent {
         }
         let mut sup = honk_provider::subscription::SubscriptionSupervisor::prepare(
             cfg,
-            self.core.subscription_store.clone(),
+            self.core.subscriptions.store.clone(),
             Vec::new(),
         )
         .await?;
