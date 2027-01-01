@@ -158,20 +158,46 @@ pub(crate) struct EngineStateHandles {
     pub(crate) snapshot_seq: AtomicU64,
 }
 
+/// DNS runtime, cache, upstream pool, and socket budget owned by [`EngineCore`].
+pub(crate) struct EngineDns {
+    pub(crate) socket_budget: DnsSocketBudget,
+    pub(crate) provider: Arc<DnsServiceProvider>,
+    pub(crate) cache: Arc<Mutex<DnsCache>>,
+    pub(crate) pool: parking_lot::RwLock<Arc<UpstreamPool>>,
+}
+
+/// SQLite state/cache/mode stores and periodic maintenance tick owned by [`EngineCore`].
+pub(crate) struct EnginePersistence {
+    pub(crate) state_db: parking_lot::RwLock<Option<Arc<StateDb>>>,
+    pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
+    pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
+}
+
+/// Subscription storage, authorization revisions, supervisor handle, and delivery set.
+pub(crate) struct EngineSubscriptions {
+    pub(crate) store: Option<SubscriptionStore>,
+    pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
+    pub(crate) supervisor_handle: parking_lot::RwLock<Option<SubscriptionSupervisorHandle>>,
+    pub(crate) delivered: parking_lot::Mutex<HashSet<uuid::Uuid>>,
+}
+
+/// Serialized mutation lifecycle tracking and optional datapath executor channel.
+pub(crate) struct EngineMutations {
+    closed: parking_lot::Mutex<bool>,
+    inflight: TaskTracker,
+    pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
+}
+
 /// Cross-platform owner of routing, DNS, outbound pools, mode, subscriptions, and reloads.
 pub struct EngineCore {
     pub(crate) state: Arc<EngineStateHandles>,
     pub(crate) resource_budget: ResourceBudget,
-    pub(crate) dns_socket_budget: DnsSocketBudget,
-    pub(crate) state_db: parking_lot::RwLock<Option<Arc<StateDb>>>,
-    pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
-    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
-    pub(crate) subscription_store: Option<SubscriptionStore>,
-    pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
+    pub(crate) dns: EngineDns,
+    pub(crate) persistence: EnginePersistence,
+    pub(crate) subscriptions: EngineSubscriptions,
+    pub(crate) mutations: EngineMutations,
     pub(crate) reload_lock: Mutex<()>,
-    mutations_closed: parking_lot::Mutex<bool>,
-    inflight_mutations: TaskTracker,
-    pub(crate) datapath_executor: parking_lot::RwLock<Option<mpsc::Sender<ControlMutationCommand>>>,
     #[cfg(any(feature = "tailscale", test))]
     pub(crate) started_config: Arc<Config>,
     pub(crate) proxy_registry: Arc<ProxyRegistry>,
@@ -180,16 +206,10 @@ pub struct EngineCore {
     pub(crate) stats: Arc<StatsManager>,
     pub(crate) alive_set: Arc<AliveDialerSet>,
     pub(crate) quic_score_target: parking_lot::RwLock<Option<Arc<QuicScoreProbeTarget>>>,
-    pub(crate) dns_provider: Arc<DnsServiceProvider>,
-    pub(crate) dns_cache: Arc<Mutex<DnsCache>>,
-    pub(crate) dns_pool: parking_lot::RwLock<Arc<UpstreamPool>>,
-    pub(crate) authorizations: Arc<parking_lot::Mutex<SubscriptionAuthorizations>>,
     pub(crate) diagnostics: SharedDiagnostics,
     #[cfg(feature = "tailscale")]
     pub(crate) tailscale: Arc<parking_lot::RwLock<Option<Arc<crate::tailscale::TailscaleManager>>>>,
     pub(crate) box_runtime: parking_lot::RwLock<Option<Weak<crate::box_runtime::BoxRuntime>>>,
-    pub(crate) supervisor_handle: parking_lot::RwLock<Option<SubscriptionSupervisorHandle>>,
-    pub(crate) delivered_subscriptions: parking_lot::Mutex<HashSet<uuid::Uuid>>,
     pub(crate) generation: AtomicU64,
     pub(crate) flow_router: Arc<FlowRouter>,
     pub(crate) phase: tokio::sync::watch::Sender<EnginePhase>,
@@ -245,25 +265,25 @@ impl EngineCore {
         Arc::clone(&self.state.mode_controller)
     }
     pub fn cache_db(&self) -> Option<Arc<CacheDb>> {
-        self.cache_db.read().clone()
+        self.persistence.cache_db.read().clone()
     }
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_cache_db(&self, db: Option<Arc<CacheDb>>) {
-        *self.cache_db.write() = db;
+        *self.persistence.cache_db.write() = db;
     }
     pub fn mode_db(&self) -> Option<Arc<CacheDb>> {
-        self.mode_db.read().clone()
+        self.persistence.mode_db.read().clone()
     }
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_mode_db(&self, db: Option<Arc<CacheDb>>) {
-        *self.mode_db.write() = db;
+        *self.persistence.mode_db.write() = db;
     }
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
-        self.state_db.read().clone()
+        self.persistence.state_db.read().clone()
     }
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_state_db(&self, db: Option<Arc<StateDb>>) {
-        *self.state_db.write() = db;
+        *self.persistence.state_db.write() = db;
     }
     pub(crate) fn quic_score_target(&self) -> Option<Arc<QuicScoreProbeTarget>> {
         self.quic_score_target.read().clone()
@@ -273,7 +293,7 @@ impl EngineCore {
         *self.quic_score_target.write() = target;
     }
     pub fn supervisor_handle(&self) -> Option<SubscriptionSupervisorHandle> {
-        self.supervisor_handle.read().clone()
+        self.subscriptions.supervisor_handle.read().clone()
     }
     pub fn observation(&self) -> Option<Arc<crate::observe::Observation>> {
         self.state.native.read().clone()
@@ -291,7 +311,7 @@ impl EngineCore {
         Arc::clone(&self.tailscale)
     }
     pub fn set_datapath_executor(&self, tx: Option<mpsc::Sender<ControlMutationCommand>>) {
-        *self.datapath_executor.write() = tx;
+        *self.mutations.datapath_executor.write() = tx;
     }
     pub fn endpoints_handle(&self) -> &SharedEndpointManager {
         &self.state.endpoints
@@ -315,7 +335,7 @@ impl EngineCore {
         self.state.refresh_flow_snapshot();
     }
     pub(crate) fn set_supervisor_handle(&self, handle: Option<SubscriptionSupervisorHandle>) {
-        *self.supervisor_handle.write() = handle;
+        *self.subscriptions.supervisor_handle.write() = handle;
     }
     pub(crate) fn has_reload_degradation(&self) -> bool {
         self.box_runtime
@@ -328,7 +348,7 @@ impl EngineCore {
         &self,
         subs: &[Subscription],
     ) -> Vec<AuthorizedSubscription> {
-        let mut out = self.authorizations.lock().committed(subs);
+        let mut out = self.subscriptions.authorizations.lock().committed(subs);
         if !self.state.has_ebpf_inbound {
             for entry in &mut out {
                 if matches!(entry.subscription.download_detour.as_str(), "" | "routing") {
@@ -361,12 +381,12 @@ impl EngineCore {
         Ok(Some((sub, rev)))
     }
     pub(crate) fn close_inflight_mutations(&self) {
-        let mut closed = self.mutations_closed.lock();
+        let mut closed = self.mutations.closed.lock();
         *closed = true;
-        self.inflight_mutations.close();
+        self.mutations.inflight.close();
     }
     pub(crate) async fn wait_inflight_mutations(&self) {
-        self.inflight_mutations.wait().await;
+        self.mutations.inflight.wait().await;
     }
     pub async fn run_daemon_mutation<T, F>(&self, fut: F) -> Result<T, MutationCancelled>
     where
@@ -375,11 +395,11 @@ impl EngineCore {
     {
         let (tx, rx) = oneshot::channel();
         {
-            let closed = self.mutations_closed.lock();
+            let closed = self.mutations.closed.lock();
             if *closed {
                 return Err(MutationCancelled);
             }
-            self.inflight_mutations.spawn(async move {
+            self.mutations.inflight.spawn(async move {
                 let _ = tx.send(fut.await);
             });
         }
@@ -416,7 +436,7 @@ impl EngineCore {
         F: FnOnce(Arc<Self>) -> Fut + Send + 'static,
         Fut: Future<Output = T> + Send + 'static,
     {
-        let tx = self.datapath_executor.read().clone();
+        let tx = self.mutations.datapath_executor.read().clone();
         if let Some(tx) = tx {
             let (result, rx) = oneshot::channel();
             if tx.send(make_cmd(result)).await.is_err() {
@@ -517,11 +537,11 @@ impl EngineCore {
         let cache_db = self.cache_db();
         if let Some(db) = &cache_db {
             let cfg = Arc::clone(&*self.state.config.read().await);
-            let dns_policy = self.dns_provider.current().forwarder().policy_id();
+            let dns_policy = self.dns.provider.current().forwarder().policy_id();
             crate::control::cache::restore_dns_cache_and_prune(
                 &cfg,
                 db,
-                Some(Arc::clone(&self.dns_cache)),
+                Some(Arc::clone(&self.dns.cache)),
                 dns_policy,
             )
             .await;
@@ -532,7 +552,7 @@ impl EngineCore {
             Arc::clone(&self.alive_set),
             Arc::clone(&self.state.config),
         );
-        *self.state_tick.lock() = Some(tick);
+        *self.persistence.state_tick.lock() = Some(tick);
     }
     pub fn check_schedule(&self) -> (Duration, Duration) {
         let view = self.view();
@@ -560,7 +580,7 @@ impl EngineCore {
     pub async fn finalize_persistence(&self) {
         self.close_inflight_mutations();
         self.wait_inflight_mutations().await;
-        let tick = self.state_tick.lock().take();
+        let tick = self.persistence.state_tick.lock().take();
         if let Some(mut tick) = tick {
             let _ = tick.stop_and_join().await;
         }
@@ -642,7 +662,8 @@ impl EngineCore {
         *self.state.endpoints.write() = Arc::clone(&next_eps);
         self.publish_endpoints_view(&next_eps);
         *self.tailscale.write() = Some(Arc::clone(&manager));
-        self.dns_pool
+        self.dns
+            .pool
             .read()
             .sync_tailscale_handles(|name| manager.get(name));
     }

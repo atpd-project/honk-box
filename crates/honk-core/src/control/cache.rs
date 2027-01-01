@@ -291,7 +291,7 @@ impl ControlPlane {
         if let Some(ref db) = cache_db {
             restore_dns_cache_and_prune(&cfg, db, dns_cache, dns_policy).await;
         }
-        *self.core.state_tick.lock() = Some(start_state_tick(
+        *self.core.persistence.state_tick.lock() = Some(start_state_tick(
             state,
             cache_db.clone(),
             Arc::clone(&self.core.alive_set),
@@ -546,6 +546,7 @@ mod tests {
 
         let mut tick = plane
             .core
+            .persistence
             .state_tick
             .lock()
             .take()

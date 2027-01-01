@@ -83,7 +83,7 @@ impl ControlPlane {
             &router,
             &group_manager,
             self.dns_controller.cache().await,
-            &self.core.dns_socket_budget,
+            &self.core.dns.socket_budget,
             hosts_snapshot,
             dns_policy,
             #[cfg(feature = "tailscale")]

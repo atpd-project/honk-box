@@ -205,7 +205,7 @@ impl super::EngineCore {
         self: &std::sync::Arc<Self>,
         request: SelectionRequest,
     ) -> Result<SelectionResult, ControlError> {
-        let tx = self.datapath_executor.read().clone();
+        let tx = self.mutations.datapath_executor.read().clone();
         if let Some(tx) = tx {
             let (result, rx) = tokio::sync::oneshot::channel();
             if tx

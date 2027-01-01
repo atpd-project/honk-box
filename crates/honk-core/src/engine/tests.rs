@@ -99,7 +99,7 @@ async fn engine_core_retains_dns_cache_and_reverse_mapping_across_reload() {
     )
     .unwrap();
     let core = build_core(&cfg);
-    let cache_ptr = Arc::as_ptr(&core.dns_cache);
+    let cache_ptr = Arc::as_ptr(&core.dns.cache);
     let query = honk_dns::forwarder::build_dns_query("keep.example", 1);
     let src: SocketAddr = "127.0.0.1:50000".parse().unwrap();
     let answer = core
@@ -121,7 +121,7 @@ async fn engine_core_retains_dns_cache_and_reverse_mapping_across_reload() {
     .unwrap();
     let outcome = core.reload_config(updated, Vec::new()).await.unwrap();
     assert!(matches!(outcome, ReloadOutcome::Committed { .. }));
-    assert_eq!(Arc::as_ptr(&core.dns_cache), cache_ptr);
+    assert_eq!(Arc::as_ptr(&core.dns.cache), cache_ptr);
     assert_eq!(
         core.state.dns_names.domain(ip).as_deref(),
         Some("keep.example")
@@ -150,6 +150,7 @@ async fn stale_inflight_subscription_fetch_is_discarded_after_url_reload() {
     let core = build_core(&config("https://old.example/sub", None));
     let sub_id = core.view().config.subscriptions[0].id;
     let rev1 = core
+        .subscriptions
         .authorizations
         .lock()
         .committed(&core.view().config.subscriptions)[0]
@@ -163,6 +164,7 @@ async fn stale_inflight_subscription_fetch_is_discarded_after_url_reload() {
     assert!(outcome.accepted());
     let sub_id2 = core.view().config.subscriptions[0].id;
     let rev2 = core
+        .subscriptions
         .authorizations
         .lock()
         .committed(&core.view().config.subscriptions)[0]
@@ -191,6 +193,7 @@ async fn stale_inflight_subscription_fetch_is_discarded_after_url_reload() {
         })
     );
     let rev3 = core
+        .subscriptions
         .authorizations
         .lock()
         .committed(&core.view().config.subscriptions)[0]
@@ -226,7 +229,7 @@ fn dns_rule_set_config(
 }
 
 fn dns_router(core: &EngineCore) -> Arc<honk_dns::routing::DnsRouter> {
-    core.dns_provider.current().forwarder().routing_snapshot()
+    core.dns.provider.current().forwarder().routing_snapshot()
 }
 
 async fn merge_sub(
