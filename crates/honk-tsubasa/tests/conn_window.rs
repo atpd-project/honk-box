@@ -1,4 +1,4 @@
-//! Streams that end early must not use up the connection window.
+//! Streams that end must not use up the connection window or memory.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -299,4 +299,144 @@ async fn a_reset_wakes_a_writer_waiting_for_the_connection_window() {
         .await
         .expect("the writer must learn about the RESET");
     assert!(result.unwrap().is_err());
+}
+
+/// Let acknowledgements, resends and window updates through.
+async fn settle(a: &mut MuxDriver, b: &mut MuxDriver) {
+    for _ in 0..80 {
+        exchange(a, b);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// An open stream: the client's end, and the server's.
+fn open_pair(
+    mux: &StreamMux,
+    client: &mut MuxDriver,
+    server: &mut MuxDriver,
+    accepted: &mut mpsc::UnboundedReceiver<AcceptedFlow>,
+) -> (TsubasaStream, TsubasaStream) {
+    let near = mux.open_tcp("a.example:80").unwrap();
+    exchange(client, server);
+    let Ok(AcceptedFlow::Tcp { stream, .. }) = accepted.try_recv() else {
+        panic!("expected a TCP flow");
+    };
+    (near, stream)
+}
+
+#[tokio::test]
+async fn finished_streams_are_forgotten() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let mut kept = Vec::new();
+    for (client_reads, client_first) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let (mut near, mut far) = open_pair(&mux, &mut client, &mut server, &mut accepted);
+        near.write_all(b"request").await.unwrap();
+        far.write_all(b"answer").await.unwrap();
+        if client_first {
+            near.shutdown().await.unwrap();
+            exchange(&mut client, &mut server);
+            far.shutdown().await.unwrap();
+        } else {
+            far.shutdown().await.unwrap();
+            exchange(&mut client, &mut server);
+            near.shutdown().await.unwrap();
+        }
+        settle(&mut client, &mut server).await;
+        assert_eq!(client.open_tcp_streams(), 1, "the answer has not been read");
+
+        let mut got = Vec::new();
+        far.read_to_end(&mut got).await.unwrap();
+        assert_eq!(got, b"request");
+        if client_reads {
+            got.clear();
+            near.read_to_end(&mut got).await.unwrap();
+            assert_eq!(got, b"answer");
+            kept.push(near);
+        } else {
+            drop(near);
+        }
+        kept.push(far);
+        settle(&mut client, &mut server).await;
+        assert_eq!(client.open_tcp_streams(), 0);
+        assert_eq!(server.open_tcp_streams(), 0);
+    }
+}
+
+#[tokio::test]
+async fn a_finished_stream_stays_until_the_peer_has_everything() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let (mut near, mut far) = open_pair(&mux, &mut client, &mut server, &mut accepted);
+    far.shutdown().await.unwrap();
+    exchange(&mut client, &mut server);
+    near.write_all(b"request").await.unwrap();
+    near.shutdown().await.unwrap();
+    assert!(!client.poll_outbound().unwrap().is_empty(), "lost packets");
+    assert_eq!(near.read(&mut [0; 8]).await.unwrap(), 0);
+    exchange(&mut client, &mut server);
+    assert_eq!(client.open_tcp_streams(), 1, "the request is still missing");
+
+    settle(&mut client, &mut server).await;
+    let mut got = Vec::new();
+    far.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, b"request");
+    settle(&mut client, &mut server).await;
+    assert_eq!(client.open_tcp_streams() + server.open_tcp_streams(), 0);
+}
+
+#[tokio::test]
+async fn a_fin_ahead_of_its_data_does_not_end_the_stream() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let (mut near, mut far) = open_pair(&mux, &mut client, &mut server, &mut accepted);
+    near.shutdown().await.unwrap();
+    settle(&mut client, &mut server).await;
+
+    far.write_all(b"answer").await.unwrap();
+    let data = server.poll_outbound().unwrap();
+    far.shutdown().await.unwrap();
+    for pkt in server.poll_outbound().unwrap() {
+        client.on_outer_packet(pkt).unwrap();
+    }
+    client.poll_outbound().unwrap();
+    assert_eq!(client.open_tcp_streams(), 1);
+    for pkt in data {
+        client.on_outer_packet(pkt).unwrap();
+    }
+    let mut got = Vec::new();
+    near.read_to_end(&mut got).await.unwrap();
+    assert_eq!(got, b"answer");
+}
+
+#[tokio::test]
+async fn a_late_copy_of_the_open_does_not_start_a_finished_stream_again() {
+    let (mux, mut client, mut server, mut accepted) = driver_pair();
+    let mut near = mux.open_tcp("a.example:80").unwrap();
+    for pkt in client.poll_outbound().unwrap() {
+        server.on_outer_packet(pkt).unwrap();
+    }
+    // The acknowledgement is lost, so the client sends the OPEN again; that copy is held up.
+    server.poll_outbound().unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let copy = client.poll_outbound().unwrap();
+    assert!(!copy.is_empty());
+
+    let Ok(AcceptedFlow::Tcp {
+        stream: mut far, ..
+    }) = accepted.try_recv()
+    else {
+        panic!("expected a TCP flow");
+    };
+    near.shutdown().await.unwrap();
+    far.shutdown().await.unwrap();
+    settle(&mut client, &mut server).await;
+    assert_eq!(near.read(&mut [0; 8]).await.unwrap(), 0);
+    assert_eq!(far.read(&mut [0; 8]).await.unwrap(), 0);
+    settle(&mut client, &mut server).await;
+    assert_eq!(server.open_tcp_streams(), 0);
+
+    for pkt in copy {
+        server.on_outer_packet(pkt).unwrap();
+    }
+    assert!(accepted.try_recv().is_err());
+    assert_eq!(server.open_tcp_streams(), 0);
 }

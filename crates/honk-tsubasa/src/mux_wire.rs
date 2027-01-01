@@ -1,6 +1,6 @@
 //! Pure stream-mux wire encoding and length-estimation helpers.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use honk_proto_tsubasa::stream_wire::{StreamFrame, StreamPacket, StreamReportHeader};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
@@ -69,12 +69,17 @@ pub(crate) fn frame_approx_len(frame: &StreamFrame) -> usize {
     }
 }
 
-/// IDs of the streams `frames` carry data or a FIN of.
-pub(crate) fn streams_in<'a>(frames: impl Iterator<Item = &'a StreamFrame>) -> BTreeSet<u64> {
-    frames
-        .filter_map(|f| match f {
-            StreamFrame::Stream { id, .. } => Some(*id),
-            _ => None,
-        })
-        .collect()
+/// Remove the streams that `frames` carry data or a FIN of.
+pub(crate) fn remove_sending<'a, T>(
+    streams: &mut BTreeMap<u64, T>,
+    frames: impl Iterator<Item = &'a StreamFrame>,
+) {
+    for frame in frames {
+        if streams.is_empty() {
+            return;
+        }
+        if let StreamFrame::Stream { id, .. } = frame {
+            streams.remove(id);
+        }
+    }
 }
