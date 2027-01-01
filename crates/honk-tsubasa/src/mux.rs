@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use honk_proto_tsubasa::crypto::{PACKET_NUMBER_LIMIT, Role};
-use honk_proto_tsubasa::fec::{CoeffMode, FecBlock, encode_repair, repair_seed};
+use honk_proto_tsubasa::fec::{CoeffMode, FecBlock};
 use honk_proto_tsubasa::stream_wire::{
-    MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamParity, StreamReportHeader, StreamTally,
-    StripeMembership, StripeStatus, prepend_report_header, strip_report_prefix,
+    MAX_STRIPE_SIZE, StreamFrame, StreamPacket, StreamReportHeader, StreamTally, StripeMembership,
+    StripeStatus, prepend_report_header, strip_report_prefix,
 };
 use honk_proto_tsubasa::wire::{
     OuterFrame, OuterPacket, decode_stream_datagram_in_data, encode_stream_datagram_in_data,
@@ -27,8 +27,8 @@ pub use crate::mux_wire::{
     AcceptedFlow, RESET_DIAL_FAILED, RESET_NO_ADDRESS, RESET_NOT_GIVEN, random_token,
 };
 use crate::mux_wire::{
-    RESET_STOPPED, RxStripe, encode_report_only, frame_approx_len, queue_udp_reset, remove_sending,
-    stripe_proactive_repairs, stripe_reactive_repairs,
+    RESET_STOPPED, RxStripe, TxStripe, UnackedPacket, build_repair_packet, encode_report_only,
+    frame_approx_len, queue_udp_reset, remove_sending, stripe_proactive_repairs, stripe_reactive_repairs,
 };
 use crate::resend::{MAX_RTO, ResendTimer};
 use crate::stream::{StreamState, TsubasaStream};
@@ -286,21 +286,6 @@ struct UdpStreamEntry {
     tx: mpsc::UnboundedSender<Result<Bytes, Error>>,
     closed: Arc<AtomicBool>,
     reassembler: DatagramReassembler,
-}
-
-struct UnackedPacket {
-    frames: Vec<StreamFrame>,
-    sent_at: Instant,
-    stripe_first: Option<u64>,
-}
-
-struct TxStripe {
-    first_pn: u64,
-    last_pn: u64,
-    sources: Vec<Vec<u8>>,
-    next_repair_idx: u16,
-    created: Instant,
-    last_extra_repair: Option<Instant>,
 }
 
 /// State machine driving a [`StreamMux`] inside a client or server session loop.
@@ -1219,38 +1204,6 @@ impl MuxDriver {
         base.min(pn)
     }
 
-    fn build_repair_packet(
-        token: u32,
-        pn: u64,
-        base: u64,
-        stripe: &TxStripe,
-        idx: u16,
-        refs: &[&[u8]],
-    ) -> Result<OuterPacket, Error> {
-        let seed = repair_seed(0, u32::from(idx));
-        let pkt = StreamPacket {
-            report: None,
-            number: Some(pn),
-            base,
-            frames: Vec::new(),
-            membership: None,
-            parity: Some(StreamParity {
-                first: stripe.first_pn,
-                span: stripe.last_pn.saturating_sub(stripe.first_pn),
-                count: stripe.sources.len(),
-                seed,
-                coded: encode_repair(refs, seed, CoeffMode::Splitmix),
-                whole: true,
-                brief: false,
-                compact_index: Some(idx),
-            }),
-        };
-        Ok(OuterPacket::new(OuterFrame::Stream {
-            token,
-            packet: pkt.encode(false)?,
-        }))
-    }
-
     fn emit_extra_stripe_repair(&mut self, stripe_first: u64) -> Result<(), Error> {
         let Some(stripe) = self.recent_tx_stripes.get_mut(&stripe_first) else {
             return Ok(());
@@ -1275,7 +1228,7 @@ impl MuxDriver {
         let idx = stripe.next_repair_idx;
         stripe.next_repair_idx = idx.wrapping_add(1);
         let refs: Vec<&[u8]> = stripe.sources.iter().map(Vec::as_slice).collect();
-        let out_pkt = Self::build_repair_packet(self.token, pn, base, stripe, idx, &refs)?;
+        let out_pkt = build_repair_packet(self.token, pn, base, stripe, idx, &refs)?;
         self.pending_outer_dgrams.push_back(out_pkt);
         Ok(())
     }
@@ -1392,7 +1345,7 @@ impl MuxDriver {
             self.resend.on_sent(pn);
             let base = self.tx_base(pn).min(stripe.first_pn);
             let idx = start_idx.wrapping_add(offset as u16);
-            out.push(Self::build_repair_packet(
+            out.push(build_repair_packet(
                 self.token, pn, base, &stripe, idx, &refs,
             )?);
         }

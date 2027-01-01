@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::Instant;
 
-use honk_proto_tsubasa::stream_wire::{StreamFrame, StreamPacket, StreamReportHeader};
+use honk_proto_tsubasa::fec::{CoeffMode, encode_repair, repair_seed};
+use honk_proto_tsubasa::stream_wire::{
+    StreamFrame, StreamPacket, StreamParity, StreamReportHeader,
+};
 use honk_proto_tsubasa::wire::{OuterFrame, OuterPacket};
 use rand::RngExt as _;
 
@@ -41,6 +44,53 @@ pub fn random_token() -> u32 {
             return t;
         }
     }
+}
+
+pub(crate) struct UnackedPacket {
+    pub(crate) frames: Vec<StreamFrame>,
+    pub(crate) sent_at: Instant,
+    pub(crate) stripe_first: Option<u64>,
+}
+
+pub(crate) struct TxStripe {
+    pub(crate) first_pn: u64,
+    pub(crate) last_pn: u64,
+    pub(crate) sources: Vec<Vec<u8>>,
+    pub(crate) next_repair_idx: u16,
+    pub(crate) created: Instant,
+    pub(crate) last_extra_repair: Option<Instant>,
+}
+
+pub(crate) fn build_repair_packet(
+    token: u32,
+    pn: u64,
+    base: u64,
+    stripe: &TxStripe,
+    idx: u16,
+    refs: &[&[u8]],
+) -> Result<OuterPacket, Error> {
+    let seed = repair_seed(0, u32::from(idx));
+    let pkt = StreamPacket {
+        report: None,
+        number: Some(pn),
+        base,
+        frames: Vec::new(),
+        membership: None,
+        parity: Some(StreamParity {
+            first: stripe.first_pn,
+            span: stripe.last_pn.saturating_sub(stripe.first_pn),
+            count: stripe.sources.len(),
+            seed,
+            coded: encode_repair(refs, seed, CoeffMode::Splitmix),
+            whole: true,
+            brief: false,
+            compact_index: Some(idx),
+        }),
+    };
+    Ok(OuterPacket::new(OuterFrame::Stream {
+        token,
+        packet: pkt.encode(false)?,
+    }))
 }
 
 pub(crate) fn encode_report_only(
