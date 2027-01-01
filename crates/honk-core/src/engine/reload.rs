@@ -17,7 +17,7 @@ use honk_provider::subscription::{
 };
 use honk_router::{Router, SharedMatchers};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Weak, atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 use tracing::{debug, info, warn};
 pub fn effective_config_unchanged(current: &Config, candidate: &mut Config) -> bool {
     normalize_reload_metadata(current, candidate);
@@ -483,7 +483,7 @@ impl EngineCore {
         delivered_provider: Option<uuid::Uuid>,
     ) -> Result<ReloadOutcome, DetailedConfigError> {
         let current_router = self.state.router.read().await.clone();
-        let box_rt = self.box_runtime.read().as_ref().and_then(Weak::upgrade);
+        let box_rt = self.box_runtime();
         let degraded = box_rt
             .as_ref()
             .is_some_and(|rt| rt.has_reload_degradation());
