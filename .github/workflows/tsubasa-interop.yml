@@ -189,7 +189,9 @@ jobs:
       - name: Run M2 Lossy-WAN 100M / 120ms RTT 0-30% loss benchmark
         run: |
           set -euo pipefail
-          sudo python3 ci/tsubasa-bench-wan.py \
-            --honk ./target/release/honk-box \
-            --tsubasa-tun ./tsubasa-tun \
-            --yamabiko ./yamabiko
+          for look in "" --look; do
+            sudo python3 ci/tsubasa-bench-wan.py $look \
+              --honk ./target/release/honk-box \
+              --tsubasa-tun ./tsubasa-tun \
+              --yamabiko ./yamabiko
+          done
