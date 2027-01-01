@@ -361,7 +361,8 @@ impl MuxDriver {
     /// True if queued stream/datagram data is ready to transmit within `MAX_IN_FLIGHT`.
     #[inline]
     pub fn has_pending_data(&self) -> bool {
-        !self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT
+        !self.pending_outer_dgrams.is_empty()
+            || (!self.pending_data.is_empty() && self.unacked.len() < MAX_IN_FLIGHT)
     }
 
     /// Number of currently unacknowledged reliable stream packets in flight.
@@ -609,8 +610,8 @@ impl MuxDriver {
         }
 
         // 3. Drain §5.13 outer DATA datagrams and on-demand extra repairs within budget.
-        let extra_cap = max_data_packets.clamp(4, MAX_TX_BURST);
-        while out.len() < extra_cap {
+        let data_cap = max_data_packets.min(MAX_TX_BURST);
+        while out.len() < data_cap {
             let Some(dpkt) = self.pending_outer_dgrams.pop_front() else {
                 break;
             };
@@ -618,7 +619,6 @@ impl MuxDriver {
         }
 
         // 4. Emit queued data frames (counting stripe flush repairs inside max_data_packets).
-        let data_cap = max_data_packets.min(MAX_TX_BURST);
         while !self.pending_data.is_empty()
             && self.unacked.len() < MAX_IN_FLIGHT
             && out.len() < data_cap
@@ -630,10 +630,7 @@ impl MuxDriver {
 
         // Re-notify wake only for immediately actionable work (avoid busy-spin when paced).
         if (self.token != 0 && !self.pending_control.is_empty())
-            || !self.pending_outer_dgrams.is_empty()
-            || (max_data_packets > 0
-                && !self.pending_data.is_empty()
-                && self.unacked.len() < MAX_IN_FLIGHT)
+            || (max_data_packets > 0 && self.has_pending_data())
         {
             self.wake.notify_one();
         }

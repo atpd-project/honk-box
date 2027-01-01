@@ -430,6 +430,28 @@ impl PathManager {
         self.scheduler.select_path(&snaps, packet_bytes, now)
     }
 
+    /// A path for a packet that goes out even if every path is at its limit: the one that is
+    /// free first, so that the excess is spread and paid back.
+    pub fn path_for_now(&mut self, packet_bytes: usize, now: Instant) -> PathId {
+        if let Some(id) = self.select_path(packet_bytes, now) {
+            return id;
+        }
+        let snaps = self.snapshots(packet_bytes, now);
+        [PathStatus::Active, PathStatus::Degraded]
+            .into_iter()
+            .find_map(|status| {
+                snaps
+                    .iter()
+                    .filter(|p| p.status == status && !p.avoids_size(packet_bytes))
+                    .min_by_key(|p| {
+                        let filled =
+                            p.stats.inflight_bytes.saturating_mul(1000) / p.stats.cwnd_bytes.max(1);
+                        (p.next_send.unwrap_or(now), filled)
+                    })
+            })
+            .map_or(PathId(0), |p| p.id)
+    }
+
     /// Record a transmitted packet on `id` and update its congestion controller.
     pub fn record_tx(&mut self, id: PathId, pkt: SentPacket) {
         if let Some(path) = self.get_path_mut(id) {
@@ -526,10 +548,8 @@ impl PathManager {
             if !eligible || !p.cc.can_send(now, packet_bytes) {
                 continue;
             }
-            let stats = p.cc.stats();
-            let avail =
-                (stats.cwnd_bytes.saturating_sub(stats.inflight_bytes) as usize) / packet_bytes;
-            total = total.saturating_add(avail.max(1));
+            let avail = usize::try_from(p.cc.send_allowance(now)).unwrap_or(usize::MAX);
+            total = total.saturating_add((avail / packet_bytes).max(1));
             if total >= max_packets {
                 return max_packets;
             }
@@ -704,6 +724,62 @@ mod tests {
         let removed = mgr.remove_path(PathId(5)).unwrap();
         assert_eq!(removed.id, PathId(5));
         assert_eq!(mgr.len(), MAX_PATHS - 1);
+    }
+
+    #[test]
+    fn packets_beyond_every_limit_are_spread_over_the_paths() {
+        let now = Instant::now();
+        let mut mgr = PathManager::new(Box::new(WeightedBandwidthScheduler::new()));
+        for i in 0..4u8 {
+            let id = PathId::new(i).unwrap();
+            mgr.add_path(
+                id,
+                PathRole::Secondary,
+                addr(10_000 + u16::from(i)),
+                addr(20_000 + u16::from(i)),
+                Box::new(OwdRateController::default()),
+                now,
+            )
+            .unwrap();
+            mgr.set_status(id, PathStatus::Active);
+        }
+        let mut sent = [0u64; 4];
+        for counter in 0..400 {
+            let id = mgr.path_for_now(1440, now);
+            mgr.record_tx(
+                id,
+                SentPacket {
+                    counter,
+                    bytes: 1440,
+                    sent_at: now,
+                    app_limited: false,
+                },
+            );
+            sent[usize::from(id.0)] += 1;
+        }
+        assert_eq!(mgr.sendable_packet_budget(1440, now, 32), 0);
+        assert!(sent.iter().all(|&n| n.abs_diff(100) <= 2), "{sent:?}");
+    }
+
+    #[test]
+    fn sendable_budget_keeps_to_the_pacer() {
+        let now = Instant::now();
+        let mut mgr = PathManager::new(Box::new(LowestRttScheduler::new()));
+        mgr.add_path(
+            PathId(0),
+            PathRole::Primary,
+            addr(10_000),
+            addr(20_000),
+            Box::new(OwdRateController::default()),
+            now,
+        )
+        .unwrap();
+        mgr.set_status(PathId(0), PathStatus::Active);
+        // The window holds hundreds of packets, one burst holds eleven.
+        assert_eq!(
+            mgr.sendable_packet_budget(1440, now, 1000),
+            16 * 1024 / 1440
+        );
     }
 
     #[test]
