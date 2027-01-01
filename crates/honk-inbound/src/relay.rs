@@ -118,7 +118,7 @@ async fn relay_vless_plain_then_fast(
                     warn!(inbound = label, error = %err, "VLESS plain client response forward failed");
                     return;
                 }
-                match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
+                match honk_transport::stream::try_unwrap_plain_tcp(boxed_b) {
                     Ok((tcp_b, _guard)) => {
                         if c2s_eof {
                             // Client already closed its write half; drain remaining server -> client via splice/copy.
@@ -230,7 +230,7 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
                 }
                 return;
             }
-            match honk_outbound::proxy::try_unwrap_plain_tcp(boxed_b) {
+            match honk_transport::stream::try_unwrap_plain_tcp(boxed_b) {
                 Ok((tcp_b, _guard)) => {
                     let mut tcp_a = *(Box::new(a) as Box<dyn Any>)
                         .downcast::<TcpStream>()
@@ -248,28 +248,30 @@ pub(crate) async fn relay_bidirectional_with_reply_prefix<A, B>(
                     relay_plain_tcp(tcp_a, tcp_b, label).await;
                     return;
                 }
-                Err(boxed_b) => {
-                    if let Some(runtime) = honk_outbound::proxy::relay_runtime(&*boxed_b) {
+                Err(boxed_b) => match honk_transport::stream::try_take_relay_runtime(boxed_b) {
+                    Ok((runtime, inner_b)) => {
                         let tcp_a = *(Box::new(a) as Box<dyn Any>)
                             .downcast::<TcpStream>()
                             .expect("checked TypeId");
-                        relay_on_runtime(runtime, tcp_a, boxed_b, reply_prefix, label).await;
+                        relay_on_runtime(runtime, tcp_a, inner_b, reply_prefix, label).await;
                         return;
                     }
-                    if reply_prefix.is_empty()
-                        && honk_outbound::proxy::is_plain_vless_tcp(&*boxed_b)
-                    {
-                        let tcp_a = *(Box::new(a) as Box<dyn Any>)
-                            .downcast::<TcpStream>()
-                            .expect("checked TypeId");
-                        Box::pin(relay_vless_plain_then_fast(tcp_a, boxed_b, label)).await;
-                        return;
+                    Err(boxed_b) => {
+                        if reply_prefix.is_empty()
+                            && honk_transport::stream::is_deferred_plain_tcp(&*boxed_b)
+                        {
+                            let tcp_a = *(Box::new(a) as Box<dyn Any>)
+                                .downcast::<TcpStream>()
+                                .expect("checked TypeId");
+                            Box::pin(relay_vless_plain_then_fast(tcp_a, boxed_b, label)).await;
+                            return;
+                        }
+                        let b = *(Box::new(boxed_b) as Box<dyn Any>)
+                            .downcast::<B>()
+                            .expect("original B");
+                        (a, b)
                     }
-                    let b = *(Box::new(boxed_b) as Box<dyn Any>)
-                        .downcast::<B>()
-                        .expect("original B");
-                    (a, b)
-                }
+                },
             }
         } else {
             (a, b)

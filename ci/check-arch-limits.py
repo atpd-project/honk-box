@@ -43,7 +43,7 @@ API_CORE_EDGE_CEILINGS: dict[str, int] = {
 REVERSE_DEP_EDGE_CEILINGS: dict[tuple[str, str], int] = {
     ("honk-dns", "honk_outbound"): 20,
     ("honk-dns", "honk_group"): 53,
-    ("honk-inbound", "honk_outbound"): 17,
+    ("honk-inbound", "honk_outbound"): 0,
     ("honk-ebpf-runtime", "honk_dns"): 15,
     ("honk-ebpf-runtime", "honk_group"): 6,
     ("honk-provider", "honk_outbound"): 5,

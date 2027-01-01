@@ -8,8 +8,6 @@ use honk_transport::transport_quality::tcp::ObservedTcp;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
-use crate::proxy::AsyncReadWrite;
-
 use super::DirectIo;
 
 /// Real servers emit the response prefix with the target's first downstream
@@ -279,19 +277,14 @@ type PlainVlessOwnedTcp = ResponseHeaderStrip<
     crate::proxy::RuntimeOwnedIo<ObservedTcp, tokio::sync::OwnedSemaphorePermit>,
 >;
 
-pub(crate) fn is_plain_vless_tcp(stream: &dyn AsyncReadWrite) -> bool {
-    let any = stream.as_any();
-    any.is::<PlainVlessTcp>() || any.is::<PlainVlessOwnedTcp>()
-}
-
-pub(crate) fn try_unwrap_plain_vless_tcp(
-    stream: Box<dyn AsyncReadWrite>,
-) -> Result<(TcpStream, Option<crate::proxy::SpliceGuard>), Box<dyn AsyncReadWrite>> {
-    if (*stream).as_any().is::<PlainVlessTcp>() {
-        let strip = *stream
-            .into_any()
-            .downcast::<PlainVlessTcp>()
-            .expect("checked PlainVlessTcp");
+impl honk_transport::stream::PlainTcpUnwrap for PlainVlessTcp {
+    fn try_unwrap_plain_tcp(
+        self: Box<Self>,
+    ) -> Result<
+        (TcpStream, Option<crate::proxy::SpliceGuard>),
+        Box<dyn honk_transport::stream::PlainTcpUnwrap>,
+    > {
+        let strip = *self;
         if !strip.is_handshake_complete() {
             return Err(Box::new(strip));
         }
@@ -302,7 +295,7 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
             pending_header_offset,
             pending_header_unflushed,
         } = strip;
-        return match inner.try_into_tcp() {
+        match inner.try_into_tcp() {
             Ok(tcp) => Ok((tcp, None)),
             Err(inner) => Err(Box::new(ResponseHeaderStrip {
                 inner: *inner,
@@ -311,13 +304,18 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
                 pending_header_offset,
                 pending_header_unflushed,
             })),
-        };
+        }
     }
-    if (*stream).as_any().is::<PlainVlessOwnedTcp>() {
-        let strip = *stream
-            .into_any()
-            .downcast::<PlainVlessOwnedTcp>()
-            .expect("checked PlainVlessOwnedTcp");
+}
+
+impl honk_transport::stream::PlainTcpUnwrap for PlainVlessOwnedTcp {
+    fn try_unwrap_plain_tcp(
+        self: Box<Self>,
+    ) -> Result<
+        (TcpStream, Option<crate::proxy::SpliceGuard>),
+        Box<dyn honk_transport::stream::PlainTcpUnwrap>,
+    > {
+        let strip = *self;
         if !strip.is_handshake_complete() {
             return Err(Box::new(strip));
         }
@@ -329,7 +327,7 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
             pending_header_unflushed,
         } = strip;
         let (observed, permit) = inner.into_parts();
-        return match observed.try_into_tcp() {
+        match observed.try_into_tcp() {
             Ok(tcp) => Ok((tcp, Some(Box::new(permit)))),
             Err(observed) => Err(Box::new(ResponseHeaderStrip {
                 inner: crate::proxy::RuntimeOwnedIo::new(*observed, permit),
@@ -338,7 +336,6 @@ pub(crate) fn try_unwrap_plain_vless_tcp(
                 pending_header_offset,
                 pending_header_unflushed,
             })),
-        };
+        }
     }
-    Err(stream)
 }

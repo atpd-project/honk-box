@@ -2,8 +2,10 @@ use std::io;
 use std::sync::Arc;
 
 pub use honk_transport::error::{
-    NodeFailure, TargetFailure, is_packet_rejection, packet_rejection,
+    NodeFailure, PacketErrorClass, TargetFailure, io_packet_rejection, is_packet_rejection,
+    packet_error_class, packet_rejection,
 };
+use honk_transport::error::{find_cause, next_cause};
 
 /// A routed dial failure with the location it surfaced at. A locator can
 /// refer to a target refusal or a path failure as well as a node failure.
@@ -135,37 +137,6 @@ pub use honk_adapter::{FrameInterrupted, PacketRejection, TunnelUnsupported};
 #[derive(Debug, thiserror::Error)]
 #[error("No handler for protocol {0:?}")]
 pub struct MissingProtocolHandler(pub honk_config::types::NodeProtocol);
-
-fn next_cause<'a>(
-    error: &'a (dyn std::error::Error + 'static),
-) -> Option<&'a (dyn std::error::Error + 'static)> {
-    if let Some(error) = error.downcast_ref::<io::Error>()
-        && let Some(source) = error.get_ref()
-    {
-        return Some(source);
-    }
-    // Arc's Error::source skips the payload, and h2 exposes no I/O cause there.
-    if let Some(error) = error.downcast_ref::<Arc<io::Error>>() {
-        return Some(error.as_ref());
-    }
-    if let Some(error) = error.downcast_ref::<h2::Error>()
-        && let Some(source) = error.get_io()
-    {
-        return Some(source);
-    }
-    error.source()
-}
-
-fn find_cause<'a, T: std::error::Error + 'static>(
-    mut error: &'a (dyn std::error::Error + 'static),
-) -> Option<&'a T> {
-    loop {
-        if let Some(cause) = error.downcast_ref::<T>() {
-            return Some(cause);
-        }
-        error = next_cause(error)?;
-    }
-}
 
 /// The innermost shared fan-out carrying this cause, independent of its scope.
 pub fn shared_failure_cause<'a>(
@@ -359,67 +330,4 @@ pub(crate) fn quic_carrier_error(error: anyhow::Error) -> anyhow::Error {
 /// Whether an I/O error reports a stream already torn by an earlier frame.
 pub fn is_frame_interrupted(error: &std::io::Error) -> bool {
     find_cause::<FrameInterrupted>(error).is_some()
-}
-
-/// Recover a typed packet rejection retained inside an I/O error chain.
-pub fn io_packet_rejection(error: &std::io::Error) -> Option<PacketRejection> {
-    find_cause::<PacketRejection>(error).copied()
-}
-
-#[cfg(unix)]
-const ENOBUFS_OS_CODE: i32 = libc::ENOBUFS;
-#[cfg(windows)]
-const ENOBUFS_OS_CODE: i32 = 10055; // WSAENOBUFS
-
-/// Coarse classification for packet-send failures shared with the control plane.
-///
-/// Congestion is deliberately separate from a dead tunnel: dropping one UDP
-/// packet under backpressure must not demote an otherwise live outbound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PacketErrorClass {
-    Congestion,
-    Rejected,
-    ConnectionDead,
-    Other,
-}
-
-/// Classify an error returned by a [`super::PacketTransport`] operation.
-pub fn packet_error_class(error: &std::io::Error) -> PacketErrorClass {
-    if io_packet_rejection(error).is_some() {
-        return PacketErrorClass::Rejected;
-    }
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
-    ) || error.raw_os_error() == Some(ENOBUFS_OS_CODE)
-    {
-        return PacketErrorClass::Congestion;
-    }
-
-    if let Some(quic_error) = find_cause::<quinn::SendDatagramError>(error) {
-        return match quic_error {
-            quinn::SendDatagramError::ConnectionLost(_) => PacketErrorClass::ConnectionDead,
-            quinn::SendDatagramError::TooLarge => PacketErrorClass::Congestion,
-            quinn::SendDatagramError::UnsupportedByPeer | quinn::SendDatagramError::Disabled => {
-                PacketErrorClass::Other
-            }
-        };
-    }
-
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::ConnectionAborted
-            | std::io::ErrorKind::ConnectionReset
-            | std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::UnexpectedEof
-            | std::io::ErrorKind::NotConnected
-            | std::io::ErrorKind::ConnectionRefused
-            | std::io::ErrorKind::NetworkUnreachable
-            | std::io::ErrorKind::HostUnreachable
-            | std::io::ErrorKind::AddrNotAvailable
-    ) {
-        PacketErrorClass::ConnectionDead
-    } else {
-        PacketErrorClass::Other
-    }
 }

@@ -304,3 +304,284 @@ pub fn network_allows_udp(node: &honk_config::node::Node) -> bool {
             .any(|entry| entry.trim().eq_ignore_ascii_case("udp"))
     })
 }
+
+/// A plain-TCP wrapper that may unwrap into a raw [`tokio::net::TcpStream`]
+/// once its protocol handshake completes (e.g., lazy VLESS response stripping).
+pub trait PlainTcpUnwrap: AsyncReadWrite {
+    fn try_unwrap_plain_tcp(
+        self: Box<Self>,
+    ) -> Result<(tokio::net::TcpStream, Option<honk_adapter::SpliceGuard>), Box<dyn PlainTcpUnwrap>>;
+}
+
+/// Type-erased wrapper around a [`PlainTcpUnwrap`] stream so relay code can
+/// detect and unwrap deferred plain-TCP handshakes without depending on
+/// outbound protocol types.
+#[derive(Debug)]
+pub struct DeferredPlainTcp(Box<dyn PlainTcpUnwrap>);
+
+impl DeferredPlainTcp {
+    pub fn new<T: PlainTcpUnwrap + 'static>(inner: T) -> Self {
+        Self(Box::new(inner))
+    }
+
+    pub fn try_unwrap(
+        self,
+    ) -> Result<(tokio::net::TcpStream, Option<honk_adapter::SpliceGuard>), Self> {
+        self.0.try_unwrap_plain_tcp().map_err(Self)
+    }
+}
+
+impl tokio::io::AsyncRead for DeferredPlainTcp {
+    #[inline]
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for DeferredPlainTcp {
+    #[inline]
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.0).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.0).poll_write_vectored(cx, bufs)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+
+    #[inline]
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0).poll_shutdown(cx)
+    }
+}
+
+/// Returns `true` when `stream` is a [`DeferredPlainTcp`] wrapper that can
+/// unwrap into a raw [`tokio::net::TcpStream`] once its handshake completes.
+pub fn is_deferred_plain_tcp(stream: &dyn AsyncReadWrite) -> bool {
+    stream.as_any().is::<DeferredPlainTcp>()
+}
+
+/// Unwraps a raw or handshake-completed plain-TCP stream into a
+/// [`tokio::net::TcpStream`] plus an optional owner guard for `splice(2)`.
+pub fn try_unwrap_plain_tcp(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(tokio::net::TcpStream, Option<honk_adapter::SpliceGuard>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<tokio::net::TcpStream>() {
+        let tcp = *stream
+            .into_any()
+            .downcast::<tokio::net::TcpStream>()
+            .expect("checked TcpStream");
+        return Ok((tcp, None));
+    }
+    if (*stream)
+        .as_any()
+        .is::<crate::transport_quality::tcp::ObservedTcp>()
+    {
+        let observed = *stream
+            .into_any()
+            .downcast::<crate::transport_quality::tcp::ObservedTcp>()
+            .expect("checked ObservedTcp");
+        return match observed.try_into_tcp() {
+            Ok(tcp) => Ok((tcp, None)),
+            Err(observed) => Err(observed),
+        };
+    }
+    if (*stream).as_any().is::<DeferredPlainTcp>() {
+        let deferred = *stream
+            .into_any()
+            .downcast::<DeferredPlainTcp>()
+            .expect("checked DeferredPlainTcp");
+        return match deferred.try_unwrap() {
+            Ok(unwrapped) => Ok(unwrapped),
+            Err(still_wrapped) => Err(Box::new(still_wrapped)),
+        };
+    }
+    Err(stream)
+}
+
+/// Stream wrapper carrying a preferred Tokio runtime handle for relaying
+/// (e.g., Windows QUIC streams relayed beside their QUIC connection driver).
+#[derive(Debug)]
+pub struct RelayRuntimeStream {
+    inner: Box<dyn AsyncReadWrite>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl RelayRuntimeStream {
+    pub fn new(inner: Box<dyn AsyncReadWrite>, runtime: tokio::runtime::Handle) -> Self {
+        Self { inner, runtime }
+    }
+}
+
+impl tokio::io::AsyncRead for RelayRuntimeStream {
+    #[inline]
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for RelayRuntimeStream {
+    #[inline]
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.inner).poll_write(cx, buf)
+    }
+
+    #[inline]
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    #[inline]
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    #[inline]
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    #[inline]
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
+}
+
+/// If `stream` is wrapped in [`RelayRuntimeStream`], unwrap it and return both
+/// the preferred relay runtime handle and the inner stream without keeping an
+/// extra vtable indirection in the steady-state relay loop.
+pub fn try_take_relay_runtime(
+    stream: Box<dyn AsyncReadWrite>,
+) -> Result<(tokio::runtime::Handle, Box<dyn AsyncReadWrite>), Box<dyn AsyncReadWrite>> {
+    if (*stream).as_any().is::<RelayRuntimeStream>() {
+        let wrapped = *stream
+            .into_any()
+            .downcast::<RelayRuntimeStream>()
+            .expect("checked RelayRuntimeStream");
+        return Ok((wrapped.runtime, wrapped.inner));
+    }
+    Err(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct StubDeferred {
+        stream: tokio::net::TcpStream,
+        ready: bool,
+    }
+
+    impl tokio::io::AsyncRead for StubDeferred {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_read(cx, buf)
+        }
+    }
+
+    impl tokio::io::AsyncWrite for StubDeferred {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut self.stream).poll_write(cx, buf)
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_flush(cx)
+        }
+
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.stream).poll_shutdown(cx)
+        }
+    }
+
+    impl PlainTcpUnwrap for StubDeferred {
+        fn try_unwrap_plain_tcp(
+            self: Box<Self>,
+        ) -> Result<
+            (tokio::net::TcpStream, Option<honk_adapter::SpliceGuard>),
+            Box<dyn PlainTcpUnwrap>,
+        > {
+            if self.ready {
+                Ok((self.stream, None))
+            } else {
+                Err(self)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deferred_plain_tcp_preserves_type_until_ready() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _server = listener.accept().await.unwrap();
+
+        let boxed: Box<dyn AsyncReadWrite> = Box::new(DeferredPlainTcp::new(StubDeferred {
+            stream: client,
+            ready: false,
+        }));
+        assert!(is_deferred_plain_tcp(&*boxed));
+        let still = try_unwrap_plain_tcp(boxed).unwrap_err();
+        assert!(is_deferred_plain_tcp(&*still));
+
+        let client2 = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let _server2 = listener.accept().await.unwrap();
+        let ready: Box<dyn AsyncReadWrite> = Box::new(DeferredPlainTcp::new(StubDeferred {
+            stream: client2,
+            ready: true,
+        }));
+        assert!(try_unwrap_plain_tcp(ready).is_ok());
+    }
+
+    #[tokio::test]
+    async fn relay_runtime_stream_unwraps_handle_and_inner() {
+        let (a, _b) = tokio::io::duplex(64);
+        let handle = tokio::runtime::Handle::current();
+        let wrapped: Box<dyn AsyncReadWrite> =
+            Box::new(RelayRuntimeStream::new(Box::new(a), handle.clone()));
+        let (got_handle, inner) = try_take_relay_runtime(wrapped).unwrap();
+        assert_eq!(got_handle.id(), handle.id());
+        assert!(try_take_relay_runtime(inner).is_err());
+    }
+}

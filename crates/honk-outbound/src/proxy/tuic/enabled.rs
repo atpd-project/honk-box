@@ -23,11 +23,6 @@ struct TuicTcpStream {
 }
 
 #[cfg(windows)]
-pub(crate) fn is_tcp_stream(stream: &dyn crate::proxy::AsyncReadWrite) -> bool {
-    stream.as_any().is::<TuicTcpStream>()
-}
-
-#[cfg(windows)]
 impl tokio::io::AsyncRead for TuicTcpStream {
     fn poll_read(
         mut self: std::pin::Pin<&mut Self>,
@@ -472,10 +467,14 @@ impl TuicHandler {
         )
         .await?;
         #[cfg(windows)]
-        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(TuicTcpStream {
-            inner: stream,
-            read_defer: crate::proxy::hysteria2::ReadDefer::default(),
-        });
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> =
+            Box::new(honk_transport::stream::RelayRuntimeStream::new(
+                Box::new(TuicTcpStream {
+                    inner: stream,
+                    read_defer: crate::proxy::hysteria2::ReadDefer::default(),
+                }),
+                crate::quic::quic_thread().clone(),
+            ));
         #[cfg(not(windows))]
         let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(stream);
         Ok(ProxyStream {

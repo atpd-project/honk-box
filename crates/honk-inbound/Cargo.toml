@@ -9,15 +9,16 @@ authors.workspace = true
 [features]
 default = []
 grpc = []
-quic = ["honk-outbound/quic"]
+quic = ["dep:honk-proto-hysteria2"]
 cloudflared = []
 reality = ["honk-transport/reality"]
-tsubasa = ["dep:honk-tsubasa", "honk-outbound/tsubasa"]
+tsubasa = ["dep:honk-tsubasa"]
 
 [dependencies]
 honk-adapter.workspace = true
 honk-config.workspace = true
-honk-outbound = { workspace = true, default-features = false }
+honk-proto-hysteria2 = { workspace = true, optional = true }
+honk-proto-snell.workspace = true
 honk-proto-trusttunnel.workspace = true
 honk-transport.workspace = true
 honk-tsubasa = { workspace = true, optional = true }
@@ -56,6 +57,7 @@ tracing.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+honk-outbound = { workspace = true, default-features = false, features = ["quic", "tsubasa"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

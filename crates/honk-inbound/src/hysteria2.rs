@@ -10,11 +10,15 @@ use boring::ssl::{SslConnector, SslMethod};
 use bytes::{Bytes, BytesMut};
 use honk_adapter::PacketTransport;
 use honk_config::inbound::{Hysteria2InboundConfig, Hysteria2MasqueradeConfig};
-use honk_outbound::proxy::hysteria2::codec::{
-    Defragmenter, Hy2UdpSocket, MAX_UDP_SIZE, RawUdpDatagram, h3_headers_frame, plan_udp_message,
-    qpack_decode_field_section, qpack_encode_response_fields, random_padding, read_varint_stream,
-    skip_bytes, write_varint,
+use honk_proto_hysteria2::h3::{
+    h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
 };
+use honk_proto_hysteria2::salamander::{Hy2ObfsMode, Hy2UdpSocket};
+use honk_proto_hysteria2::wire::{
+    MAX_UDP_SIZE, RawUdpDatagram, plan_udp_message, random_padding, read_varint_stream, skip_bytes,
+    write_varint,
+};
+use honk_transport::quic::defrag::Defragmenter;
 use honk_transport::quic::{BbrProfile, Hy2CongestionConfig};
 use quinn::{Endpoint, EndpointConfig, ServerConfig, TransportConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -153,13 +157,13 @@ pub async fn spawn(
         let pw = o.password.as_deref()?.as_bytes();
         if o.kind.eq_ignore_ascii_case("gecko") {
             let (min_packet_size, max_packet_size) = o.gecko_bounds();
-            Some(honk_outbound::proxy::hysteria2::codec::Hy2ObfsMode::Gecko {
+            Some(Hy2ObfsMode::Gecko {
                 password: pw,
                 min_packet_size,
                 max_packet_size,
             })
         } else if o.kind.eq_ignore_ascii_case("salamander") {
-            Some(honk_outbound::proxy::hysteria2::codec::Hy2ObfsMode::Salamander(pw))
+            Some(Hy2ObfsMode::Salamander(pw))
         } else {
             None
         }

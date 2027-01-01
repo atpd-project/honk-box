@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use honk_adapter::PacketTransport;
 use honk_config::inbound::TunInboundConfig;
-use honk_outbound::proxy::{PacketErrorClass, packet_error_class};
-use honk_transport::error::send_size_refusal;
+use honk_transport::error::{PacketErrorClass, packet_error_class, send_size_refusal};
 use honk_tun::bridge::BridgedFlow;
 use honk_tun::compat::{Address, BoxStream, FlowKey, Tasks, UdpReply};
 use honk_tun::{
@@ -400,7 +399,7 @@ async fn relay_tun_tcp(
             }
             return;
         }
-        match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
+        match honk_transport::stream::try_unwrap_plain_tcp(upstream) {
             Ok((mut tcp, _guard)) => {
                 let _ = relay_tun_direct_io(&mut stream, &mut tcp, None, label).await;
                 return;
@@ -466,7 +465,7 @@ async fn relay_tun_tcp(
             }
             return;
         }
-        match honk_outbound::proxy::try_unwrap_plain_tcp(upstream) {
+        match honk_transport::stream::try_unwrap_plain_tcp(upstream) {
             Ok((tcp, guard)) => {
                 let arc_guard = guard.map(|g| Arc::new(Mutex::new(g)) as Arc<dyn Send + Sync>);
                 let mut owned = Some(honk_tun::compat::OwnedTcp::new(tcp, arc_guard));

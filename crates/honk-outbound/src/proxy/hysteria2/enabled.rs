@@ -87,20 +87,6 @@ pub(in crate::proxy) use honk_proto_hysteria2::wire;
 
 pub use udp::Hy2UdpTransport;
 
-/// Minimal Hysteria2/H3 wire helpers reused by `honk-inbound`.
-pub mod codec {
-    pub use crate::quic::BrutalConfig;
-    pub use crate::quic::defrag::{Defragmenter, PacketPayload};
-    pub use honk_proto_hysteria2::h3::{
-        h3_headers_frame, qpack_decode_field_section, qpack_encode_response_fields,
-    };
-    pub use honk_proto_hysteria2::salamander::{Hy2ObfsMode, Hy2UdpSocket};
-    pub use honk_proto_hysteria2::wire::{
-        MAX_UDP_SIZE, RawUdpDatagram, encode_udp_message, plan_udp_message, random_padding,
-        read_varint_stream, skip_bytes, write_varint,
-    };
-}
-
 use h3::*;
 #[cfg(test)]
 use honk_proto_hysteria2::{
@@ -263,11 +249,6 @@ impl ReadDefer {
     pub(crate) fn record(&mut self, n: usize) {
         self.last_read = n;
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn is_tcp_stream(stream: &dyn crate::proxy::AsyncReadWrite) -> bool {
-    stream.as_any().is::<Hy2TcpStream>()
 }
 
 impl Hy2TcpStream {
@@ -893,8 +874,16 @@ impl Hysteria2Handler {
         )
         .await?;
         let stream = Hy2TcpStream::new(stream, &addr);
+        #[cfg(windows)]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> =
+            Box::new(honk_transport::stream::RelayRuntimeStream::new(
+                Box::new(stream),
+                crate::quic::quic_thread().clone(),
+            ));
+        #[cfg(not(windows))]
+        let stream: Box<dyn crate::proxy::AsyncReadWrite> = Box::new(stream);
         Ok(ProxyStream {
-            stream: Box::new(stream),
+            stream,
             target_addr: target,
             target_domain: target_domain.map(str::to_string),
         })
