@@ -419,32 +419,6 @@ impl Default for OwdRateConfig {
     }
 }
 
-/// Decaying packet loss accumulator for differential congestion classification.
-#[derive(Debug, Default, Clone, Copy)]
-struct LossWindow {
-    sent: f64,
-    received: f64,
-}
-
-impl LossWindow {
-    fn add(&mut self, lost: u64, sent: u64) {
-        if self.sent >= 64.0 {
-            self.sent *= 0.875;
-            self.received *= 0.875;
-        }
-        self.sent += sent as f64;
-        self.received += sent.saturating_sub(lost) as f64;
-    }
-
-    fn loss(&self) -> f64 {
-        if self.sent <= 0.0 {
-            0.0
-        } else {
-            (1.0 - (self.received / self.sent)).clamp(0.0, 1.0)
-        }
-    }
-}
-
 /// Clean-room OWD queue-delay and delivery-rate congestion controller.
 #[derive(Debug, Clone)]
 pub struct OwdRateController {
@@ -452,10 +426,6 @@ pub struct OwdRateController {
     phase: CcPhase,
     owd: OwdEstimator,
     pacer: Pacer,
-    loss_below: LossWindow,
-    loss_normal: LossWindow,
-    congested: bool,
-    last_congestion_cut: Option<Instant>,
     bandwidth_bps: u64,
     pacing_rate_bps: u64,
     cwnd_bytes: u64,
@@ -484,10 +454,6 @@ impl OwdRateController {
         Self {
             owd: OwdEstimator::new(config.delay_window),
             pacer: Pacer::new(config.burst_bytes),
-            loss_below: LossWindow::default(),
-            loss_normal: LossWindow::default(),
-            congested: false,
-            last_congestion_cut: None,
             bandwidth_bps: initial_rate,
             pacing_rate_bps: initial_rate,
             cwnd_bytes: initial_cwnd,
@@ -507,60 +473,29 @@ impl OwdRateController {
         }
     }
 
-    fn low_loss(&self) -> f64 {
-        if self.loss_below.sent >= 16.0 {
-            self.loss_below.loss()
-        } else {
-            self.owd.loss_rate()
-        }
-    }
-
-    fn update_congestion(&mut self, q_delay: Duration) {
-        let low = self.low_loss();
-        self.congested = (self.loss_normal.sent >= 16.0
-            && self.loss_normal.loss() > low + (0.02_f64).max(low * 0.5))
-            || q_delay >= self.config.queue_delay_drain_threshold
-            || self.owd.loss_rate() > 0.38;
-    }
-
-    fn compensation(&self) -> f64 {
-        if self.congested {
-            1.0
-        } else {
-            1.0 / (1.0 - self.low_loss().min(0.35)).max(0.45)
-        }
-    }
-
     fn update_rates(&mut self) {
         let (pacing_gain, cwnd_gain) = match self.phase {
-            CcPhase::Startup => (1.20, 1.50),
+            CcPhase::Startup => (1.25, 1.65),
             CcPhase::Cruise => {
                 if self.owd.queue_delay() <= Duration::from_millis(12) {
-                    (1.06, 1.50)
+                    (1.10, 1.65)
                 } else {
-                    (1.0, 1.50)
+                    (1.00, 1.65)
                 }
             }
-            CcPhase::Drain => (0.75, 1.0),
-            CcPhase::ProbeRtt => (0.75, 0.5),
+            CcPhase::Drain => (0.78, 1.15),
+            CcPhase::ProbeRtt => (0.75, 0.50),
         };
 
-        let comp = if self.phase == CcPhase::Drain {
-            1.0
-        } else {
-            self.compensation()
-        };
-        let raw_pacing = ((self.bandwidth_bps as f64) * 0.988 * pacing_gain * comp).round() as u64;
+        let raw_pacing = ((self.bandwidth_bps as f64) * pacing_gain).round() as u64;
         self.pacing_rate_bps = raw_pacing.clamp(self.config.min_rate_bps, self.config.max_rate_bps);
 
         if self.phase == CcPhase::ProbeRtt {
             self.cwnd_bytes = self.config.min_cwnd_bytes;
         } else {
             let min_rtt_s = self.owd.min_rtt().as_secs_f64().max(0.001);
-            let bytes_per_sec = (self.bandwidth_bps as f64) / 8.0;
-            let forward_bdp = bytes_per_sec * min_rtt_s * cwnd_gain * comp;
-            let reverse_flight = bytes_per_sec * (min_rtt_s * 0.35) * comp;
-            let target_cwnd = (forward_bdp + reverse_flight).round() as u64;
+            let target_cwnd = (((self.bandwidth_bps as f64) / 8.0) * min_rtt_s * (cwnd_gain + 0.35))
+                .round() as u64;
             self.cwnd_bytes =
                 target_cwnd.clamp(self.config.min_cwnd_bytes, self.config.max_cwnd_bytes);
         }
@@ -643,16 +578,10 @@ impl CongestionController for OwdRateController {
             if delta_sent > 0 {
                 let lost_pkts = delta_sent.saturating_sub(delta_rx);
                 self.owd.on_loss_sample(lost_pkts, delta_sent);
-                if self.phase == CcPhase::Drain || self.inflight_bytes < self.cwnd_bytes / 2 {
-                    self.loss_below.add(lost_pkts, delta_sent);
-                } else {
-                    self.loss_normal.add(lost_pkts, delta_sent);
-                }
             }
         }
 
         let q_delay = self.owd.queue_delay();
-        self.update_congestion(q_delay);
 
         let mut observed_delivery = false;
         let mut rate_window_ready = false;
@@ -672,11 +601,17 @@ impl CongestionController for OwdRateController {
                     self.delivered_bytes = self.delivered_bytes.saturating_add(delta_bytes);
                     let sample_bps =
                         ((delta_bytes as f64) * 8.0 / effective_dt.as_secs_f64()).round() as u64;
+                    let loss = self.owd.loss_rate().clamp(0.0, 0.5);
+                    let wire_sample_bps =
+                        if q_delay < self.config.queue_delay_target && loss <= 0.35 {
+                            ((sample_bps as f64) / (1.0 - loss).max(0.45)).round() as u64
+                        } else {
+                            sample_bps
+                        };
                     let clamped =
-                        sample_bps.clamp(self.config.min_rate_bps, self.config.max_rate_bps);
+                        wire_sample_bps.clamp(self.config.min_rate_bps, self.config.max_rate_bps);
                     self.bandwidth_bps = match self.phase {
-                        CcPhase::Startup => self.bandwidth_bps.max(clamped),
-                        CcPhase::Drain if !self.congested => self.bandwidth_bps.max(clamped),
+                        CcPhase::Startup | CcPhase::Drain => self.bandwidth_bps.max(clamped),
                         _ if clamped >= self.bandwidth_bps
                             || (delta_bytes >= 8 * 1024 && self.inflight_bytes >= 4 * 1024) =>
                         {
@@ -742,19 +677,8 @@ impl CongestionController for OwdRateController {
             }
         }
 
-        if self.congested {
-            if self.phase != CcPhase::ProbeRtt {
-                self.phase = CcPhase::Drain;
-            }
-            let cut_cooldown = self.owd.srtt().max(Duration::from_millis(50));
-            let due = self
-                .last_congestion_cut
-                .is_none_or(|t| now.saturating_duration_since(t) >= cut_cooldown);
-            if due {
-                self.bandwidth_bps = (((self.bandwidth_bps as f64) * 0.85).round() as u64)
-                    .clamp(self.config.min_rate_bps, self.config.max_rate_bps);
-                self.last_congestion_cut = Some(now);
-            }
+        if self.owd.loss_rate() > 0.40 && self.phase != CcPhase::ProbeRtt {
+            self.phase = CcPhase::Drain;
         }
 
         self.update_rates();
@@ -1140,24 +1064,5 @@ mod tests {
             bw_after_first,
             "microsecond-spaced reports must not spike bandwidth (initial={initial_bw})"
         );
-    }
-
-    #[test]
-    fn differential_rate_loss_disables_compensation_when_congested() {
-        let mut cc = OwdRateController::default();
-        // Low-rate (Drain) baseline shows 5% random loss.
-        cc.loss_below.add(2, 40);
-        // Full-rate shows 20% loss (> 5% + max(2%, 2.5%)) -> congested!
-        cc.loss_normal.add(8, 40);
-        cc.update_congestion(Duration::from_millis(5));
-        assert!(cc.congested);
-        assert!((cc.compensation() - 1.0).abs() < 1e-9);
-
-        // When full-rate loss matches low-rate random loss (5%), not congested -> compensates!
-        cc.loss_normal = LossWindow::default();
-        cc.loss_normal.add(2, 40);
-        cc.update_congestion(Duration::from_millis(5));
-        assert!(!cc.congested);
-        assert!(cc.compensation() > 1.04);
     }
 }
