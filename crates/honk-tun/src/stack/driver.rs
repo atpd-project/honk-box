@@ -167,9 +167,8 @@ async fn run_queue<D: Device>(
                 let result = drive_native_windows(driver, stop, ready);
                 let _ = tx.send(result);
             })?;
-        return rx
-            .await
-            .unwrap_or_else(|_| Err(io::Error::other("tun driver thread exited")));
+        rx.await
+            .unwrap_or_else(|_| Err(io::Error::other("tun driver thread exited")))
     }
     #[cfg(not(all(windows, not(test))))]
     {
@@ -282,10 +281,7 @@ fn drive_native_windows<D: Device>(
             if let Some(bridging) = &mut driver.bridging {
                 bridging.end_round();
             }
-            match drained {
-                Ok(read) => busy |= read,
-                Err(err) => return Err(err),
-            }
+            busy |= drained?;
             if std::mem::take(&mut first) {
                 replies_left = driver.replies.drain();
             }
@@ -353,7 +349,13 @@ fn drive_native_windows<D: Device>(
     }
 }
 
-#[cfg(not(all(windows, not(test))))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(
+        dead_code,
+        reason = "Windows runs drive_native_windows; its tests run this"
+    )
+)]
 async fn drive<D: Device>(
     mut driver: Driver<D>,
     stop: CancellationToken,
