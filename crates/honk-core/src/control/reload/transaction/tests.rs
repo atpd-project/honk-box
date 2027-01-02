@@ -209,7 +209,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
 
     // D3: s1_slot_owners seeded at startup so an identical reload is a true no-op.
     let initial_cfg = cp.core.state.config.read().await.as_ref().clone();
-    let gen0 = cp.ebpf.read().await.routing_policy_generation();
+    let gen0 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(matches!(
         cp.apply_runtime_config(
             initial_cfg.clone(),
@@ -219,9 +219,12 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
         .await,
         ReloadOutcome::Noop { .. }
     ));
-    assert_eq!(cp.ebpf.read().await.routing_policy_generation(), gen0);
+    assert_eq!(
+        cp.datapath.ebpf.read().await.routing_policy_generation(),
+        gen0
+    );
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert_eq!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen0)
@@ -245,10 +248,10 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen1 = cp.ebpf.read().await.routing_policy_generation();
+    let gen1 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen1 > gen0);
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen0)
@@ -279,7 +282,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen2 = cp.ebpf.read().await.routing_policy_generation();
+    let gen2 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen2 > gen1);
     assert_eq!(
         cp.active_routing_plan.read().plan.group_slots,
@@ -289,7 +292,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
         ]
     );
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen1)
@@ -313,10 +316,10 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen3 = cp.ebpf.read().await.routing_policy_generation();
+    let gen3 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen3 > gen2);
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base + 1, gen2)
@@ -600,7 +603,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         )
         .await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
@@ -625,7 +628,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         )
         .await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base + 1, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
@@ -648,7 +651,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         .report_available_traffic(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
     Arc::clone(&publisher).publish(Some(hop1_id), None).await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base + 1, ProbeDomain::DnsUdp as u32, IpVersion::V4 as u32)

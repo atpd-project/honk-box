@@ -4519,6 +4519,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
     assert!(!control.rotate_udp_decision_generation().await.unwrap());
     assert!(
         control
+            .datapath
             .ebpf
             .read()
             .await
@@ -4529,7 +4530,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
 
     for index in [2, 3] {
         {
-            let mut backend = control.ebpf.write().await;
+            let mut backend = control.datapath.ebpf.write().await;
             let expected = backend.conn_state_lookup(&keys[index]).unwrap().unwrap();
             backend
                 .retire_batch(
@@ -4552,6 +4553,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
     assert!(control.rotate_udp_decision_generation().await.unwrap());
     assert_eq!(
         control
+            .datapath
             .ebpf
             .read()
             .await
@@ -4603,7 +4605,13 @@ async fn reload_and_merge_never_touch_ebpf_hooks() {
         0,
         "reload/merge must never reconcile interface bindings"
     );
-    cp.datapath_flags.as_ref().unwrap().disable().await.unwrap();
+    cp.datapath
+        .datapath_flags
+        .as_ref()
+        .unwrap()
+        .disable()
+        .await
+        .unwrap();
 }
 
 /// Startup rollback skips connection grace even when waiting is enabled.
@@ -5135,7 +5143,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             control.start_datapath_flags_coordinator()?;
             {
                 let plan = control.active_routing_plan.read().plan.clone();
-                let mut ebpf = control.ebpf.write().await;
+                let mut ebpf = control.datapath.ebpf.write().await;
                 ebpf.publish_routing_plan(&plan, &[])?;
             }
             let sequence_ready = control.rotate_udp_decision_generation().await?;
@@ -5148,11 +5156,16 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 .initialize_datapath_flags(true, nfqueue.sequence_ready)
                 .await?;
             nfqueue.pending.open_admission();
-            control.ebpf.write().await.set_datapath_ready(true)?;
+            control
+                .datapath
+                .ebpf
+                .write()
+                .await
+                .set_datapath_ready(true)?;
             let (removal_fatal_tx, mut removal_fatal_rx) = mpsc::unbounded_channel();
             let removal_task = spawn_retirement_worker(
                 Arc::clone(&control.udp_pool),
-                Arc::clone(&control.ebpf),
+                Arc::clone(&control.datapath.ebpf),
                 Arc::clone(&control.core.connection_tracker),
                 removal_fatal_tx,
                 Arc::clone(&control.tcp_flow_pins),
@@ -5299,10 +5312,15 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             }
             .await;
 
-            if let Some(flags) = control.datapath_flags.as_ref() {
+            if let Some(flags) = control.datapath.datapath_flags.as_ref() {
                 let _ = flags.fence_nfqueue().await;
             }
-            let _ = control.ebpf.write().await.set_datapath_ready(false);
+            let _ = control
+                .datapath
+                .ebpf
+                .write()
+                .await
+                .set_datapath_ready(false);
             nfqueue.begin_pending_drain().await;
             let stats_errors_before_shutdown = control
                 .core
@@ -5312,7 +5330,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 .kernel_stats_read_errors;
             let service_shutdown = nfqueue.shutdown_service().await;
             let pending_shutdown = nfqueue.finish_pending_drain().await;
-            control.pending_udp_verdicts = None;
+            control.datapath.pending_udp_verdicts = None;
             let shutdown = control.shutdown_runtime(None, None).await;
             control.retirement.sink.lock().take();
             let removed = removal_task.await;

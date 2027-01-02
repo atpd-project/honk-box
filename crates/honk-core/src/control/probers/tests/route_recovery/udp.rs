@@ -142,6 +142,7 @@ async fn slot(plane: &ControlPlane, group: &str, family: IpVersion) -> bool {
         .find_map(|(index, name)| (name == group).then_some(*index))
         .unwrap();
     plane
+        .datapath
         .ebpf
         .read()
         .await
