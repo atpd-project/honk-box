@@ -14,6 +14,8 @@ services:
       - /sys:/sys
       - /etc/honk:/etc/honk
       - /var/lib/honk:/var/lib/honk
+      # The host's real DNS servers. Asking the systemd-resolved stub instead would loop.
+      - /run/systemd/resolve:/run/systemd/resolve:ro
       - type: bind
         source: /etc/localtime
         target: /etc/localtime
