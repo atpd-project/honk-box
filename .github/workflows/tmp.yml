@@ -1,0 +1,22 @@
+name: tmp-reload-counters
+on:
+  push:
+    branches: [tmp/reload-counters]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          d=crates/honk-ebpf/target/bpfel-unknown-none/release; mkdir -p $d
+          gh run download 53280968914 -n ci-honk-ebpf -D $d; touch $d/*; ls -l $d
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get update; sudo apt-get install -y cmake libclang-dev ninja-build
+          echo CMAKE_GENERATOR=Ninja >> "$GITHUB_ENV"
+      - run: cargo check --locked -p honk-core --lib --tests --features ebpf,reload_bench_counters
