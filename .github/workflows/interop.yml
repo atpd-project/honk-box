@@ -112,17 +112,17 @@ jobs:
           sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.lo.disable_ipv6=0 net.ipv4.ip_unprivileged_port_start=0
           ip -6 address show dev lo scope host | grep -F '::1/128'
       - name: Configured TCP chain interoperability
-        run: ci/run-exact-ignored-tests.sh -p honk-group --test chain_interop official_peers_carry_configured_tcp_chains
+        run: ci/run-exact-ignored-tests.sh -p honk-group --features honk-outbound/quic,honk-outbound/grpc,honk-outbound/reality,honk-outbound/naive_outbound,honk-outbound/wireguard,honk-outbound/tailscale --test chain_interop official_peers_carry_configured_tcp_chains
       - name: Public VLESS loopback interoperability
         run: |
           set -euo pipefail
-          ci/run-exact-ignored-tests.sh --test vless_udp \
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test vless_udp \
             official_xray_and_sing_box_vless_udp_loopback_interop \
             'chain::official_xray_carries_auto_udp_through_a_chain' \
             'reality::official_xray_reality_authenticates_first_connection_and_rejects_wrong_key'
-          ci/run-exact-ignored-tests.sh --lib \
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --lib \
             proxy::vless::handler::tests::interop::official_vision_peers_switch_inner_tls_to_direct
-          ci/run-exact-ignored-tests.sh --test shared_source_sing_box \
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test shared_source_sing_box \
             sing_box_shared_source_eim_eif_and_domain_matrix
       - name: Upload interop JUnit
         if: failure()
@@ -254,9 +254,9 @@ jobs:
           echo "HONK_TRUSTTUNNEL_BIN=$peers/trusttunnel_endpoint" >> "$GITHUB_ENV"
           printf 'shoes v%s; TrustTunnel v%s\n' "$BENCH_SHOES_VERSION" "$BENCH_TRUSTTUNNEL_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run exact shoes matrix interop test
-        run: ci/run-exact-ignored-tests.sh --test shoes_interop honk_outbound_matrix_interoperates_with_shoes_server
+        run: ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test shoes_interop honk_outbound_matrix_interoperates_with_shoes_server
       - name: Run exact TrustTunnel official endpoint interop test
-        run: ci/run-exact-ignored-tests.sh --test trusttunnel_interop trusttunnel_official_endpoint_v131_tcp_echo
+        run: ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test trusttunnel_interop trusttunnel_official_endpoint_v131_tcp_echo
       - name: Upload interop JUnit
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -289,7 +289,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev openssl
       - name: Build unified honk-box binary (release)
-        run: cargo build --locked --release -p honk-box --bin honk-box
+        run: cargo build --locked --release -p honk-box --bin honk-box --features quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme,tailscale
       - name: Download pinned peers (sing-box reF1nd, shoes, TrustTunnel)
         env:
           GH_TOKEN: ${{ github.token }}
