@@ -563,7 +563,7 @@ async fn authenticate(
             .await
             .context("Hysteria2: open control stream")?;
         control
-            .write_all(&client_preface())
+            .write_all(&honk_proto_hysteria2::client_preface())
             .await
             .context("Hysteria2: send SETTINGS")?;
         let mut qpack_enc = conn

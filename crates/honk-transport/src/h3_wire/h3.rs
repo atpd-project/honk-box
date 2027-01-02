@@ -624,17 +624,10 @@ pub const H3_SETTINGS_QPACK_BLOCKED_STREAMS: u64 = 0x07;
 pub const H3_SETTINGS_ENABLE_CONNECT_PROTOCOL: u64 = 0x08;
 pub const H3_SETTINGS_H3_DATAGRAM: u64 = 0x33;
 
-/// Client connection preface: control stream type + SETTINGS frame. Mirrors
-/// the settings quic-go's http3 client sends (`http3/client.go:119-125`):
-/// no QPACK dynamic table, extended CONNECT and H3 datagrams enabled.
-pub fn client_preface() -> Vec<u8> {
+/// Encode an HTTP/3 control stream preface (`H3_STREAM_CONTROL` + `SETTINGS` frame).
+pub fn control_stream_preface(settings: &[(u64, u64)]) -> Vec<u8> {
     let mut payload = Vec::new();
-    for (id, value) in [
-        (H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0),
-        (H3_SETTINGS_QPACK_BLOCKED_STREAMS, 0),
-        (H3_SETTINGS_ENABLE_CONNECT_PROTOCOL, 1),
-        (H3_SETTINGS_H3_DATAGRAM, 1),
-    ] {
+    for &(id, value) in settings {
         write_varint(&mut payload, id);
         write_varint(&mut payload, value);
     }
@@ -644,6 +637,18 @@ pub fn client_preface() -> Vec<u8> {
     write_varint(&mut out, payload.len() as u64);
     out.extend_from_slice(&payload);
     out
+}
+
+/// Client connection preface: control stream type + SETTINGS frame. Mirrors
+/// the settings quic-go's http3 client sends (`http3/client.go:119-125`):
+/// no QPACK dynamic table, extended CONNECT and H3 datagrams enabled.
+pub fn client_preface() -> Vec<u8> {
+    control_stream_preface(&[
+        (H3_SETTINGS_QPACK_MAX_TABLE_CAPACITY, 0),
+        (H3_SETTINGS_QPACK_BLOCKED_STREAMS, 0),
+        (H3_SETTINGS_ENABLE_CONNECT_PROTOCOL, 1),
+        (H3_SETTINGS_H3_DATAGRAM, 1),
+    ])
 }
 
 pub fn h3_headers_frame(field_section: &[u8]) -> Vec<u8> {
