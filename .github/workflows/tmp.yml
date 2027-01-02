@@ -15,7 +15,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           d=crates/honk-ebpf/target/bpfel-unknown-none/release; mkdir -p $d
-          gh run download 53280968914 -n ci-honk-ebpf -D $d; touch $d/*; ls -l $d
+          gh run download 53281900080 -n ci-honk-ebpf -D $d; touch $d/*; ls -l $d
           sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
           sudo apt-get update; sudo apt-get install -y cmake libclang-dev ninja-build
           echo CMAKE_GENERATOR=Ninja >> "$GITHUB_ENV"
