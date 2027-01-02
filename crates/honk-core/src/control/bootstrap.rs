@@ -404,7 +404,6 @@ impl ControlPlane {
             janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
             retirement: Arc::new(retirement_worker::RetirementPort::default()),
             degradations,
-            outbound_id_map,
             concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
                 resource_budget.active_tcp_flows,
             )),
@@ -425,17 +424,20 @@ impl ControlPlane {
             configuration: None,
             native_owner: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
-            s1_slot_fences: Arc::new(parking_lot::RwLock::new(
-                [0; honk_config::Config::S1_USER_SLOTS],
-            )),
-            s1_slot_owners: parking_lot::RwLock::new(initial_s1_owners),
-            #[cfg(feature = "reload_bench_counters")]
-            reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            pre_dns_publication_hook: parking_lot::Mutex::new(None),
-            #[cfg(any(test, feature = "test_support"))]
-            publication_pause: parking_lot::Mutex::new(None),
+            routing: RoutingState {
+                outbound_id_map,
+                active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
+                s1_slot_fences: Arc::new(parking_lot::RwLock::new(
+                    [0; honk_config::Config::S1_USER_SLOTS],
+                )),
+                s1_slot_owners: parking_lot::RwLock::new(initial_s1_owners),
+                #[cfg(feature = "reload_bench_counters")]
+                reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(test)]
+                pre_dns_publication_hook: parking_lot::Mutex::new(None),
+                #[cfg(any(test, feature = "test_support"))]
+                publication_pause: parking_lot::Mutex::new(None),
+            },
             vpn_watcher: None,
         };
         install_interrupt_callback(
@@ -511,7 +513,7 @@ impl ControlPlane {
         let provider = self.dns_controller.runtime_provider();
         #[cfg(feature = "ebpf")]
         {
-            let plan = Arc::clone(&self.active_routing_plan.read().plan);
+            let plan = Arc::clone(&self.routing.active_routing_plan.read().plan);
             let trace_config = config_with_s1_trace_groups(&config, &plan);
             if let Some(dict) = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,

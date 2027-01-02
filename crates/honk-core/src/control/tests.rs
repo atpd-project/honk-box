@@ -5142,7 +5142,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             )));
             control.start_datapath_flags_coordinator()?;
             {
-                let plan = control.active_routing_plan.read().plan.clone();
+                let plan = control.routing.active_routing_plan.read().plan.clone();
                 let mut ebpf = control.datapath.ebpf.write().await;
                 ebpf.publish_routing_plan(&plan, &[])?;
             }

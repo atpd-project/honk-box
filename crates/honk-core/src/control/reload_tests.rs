@@ -974,7 +974,7 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
         ))
     };
     let (kernel_slot, kernel_generation) = kernel_state().await?;
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     let alive = &cp.core.alive_set;
     let group_manager = cp.core.state.group_manager.read().clone();
     publish_group_connectivity(
@@ -1016,7 +1016,10 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     );
     assert!(alive.admitted_udp_check_dns().is_none());
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     // Staged UDP quiescence fences old marks before the candidate reaches the root.
     let fenced_generation = kernel_generation + 1;
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation));
@@ -1050,7 +1053,10 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
         alive.admitted_udp_check_dns().as_deref(),
         Some(legacy_targets)
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation + 1));
     assert_eq!(slots().await?, (true, false));
     let accepted = cp.core.state.config.read().await.as_ref().clone();
@@ -2651,7 +2657,7 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     let cache = forwarder.cache();
     let group_manager = cp.core.state.group_manager.read().clone();
     let runtime_registry = cp.core.state.runtime_registry.read().clone();
-    let routing_plan = cp.active_routing_plan.read().plan.clone();
+    let routing_plan = cp.routing.active_routing_plan.read().plan.clone();
     cp.datapath
         .ebpf
         .write()
@@ -2697,7 +2703,7 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
         &runtime_registry
     ));
     assert!(Arc::ptr_eq(
-        &cp.active_routing_plan.read().plan,
+        &cp.routing.active_routing_plan.read().plan,
         &routing_plan
     ));
     assert!(!drain.should_reject());
@@ -5015,7 +5021,7 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
         )
         .unwrap()
     };
-    let tracing = |cp: &ControlPlane| cp.active_routing_plan.read().plan.trace_enabled();
+    let tracing = |cp: &ControlPlane| cp.routing.active_routing_plan.read().plan.trace_enabled();
 
     assert!(!tracing(&plane(native_config(80))), "startup");
     let mut cp = plane(native_config(1));
@@ -5217,7 +5223,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     )));
     cp.start_datapath_flags_coordinator()?;
     cp.initialize_datapath_flags(false, false).await?;
-    let compiled = Arc::clone(&cp.active_routing_plan.read().plan);
+    let compiled = Arc::clone(&cp.routing.active_routing_plan.read().plan);
     let runtimes = Arc::clone(&cp.core.state.runtime_registry.read());
     let kernel_state = async || -> anyhow::Result<(u32, u64)> {
         let backend = cp.datapath.ebpf.read().await;
@@ -5260,7 +5266,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     )?;
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
     #[cfg(feature = "reload_bench_counters")]
     let before = writes.load(std::sync::atomic::Ordering::Relaxed);
 
@@ -5304,7 +5310,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     cp.reload_group_manager().await?;
     let current = Arc::clone(&cp.core.state.group_manager.read());
     assert!(!Arc::ptr_eq(&published, &current));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.runtime_registry.read(),
         &runtimes
@@ -5316,14 +5325,14 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     );
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
     #[cfg(feature = "reload_bench_counters")]
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), before);
 
     let publisher = Arc::new(super::runtime::OutboundHealthPublisher::new(
         cp.datapath.ebpf.clone(),
         cp.core.state.config.clone(),
-        cp.active_routing_plan.clone(),
+        cp.routing.active_routing_plan.clone(),
         cp.core.state.group_manager.clone(),
         cp.core.alive_set.clone(),
     ));
@@ -5347,7 +5356,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
             .await,
         ReloadOutcome::Rejected
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.runtime_registry.read(),
         &runtimes
@@ -5370,7 +5382,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     ));
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (true, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
 
     let outcome = cp
         .apply_runtime_config(candidate, Default::default(), &DrainTracker::new())
@@ -5384,12 +5396,12 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         (kernel_slot ^ 1, fenced_generation + 2)
     );
     assert_eq!(
-        cp.active_routing_plan.read().plan.fallback.outbound,
+        cp.routing.active_routing_plan.read().plan.fallback.outbound,
         base + 1
     );
     assert_eq!(slots(ProbeDomain::Tcp).await?, (false, true));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, true));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base + 1);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base + 1);
     Ok(())
 }
 
@@ -5412,7 +5424,7 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
     config.ensure_builtin_nodes();
     config.ebpf_inbound_mut().nfqueue_enable = false;
     let cp = control_plane(config.clone());
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     let initial = group_connectivity_snapshot(
         &config,
         &cp.core.state.group_manager.read(),
@@ -5473,7 +5485,10 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
         ReloadOutcome::Rejected,
     );
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert_eq!(
         installed().await?,
         before,
