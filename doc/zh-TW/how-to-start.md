@@ -525,7 +525,7 @@ sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳跟隨主機時區。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-box reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
+該檔案把主機的 `/sys`、`/etc/honk`、`/var/lib/honk` 掛載進容器，並以唯讀方式掛載 `/etc/localtime`，讓容器的日誌時間戳跟隨主機時區。它還以唯讀方式掛載 `/run/systemd/resolve`，讓 honk 找到主機真正的 DNS 伺服器；如果只看得到 systemd-resolved 的 stub，網域查詢會形成迴圈並失敗。主機沒有 systemd-resolved 時，Docker 會建立一個空目錄，沒有影響。主機沒有 `/etc/localtime` 時，請刪除這項掛載，改在服務的 `environment` 裡把 `TZ` 設為 `CST-8` 這類 POSIX 字串。設定目錄的掛載會蓋過映像裡只走直連的預設設定；`/var/lib/honk` 儲存執行階段狀態，例如原生 API 的管理員帳號，重新啟動或升級後仍然保留。要 reload 設定，執行 `sudo docker compose exec honk honk-box reload`。映像自帶 iproute2 和 nftables，容器又和主機共用網路命名空間，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <網卡> ingress` 和 `nft list ruleset` 顯示的就是主機的狀態。
 
 鎖定檔的掛載讓容器和原生執行個體共用 `/run/honk-core.lock`，容器因此無法接管正在執行的資料路徑。停止後也要保留這個檔案，不要刪除、替換或截斷仍可能被執行個體持有的鎖定檔。每次開機都要先建立鎖定檔，再啟動容器。使用 systemd 的主機可以設定不截斷既有檔案的開機建立規則：
 
@@ -534,7 +534,7 @@ echo 'f /run/honk-core.lock 0600 root root -' | sudo tee /etc/tmpfiles.d/honk-co
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/honk-container.conf
 ```
 
-其他 init 系統也要在開機啟動容器之前，以不截斷的方式建立這個檔案。直接用 `docker run` 或 `podman run` 部署時，同樣要掛載這個鎖定檔。
+其他 init 系統也要在開機啟動容器之前，以不截斷的方式建立這個檔案。直接用 `docker run` 或 `podman run` 部署時，同樣要掛載這個鎖定檔；主機使用 systemd-resolved 時，還要掛載 `/run/systemd/resolve`。
 
 如果主機使用外部的原始 BTF 檔，而不是 `/sys/kernel/btf/vmlinux`，把下面內容存成與 `docker-compose.yml` 同目錄的 `docker-compose.override.yml`。Compose 的每條命令都會載入它，升級時也一樣。把 `source` 改成主機的原始 BTF 檔路徑，環境變數則寫容器內的掛載路徑：
 

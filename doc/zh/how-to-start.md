@@ -525,7 +525,7 @@ sudo docker compose up -d
 sudo docker compose logs -f
 ```
 
-该文件把宿主机的 `/sys`、`/etc/honk`、`/var/lib/honk` 挂载进容器，并以只读方式挂载 `/etc/localtime`，让容器的日志时间戳跟随宿主机时区。宿主机没有 `/etc/localtime` 时，删除这项挂载，改在服务的 `environment` 里把 `TZ` 设为 `CST-8` 这类 POSIX 字符串。配置目录的挂载会覆盖镜像里仅直连的默认配置；`/var/lib/honk` 保存运行时状态，例如原生 API 的管理员账户，重启或升级后仍然保留。要 reload 配置，执行 `sudo docker compose exec honk honk-box reload`。镜像自带 iproute2 和 nftables，容器又和宿主机共用网络命名空间，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <网卡> ingress` 和 `nft list ruleset` 显示的就是宿主机的状态。
+该文件把宿主机的 `/sys`、`/etc/honk`、`/var/lib/honk` 挂载进容器，并以只读方式挂载 `/etc/localtime`，让容器的日志时间戳跟随宿主机时区。它还以只读方式挂载 `/run/systemd/resolve`，让 honk 找到宿主机真正的 DNS 服务器；如果只能看到 systemd-resolved 的 stub，域名查询会成环并失败。宿主机没有 systemd-resolved 时，Docker 会建一个空目录，没有影响。宿主机没有 `/etc/localtime` 时，删除这项挂载，改在服务的 `environment` 里把 `TZ` 设为 `CST-8` 这类 POSIX 字符串。配置目录的挂载会覆盖镜像里仅直连的默认配置；`/var/lib/honk` 保存运行时状态，例如原生 API 的管理员账户，重启或升级后仍然保留。要 reload 配置，执行 `sudo docker compose exec honk honk-box reload`。镜像自带 iproute2 和 nftables，容器又和宿主机共用网络命名空间，所以 `sudo docker compose exec honk ip rule`、`ip route show table all`、`tc filter show dev <网卡> ingress` 和 `nft list ruleset` 显示的就是宿主机的状态。
 
 锁文件挂载让容器和原生实例共用 `/run/honk-core.lock`，容器因此无法接管正在运行的数据路径。停止后也要保留这个文件，不要删除、替换或截断仍可能被实例持有的锁。每次开机都要先创建锁文件，再启动容器。使用 systemd 的宿主机可以配置不截断已有文件的开机创建规则：
 
@@ -534,7 +534,7 @@ echo 'f /run/honk-core.lock 0600 root root -' | sudo tee /etc/tmpfiles.d/honk-co
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/honk-container.conf
 ```
 
-其他 init 系统也要在开机启动容器之前，用不截断的方式创建这个文件。直接用 `docker run` 或 `podman run` 部署时，同样要挂载这个锁文件。
+其他 init 系统也要在开机启动容器之前，用不截断的方式创建这个文件。直接用 `docker run` 或 `podman run` 部署时，同样要挂载这个锁文件；宿主机使用 systemd-resolved 时，还要挂载 `/run/systemd/resolve`。
 
 如果宿主机用外部原始 BTF 文件，而不是 `/sys/kernel/btf/vmlinux`，把下面内容保存为 `docker-compose.yml` 同目录的 `docker-compose.override.yml`。Compose 的每条命令都会加载它，升级也一样。把 `source` 改成宿主机的原始 BTF 文件路径，环境变量写容器内的挂载路径：
 
