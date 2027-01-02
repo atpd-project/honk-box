@@ -663,7 +663,7 @@ async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserve
     config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "direct".into();
     let mut plane = control_plane(config.clone());
-    plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+    plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
         8,
         Arc::new(support::UdpTestReplySocketFactory),
     ));
@@ -680,7 +680,7 @@ async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserve
         .unwrap()
         .unwrap();
     assert_eq!(&packet[..len], b"first");
-    let first = plane.udp_pool.get(client, target).unwrap();
+    let first = plane.flows.udp_pool.get(client, target).unwrap();
     assert!(
         plane
             .reload_runtime_config(config.clone(), Default::default())
@@ -719,7 +719,7 @@ async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserve
             .reload_runtime_config(config, Default::default())
             .await
     );
-    assert!(plane.udp_pool.get(client, target).is_none());
+    assert!(plane.flows.udp_pool.get(client, target).is_none());
     serve_test_udp_to(&handle, client, target, b"new mark")
         .await
         .unwrap();
@@ -730,9 +730,9 @@ async fn routing_reload_retires_direct_udp_sockets_but_unrelated_reload_preserve
     assert_eq!(&packet[..len], b"new mark");
     assert!(!Arc::ptr_eq(
         &first,
-        &plane.udp_pool.get(client, target).unwrap()
+        &plane.flows.udp_pool.get(client, target).unwrap()
     ));
-    assert!(plane.udp_pool.shutdown().await.joined);
+    assert!(plane.flows.udp_pool.shutdown().await.joined);
 }
 
 #[test]
@@ -1836,7 +1836,7 @@ async fn native_tcp_accounting_updates_before_close() -> anyhow::Result<()> {
         .unwrap();
     let mut plane = plane;
     {
-        plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+        plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
             4,
             Arc::new(support::UdpTestReplySocketFactory),
         ));
@@ -2137,10 +2137,11 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
         DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
         udp_test_forwarder(),
     )?;
-    plane.dns_controller = production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    }));
+    plane.dns.dns_controller =
+        production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
     store_active_tcp_flow(&handle, original_dst, client_addr).await?;
@@ -3242,19 +3243,20 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
         udp_test_forwarder(),
     )
     .unwrap();
-    plane.dns_controller = production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
-        entered: entered.clone(),
-        release: release.clone(),
-    }));
+    plane.dns.dns_controller =
+        production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
     let drain = Arc::new(DrainTracker::new());
     let client = addr("10.0.0.3:53000");
     let dst = addr("203.0.113.3:53");
 
     let state = super::UdpLoopState {
-        udp_pool: Arc::clone(&plane.udp_pool),
+        udp_pool: Arc::clone(&plane.flows.udp_pool),
         stats: Arc::clone(&plane.core.stats),
-        udp_concurrency_limit: Arc::clone(&plane.udp_concurrency_limit),
-        dns_controller: Arc::clone(&plane.dns_controller),
+        udp_concurrency_limit: Arc::clone(&plane.flows.udp_concurrency_limit),
+        dns_controller: Arc::clone(&plane.dns.dns_controller),
         drain: Arc::clone(&drain),
         requires_dns_route_mark: false,
         handle: plane.spawn_handle(),
@@ -4519,6 +4521,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
     assert!(!control.rotate_udp_decision_generation().await.unwrap());
     assert!(
         control
+            .datapath
             .ebpf
             .read()
             .await
@@ -4529,7 +4532,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
 
     for index in [2, 3] {
         {
-            let mut backend = control.ebpf.write().await;
+            let mut backend = control.datapath.ebpf.write().await;
             let expected = backend.conn_state_lookup(&keys[index]).unwrap().unwrap();
             backend
                 .retire_batch(
@@ -4552,6 +4555,7 @@ async fn exhausted_udp_tokens_wait_for_a_rollback_safe_generation() {
     assert!(control.rotate_udp_decision_generation().await.unwrap());
     assert_eq!(
         control
+            .datapath
             .ebpf
             .read()
             .await
@@ -4603,7 +4607,13 @@ async fn reload_and_merge_never_touch_ebpf_hooks() {
         0,
         "reload/merge must never reconcile interface bindings"
     );
-    cp.datapath_flags.as_ref().unwrap().disable().await.unwrap();
+    cp.datapath
+        .datapath_flags
+        .as_ref()
+        .unwrap()
+        .disable()
+        .await
+        .unwrap();
 }
 
 /// Startup rollback skips connection grace even when waiting is enabled.
@@ -4617,7 +4627,7 @@ async fn shutdown_detaches_hooks_and_stays_bounded_with_stuck_flow() {
         .runtime_mut()
         .shutdown_wait_connections = true;
 
-    cp.drain_tracker.increment();
+    cp.flows.drain_tracker.increment();
 
     tokio::time::timeout(Duration::from_secs(1), cp.shutdown_runtime(None, None))
         .await
@@ -5125,7 +5135,7 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                     .await;
                 obs
             };
-            control.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+            control.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
                 1024,
                 Arc::new(KernelUdpReplySocketFactory),
             ));
@@ -5134,8 +5144,8 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             )));
             control.start_datapath_flags_coordinator()?;
             {
-                let plan = control.active_routing_plan.read().plan.clone();
-                let mut ebpf = control.ebpf.write().await;
+                let plan = control.routing.active_routing_plan.read().plan.clone();
+                let mut ebpf = control.datapath.ebpf.write().await;
                 ebpf.publish_routing_plan(&plan, &[])?;
             }
             let sequence_ready = control.rotate_udp_decision_generation().await?;
@@ -5148,15 +5158,20 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 .initialize_datapath_flags(true, nfqueue.sequence_ready)
                 .await?;
             nfqueue.pending.open_admission();
-            control.ebpf.write().await.set_datapath_ready(true)?;
+            control
+                .datapath
+                .ebpf
+                .write()
+                .await
+                .set_datapath_ready(true)?;
             let (removal_fatal_tx, mut removal_fatal_rx) = mpsc::unbounded_channel();
             let removal_task = spawn_retirement_worker(
-                Arc::clone(&control.udp_pool),
-                Arc::clone(&control.ebpf),
+                Arc::clone(&control.flows.udp_pool),
+                Arc::clone(&control.datapath.ebpf),
                 Arc::clone(&control.core.connection_tracker),
                 removal_fatal_tx,
-                Arc::clone(&control.tcp_flow_pins),
-                Arc::clone(&control.retirement),
+                Arc::clone(&control.flows.tcp_flow_pins),
+                Arc::clone(&control.flows.retirement),
             );
 
             let client = UdpSocket::from_std(client)?;
@@ -5299,10 +5314,15 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
             }
             .await;
 
-            if let Some(flags) = control.datapath_flags.as_ref() {
+            if let Some(flags) = control.datapath.datapath_flags.as_ref() {
                 let _ = flags.fence_nfqueue().await;
             }
-            let _ = control.ebpf.write().await.set_datapath_ready(false);
+            let _ = control
+                .datapath
+                .ebpf
+                .write()
+                .await
+                .set_datapath_ready(false);
             nfqueue.begin_pending_drain().await;
             let stats_errors_before_shutdown = control
                 .core
@@ -5312,9 +5332,9 @@ fn nfqueue_tc_netns_direct_proxy_contract() -> anyhow::Result<()> {
                 .kernel_stats_read_errors;
             let service_shutdown = nfqueue.shutdown_service().await;
             let pending_shutdown = nfqueue.finish_pending_drain().await;
-            control.pending_udp_verdicts = None;
+            control.datapath.pending_udp_verdicts = None;
             let shutdown = control.shutdown_runtime(None, None).await;
-            control.retirement.sink.lock().take();
+            control.flows.retirement.sink.lock().take();
             let removed = removal_task.await;
             let _ = std::fs::remove_file(
                 pin_root.join(honk_ebpf_runtime::ebpf::UDP_DECISION_SEQUENCE_MAP),

@@ -576,7 +576,7 @@ pub(in crate::control) async fn run_udp_warm_dispatches<F, Fut>(
 
 impl ControlPlane {
     pub(in crate::control) async fn stop_udp_warm_coordinator(&self) -> bool {
-        let mut owner = self.udp_warm_task.lock().await;
+        let mut owner = self.warm.udp_warm_task.lock().await;
         let clean = match owner.as_mut() {
             Some(task) => task.stop_and_join().await,
             None => true,
@@ -602,8 +602,13 @@ impl ControlPlane {
             .udp_warm_node_count
             != 0;
         if !has_work {
-            reconcile_udp_warm_retention(&[], &generation, &self.core.stats, &self.udp_warm_ids)
-                .await;
+            reconcile_udp_warm_retention(
+                &[],
+                &generation,
+                &self.core.stats,
+                &self.warm.udp_warm_ids,
+            )
+            .await;
             return;
         }
         let connect_timeout = {
@@ -681,18 +686,18 @@ impl ControlPlane {
             generation,
             self.core.stats.clone(),
             dispatch,
-            self.udp_warm_ids.clone(),
-            self.selector_warm_notify.clone(),
+            self.warm.udp_warm_ids.clone(),
+            self.warm.selector_warm_notify.clone(),
             stopping,
         ));
-        *self.udp_warm_task.lock().await = Some(WarmTask {
+        *self.warm.udp_warm_task.lock().await = Some(WarmTask {
             stop,
             task: Some(handle),
         });
     }
 
     pub(in crate::control) async fn stop_selector_warm_coordinator(&self) -> bool {
-        let mut owner = self.selector_warm_task.lock().await;
+        let mut owner = self.warm.selector_warm_task.lock().await;
         let clean = match owner.as_mut() {
             Some(task) => task.stop_and_join().await,
             None => true,
@@ -715,7 +720,7 @@ impl ControlPlane {
         let handle = tokio::spawn(run_selector_warm_coordinator(SelectorWarmCoordinator {
             config: self.core.state.config.clone(),
             group_manager: self.core.state.group_manager.clone(),
-            notify: self.selector_warm_notify.clone(),
+            notify: self.warm.selector_warm_notify.clone(),
             stop: stopping,
             resources: SelectorWarmResources {
                 generation,
@@ -723,11 +728,11 @@ impl ControlPlane {
                 connection_pool: self.core.connection_pool.clone(),
                 group_manager: self.core.state.group_manager.clone(),
                 stats: self.core.stats.clone(),
-                selected_ids: self.selector_warm_ids.clone(),
-                bare_warm: self.selector_bare_warm.clone(),
+                selected_ids: self.warm.selector_warm_ids.clone(),
+                bare_warm: self.warm.selector_bare_warm.clone(),
             },
         }));
-        *self.selector_warm_task.lock().await = Some(WarmTask {
+        *self.warm.selector_warm_task.lock().await = Some(WarmTask {
             stop,
             task: Some(handle),
         });

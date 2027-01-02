@@ -188,7 +188,7 @@ async fn reload_that_blocks_a_destination_closes_its_udp_session() -> anyhow::Re
     config.ebpf_inbound_mut().dial_mode = "ip".into();
     config.routing.default_outbound = "direct".into();
     let mut plane = control_plane(config.clone());
-    plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+    plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
         8,
         Arc::new(support::UdpTestReplySocketFactory),
     ));
@@ -197,7 +197,7 @@ async fn reload_that_blocks_a_destination_closes_its_udp_session() -> anyhow::Re
     let target = server.local_addr()?;
     let client = addr("10.0.0.2:53000");
     serve_test_udp_to(&handle, client, target, b"first").await?;
-    assert!(plane.udp_pool.get(client, target).is_some());
+    assert!(plane.flows.udp_pool.get(client, target).is_some());
 
     config.routing.default_outbound = "block".into();
     assert!(
@@ -205,8 +205,8 @@ async fn reload_that_blocks_a_destination_closes_its_udp_session() -> anyhow::Re
             .reload_runtime_config(config, Default::default())
             .await
     );
-    assert!(plane.udp_pool.get(client, target).is_none());
-    assert!(plane.udp_pool.shutdown().await.joined);
+    assert!(plane.flows.udp_pool.get(client, target).is_none());
+    assert!(plane.flows.udp_pool.shutdown().await.joined);
     Ok(())
 }
 

@@ -11,7 +11,7 @@ async fn transparent_udp_admission_captures_audit_before_dispatch() {
     let query = dns_query_payload();
     let client = addr("192.0.2.8:53000");
     let work = begin_udp_dns_query(
-        &plane.dns_controller,
+        &plane.dns.dns_controller,
         &plane.core.stats,
         DatagramPayload::Borrowed(&query),
         validate_exact_dns_query(&query).unwrap(),
@@ -203,12 +203,12 @@ async fn transparent_dns_refusal_records_flow_evidence_without_dns_log() {
         .await;
     let loop_state = UdpLoopState::new(&plane, false);
     let _held: Vec<_> = (0..2048)
-        .map(|_| plane.dns_controller.try_admit_query(false).unwrap())
+        .map(|_| plane.dns.dns_controller.try_admit_query(false).unwrap())
         .collect();
 
     let query = dns_query_payload();
     let work = begin_udp_dns_query(
-        &plane.dns_controller,
+        &plane.dns.dns_controller,
         &plane.core.stats,
         DatagramPayload::Borrowed(&query),
         validate_exact_dns_query(&query).unwrap(),

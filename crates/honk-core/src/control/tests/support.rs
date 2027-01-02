@@ -560,7 +560,7 @@ pub(super) fn udp_test_handle_with_reply_factory(
         udp_test_forwarder(),
     )
     .unwrap();
-    control_plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+    control_plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
         capacity,
         reply_socket_factory,
     ));

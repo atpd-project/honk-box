@@ -246,11 +246,11 @@ impl ControlPlane {
             .cache_file
             .stores_dns()
         {
-            Some(self.dns_controller.cache().await)
+            Some(self.dns.dns_controller.cache().await)
         } else {
             None
         };
-        let dns_policy = self.dns_controller.forwarder().policy_id();
+        let dns_policy = self.dns.dns_controller.forwarder().policy_id();
         let degradations = Arc::clone(&self.degradations);
         let reporter: crate::engine::DegradationReporter = Arc::new(move |code, reason| {
             let reason = [

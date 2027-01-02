@@ -108,7 +108,7 @@ impl Fixture {
         store_active_tcp_flow(&handle, destination, source).await?;
         let (fatal_tx, removal_errors) = mpsc::unbounded_channel();
         let removals = spawn_retirement_worker(
-            Arc::clone(&plane.udp_pool),
+            Arc::clone(&plane.flows.udp_pool),
             Arc::clone(&handle.ebpf),
             Arc::clone(&handle.connection_tracker),
             fatal_tx,
@@ -131,7 +131,7 @@ impl Fixture {
     }
 
     async fn finish_removals(&mut self) -> anyhow::Result<()> {
-        self.plane.udp_pool.shutdown().await;
+        self.plane.flows.udp_pool.shutdown().await;
         self.handle.retirement.sink.lock().take();
         if let Some(task) = self.removals.take() {
             task.await?;

@@ -48,9 +48,9 @@ impl ControlPlane {
         &self,
         hook: impl FnOnce(&Arc<GroupManager>) + Send + 'static,
     ) -> PreDnsPublicationHookGuard<'_> {
-        *self.pre_dns_publication_hook.lock() = Some(Box::new(hook));
+        *self.routing.pre_dns_publication_hook.lock() = Some(Box::new(hook));
         PreDnsPublicationHookGuard {
-            hook: &self.pre_dns_publication_hook,
+            hook: &self.routing.pre_dns_publication_hook,
         }
     }
     /// Atomically publish a rebuilt router, config, group manager, outbound
@@ -103,6 +103,7 @@ impl ControlPlane {
         let _reload = self.core.reload_lock.lock().await;
         if let Some(expected) = expected_group_revision
             && self
+                .lifecycle
                 .configuration
                 .as_ref()
                 .and_then(|configuration| configuration.revision())
@@ -175,7 +176,7 @@ impl ControlPlane {
             crate::report_runtime_admission_error(&error);
             return false;
         }
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         self.apply_runtime_config(new_config, diagnostics, &drain)
             .await
             .accepted()
@@ -189,7 +190,13 @@ impl ControlPlane {
         authorizations: Option<&mut honk_provider::subscription::SubscriptionAuthorizations>,
         sources: Option<&crate::configuration::SourceUpdate>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        if let Err(error) = self.ebpf.read().await.validate_runtime_config(&new_config) {
+        if let Err(error) = self
+            .datapath
+            .ebpf
+            .read()
+            .await
+            .validate_runtime_config(&new_config)
+        {
             warn!(%error, "reload rejected: unsupported datapath configuration");
             return Ok(ReloadOutcome::Rejected);
         }
@@ -229,7 +236,8 @@ impl ControlPlane {
         let udp_recovery_unchanged =
             admitted_udp_check_dns == new_config.runtime().udp_check_dns.as_deref();
         let prepared_sources = sources.and_then(|sources| {
-            self.configuration
+            self.lifecycle
+                .configuration
                 .as_ref()
                 .map(|configuration| configuration.prepare_accept(sources))
         });
@@ -244,7 +252,7 @@ impl ControlPlane {
         }
         // Equality covers the private chain binding as well as the public node ID.
         let (old_plan, manager_matches_config) = {
-            let active = self.active_routing_plan.read();
+            let active = self.routing.active_routing_plan.read();
             (
                 Arc::clone(&active.plan),
                 active.manager_matches(&current_config),
@@ -292,6 +300,7 @@ impl ControlPlane {
                 manager.group_can_compose_udp(name)
             });
             uncommitted_composition = self
+                .routing
                 .active_routing_plan
                 .read()
                 .needs_udp_publication(&capable);
@@ -300,7 +309,7 @@ impl ControlPlane {
         let prepared_catalog = native
             .as_ref()
             .map(|native| native.catalog.prepare(&new_config));
-        let current_dns_forwarder = self.dns_controller.forwarder();
+        let current_dns_forwarder = self.dns.dns_controller.forwarder();
         let current_dns_router = current_dns_forwarder.routing_snapshot();
         let box_rt = self.core.box_runtime();
         let box_reload_degraded = box_rt
@@ -330,19 +339,24 @@ impl ControlPlane {
                 && current_dns_forwarder
                     .policy_id()
                     .is_some_and(|policy| policy.matches_artifacts(&hosts_fingerprint))
-                && !self.active_routing_plan.read().rebind_requires_commit()
+                && !self
+                    .routing
+                    .active_routing_plan
+                    .read()
+                    .rebind_requires_commit()
             {
                 if let Some(prepared) = &prepared_sources
                     && self
+                        .lifecycle
                         .configuration
                         .as_ref()
                         .is_some_and(|configuration| !configuration.can_accept(prepared))
                 {
                     return Ok(ReloadOutcome::Rejected);
                 }
-                if replaces_sources && let Some(flags) = &self.datapath_flags {
+                if replaces_sources && let Some(flags) = &self.datapath.datapath_flags {
                     let mut mode = flags.publication().await;
-                    let mut backend = self.ebpf.write().await;
+                    let mut backend = self.datapath.ebpf.write().await;
                     if let Err(error) = mode.reset_for_activation(backend.as_mut()) {
                         warn!(%error, "reload rejected: runtime mode reset failed");
                         return Ok(ReloadOutcome::Rejected);
@@ -359,7 +373,7 @@ impl ControlPlane {
                             .install_prepared(prepared_catalog.expect("native candidate catalog"));
                     }
                 }
-                if let Some(configuration) = &self.configuration {
+                if let Some(configuration) = &self.lifecycle.configuration {
                     if let Some(prepared) = prepared_sources {
                         configuration.accept(prepared, generation);
                     } else if replaces_sources {
@@ -377,7 +391,8 @@ impl ControlPlane {
                     *config = Arc::new(new_config);
                 }
                 if sources_replaced || !manager_matches_config {
-                    self.active_routing_plan
+                    self.routing
+                        .active_routing_plan
                         .write()
                         .note_manager_config(&config);
                 }
@@ -450,7 +465,8 @@ impl ControlPlane {
         }
 
         #[cfg(feature = "reload_bench_counters")]
-        self.reload_slow_path_entries
+        self.routing
+            .reload_slow_path_entries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         if let Err(error) =
@@ -617,7 +633,8 @@ impl ControlPlane {
             new_group_manager.group_can_compose_udp(name)
         });
         let generation = honk_dns::runtime::RuntimeGeneration::new(
-            self.dns_controller
+            self.dns
+                .dns_controller
                 .runtime_provider()
                 .current_generation()
                 .get()
@@ -635,7 +652,7 @@ impl ControlPlane {
             )
         });
         let old_projection_snapshot = {
-            let current = self.dns_controller.runtime_provider().current();
+            let current = self.dns.dns_controller.runtime_provider().current();
             Arc::clone(current.routing_projection())
         };
         let projection_snapshot = Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(
@@ -666,7 +683,7 @@ impl ControlPlane {
             None => None,
         });
         let route_count = new_router.route_count();
-        let datapath_flags = if let Some(handle) = self.datapath_flags.clone() {
+        let datapath_flags = if let Some(handle) = self.datapath.datapath_flags.clone() {
             handle
         } else {
             if current_config.ebpf_inbound().nfqueue_enable
@@ -677,7 +694,8 @@ impl ControlPlane {
                 return Ok(ReloadOutcome::Rejected);
             }
             let mode_state = self.mode_state_handle();
-            let handle = crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state);
+            let handle =
+                crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.datapath.ebpf), mode_state);
             if let Err(error) = handle
                 .initialize(
                     false,
@@ -693,9 +711,13 @@ impl ControlPlane {
             handle
         };
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue,
+            );
         if let Err(error) = datapath_flags.fence_nfqueue().await {
             error!(error = %format_args!("{error:#}"), "failed to fence NFQUEUE before reload");
             self.close_and_drain_pending_udp_admission().await;
@@ -706,10 +728,10 @@ impl ControlPlane {
         }
         drain.start_rejecting();
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
-        if !self.udp_pool.cancel_initializers_and_wait().await {
+        if !self.flows.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain before reload commit");
             prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
@@ -717,7 +739,7 @@ impl ControlPlane {
             return Ok(ReloadOutcome::Rejected);
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref()
             && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
                 .await
                 .is_err()
@@ -728,7 +750,7 @@ impl ControlPlane {
                 .await;
             return Ok(ReloadOutcome::Rejected);
         }
-        if !self.udp_pool.wait_for_retirements().await {
+        if !self.flows.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain before reload commit");
             prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
@@ -738,7 +760,7 @@ impl ControlPlane {
         let mut mode_reset_failed = false;
         let old_registry_result = {
             #[cfg(any(test, feature = "test_support"))]
-            let _after_unlock = self.publication_pause.lock().take();
+            let _after_unlock = self.routing.publication_pause.lock().take();
             let mut router_guard = self.core.state.router.write().await;
             let mut config_guard = self.core.state.config.write().await;
             let mut mode_publication = if replaces_sources {
@@ -746,17 +768,18 @@ impl ControlPlane {
             } else {
                 None
             };
-            let mut ebpf = self.ebpf.write().await;
-            let projection_publication = self.dns_controller.prepare_projection_publication();
+            let mut ebpf = self.datapath.ebpf.write().await;
+            let projection_publication = self.dns.dns_controller.prepare_projection_publication();
             let mut group_guard = self.core.state.group_manager.write();
-            let mut outbound_guard = self.outbound_id_map.write();
-            let mut plan_guard = self.active_routing_plan.write();
+            let mut outbound_guard = self.routing.outbound_id_map.write();
+            let mut plan_guard = self.routing.active_routing_plan.write();
             let mut runtime_guard = self.core.state.runtime_registry.write();
             let endpoints_guard = self.core.state.endpoints.write();
             let mut published_guard = self.core.state.published_view.write();
             'publication: {
                 if let Some(prepared) = &prepared_sources
                     && self
+                        .lifecycle
                         .configuration
                         .as_ref()
                         .is_some_and(|configuration| !configuration.can_accept(prepared))
@@ -782,7 +805,7 @@ impl ControlPlane {
                 };
                 let old_projection = projection_publication.project(&old_projection_snapshot);
                 let new_projection = projection_publication.project(&projection_snapshot);
-                let s1_owners_changed = *self.s1_slot_owners.read() != next_s1_owners;
+                let s1_owners_changed = *self.routing.s1_slot_owners.read() != next_s1_owners;
                 // Recover a degraded runtime with a complete generation before reopening admission.
                 let routing_publication_needed = !self.is_datapath_healthy()
                     || plan_guard.needs_udp_publication(&new_composition)
@@ -795,7 +818,7 @@ impl ControlPlane {
                             .iter()
                             .map(|(ip, bitmap)| (ip, &bitmap.bitmap)));
                 drop(old_projection);
-                let provider = self.dns_controller.runtime_provider();
+                let provider = self.dns.dns_controller.runtime_provider();
 
                 if let Err(error) = open_group_connectivity(ebpf.as_mut(), transition_group_count) {
                     let restore = publish_group_connectivity(ebpf.as_mut(), &old_connectivity);
@@ -827,9 +850,10 @@ impl ControlPlane {
                                     %restore_error,
                                     "Routing publication rejected but health restoration failed"
                                 );
-                                self.datapath_healthy
+                                self.datapath
+                                    .datapath_healthy
                                     .store(false, std::sync::atomic::Ordering::Release);
-                                self.drain_tracker.start_rejecting();
+                                self.flows.drain_tracker.start_rejecting();
                                 drain.start_rejecting();
                             }
                         }
@@ -880,7 +904,7 @@ impl ControlPlane {
                 );
                 install_selector_warm_callback(
                     &new_group_manager,
-                    &self.selector_warm_notify,
+                    &self.warm.selector_warm_notify,
                     &self.core.alive_set,
                 );
                 if let Some(db) = self.core.cache_db() {
@@ -907,13 +931,14 @@ impl ControlPlane {
                 }
                 #[cfg(test)]
                 if let Some(hook) = {
-                    let mut hook = self.pre_dns_publication_hook.lock();
+                    let mut hook = self.routing.pre_dns_publication_hook.lock();
                     hook.take()
                 } {
                     hook(&new_group_manager);
                 }
                 publication.commit();
-                self.dns_controller
+                self.dns
+                    .dns_controller
                     .dns_service()
                     .reverse
                     .set_enabled(new_config.dns.reverse_mapping);
@@ -942,7 +967,7 @@ impl ControlPlane {
                     let mut active_diagnostics = self.core.diagnostics.write();
                     let previous_generation = active_diagnostics.generation;
                     active_diagnostics.generation = generation.get();
-                    if let Some(configuration) = &self.configuration {
+                    if let Some(configuration) = &self.lifecycle.configuration {
                         if let Some(prepared) = prepared_sources {
                             configuration.accept(prepared, generation.get());
                         } else if replaces_sources {
@@ -980,8 +1005,8 @@ impl ControlPlane {
                     &config_guard,
                 );
                 if s1_owners_changed || routing_publication_needed {
-                    let mut owners = self.s1_slot_owners.write();
-                    let mut fences = self.s1_slot_fences.write();
+                    let mut owners = self.routing.s1_slot_owners.write();
+                    let mut fences = self.routing.s1_slot_fences.write();
                     for (idx, (old_owner, new_owner)) in
                         owners.iter().zip(next_s1_owners.iter()).enumerate()
                     {
@@ -1039,10 +1064,13 @@ impl ControlPlane {
         probe_wake.wake();
         // Neither a relay nor a UDP session re-reads the rules, so what the old
         // configuration allowed ends here. Nothing below waits for it.
-        self.tcp_flow_pins.reloads.committed(policy_changed);
-        let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
-            super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
-        });
+        self.flows.tcp_flow_pins.reloads.committed(policy_changed);
+        let closed_udp = self
+            .flows
+            .udp_pool
+            .close_after_reload(policy_changed, |key| {
+                super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
+            });
         let closed_inbound =
             self.core
                 .connection_tracker
@@ -1086,26 +1114,32 @@ impl ControlPlane {
             warn!(code, %message, "BoxRuntime reload committed with degradation");
         }
         if mode_reset_failed {
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return Ok(ReloadOutcome::CommittedDegraded {
                 generation: generation.get(),
             });
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+            );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, message = "failed to reopen NFQUEUE after reload");
             self.close_and_drain_pending_udp_admission().await;
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return Ok(ReloadOutcome::CommittedDegraded {
                 generation: generation.get(),
             });
@@ -1121,7 +1155,8 @@ impl ControlPlane {
 
         // A completed slow path has republished everything a latch could
         // have torn; re-arm.
-        self.datapath_healthy
+        self.datapath
+            .datapath_healthy
             .store(true, std::sync::atomic::Ordering::Release);
         self.stop_reload_rejection_if_healthy(drain);
         honk_platform::reclaim_heap_pages();
@@ -1143,21 +1178,26 @@ impl ControlPlane {
     ) {
         if !self.is_datapath_healthy() {
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return;
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+            );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, "failed to reopen NFQUEUE after rejected reload");
             self.close_and_drain_pending_udp_admission().await;
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return;
         }
         drain.stop_rejecting();
@@ -1165,28 +1205,28 @@ impl ControlPlane {
 
     fn open_pending_udp_admission(&self) {
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.open_admission();
         }
     }
 
     async fn close_and_drain_pending_udp_admission(&self) {
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
-        if !self.udp_pool.cancel_initializers_and_wait().await {
+        if !self.flows.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain during admission teardown");
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref()
             && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
                 .await
                 .is_err()
         {
             warn!("pending UDP verdicts did not drain during admission teardown");
         }
-        if !self.udp_pool.wait_for_retirements().await {
+        if !self.flows.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain during admission teardown");
         }
     }
@@ -1195,10 +1235,10 @@ impl ControlPlane {
     fn stop_reload_rejection_if_healthy(&self, drain: &DrainTracker) {
         if self.is_datapath_healthy() {
             drain.stop_rejecting();
-            self.drain_tracker.stop_rejecting();
+            self.flows.drain_tracker.stop_rejecting();
         } else {
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
         }
     }
 }

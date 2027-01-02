@@ -96,7 +96,7 @@ fn run_child(family: &str) -> anyhow::Result<()> {
             control.start_datapath_flags_coordinator()?;
             control.alive_set().shutdown_health_checks().await?;
             let commands = control.command_sender();
-            let shutdown = control.shutdown_requested.clone();
+            let shutdown = control.lifecycle.shutdown_requested.clone();
             let task = tokio::spawn(async move {
                 let result = control.run().await;
                 (control, result)

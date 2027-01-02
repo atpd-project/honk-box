@@ -153,16 +153,16 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                         )
                         .await;
                     ensure!(
-                        control.udp_pool.is_empty(),
+                        control.flows.udp_pool.is_empty(),
                         "unowned ordinary UDP was admitted"
                     );
                 }
-                let udp_pool = Arc::clone(&control.udp_pool);
+                let udp_pool = Arc::clone(&control.flows.udp_pool);
                 let ebpf = Arc::clone(&control.spawn_handle().ebpf);
                 // No probe traffic may create C's association or change route eligibility.
                 control.alive_set().shutdown_health_checks().await?;
                 let commands = control.command_sender();
-                let shutdown = control.shutdown_requested.clone();
+                let shutdown = control.lifecycle.shutdown_requested.clone();
                 let task = tokio::spawn(async move {
                     let result = control.run().await;
                     (control, result)

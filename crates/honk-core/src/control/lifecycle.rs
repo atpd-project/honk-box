@@ -81,9 +81,9 @@ impl HealthUpdates {
                 enqueue((Some(node), Some((domain, family))));
             }));
         let publisher = Arc::new(OutboundHealthPublisher::new(
-            plane.ebpf.clone(),
+            plane.datapath.ebpf.clone(),
             plane.core.state.config.clone(),
-            plane.active_routing_plan.clone(),
+            plane.routing.active_routing_plan.clone(),
             plane.core.state.group_manager.clone(),
             plane.core.alive_set.clone(),
         ));
@@ -127,7 +127,7 @@ impl ControlPlane {
         let tproxy_port = config.ebpf_inbound().tproxy_port;
         let tproxy_mark = config.ebpf_inbound().tproxy_mark;
         let udp_nfqueue_enabled = config.ebpf_inbound().nfqueue_enable
-            && self.ebpf.read().await.observe_datapath().kind
+            && self.datapath.ebpf.read().await.observe_datapath().kind
                 == honk_ebpf_runtime::ebpf::DatapathKind::Real;
         let dns_bind_endpoint = config
             .dns
@@ -252,9 +252,9 @@ impl ControlPlane {
         let cfg = self.core.state.config.read().await.clone();
         let interval_secs = cfg.runtime().check_interval_secs;
         let check_timeout = Duration::from_secs(5);
-        let service = self.dns_controller.dns_service();
+        let service = self.dns.dns_controller.dns_service();
         let recovery_resolver = crate::engine::build::dns_resolve_hook(&service, false);
-        let controller = self.dns_controller.clone();
+        let controller = self.dns.dns_controller.clone();
         let resolver: honk_group::alive::ResolveHook = Arc::new(move |host: String, port: u16| {
             let controller = controller.clone();
             Box::pin(async move {
@@ -294,7 +294,7 @@ impl ControlPlane {
             interval_secs,
             check_timeout.as_secs()
         );
-        self.health_task = Some(
+        self.lifecycle.health_task = Some(
             self.core
                 .alive_set
                 .spawn_health_check_loop(Duration::from_secs(interval_secs), check_timeout),
@@ -318,7 +318,8 @@ impl ControlPlane {
             .iter()
             .map(|socket| socket.as_raw_fd())
             .collect();
-        self.ebpf
+        self.datapath
+            .ebpf
             .write()
             .await
             .publish_listener_sockets(tcp4, tcp6, &udp4, &udp6)?;
@@ -343,10 +344,10 @@ impl ControlPlane {
         let prepared = async {
             if let Some(bound) = epoch.listeners.dns.take() {
                 epoch.dns = Some(bound.spawn(
-                    self.dns_controller.clone(),
-                    self.concurrency_limit.clone(),
+                    self.dns.dns_controller.clone(),
+                    self.flows.concurrency_limit.clone(),
                     self.core.stats.clone(),
-                    self.drain_tracker.clone(),
+                    self.flows.drain_tracker.clone(),
                     self.core.observation(),
                     self.core.diagnostics.clone(),
                 )?);
@@ -381,7 +382,8 @@ impl ControlPlane {
                 let mut batch = batch;
                 #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
                 if record_flows
-                    && let Err(error) = enable_receive_trace(&self.ebpf, &mut batch, &socket).await
+                    && let Err(error) =
+                        enable_receive_trace(&self.datapath.ebpf, &mut batch, &socket).await
                 {
                     trace_error.get_or_insert(error);
                     trace_unavailable[usize::from(family == "v6")] = true;
@@ -412,16 +414,16 @@ impl ControlPlane {
                 );
             }
             epoch.removals = Some(spawn_retirement_worker(
-                self.udp_pool.clone(),
-                self.ebpf.clone(),
+                self.flows.udp_pool.clone(),
+                self.datapath.ebpf.clone(),
                 self.core.connection_tracker.clone(),
                 removal_tx,
-                self.tcp_flow_pins.clone(),
-                Arc::clone(&self.retirement),
+                self.flows.tcp_flow_pins.clone(),
+                Arc::clone(&self.flows.retirement),
             ));
             epoch.janitor = Some(
-                BpfJanitor::new(self.ebpf.clone(), self.tcp_flow_pins.clone())
-                    .with_udp_pool(self.udp_pool.clone())
+                BpfJanitor::new(self.datapath.ebpf.clone(), self.flows.tcp_flow_pins.clone())
+                    .with_udp_pool(self.flows.udp_pool.clone())
                     .with_telemetry(Arc::clone(&self.janitor_telemetry))
                     .spawn_supervised(
                         CriticalTaskExit {
@@ -437,10 +439,10 @@ impl ControlPlane {
             // Publish their slots before the candidate epoch opens admission.
             {
                 let _config = self.core.state.config.read().await;
-                let mut ebpf = self.ebpf.write().await;
+                let mut ebpf = self.datapath.ebpf.write().await;
                 let manager = self.core.state.group_manager.read();
                 let snapshot = initial_route_connectivity(
-                    &self.active_routing_plan.read().plan,
+                    &self.routing.active_routing_plan.read().plan,
                     &manager,
                     &self.core.alive_set,
                 );
@@ -514,18 +516,18 @@ impl ControlPlane {
         let parsed_gate =
             vpn_gate.map_err(|(field, message)| anyhow::anyhow!("{field} {message}"))?;
         if let Some(gate) = &parsed_gate {
-            self.ebpf.write().await.populate_vpn_gate(gate)?;
+            self.datapath.ebpf.write().await.populate_vpn_gate(gate)?;
         }
         self.initialize_datapath_flags(epoch.listeners.nfqueue_enabled, queue_ready)
             .await?;
         if let Some(gate) = parsed_gate
-            && let Some(flags) = self.datapath_flags.as_ref()
+            && let Some(flags) = self.datapath.datapath_flags.as_ref()
         {
-            self.vpn_watcher = Some(super::vpn_ready::VpnWatcher::spawn(
+            self.lifecycle.vpn_watcher = Some(super::vpn_ready::VpnWatcher::spawn(
                 gate,
                 flags.clone(),
-                Arc::clone(&self.ebpf),
-                self.udp_pool.clone(),
+                Arc::clone(&self.datapath.ebpf),
+                self.flows.udp_pool.clone(),
             ));
         }
         #[cfg(feature = "ebpf")]
@@ -534,27 +536,27 @@ impl ControlPlane {
         {
             queue.pending.open_admission();
         }
-        self.ebpf.write().await.set_datapath_ready(true)?;
-        self.drain_tracker.stop_rejecting();
+        self.datapath.ebpf.write().await.set_datapath_ready(true)?;
+        self.flows.drain_tracker.stop_rejecting();
         Ok(())
     }
 
     pub(crate) async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
         let registry = self.core.state.runtime_registry.clone();
-        let dns = self.dns_controller.runtime_provider();
+        let dns = self.dns.dns_controller.runtime_provider();
         let groups = self.core.state.group_manager.clone();
         let tasks = &mut epoch.maintenance.0;
-        tasks.push(self.udp_pool.spawn_janitor());
-        tasks.push(self.sniffer_pool.spawn_janitor());
+        tasks.push(self.flows.udp_pool.spawn_janitor());
+        tasks.push(self.flows.sniffer_pool.spawn_janitor());
         tasks.push(super::tcp_sniff::spawn_sniff_neg_cache_janitor(
-            self.tcp_sniff_neg_cache.clone(),
+            self.flows.tcp_sniff_neg_cache.clone(),
         ));
         tasks.push(self.core.connection_pool.spawn_janitor());
         tasks.push(tokio::spawn(run_tcp_admission_scaler(
-            self.concurrency_limit.clone(),
+            self.flows.concurrency_limit.clone(),
             self.core.resource_budget,
             self.core.stats.clone(),
-            self.tcp_admission_target.clone(),
+            self.flows.tcp_admission_target.clone(),
         )));
         tasks.push(tokio::spawn(async move {
             let mut tick = tokio::time::interval(honk_outbound::runtime::REAP_INTERVAL);
@@ -748,7 +750,7 @@ impl RuntimeEpoch {
             error = self.critical_errors.recv() => EpochEvent::Fatal(error.unwrap_or_else(|| anyhow::anyhow!("critical runtime owner stopped"))),
             event = async {
                 #[cfg(feature = "ebpf")]
-                { match wait_nfqueue_event(&mut self.queue, &plane.ebpf).await {
+                { match wait_nfqueue_event(&mut self.queue, &plane.datapath.ebpf).await {
                     NfqueueRuntimeEvent::Fatal(error) => EpochEvent::Fatal(error),
                     NfqueueRuntimeEvent::TokenExhausted => EpochEvent::TokenExhausted,
                 } }
@@ -757,7 +759,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.flows.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.flows.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }
@@ -776,19 +778,20 @@ fn reap_tcp(result: Option<Result<(), tokio::task::JoinError>>) -> EpochEvent {
 impl ControlPlane {
     async fn fence_runtime(&self) -> anyhow::Result<()> {
         let mut error = None;
-        if let Some(flags) = self.datapath_flags.as_ref() {
+        if let Some(flags) = self.datapath.datapath_flags.as_ref() {
             retain_error(&mut error, flags.fence_nfqueue().await);
         }
         retain_error(
             &mut error,
-            self.ebpf.write().await.set_datapath_ready(false),
+            self.datapath.ebpf.write().await.set_datapath_ready(false),
         );
-        self.drain_tracker.start_rejecting();
+        self.flows.drain_tracker.start_rejecting();
         error.map_or(Ok(()), Err)
     }
 
     pub(crate) fn take_command_rx(&mut self) -> mpsc::Receiver<ControlCommand> {
-        self.command_rx
+        self.lifecycle
+            .command_rx
             .take()
             .expect("control command receiver already taken")
     }
@@ -816,7 +819,7 @@ impl ControlPlane {
         let mut accept_failing = false;
         let mut accept_backoff = Duration::ZERO;
         let mut fatal = None;
-        while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
+        while fatal.is_none() && !self.lifecycle.shutdown_requested.load(Ordering::Acquire) {
             tokio::select! {
                 biased;
                 stop = async {
@@ -840,13 +843,13 @@ impl ControlPlane {
                         mutations = None;
                         continue;
                     };
-                    let drain = self.drain_tracker.clone();
+                    let drain = self.flows.drain_tracker.clone();
                     self.dispatch_mutation_command(cmd, &drain, authorizations).await;
                 }
                 event = active.next(self, commands) => match event {
                     EpochEvent::Command(command) => {
                         let Some(command) = command else { break; };
-                        let drain = self.drain_tracker.clone();
+                        let drain = self.flows.drain_tracker.clone();
                         if !self.dispatch_control_command(command, &drain, authorizations).await {
                             break;
                         }
@@ -866,14 +869,14 @@ impl ControlPlane {
                         if std::mem::replace(&mut accept_failing, false) {
                             info!(message = "TPROXY TCP accept recovered");
                         }
-                        if self.drain_tracker.should_reject() {
+                        if self.flows.drain_tracker.should_reject() {
                             continue;
                         }
                         if let Err(error) = set_so_mark_zero(&stream) {
                             warn!(%error, "failed to clear accepted socket bypass mark");
                         }
                         let handle = self.spawn_handle();
-                        let guard = ConnectionGuard::new(self.drain_tracker.clone());
+                        let guard = ConnectionGuard::new(self.flows.drain_tracker.clone());
                         let flow = self.core.stats.track_tcp_flow();
                         active.tcp.spawn(async move {
                             let (_permit, _guard, _flow) = (permit, guard, flow);
@@ -1066,6 +1069,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if cp
+                    .datapath
                     .ebpf
                     .read()
                     .await
@@ -1224,7 +1228,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         Duration::from_millis(1),
     );
     slot(root, 2, 0, true).await?;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before = provider.current_generation();
     let mut successor = (**cp.core.state.config.read().await).clone();
     successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();
@@ -1289,15 +1293,15 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     config.runtime_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
     let cp = control_plane(config.clone());
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     assert_eq!(compiled.group_slots[0].1, "chosen");
     let baseline = group_connectivity_snapshot(
         &config,
         &cp.core.state.group_manager.read(),
         &cp.core.alive_set,
     );
-    publish_group_connectivity(cp.ebpf.write().await.as_mut(), &baseline)?;
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    publish_group_connectivity(cp.datapath.ebpf.write().await.as_mut(), &baseline)?;
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
 
     let mut groups = config.groups_vec();
@@ -1306,8 +1310,11 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     config.set_groups(groups);
     *cp.core.state.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     assert!(!cp.core.alive_set.is_registered(land_id));
 
     let base = OutboundIndex::UserBase as u8;
@@ -1316,7 +1323,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     let wait_slot = async |expected| -> anyhow::Result<()> {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                let backend = cp.ebpf.read().await;
+                let backend = cp.datapath.ebpf.read().await;
                 if backend.get_outbound_alive(base, domain as u32, family as u32)? == expected {
                     assert!(backend.get_outbound_alive(base + 1, domain as u32, family as u32)?);
                     assert!(backend.get_outbound_alive(
@@ -1376,7 +1383,8 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     assert!(plan().targets.is_empty());
     wait_slot(false).await?;
 
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
@@ -1389,7 +1397,10 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         .await,
         ReloadOutcome::Rejected
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &manager));
     wait_slot(false).await?;
 
@@ -1435,7 +1446,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     .await??;
     assert_eq!(plan().targets[0].key(), chain_key);
     wait_slot(true).await?;
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     front_peer.finish(1).await;
     exit_peer.finish(1).await;
     updates.stop().await

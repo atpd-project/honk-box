@@ -42,7 +42,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 let handle = plane.spawn_handle();
                 let (fatal_tx, mut removal_errors) = mpsc::unbounded_channel();
                 let removals = spawn_retirement_worker(
-                    Arc::clone(&plane.udp_pool),
+                    Arc::clone(&plane.flows.udp_pool),
                     Arc::clone(&handle.ebpf),
                     Arc::clone(&handle.connection_tracker),
                     fatal_tx,
@@ -129,7 +129,7 @@ async fn relay_outcome_is_settled_once_even_when_retirement_fails() -> anyhow::R
                 }
                 let runtime = handle.runtime_registry.read().clone();
                 runtime.shutdown().await;
-                plane.udp_pool.shutdown().await;
+                plane.flows.udp_pool.shutdown().await;
                 handle.retirement.sink.lock().take();
                 removals.await?;
                 assert_eq!(removal_errors.try_recv().is_ok(), retirement_fails);

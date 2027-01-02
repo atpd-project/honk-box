@@ -432,7 +432,7 @@ fn run_child(case: &str) -> anyhow::Result<()> {
                 handoff,
             )));
             let commands = control.command_sender();
-            let shutdown = control.shutdown_requested.clone();
+            let shutdown = control.lifecycle.shutdown_requested.clone();
             let task = tokio::spawn(async move {
                 let result = control.run().await;
                 (control, result)
