@@ -10,7 +10,7 @@ endpoint 连续 120 s 没有回复就退役。成功发送和 carrier keepalive 
 
 内核状态另有独立的 [UDP 空闲续期规则](../design/datapath.md#udp-生存期续期)。内核条目还没过期，不会阻止用户态的回复空闲计时到期；用户态也不会替静默的内核条目续期。内核状态被回收时，所属 endpoint 一并退役，之后的数据包需要新建 endpoint。transport keepalive 不会配置外部 NAT/conntrack 状态。
 
-honk 在达到下列任一上限时丢弃新映射：进程级 32,768 个 endpoint，两个地址族合计；启动时的描述符预算；内存预算，即 `MemTotal` 的四分之一，每个 endpoint 按 64 KiB 计，2 GiB 时为 8,192。honk 不淘汰已有映射，也不排队保留被拒绝的数据报，NFQUEUE 里的原始数据包同样丢弃。被拒绝的次数见经过认证的 Clash `GET /stats` 中的 `udp.capacity.rejected`。只有描述符是较小的那个限制时，提高服务的 `RLIMIT_NOFILE` 才有效。[慢路径/队列预算](../design/control-plane.md#queue-与描述符预算)可能更早拒绝工作。
+honk 在达到下列任一上限时丢弃新映射：进程级 32,768 个 endpoint，两个地址族合计；启动时的描述符预算；内存预算，即 `MemTotal` 的四分之一，每个 endpoint 按 64 KiB 计，2 GiB 时为 8,192。honk 不淘汰已有映射，也不排队保留被拒绝的数据报，NFQUEUE 里的原始数据包同样丢弃。只有描述符是较小的那个限制时，提高服务的 `RLIMIT_NOFILE` 才有效。[慢路径/队列预算](../design/control-plane.md#queue-与描述符预算)可能更早拒绝工作。
 
 ## TCP：空闲不是中继期限
 

@@ -1,6 +1,6 @@
 # Assets 配置参考
 
-`assets` 是内部下载默认值模型（`assets.route`、`assets.geodata.*`、`assets.ui.*`、`assets.subscription.*`）：它设置 geodata、外部 Clash 面板和订阅的下载默认值，也设置 geodata 的自动更新计划和校验开关。示例 JSON 配置（`config.json` / `config.min.json`）没有顶层 `assets` 键，因此下面的 JSON 片段只展示内部字段名与嵌套，不声称顶层 JSON 路径。每个订阅的值写在 `providers` 条目上（例如 `user_agent`）；面板与 geodata 下载字段也以本页末尾列出的旧 `experimental` 别名形式存在。
+`assets` 是内部下载默认值模型（`assets.route`、`assets.geodata.*`、`assets.subscription.*`）：它设置 geodata 和订阅的下载默认值，也设置 geodata 的自动更新计划和校验开关。示例 JSON 配置（`config.json` / `config.min.json`）没有顶层 `assets` 键，因此下面的 JSON 片段只展示内部字段名与嵌套，不声称顶层 JSON 路径。每个订阅的值写在 `providers` 条目上（例如 `user_agent`）；geodata 下载字段也以本页末尾列出的旧 `experimental` 别名形式存在。
 
 ```json
 {
@@ -12,9 +12,6 @@
     "auto_update": true,
     "cron": "0 3 * * *",
     "checksum": true
-  },
-  "ui": {
-    "url": "https://example.org/dashboard.zip"
   },
   "subscription": {
     "ua": "clash.meta",
@@ -35,15 +32,13 @@
 | `geodata.auto_update` | 省略，`true` | 更新路由或 DNS 已加载的 geodata 文件。见 [`geodata.auto_update`](#geodataauto_update)。 |
 | `geodata.cron` | 省略，`0 3 * * *` | 自动更新在系统本地时区的执行时间。见 [`geodata.cron`](#geodatacron)。 |
 | `geodata.checksum` | 省略，`true` | 按随文件发布的 `.sha256sum` 校验每个下载文件。见 [`geodata.checksum`](#geodatachecksum)。 |
-| `ui.url` | 省略，`https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip` | 外部 dashboard ZIP 来源。见 [`ui.url`](#uiurl)。 |
-| `ui.route` | 省略，`assets.route` | 外部 UI ZIP 下载的出口。见 [`ui.route`](#uiroute)。 |
 | `subscription.ua` | 省略，`honk/<version>` | 订阅条目的默认请求 User-Agent。 |
 | `subscription.interval` | 省略，`86400s` | 默认定期刷新间隔。见 [`subscription.interval`](#subscriptioninterval)。 |
 | `subscription.cache` | 省略，`true` | 条目正文的默认缓存开关。见 [`subscription.cache`](#subscriptioncache)。 |
 
 ### route
 
-配置文件里各项下载的默认出口：geodata、外部 dashboard 和订阅。
+配置文件里各项下载的默认出口：geodata 和订阅。
 
 - `routing` 按流量路由规则走。
 - `direct` 直连。
@@ -143,24 +138,6 @@ honk 请求与每个文件一同发布的 `.sha256sum`。服务器返回 404 时
 }
 ```
 
-### ui.url
-
-外部 dashboard ZIP 来源。`HONK_UI_DOWNLOAD_URL` 优先。
-
-只有配置的外部 UI 目录缺失或为空时才下载。
-
-```json
-{
-  "ui": {
-    "url": "https://example.org/dashboard.zip"
-  }
-}
-```
-
-### ui.route
-
-外部 UI ZIP 下载的出口。也接受节点 tag。
-
 ### subscription.ua
 
 订阅条目的默认请求 User-Agent。
@@ -196,11 +173,11 @@ Geodata URL 必须是 HTTP(S)，不能带 userinfo 和 fragment，最长 4096 �
 
 ## 优先级
 
-条目里的设置优先于 `assets.subscription` 和 `assets.route`。`geodata.route` 与 `ui.route` 又优先于 `assets.route`。两处都没设置时才用内置默认值。
+条目里的设置优先于 `assets.subscription` 和 `assets.route`。`geodata.route` 又优先于 `assets.route`。两处都没设置时才用内置默认值。
 
 provider 条目字段见[订阅参考](./subscription.md)，已存储的 geodata 设置见 [API 参考](./api.md#geodata-来源与自动更新)。
 
-`geodata.route` 或 `ui.route` 为空时继承 `assets.route`。若要让 geodata 走路由规则、其他下载经过某个组，需显式设置 `routing`：
+`geodata.route` 为空时继承 `assets.route`。若要让 geodata 走路由规则、其他下载经过某个组，需显式设置 `routing`：
 
 ```json
 {
@@ -213,7 +190,7 @@ provider 条目字段见[订阅参考](./subscription.md)，已存储的 geodata
 
 ## 重启与 reload
 
-修改任何 `assets.geodata` 设置，或者修改解析后的 UI 下载 URL 或出口，都需要重启。SIGHUP 会拒绝这类修改。订阅默认值跟随使用它们的订阅一起 reload。
+修改任何 `assets.geodata` 设置都需要重启。SIGHUP 会拒绝这类修改。订阅默认值跟随使用它们的订阅一起 reload。
 
 ## 时区与计划校验
 
@@ -240,8 +217,6 @@ JSON 加载器仍把以下 `experimental` 字段按别名读取。每出现一�
 | `experimental.native_api.geosite_download_url` | `assets.geodata.geosite` |
 | `experimental.native_api.geoip_download_url` | `assets.geodata.geoip` |
 | `experimental.native_api.geodata_download_detour` | `assets.geodata.route` |
-| `experimental.clash_api.external_ui_download_url` | `assets.ui.url` |
-| `experimental.clash_api.external_ui_download_detour` | `assets.ui.route` |
 
 旧配置项的值非空，又同时设置了对应的 `assets` 设置时，报 `conflicting-assets-setting`；旧值为空不算冲突。`assets` 没有对应的出口时，旧出口设置仍可覆盖 `assets.route`。
 

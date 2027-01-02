@@ -13,7 +13,7 @@ honk-box 設定使用 JSON：同時接受標準 `honk` JSON 與原生 `sing-box`
 | `route` | 有序流量規則（`route.rules`）與預設出站（`route.final`）。 | [路由參考](./reference/routing.md) |
 | `dns` | DNS 伺服器、請求/回應規則與快取行為。 | [DNS 參考](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoint。 | [Tailscale 參考](./reference/tailscale.md) |
-| `experimental` | 執行階段調校（`runtime`）、原生 API、Clash API 與持久化快取設定。 | [Experimental 參考](./reference/experimental.md) |
+| `experimental` | 執行階段調校（`runtime`）、原生 API、Clash 模式與持久化快取設定。 | [Experimental 參考](./reference/experimental.md) |
 | CLI | 選擇設定、後端、目標檔案或本地命令。 | [CLI 參考](./reference/cli.md) |
 
 `direct` 和 `block` 是內置出站，可用在群組和路由規則裡，不要把它們重新宣告為代理節點。
@@ -228,7 +228,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 }
 ```
 
-`sip(...)` 只能用在 request 裡，把邏輯 DNS 用戶端 IP 與主機位址或 CIDR 比對。透明 53 連接埠和 `dns.bind` 查詢使用 socket peer；為已通過 admission 的 TCP/UDP 流做的 DNS 查詢使用該流的用戶端位址。內部、bootstrap、prefetch 和 Clash API 查詢沒有用戶端來源，所以 `sip(...)` 和 `!sip(...)` 都不會比對到，直接走 fallback。有來源的流查詢仍然沒有被攔截 DNS 伺服器的原始目的位址，所以選 `asis` 會 fail-closed。
+`sip(...)` 只能用在 request 裡，把邏輯 DNS 用戶端 IP 與主機位址或 CIDR 比對。透明 53 連接埠和 `dns.bind` 查詢使用 socket peer；為已通過 admission 的 TCP/UDP 流做的 DNS 查詢使用該流的用戶端位址。內部、bootstrap、prefetch 和 API 查詢沒有用戶端來源，所以 `sip(...)` 和 `!sip(...)` 都不會比對到，直接走 fallback。有來源的流查詢仍然沒有被攔截 DNS 伺服器的原始目的位址，所以選 `asis` 會 fail-closed。
 
 `bind` 留空只會關閉獨立 listener，不會關閉透明 53 連接埠攔截；[流量規則所有權](./reference/routing.md#出站目標與-must)仍然適用。
 
@@ -250,17 +250,15 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 詳見 [訂閱參考](./reference/subscription.md)。
 
-## 啟用 Clash API、快取檔與首包保留 UDP
+## 啟用原生 API、快取檔與首包保留 UDP
 
-`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（原 `native_api` Cargo feature 已移除）。listener 需要 `experimental.native_api.enabled: true`，還要滿足下列三個條件之一：設定 bearer `secret`、設定 `password_auth: true`，或在 loopback `listen` 上設定 `allow_anonymous_loopback: true`。honk 不限制 `secret` 的最短長度，請用夠長的隨機值。預設監聽位址是 `127.0.0.1:9080`，匿名 loopback 存取只用於本機開發。生效的原生欄位都需要重新啟動。使用者空間觀測、事件和有界歷史獨立於 Clash；流量和記憶體歷史預設最多保留 600 點、600 秒。
+`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（原 `native_api` Cargo feature 已移除）。listener 需要 `experimental.native_api.enabled: true`，還要滿足下列三個條件之一：設定 bearer `secret`、設定 `password_auth: true`，或在 loopback `listen` 上設定 `allow_anonymous_loopback: true`。honk 不限制 `secret` 的最短長度，請用夠長的隨機值。預設監聽位址是 `127.0.0.1:9080`，匿名 loopback 存取只用於本機開發。生效的原生欄位都需要重新啟動。使用者空間觀測、事件和有界歷史中，流量和記憶體歷史預設最多保留 600 點、600 秒。
 
 啟動時已經擷取來源的 JSON 設定，其來源中繼資料、離線驗證和實際的 reload 操作都走現有的引擎。讀取設定時傳回已接受的內容，只遮蔽 listener secret 的值，重複的、被覆蓋的以及出現在其他位置的值同樣遮蔽。含憑證的原始檔仍然唯讀，hash 仍依原始位元組計算。來源的 `path` 保持相對路徑，`absolute_path` 另外給出正規化後的絕對路徑。通過 admission 的匿名 loopback 請求讀到和 bearer 驗證請求相同的資料。`config_write` 預設 false，需要非空 secret 或 `password_auth` 才能開啟。主檔案裡節點和 provider 的建立與刪除、已授權的整源 PUT，以及對受限群組的 PATCH，都沿用同一套寫入授權。啟用 `config_write` 後，所有已被接受且不含憑證的 include 都能編輯原始檔，但不能藉此刪除專用條目。設定的 geodata 更新會把驗證過的不可變位元組交給同一個 reload owner。啟用失敗後，已寫入的位元組不會自動回滾，所以要避免同時進行外部編輯。詳見[原生設定](./reference/experimental.md#native_api)與[主檔案條目與 geodata 契約](./reference/api.md#主檔案項目與-geodata-管理)。
 
 使用 `--store db` 時，honk 執行資料庫中的目前修訂版；啟動時只在資料庫為空時匯入 `-c` 檔案，見[設定資料庫](./reference/api.md#設定資料庫--store-db)。
 
-發行版本不包含 Clash API，見 [`clash_api`](./reference/experimental.md#clash_api)。在帶 `--features clash_api` 的建置中，`experimental.clash_api.external_controller` 非空時，Clash API 伺服器就會啟用。沒有防火牆和非空 `secret` 保護時，應只繫結 loopback；在其他位址上 secret 為空時，honk 拒絕啟動。`external_ui` 寫相對路徑時，先在 `data_dir` 下找既有的目錄，再找 `/var/share/honk`，最後找工作目錄；都沒有就在 `data_dir` 下下載 dashboard。ZIP 來源由 `assets.ui.url` 決定，下載出口由 `assets.ui.route` 決定，沒設定出口時沿用 `assets.route`。URL 和出口都沒設定時，分別使用內建 URL 和一般流量路由。`HONK_UI_DOWNLOAD_URL` 可以蓋過 ZIP URL。
-
-預設情況下，Selector 選擇和延遲樣本會儲存在 `<data_dir>/state/honk.db`。設定 `experimental.cache_file.enabled: true` 後，如果原生 API 沒啟用，還會儲存 Clash 模式和 GLOBAL 選擇；原生 API 啟用時這兩項只是臨時狀態，不會持久化。再設定 `store_dns: true`，符合條件的 DNS 回應也會持久化；設成 `false` 則這些狀態都不儲存。`path`、`cache_id` 和 `store_fakeip` 已不起作用；首次啟動時 honk 會匯入並刪除舊的 `cache.db`，見[升級說明](./reference/experimental.md#從-cachedb-升級)。
+預設情況下，Selector 選擇和延遲樣本會儲存在 `<data_dir>/state/honk.db`。設定 `experimental.cache_file.enabled: true` 和 `store_dns: true` 後，符合條件的 DNS 回應也會持久化。Clash 模式不會持久化。`enabled: false` 則這些狀態都不儲存。`path`、`cache_id` 和 `store_fakeip` 已不起作用；首次啟動時 honk 會匯入並刪除舊的 `cache.db`，見[升級說明](./reference/experimental.md#從-cachedb-升級)。
 
 `inbounds[type="ebpf"].nfqueue_enable` 預設是 `true`，設成 `false` 會關閉有歧義的 LAN 轉送 UDP 的 NFQUEUE 暫存。修改這項設定要重新啟動。用 mock eBPF、建置裡沒有 `ebpf` feature，或固定佇列的前置檢查失敗時，honk 會記一條 warning，只在目前的行程關閉 NFQUEUE，不會改寫設定檔。真實執行個體取得鎖後，啟動會繫結佇列 `320`，並在發布 `inet honk_nfqueue` / `udp_decision` 之前回收殘留的自有 nftables table；honk 執行期間，防火牆管理器不能改這些保留物件。
 
@@ -268,7 +266,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 
 ## 預熱與撥號預算
 
-這些機制彼此獨立，都受已設定群組或明確預算限制，不會隨原始訂閱規模無限成長。隨選 Clash 延遲測試走另一條路徑：冷的 session/QUIC 節點只在臨時 runtime 裡預熱 transport，測量結束後關閉。
+這些機制彼此獨立，都受已設定群組或明確預算限制，不會隨原始訂閱規模無限成長。隨選延遲測試走另一條路徑：冷的 session/QUIC 節點只在臨時 runtime 裡預熱 transport，測量結束後關閉。
 
 | 機制 | 設定項 | 預設 | 行為 |
 | --- | --- | --- | --- |
@@ -277,7 +275,7 @@ Selector 的 TCP 和 UDP 都跟隨已選成員，不會因健康狀態切換到�
 | UDP 預熱集合 | `udp_warm_node_count` | `0` | 每個群組每個 IP 族取前 `min(N,3)` 個 UDP 葉節點，最多同時嘗試 4 個，常駐節點不超過 `4×N`。UDP 和 Selector 的所有權互不影響。 |
 | 並行撥號上限 | `max_concurrent_dials` | `64` | 依 generation 限制實體代理連線和握手。命中 Ready 池、已熱 transport 上的邏輯流、`direct` 和 `block` 不佔用額度；重疊的 reload generation 還會共用啟動時的描述符 gate。 |
 
-週期性 HTTP 健康檢查和 Clash 延遲測試使用同一條臨時預熱路徑：冷但可重複使用的 transport 在計時之外預熱，結束後關閉。回報的延遲是預熱連線上第二個請求的耗時，也就是一次往返，不含撥號和 TLS 握手。只有預熱後的目標交換成功，才會回報健康並提供選擇 RTT；setup 或交換失敗都會更新活性和冷卻，但不會產生延遲樣本，也不計入排名 strike。掃描不會為每個節點保留一條閒置隧道。
+週期性 HTTP 健康檢查和隨選延遲測試使用同一條臨時預熱路徑：冷但可重複使用的 transport 在計時之外預熱，結束後關閉。回報的延遲是預熱連線上第二個請求的耗時，也就是一次往返，不含撥號和 TLS 握手。只有預熱後的目標交換成功，才會回報健康並提供選擇 RTT；setup 或交換失敗都會更新活性和冷卻，但不會產生延遲樣本，也不計入排名 strike。掃描不會為每個節點保留一條閒置隧道。
 
 詳見 [群組選擇設計](./design/groups.md)。
 

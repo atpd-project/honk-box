@@ -157,7 +157,7 @@ WAN 和 LAN 的用户态 UDP 即使 token 为零也共用同一套 fence。endpo
 
 ## 可观测性
 
-启用 API 后，`GET /stats` 会公开 `udp.nfqueue` 段，文档里写作 `/stats.udp.nfqueue`。内容包括 listener 和 correlator 的计数、actor 深度与字节数、最旧条目的 age、内核队列与 drop/read 状态、held/peak guard 和实际接收缓冲区、终态 verdict 与 token 计数、verdict 错误，以及从收包到 verdict 成功的延迟。字段清单见 [API 参考](../reference/api.md)。
+honk 把 NFQUEUE 活动记在内部统计的 `udp.nfqueue` 里，没有 API 报告它们。内容包括 listener 和 correlator 的计数、actor 深度与字节数、最旧条目的 age、内核队列与 drop/read 状态、held/peak guard 和实际接收缓冲区、终态 verdict 与 token 计数、verdict 错误，以及从收包到 verdict 成功的延迟。
 
 `EVENT_RINGBUF` 会发送受速率限制的 `udp_decision_token_exhausted` warning，作为即时的耗尽提示。恢复不靠这个有损通道。supervisor 会定期加锁读取 `UDP_DECISION_SEQUENCE`，事件丢了也能发现耗尽；这个 backstop 失败就是 fatal。
 

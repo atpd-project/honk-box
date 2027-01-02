@@ -140,7 +140,7 @@
 
 除非条目的 [`download_detour`](#route) 或 `assets.route` 另有指定，订阅拉取默认走路由，和 honk 发起的其他下载一样。没有 eBPF 网关时直接连接，见 [`download_detour`](#route)。
 
-经路由的请求与 Geo 数据、外部 UI 下载共用路由决策和隧道，并保留同样的 `User-Agent`、header 和下载限制：
+经路由的请求与 Geo 数据下载共用路由决策和隧道，并保留同样的 `User-Agent`、header 和下载限制：
 
 | 限制 | 行为 |
 | --- | --- |

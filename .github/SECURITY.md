@@ -21,7 +21,7 @@ There is no guaranteed response time. Maintainers coordinate the fix and the adv
 In scope:
 
 - the eBPF datapath and any path that runs with root or `CAP_NET_ADMIN`/`CAP_BPF`;
-- authentication and authorization of the Clash API and the native API, including sessions and bearer secrets;
+- authentication and authorization of the native API, including sessions and bearer secrets;
 - crashes, hangs or unbounded memory growth that traffic or a remote peer can trigger;
 - parsing of untrusted input: subscriptions, share links, DNS answers and protocol frames;
 - release integrity: archives that do not match `SHA256SUMS` or their build provenance.

@@ -379,7 +379,7 @@ On OpenWrt, enable masquerading on the LAN zone instead. Neither iptables rule p
 
 ### Web UI and APIs
 
-Add one of the following blocks to the configuration, then restart honk. These examples listen only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
+Add the following block to the configuration, then restart honk. This example listens only on the local machine. See the [experimental reference](reference/experimental.md) for all other fields and reverse-proxy requirements.
 
 **Native API.** Enable `experimental.native_api` (`native_api` is always compiled in `honk-box` and `honk-core`; its listener stays off until enabled in config) to expose `/api/v1/*` and MCP for external dashboards or automation clients:
 
@@ -400,24 +400,6 @@ Add one of the following blocks to the configuration, then restart honk. These e
 - `password_auth` enables password login (`POST /api/v1/auth/setup` creates the administrator account; honk stores it under `data_dir` in `state/honk.db`, not in the configuration file).
 - `config_write` permits authenticated configuration writes and reloads. Sources containing listener credentials remain read-only.
 - zashboard v3.30.0 or later connects with the backend type `dae`. honk does not host the page, so list its origin in [`allow_origins`](reference/experimental.md#native_apiallow_origins).
-
-**Clash API for Clash dashboards.** The releases do not include it and refuse this configuration; build honk with `--features clash_api` added to the list above. Replace the secret with a long random string:
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "external_ui": "zashboard",
-      "secret": "<a long random string>"
-    }
-  }
-}
-```
-
-`external_controller` starts the Clash listener. `external_ui` selects the dashboard directory; honk downloads zashboard on first start when that directory is missing or empty. Open `http://127.0.0.1:9090/ui/` and use the configured `secret` to connect the dashboard to the API. The API uses the secret for authentication; static UI files are public.
-
-Both APIs can run together in a build that includes `clash_api` (`native_api` is always compiled). Put `native_api` and `clash_api` beside each other inside one `experimental` object; keep their separate listen ports.
 
 ### Rule-sets for domain and IP lists
 
@@ -657,7 +639,7 @@ The control plane also logs `SIGHUP reload request <id> started` and either `SIG
 
 Disabling startup at boot does not stop a running service. To keep honk stopped after a reboot, run both stop and disable.
 
-Changes to interfaces, TPROXY settings, `data_dir`, the NFQUEUE switch, DNS bind, the Clash API listener/secret, cache settings, and other process-scoped fields require a restart. An interface that appears or disappears at runtime needs no reload: the watcher binds and releases it.
+Changes to interfaces, TPROXY settings, `data_dir`, the NFQUEUE switch, DNS bind, the native API settings, cache settings, and other process-scoped fields require a restart. An interface that appears or disappears at runtime needs no reload: the watcher binds and releases it.
 
 Stop normally with:
 

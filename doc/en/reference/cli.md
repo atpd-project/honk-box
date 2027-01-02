@@ -267,20 +267,11 @@ An exhausted [compiled-routing publication counter](../design/routing.md#synchro
 | --- | --- | --- |
 | `RUST_LOG` | Omitted; unset | Tracing filter. See [log-level precedence](#log-level-precedence). |
 | `NO_COLOR` | Omitted; unset | Console: a nonempty value disables ANSI color. Otherwise color is on only when stdout is a terminal. |
-| `HONK_UI_DOWNLOAD_URL` | Omitted; unset | Highest-precedence dashboard ZIP URL; overrides `assets.ui.url`. See [`HONK_UI_DOWNLOAD_URL`](#honk_ui_download_url). |
 | `HONK_POOL_DISABLE` | Omitted; unset | Bypass the ready-stream and bare-TCP pools. See [`HONK_POOL_DISABLE`](#honk_pool_disable). |
 | `HONK_QUIC_GSO` | Omitted; unset | Force UDP GSO on or off for QUIC outbounds. See [`HONK_QUIC_GSO`](#honk_quic_gso). |
 | `HONK_QUIC_BBR` | Omitted; `v3` | Select the BBR implementation behind `congestion_control: bbr`. See [`HONK_QUIC_BBR`](#honk_quic_bbr). |
 | `TOKIO_WORKER_THREADS` | Omitted; core count | Tokio worker count. See [`TOKIO_WORKER_THREADS`](#tokio_worker_threads). |
 | `HONK_VMLINUX_BTF` | Omitted; `/sys/kernel/btf/vmlinux`, then `/usr/lib/debug/boot/vmlinux` | Raw kernel BTF override for process-name routing and native UDP receive tracing. See [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf). |
-
-### HONK_UI_DOWNLOAD_URL
-
-```text
-HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-box
-```
-
-Highest-precedence dashboard ZIP URL with `clash_api`. It overrides `assets.ui.url` when a configured external-UI directory needs downloading.
 
 ### HONK_POOL_DISABLE
 
@@ -384,7 +375,6 @@ The former `honk-tool` toolbox is merged into `honk-box` (see `crates/honk-box/s
 | `schema` | Print the JSON Schema for the configuration. |
 | `rule-set` | Rule-set tools. |
 | `generate warp-masque` | WARP/MASQUE registration (formerly part of `honk-tool`). |
-| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API client commands. A build without `clash_api`, such as the releases, refuses them unless you name an instance with `--url`, `BOX_API_URL` or `HONK_API`. |
 | `api ebpf [diagnose\|--deep\|<map-cmd>]` | Pinned-map inspection and health checks (formerly `honk-tool bpf` / `honk-tool diagnose`); Unix + `ebpf` feature only. |
 | `api tailscale <status\|set-exit-node\|reauth>` | Tailscale inspection/control (formerly `honk-tool tailscale`); Unix + `ebpf` feature only. |
 | `tools <connect\|dns\|fetch\|stun>` | Small network probes. |
@@ -408,7 +398,7 @@ Each command family and action has its own `-h`/`--help`.
 
 ### Subscription probing (formerly `sub`, retired)
 
-The former `honk-tool sub` command — fetch or parse a subscription and probe TCP-family, URLTest, and supported UDP paths — was retired with the `honk-tool` crate and has **no current subcommand equivalent** in `honk-box` (`honk-box tools` only provides `connect`, `dns`, `fetch`, and `stun`). Subscription bodies are still parsed by the engine's provider loading path; see the [subscription reference](./subscription.md). Node delay probing is available through the Clash/Native API group delay endpoints.
+The former `honk-tool sub` command — fetch or parse a subscription and probe TCP-family, URLTest, and supported UDP paths — was retired with the `honk-tool` crate and has **no current subcommand equivalent** in `honk-box` (`honk-box tools` only provides `connect`, `dns`, `fetch`, and `stun`). Subscription bodies are still parsed by the engine's provider loading path; see the [subscription reference](./subscription.md). Node delay probing is available through the Native API [probes](./api.md#bounded-probes).
 
 ### `api ebpf` (formerly `bpf`)
 
@@ -471,7 +461,7 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `--api URL` | Omitted; no API check, or `http://127.0.0.1:9090` in a `clash_api` build | API base URL. See [`--api`](#--api). |
+| `--api URL` | Omitted; no API check | API base URL. See [`--api`](#--api). |
 | `--secret TOKEN` | Omitted; `HONK_API_SECRET`, if set | Bearer token for that API. The flag overrides the environment variable. |
 | `--pin-root PATH` | Omitted; `/sys/fs/bpf` | Root used for pinned-map presence and statistics reads. |
 | `--tproxy-mark VALUE` | Omitted; `134217728` (`0x08000000`) | Expected fwmark in the `daens` policy rule, as a decimal 32-bit integer; hexadecimal input is rejected. |
@@ -482,7 +472,7 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 honk-box api ebpf diagnose --api http://127.0.0.1:9080
 ```
 
-Plain-HTTP base URL of the Native API, or of the Clash API in a `clash_api` build. The port is required, as in `http://panel.example:80`; HTTPS is not supported.
+Plain-HTTP base URL of the Native API. The port is required, as in `http://panel.example:80`; HTTPS is not supported.
 
 An empty value skips the API check.
 
@@ -530,7 +520,7 @@ honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 ## Version and compatibility
 
-The CLI and Clash API share a build-time version. Release builds strip the leading `v` from the GitHub tag name (such as `0.1.0-beta.8` for tag `v0.1.0-beta.8`). Local Git builds strip the leading `v` on an exact `v*` tag, or format `<nearest_tag>-<short_hash>` when ahead of the nearest `v*` tag. Without usable Git metadata, the Cargo package version (plus `-<short_hash>` when `HEAD` is known) is used. Git is not required at runtime.
+The CLI and Native API share a build-time version. Release builds strip the leading `v` from the GitHub tag name (such as `0.1.0-beta.8` for tag `v0.1.0-beta.8`). Local Git builds strip the leading `v` on an exact `v*` tag, or format `<nearest_tag>-<short_hash>` when ahead of the nearest `v*` tag. Without usable Git metadata, the Cargo package version (plus `-<short_hash>` when `HEAD` is known) is used. Git is not required at runtime.
 
 Diagnostics and engine are one binary, so versions always match. Use a BPF object matching the binary; incompatible objects and pinned handoff layouts are rejected under the [datapath ABI contract](../design/datapath.md#map-inventory).
 
@@ -538,4 +528,4 @@ Diagnostics and engine are one binary, so versions always match. Use a BPF objec
 
 - [Global configuration reference](./global.md)
 - [Experimental configuration reference](./experimental.md)
-- [Clash API reference](./api.md)
+- [Native API reference](./api.md)

@@ -32,7 +32,7 @@ struct TcpStats {
     capacity_rejections: AtomicU64,
 }
 
-/// Fixed TCP admission metrics exposed by `/stats`.
+/// Fixed TCP admission metrics.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TcpStatsSnapshot {
     pub limit: u64,

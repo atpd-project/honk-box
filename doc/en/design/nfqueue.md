@@ -166,7 +166,7 @@ The effective slow-path, endpoint, dial, and file-descriptor budgets derive from
 
 ## Observability
 
-With the API enabled, `GET /stats` exposes `udp.nfqueue`, documented as the dotted path `/stats.udp.nfqueue`. It reports listener and correlator counts, actor depth, bytes and oldest age, kernel queue/drop/read state, held and peak guards, the effective receive buffer, terminal verdict and token counters, verdict errors, and receipt-to-successful-verdict latency. See the [API reference](../reference/api.md) for the field inventory.
+honk counts NFQUEUE activity in `udp.nfqueue` of its internal statistics, which no API reports. It covers listener and correlator counts, actor depth, bytes and oldest age, kernel queue/drop/read state, held and peak guards, the effective receive buffer, terminal verdict and token counters, verdict errors, and receipt-to-successful-verdict latency.
 
 `EVENT_RINGBUF` emits a rate-limited `udp_decision_token_exhausted` warning as the immediate exhaustion signal. Recovery does not depend on that lossy channel. The supervisor periodically performs a locked read of `UDP_DECISION_SEQUENCE`, which detects exhaustion even if the event was dropped. Failure of this backstop is fatal.
 

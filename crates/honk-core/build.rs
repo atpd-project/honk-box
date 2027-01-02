@@ -1,6 +1,6 @@
 //! Build script for honk-core.
 //!
-//! Embeds the release tag or Git description for the CLI and Clash API.
+//! Embeds the release tag or Git description for the CLI and the APIs.
 //!
 //! When the `ebpf` feature is enabled, this script ensures the eBPF object
 //! file is available and copies it into `OUT_DIR` so `lib.rs` can embed it

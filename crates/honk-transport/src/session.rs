@@ -640,8 +640,7 @@ impl<S: ManagedSession + 'static> SessionPool<S> {
         self.state() == PoolState::Running && self.live_session_count() < max_sessions
     }
 
-    /// Live (not closed) session count — the warm-resource gauge behind
-    /// `/stats`.
+    /// Live (not closed) session count — the warm-resource gauge.
     pub fn live_session_count(&self) -> usize {
         let mut pool = self.pool.lock();
         pool.sessions.retain(|session| !session.is_closed());

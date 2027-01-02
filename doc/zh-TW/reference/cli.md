@@ -259,20 +259,11 @@ honk-box delay <node> [-u|--url HOST:PORT]
 | --- | --- | --- |
 | `RUST_LOG` | 省略，未設定 | tracing 過濾條件。見[日誌等級優先順序](#日誌等級優先順序)。 |
 | `NO_COLOR` | 省略，未設定 | 主控台：非空值關閉 ANSI 顏色。否則只在 stdout 是終端機時啟用顏色。 |
-| `HONK_UI_DOWNLOAD_URL` | 省略，未設定 | 優先順序最高的 dashboard ZIP URL，覆寫 `assets.ui.url`。見 [`HONK_UI_DOWNLOAD_URL`](#honk_ui_download_url)。 |
 | `HONK_POOL_DISABLE` | 省略，未設定 | 繞過 Ready 流和裸 TCP 兩類池。見 [`HONK_POOL_DISABLE`](#honk_pool_disable)。 |
 | `HONK_QUIC_GSO` | 省略，未設定 | 強制開啟或關閉 QUIC 出站的 UDP GSO。見 [`HONK_QUIC_GSO`](#honk_quic_gso)。 |
 | `HONK_QUIC_BBR` | 省略，`v3` | 選擇 `congestion_control: bbr` 背後的 BBR 實作。見 [`HONK_QUIC_BBR`](#honk_quic_bbr)。 |
 | `TOKIO_WORKER_THREADS` | 省略，核心數 | Tokio worker 數量。見 [`TOKIO_WORKER_THREADS`](#tokio_worker_threads)。 |
 | `HONK_VMLINUX_BTF` | 省略，`/sys/kernel/btf/vmlinux`，其次 `/usr/lib/debug/boot/vmlinux` | 覆寫行程名路由和原生 UDP 接收追蹤共用的原始核心 BTF。見 [`HONK_VMLINUX_BTF`](#honk_vmlinux_btf)。 |
-
-### HONK_UI_DOWNLOAD_URL
-
-```text
-HONK_UI_DOWNLOAD_URL=https://example.org/dashboard.zip honk-box
-```
-
-啟用 `clash_api` 時優先順序最高的 dashboard ZIP URL。設定的外部 UI 目錄需要下載時，它會覆寫 `assets.ui.url`。
 
 ### HONK_POOL_DISABLE
 
@@ -376,7 +367,6 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 | `schema` | 列印設定的 JSON Schema。 |
 | `rule-set`、`geoip`、`geosite` | 規則集與離線 Geo 資源工具（原 `honk-tool geoip/geosite`）。 |
 | `generate warp-masque` | WARP/MASQUE 註冊（原為 `honk-tool` 的一部分）。 |
-| `api [--url URL] [--secret SECRET] <status\|version\|outbounds\|reload\|group\|mode\|connection>` | Clash API 用戶端命令。沒有 `clash_api` 的建置（包括發行版本）會拒絕這些命令，除非用 `--url`、`BOX_API_URL` 或 `HONK_API` 指定執行個體。 |
 | `api ebpf [diagnose\|--deep\|<map-cmd>]` | 已固定 map 檢查與健康檢查（原 `honk-tool bpf` / `honk-tool diagnose`）；僅限 Unix + `ebpf` feature。 |
 | `api tailscale <status\|set-exit-node\|reauth>` | Tailscale 檢查/控制（原 `honk-tool tailscale`）；僅限 Unix + `ebpf` feature。 |
 | `tools <connect\|dns\|fetch\|stun>` | 小型網路探測工具。 |
@@ -400,7 +390,7 @@ honk 在 probe/loading 之前就拒絕物件宣告的 `ByName` pinning：要用�
 
 ### 訂閱探測（原 `sub`，已退役）
 
-原 `honk-tool sub` 命令——拉取或解析訂閱，並探測 TCP 位址族、URLTest 和受支援的 UDP 路徑——已隨 `honk-tool` crate 一同退役，在 `honk-box` 中**沒有現行子命令等價物**（`honk-box tools` 只提供 `connect`、`dns`、`fetch` 和 `stun`）。訂閱正文仍由引擎的 provider 載入路徑解析；見[訂閱參考](./subscription.md)。節點延遲探測可透過 Clash/Native API 的群組延遲端點進行。
+原 `honk-tool sub` 命令——拉取或解析訂閱，並探測 TCP 位址族、URLTest 和受支援的 UDP 路徑——已隨 `honk-tool` crate 一同退役，在 `honk-box` 中**沒有現行子命令等價物**（`honk-box tools` 只提供 `connect`、`dns`、`fetch` 和 `stun`）。訂閱正文仍由引擎的 provider 載入路徑解析；見[訂閱參考](./subscription.md)。節點延遲探測可透過 Native API 的[探測](./api.md#有界探測)進行。
 
 ### `api ebpf`（原 `bpf`）
 
@@ -463,7 +453,7 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
-| `--api URL` | 省略時不檢查 API；`clash_api` 建置為 `http://127.0.0.1:9090` | API 基礎 URL。見 [`--api`](#--api)。 |
+| `--api URL` | 省略時不檢查 API | API 基礎 URL。見 [`--api`](#--api)。 |
 | `--secret TOKEN` | 省略，設定了就用 `HONK_API_SECRET` | 該 API 的 Bearer token。命令列引數優先於環境變數。 |
 | `--pin-root PATH` | 省略，`/sys/fs/bpf` | 檢查 pin map 是否存在、讀取統計時用的根目錄。 |
 | `--tproxy-mark VALUE` | 省略，`134217728`（`0x08000000`） | `daens` 策略規則裡預期的 fwmark，以十進位 32 位整數給出，不接受十六進位。 |
@@ -474,7 +464,7 @@ honk-box api ebpf diagnose [--api URL] [--secret TOKEN] [--pin-root PATH] [--tpr
 honk-box api ebpf diagnose --api http://127.0.0.1:9080
 ```
 
-原生 API 的明文 HTTP 基礎 URL；`clash_api` 建置則用 Clash API 的 URL。必須寫連接埠，例如 `http://panel.example:80`；不支援 HTTPS。
+原生 API 的明文 HTTP 基礎 URL。必須寫連接埠，例如 `http://panel.example:80`；不支援 HTTPS。
 
 空值跳過 API 檢查。
 
@@ -522,7 +512,7 @@ honk-box api tailscale reauth <NAME> [--api URL] [--secret TOKEN] [--json]
 
 ## 版本與相容性
 
-CLI 和 Clash API 共用建置時決定的版本號。發布建置會去掉 GitHub 標籤名前導 `v`（例如標籤 `v0.1.0-beta.8` 輸出為 `0.1.0-beta.8`）。本機 Git 建置在恰好位於 `v*` 標籤上時去掉前導 `v`，領先於最近 `v*` 標籤時格式化為 `<最近標籤去掉v>-<短hash>`。沒有可用的 Git 中繼資料時，使用 Cargo 套件版本（若已知 `HEAD` 則附帶 `-<短hash>`）。執行期不依賴 Git。
+CLI 和 Native API 共用建置時決定的版本號。發布建置會去掉 GitHub 標籤名前導 `v`（例如標籤 `v0.1.0-beta.8` 輸出為 `0.1.0-beta.8`）。本機 Git 建置在恰好位於 `v*` 標籤上時去掉前導 `v`，領先於最近 `v*` 標籤時格式化為 `<最近標籤去掉v>-<短hash>`。沒有可用的 Git 中繼資料時，使用 Cargo 套件版本（若已知 `HEAD` 則附帶 `-<短hash>`）。執行期不依賴 Git。
 
 診斷功能與引擎是同一個二進位檔，版本始終一致。要使用與該二進位檔匹配的 BPF 物件檔；honk 會按[資料路徑 ABI 契約](../design/datapath.md#map-清單)拒絕不相容的物件檔和 pinned handoff 佈局。
 
@@ -530,4 +520,4 @@ CLI 和 Clash API 共用建置時決定的版本號。發布建置會去掉 GitH
 
 - [全域設定參考](./global.md)
 - [Experimental 設定參考](./experimental.md)
-- [Clash API 參考](./api.md)
+- [Native API 參考](./api.md)

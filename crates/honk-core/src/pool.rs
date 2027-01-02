@@ -30,8 +30,8 @@
 //! ([`ConnectionPool::note_target`]) so only repeat destinations earn a
 //! speculative ready deposit. Deposits are also capability-checked at the
 //! call site (multiplexed handlers never deposit ready entries — their session
-//! pool already owns reuse). Hit/miss/entry counters feed the clash API
-//! `/stats`.
+//! pool already owns reuse). Hits, misses and entries are
+//! counted.
 //!
 //! One mutex keeps the stream total equal to the sum of non-empty entry
 //! vectors and ready-target counts equal to the present ready keys. Entry,
@@ -213,7 +213,7 @@ impl Drop for ReplenishSlot {
     }
 }
 
-/// Ready-pool metrics snapshot (clash API `/stats`).
+/// Ready-pool metrics snapshot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReadyPoolMetrics {
     pub hits: u64,
@@ -526,7 +526,7 @@ impl ConnectionPool {
     }
 
     /// Whether a live, unexpired bare-TCP entry exists for `addr`
-    /// (`host:port`) — the preconnect warm gauge behind `/stats`. Dead and
+    /// (`host:port`) — the preconnect warm gauge. Dead and
     /// expired entries are removed here so a long-lived warm owner can
     /// replace them instead of eventually filling the per-host vector.
     pub(crate) fn has_live_bare_entry(&self, addr: &str) -> bool {

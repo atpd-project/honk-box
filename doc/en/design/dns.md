@@ -53,7 +53,7 @@ The standalone UDP listener runs `min(runtime workers, 4)` receive supervisors o
     - `cache/`: [answer cache and persistence](#cache-and-persistence).
     - `upstream_pool/`, `transport/`: [upstream sessions and drivers](#upstream-transports); `transport/retry.rs` owns the retry decision, `transport/lifecycle.rs` owns session retirement, and `transport/udp_pool/error_queue.rs` owns Linux quoted-packet error reception.
     - `projection/`: generation-owned routing projection and domain-fact reconciliation ([routing projection](#routing-projection)).
-    - `service.rs`, `resolver.rs`: current-provider access for transparent DNS, `dns.bind`, Clash API, and application lookups.
+    - `service.rs`, `resolver.rs`: current-provider access for transparent DNS, `dns.bind`, control APIs, and application lookups.
 
 ## Ingress paths
 
@@ -66,7 +66,7 @@ Native `direct(must)` leaves the original source IP/port untouched by honk, subj
 
 The control plane owns [TCP handoff and UDP per-packet admission](./control-plane.md#transparent-ingress), including their different routing-generation requirements.
 
-`DnsRequestMeta { source_ip, original_dst }` carries the logical client source and intercepted destination as one immutable value. Both transparent and standalone adapters set `source_ip` from the socket peer; only transparent interception sets `original_dst`. IPv4-mapped IPv6 peers normalize to IPv4. Flow-associated TCP/UDP lookups use the admitted flow's client address and have no intercepted DNS destination. Internal, bootstrap, prefetch, and Clash API queries have neither value.
+`DnsRequestMeta { source_ip, original_dst }` carries the logical client source and intercepted destination as one immutable value. Both transparent and standalone adapters set `source_ip` from the socket peer; only transparent interception sets `original_dst`. IPv4-mapped IPv6 peers normalize to IPv4. Flow-associated TCP/UDP lookups use the admitted flow's client address and have no intercepted DNS destination. Internal, bootstrap, prefetch, and API queries have neither value.
 
 Stale refresh retains the initiating `DnsRequestMeta`. Source-aware flow resolution without an intercepted destination fails closed when policy selects `asis`.
 
@@ -139,7 +139,7 @@ DNS-owned sockets have a separately backed process-wide descriptor partition, sh
 
 When mandatory admission is blocked, weak generation-local owners reclaim unborrowed cached UDP sockets and idle TCP/TLS/H2/QUIC resources through their retained close/join paths. Completion and cancellation recheck pressure after releasing borrowed owners, so a waiting peer does not depend on the maintenance timer. Active exchanges are not evicted. Socket admission failure stays typed `Capacity` through retries and resolver hooks; it may render as `SERVFAIL`, unlike singleflight `REFUSED`. The existing standalone-refusal versus transparent-UDP-drop behavior at ingress saturation is unchanged.
 
-Clash [`/stats.dns`](../reference/api.md#dns-fields) exposes process-lifetime physical admission refusal and timeout counts, logical proxy admission timeouts, and resources selected for pressure retirement. The counts do not measure released descriptors or multiply failures by singleflight followers; native DNS diagnostics/history retain their existing outcome-only view.
+honk's internal DNS statistics, which no API reports, hold process-lifetime physical admission refusal and timeout counts, logical proxy admission timeouts, and resources selected for pressure retirement. The counts do not measure released descriptors or multiply failures by singleflight followers; native DNS diagnostics/history retain their existing outcome-only view.
 
 Initialization and flight fan-out use `SharedError`, an `Arc`-backed error that
 clones the original causal chain for builders and waiters instead of rebuilding

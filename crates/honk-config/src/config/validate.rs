@@ -14,7 +14,7 @@ impl Config {
                     .field("clash_api")
                     .field("secret"),
                 "unsafe-api-bind",
-                "the Clash API on a non-loopback address requires a secret; set experimental.clash_api.secret, or bind external_controller to 127.0.0.1",
+                "honk no longer has a Clash API; remove external_controller and use experimental.native_api",
             ));
         }
         self.validate_clash_modes_detailed(source)?;

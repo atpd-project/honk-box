@@ -18,7 +18,7 @@ use super::{
 };
 
 /// Process-wide QUIC path telemetry. Connection labels are intentionally not
-/// retained; the snapshot is suitable for the aggregate `/stats` surface.
+/// retained; the snapshot is suitable for aggregation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct QuicStatsSnapshot {
     pub active_connections: u64,

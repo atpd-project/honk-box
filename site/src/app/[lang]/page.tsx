@@ -53,8 +53,8 @@ const COPY: Record<
         body: '17 isolated protocol crates tracking upstream versions directly in honk-box version, powered by BoringSSL and Quinn QUIC with BBRv3 / Brutal.',
       },
       {
-        title: 'Dual Control API & Observability',
-        body: 'Ships Clash-compatible HTTP/WebSocket API (Zashboard ready) and Native API with SQLite state persistence, DNS syslog auditing, and MCP.',
+        title: 'Control API & Observability',
+        body: 'Ships a native HTTP API (Zashboard ready) with SQLite state persistence, DNS syslog auditing, and MCP.',
       },
     ],
   },
@@ -78,8 +78,8 @@ const COPY: Record<
         body: '17 个独立协议 Crate 追踪上游版本号并在 honk-box version 中展示，底层采用 BoringSSL 与支持 BBRv3 / Brutal 的 Quinn QUIC。',
       },
       {
-        title: '双控制面与可观测性',
-        body: '同时提供 Clash 兼容 API（无缝对接 Zashboard）与 Native API，支持 SQLite 状态持久化、DNS Syslog 审计与 MCP 工具接口。',
+        title: '控制面与可观测性',
+        body: '提供原生 HTTP API（可对接 Zashboard），支持 SQLite 状态持久化、DNS Syslog 审计与 MCP 工具接口。',
       },
     ],
   },
@@ -103,8 +103,8 @@ const COPY: Record<
         body: '17 個獨立協議 Crate 追蹤上游版本號並在 honk-box version 中呈現，底層採用 BoringSSL 與支援 BBRv3 / Brutal 的 Quinn QUIC。',
       },
       {
-        title: '雙控制面與可觀測性',
-        body: '同時提供 Clash 相容 API（無縫對接 Zashboard）與 Native API，支援 SQLite 狀態持久化、DNS Syslog 稽核與 MCP 工具介面。',
+        title: '控制面與可觀測性',
+        body: '提供原生 HTTP API（可對接 Zashboard），支援 SQLite 狀態持久化、DNS Syslog 稽核與 MCP 工具介面。',
       },
     ],
   },

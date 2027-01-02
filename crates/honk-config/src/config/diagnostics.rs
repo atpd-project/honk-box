@@ -47,7 +47,7 @@ impl crate::experimental::ClashApiConfig {
                     .field("clash_api")
                     .field("external_controller"),
                 SafeValue::Redacted,
-                "Clash API authentication is disabled on a non-loopback address; the API has no TLS",
+                "honk no longer has a Clash API; this address has no secret and is not loopback",
             )
         })
     }

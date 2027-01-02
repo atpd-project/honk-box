@@ -4,27 +4,19 @@ mod api_service;
 pub(crate) use api_service::dashboard_clients;
 pub use api_service::{ApiDashboardConfig, ApiServiceConfig};
 
-/// Clash-compatible REST API server configuration.
+/// `default_mode` and `mode_list` configure routing. The other fields belonged to
+/// the removed Clash API; they still parse so that honk can refuse them by name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClashApiConfig {
-    /// Listen address for the REST API (e.g. "0.0.0.0:9999").
-    /// API is disabled when empty.
     #[serde(default)]
     pub external_controller: String,
-    /// Path to external UI static files (e.g. "zashboard").
     #[serde(default)]
     pub external_ui: String,
-    /// ZIP download URL used when the external UI directory is empty.
-    /// An empty value uses the built-in zashboard URL.
     #[serde(default)]
     pub external_ui_download_url: String,
-    /// Node or group tag used to download the external UI.
-    /// An empty value follows the normal traffic routing decision.
     #[serde(default)]
     pub external_ui_download_detour: String,
-    /// Bearer token secret for API authentication.
-    /// If empty, authentication is bypassed.
     #[serde(default)]
     pub secret: String,
     /// Default clash mode: a built-in (`Rule`, `Global`, `Direct`) or a
@@ -35,15 +27,12 @@ pub struct ClashApiConfig {
     /// names are accepted and skipped, so a copied Clash `mode-list` works.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mode_list: Vec<String>,
-    /// Origins whose pages may use the API; `*` stands for any text. An empty
-    /// list allows every origin once `secret` is set.
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "crate::inbound::deser_listable_strings"
     )]
     pub access_control_allow_origin: Vec<String>,
-    /// Let pages from public sites reach the API on a private address.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub access_control_allow_private_network: bool,
 }

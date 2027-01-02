@@ -29,7 +29,7 @@ impl WarmReason {
     }
 }
 
-/// Point-in-time warm-resource gauges behind `/stats`: warm nodes by reason
+/// Point-in-time warm-resource gauges: warm nodes by reason
 /// and retained sessions/clients per session protocol.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WarmSnapshot {
