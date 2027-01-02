@@ -134,6 +134,7 @@ async fn business(handle: &ControlPlaneHandle, origin: &UdpSocket) {
 
 async fn slot(plane: &ControlPlane, group: &str, family: IpVersion) -> bool {
     let index = plane
+        .routing
         .active_routing_plan
         .read()
         .plan
@@ -142,6 +143,7 @@ async fn slot(plane: &ControlPlane, group: &str, family: IpVersion) -> bool {
         .find_map(|(index, name)| (name == group).then_some(*index))
         .unwrap();
     plane
+        .datapath
         .ebpf
         .read()
         .await
@@ -349,7 +351,7 @@ async fn check_recovery(response: Recovery) {
     let publisher = Arc::new(OutboundHealthPublisher::new(
         plane.ebpf_handle(),
         plane.config_handle(),
-        Arc::clone(&plane.active_routing_plan),
+        Arc::clone(&plane.routing.active_routing_plan),
         plane.group_manager(),
         Arc::clone(&alive),
     ));

@@ -967,22 +967,22 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     cp.start_datapath_flags_coordinator()?;
     cp.initialize_datapath_flags(false, false).await?;
     let kernel_state = async || -> anyhow::Result<(u32, u64)> {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         Ok((
             backend.active_routing_slot()?,
             backend.routing_policy_generation(),
         ))
     };
     let (kernel_slot, kernel_generation) = kernel_state().await?;
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     let alive = &cp.core.alive_set;
     let group_manager = cp.core.state.group_manager.read().clone();
     publish_group_connectivity(
-        cp.ebpf.write().await.as_mut(),
+        cp.datapath.ebpf.write().await.as_mut(),
         &group_connectivity_snapshot(&initial, &group_manager, alive),
     )?;
     let slots = async || -> anyhow::Result<(bool, bool)> {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         let base = OutboundIndex::UserBase as u8;
         let domain = ProbeDomain::DataUdp as u32;
         let family = IpVersion::V4 as u32;
@@ -1004,7 +1004,8 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
 
     let mut failed = explicit.clone();
     failed.routing.default_outbound = "block".into();
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)?;
@@ -1015,7 +1016,10 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
     );
     assert!(alive.admitted_udp_check_dns().is_none());
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     // Staged UDP quiescence fences old marks before the candidate reaches the root.
     let fenced_generation = kernel_generation + 1;
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation));
@@ -1049,7 +1053,10 @@ async fn udp_recovery_targets_require_full_config_admission() -> anyhow::Result<
         alive.admitted_udp_check_dns().as_deref(),
         Some(legacy_targets)
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert_eq!(kernel_state().await?, (kernel_slot, fenced_generation + 1));
     assert_eq!(slots().await?, (true, false));
     let accepted = cp.core.state.config.read().await.as_ref().clone();
@@ -1522,7 +1529,8 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let derived = snapshot_sources().unwrap();
     assert_eq!(derived.0, accepted.0);
     assert!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get()
@@ -1726,7 +1734,7 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let old_manager = cp.core.state.group_manager.read().clone();
     let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1798,7 +1806,7 @@ async fn failed_reload_keeps_old_score_authority() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let before_manager = cp.core.state.group_manager.read().clone();
     let mut invalid = score_reload_config(first_revision + 1);
@@ -1859,11 +1867,11 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let before_manager = cp.core.state.group_manager.read().clone();
     {
-        let mut ebpf = cp.ebpf.write().await;
+        let mut ebpf = cp.datapath.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
         ebpf.arm_datapath_flags_write_fault(2).unwrap();
     }
@@ -1908,7 +1916,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
     assert!(cp.drain_tracker.should_reject());
-    let trace = cp.ebpf.read().await.datapath_flags_write_trace();
+    let trace = cp.datapath.ebpf.read().await.datapath_flags_write_trace();
     let last_applied = trace.iter().rev().find(|write| !write.failed).unwrap();
     assert_eq!(
         last_applied.flags & honk_ebpf_common::DATAPATH_FLAG_NFQ_READY,
@@ -1940,7 +1948,11 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
             .await
             .accepted()
     );
-    let before_generation = cp.dns_controller.runtime_provider().current_generation();
+    let before_generation = cp
+        .dns
+        .dns_controller
+        .runtime_provider()
+        .current_generation();
     let mut config = score_reload_config(2);
     config.runtime_mut().udp_warm_node_count = 1;
     let node = config.nodes_mut().next().unwrap();
@@ -1951,7 +1963,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     group.idle_timeout = Some(0);
     group.check_url = Some("http://127.0.0.1/probe".into());
     {
-        let mut ebpf = cp.ebpf.write().await;
+        let mut ebpf = cp.datapath.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
         ebpf.arm_datapath_flags_write_fault(2).unwrap();
     }
@@ -1963,7 +1975,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
             generation: before_generation.get() + 1,
         }
     );
-    let trace = cp.ebpf.read().await.datapath_flags_write_trace();
+    let trace = cp.datapath.ebpf.read().await.datapath_flags_write_trace();
     assert_eq!(trace.len(), 2, "failed mode reset must not reopen NFQUEUE");
     assert!(trace[1].failed);
     assert_eq!(trace[1].origin, DatapathFlagsWriteOrigin::Other);
@@ -1989,7 +2001,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
 #[tokio::test]
 async fn fence_failure_rejects_reload_without_stranding_datapath() {
     let cp = test_cp().await;
-    assert!(cp.datapath_flags.is_some());
+    assert!(cp.datapath.datapath_flags.is_some());
     let first_revision = 1;
     assert!(
         cp.apply_runtime_config(
@@ -2004,7 +2016,7 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
         .name
         .clone();
     {
-        let mut ebpf = cp.ebpf.write().await;
+        let mut ebpf = cp.datapath.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
         ebpf.arm_datapath_flags_write_fault(1).unwrap();
     }
@@ -2027,7 +2039,7 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
     assert!(cp.is_datapath_healthy());
     assert!(!drain.should_reject());
     assert!(!cp.drain_tracker.should_reject());
-    let ebpf = cp.ebpf.read().await;
+    let ebpf = cp.datapath.ebpf.read().await;
     let trace = ebpf.datapath_flags_write_trace();
     assert!(trace.first().unwrap().failed);
     assert!(!trace.last().unwrap().failed);
@@ -2041,7 +2053,7 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
 async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
     let cp = test_cp_with_nfq(true).await;
     let expected_flags = {
-        let ebpf = cp.ebpf.read().await;
+        let ebpf = cp.datapath.ebpf.read().await;
         *ebpf.datapath_flags_write_log().last().unwrap()
     };
     assert_ne!(
@@ -2049,7 +2061,7 @@ async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
         0
     );
     {
-        let mut ebpf = cp.ebpf.write().await;
+        let mut ebpf = cp.datapath.ebpf.write().await;
         ebpf.clear_datapath_flags_write_log();
         ebpf.arm_quiesce_fault();
     }
@@ -2064,7 +2076,7 @@ async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
     assert!(cp.drain_tracker.should_reject());
-    let ebpf = cp.ebpf.read().await;
+    let ebpf = cp.datapath.ebpf.read().await;
     let trace = ebpf.datapath_flags_write_trace();
     assert!(!trace.iter().any(|write| write.failed));
     assert_eq!(
@@ -2082,7 +2094,7 @@ async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
 #[tokio::test]
 async fn empty_subscription_merge_does_not_publish_runtime() {
     let cp = test_cp().await;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_generation = provider.current_generation();
     let before_retired = provider.retired_count();
 
@@ -2590,8 +2602,8 @@ async fn reload_timeout_keeps_runtime_and_restores_admission() {
 async fn valid_reload_commits() {
     let expected_tolerance = Config::default().runtime().check_tolerance_ms + 1;
     let cp = test_cp().await;
-    let before_routing_generation = cp.ebpf.read().await.active_routing_slot().unwrap();
-    let before_runtime = cp.dns_controller.runtime_provider().current();
+    let before_routing_generation = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
+    let before_runtime = cp.dns.dns_controller.runtime_provider().current();
     let cache = before_runtime.cache();
     let before_forwarder = Arc::clone(before_runtime.forwarder());
     let before_dns_router = before_forwarder.routing_snapshot();
@@ -2613,10 +2625,10 @@ async fn valid_reload_commits() {
         "valid reload should swap the live config"
     );
     assert_eq!(
-        cp.ebpf.read().await.active_routing_slot().unwrap(),
+        cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
         before_routing_generation,
     );
-    let after_runtime = cp.dns_controller.runtime_provider().current();
+    let after_runtime = cp.dns.dns_controller.runtime_provider().current();
     let after_forwarder = Arc::clone(after_runtime.forwarder());
     assert!(Arc::ptr_eq(&after_runtime.cache(), &cache));
     assert_eq!(after_runtime.routing_projection().generation(), 1);
@@ -2641,17 +2653,22 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     );
     let config = cp.config_handle().read().await.as_ref().clone();
     let dns_generation = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
         .get();
-    let routing_generation = cp.ebpf.read().await.active_routing_slot().unwrap();
-    let forwarder = cp.dns_controller.forwarder();
+    let routing_generation = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
+    let forwarder = cp.dns.dns_controller.forwarder();
     let cache = forwarder.cache();
     let group_manager = cp.core.state.group_manager.read().clone();
     let runtime_registry = cp.core.state.runtime_registry.read().clone();
-    let routing_plan = cp.active_routing_plan.read().plan.clone();
-    cp.ebpf.write().await.clear_datapath_flags_write_log();
+    let routing_plan = cp.routing.active_routing_plan.read().plan.clone();
+    cp.datapath
+        .ebpf
+        .write()
+        .await
+        .clear_datapath_flags_write_log();
     let drain = DrainTracker::new();
 
     assert_eq!(
@@ -2663,19 +2680,30 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     );
 
     assert_eq!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get(),
         dns_generation
     );
     assert_eq!(
-        cp.ebpf.read().await.active_routing_slot().unwrap(),
+        cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
         routing_generation
     );
-    assert!(cp.ebpf.read().await.datapath_flags_write_log().is_empty());
-    assert!(Arc::ptr_eq(&cp.dns_controller.forwarder(), &forwarder));
-    assert!(Arc::ptr_eq(&cp.dns_controller.forwarder().cache(), &cache));
+    assert!(
+        cp.datapath
+            .ebpf
+            .read()
+            .await
+            .datapath_flags_write_log()
+            .is_empty()
+    );
+    assert!(Arc::ptr_eq(&cp.dns.dns_controller.forwarder(), &forwarder));
+    assert!(Arc::ptr_eq(
+        &cp.dns.dns_controller.forwarder().cache(),
+        &cache
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.group_manager.read(),
         &group_manager
@@ -2685,7 +2713,7 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
         &runtime_registry
     ));
     assert!(Arc::ptr_eq(
-        &cp.active_routing_plan.read().plan,
+        &cp.routing.active_routing_plan.read().plan,
         &routing_plan
     ));
     assert!(!drain.should_reject());
@@ -2736,6 +2764,7 @@ async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choic
     assert!(manager.has_override("auto", SelectionNetwork::Tcp));
 
     let generation = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
@@ -2867,6 +2896,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
             }
         }
         let generation = cp
+            .dns
             .dns_controller
             .runtime_provider()
             .current_generation()
@@ -3051,7 +3081,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     )
     .await;
     let native = &*obs;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();
     let old_manager = cp.core.state.group_manager.read().clone();
     let old_id = native.catalog.snapshot().groups["catalog-root"].clone();
@@ -3108,7 +3138,8 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     );
 
     removed.routing = changed_routing_config().routing;
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)
@@ -3221,7 +3252,7 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
             .collect::<Vec<_>>()
     };
     let active_slot = {
-        let mut backend = cp.ebpf.write().await;
+        let mut backend = cp.datapath.ebpf.write().await;
         backend.add_domain_ip_bitmap(&positive, &bitmap).unwrap();
         backend.add_domain_ip_bitmap(&negative, &zero).unwrap();
         assert_eq!(facts(backend.as_ref()), expected);
@@ -3241,7 +3272,7 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
         config.routing.rules[0].condition.process_name
     );
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert_eq!(backend.active_routing_slot().unwrap(), active_slot);
         assert_eq!(facts(backend.as_ref()), expected);
     }
@@ -3252,7 +3283,7 @@ async fn normalized_routing_reload_preserves_sniff_only_facts() {
             .await
             .accepted()
     );
-    let backend = cp.ebpf.read().await;
+    let backend = cp.datapath.ebpf.read().await;
     assert_ne!(backend.active_routing_slot().unwrap(), active_slot);
     assert!(backend.projection_map_snapshot().is_empty());
 }
@@ -3289,7 +3320,7 @@ async fn changed_inline_rule_set_republishes_and_drops_sniff_only_facts() {
         .domain_bitmap("a.example")
         .unwrap();
     let active_slot = {
-        let mut backend = cp.ebpf.write().await;
+        let mut backend = cp.datapath.ebpf.write().await;
         backend.add_domain_ip_bitmap(&key, &bitmap).unwrap();
         backend.active_routing_slot().unwrap()
     };
@@ -3300,7 +3331,7 @@ async fn changed_inline_rule_set_republishes_and_drops_sniff_only_facts() {
             .await
             .accepted()
     );
-    let backend = cp.ebpf.read().await;
+    let backend = cp.datapath.ebpf.read().await;
     assert_ne!(backend.active_routing_slot().unwrap(), active_slot);
     assert!(backend.projection_map_snapshot().is_empty());
 }
@@ -3328,6 +3359,7 @@ async fn identical_subscription_merge_skips_runtime_generation() {
             .accepted()
     );
     let before = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
@@ -3340,7 +3372,8 @@ async fn identical_subscription_merge_skips_runtime_generation() {
         .await;
 
     assert_eq!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get(),
@@ -3363,7 +3396,7 @@ async fn changed_hosts_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let first_forwarder = cp.dns_controller.forwarder();
+    let first_forwarder = cp.dns.dns_controller.forwarder();
     let first = first_forwarder.hosts_snapshot();
     let first_hosts = first.hosts().unwrap();
     let first_policy = first_forwarder.policy_id().unwrap();
@@ -3375,7 +3408,7 @@ async fn changed_hosts_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let second_forwarder = cp.dns_controller.forwarder();
+    let second_forwarder = cp.dns.dns_controller.forwarder();
     let second = second_forwarder.hosts_snapshot();
 
     assert_ne!(first.fingerprint(), second.fingerprint());
@@ -3404,7 +3437,7 @@ async fn changed_hosts_server_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let first = cp.dns_controller.forwarder().policy_id().unwrap();
+    let first = cp.dns.dns_controller.forwarder().policy_id().unwrap();
 
     std::fs::write(&path, "192.0.2.2 reload.invalid\n").unwrap();
     assert!(
@@ -3412,7 +3445,10 @@ async fn changed_hosts_server_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    assert_ne!(first, cp.dns_controller.forwarder().policy_id().unwrap());
+    assert_ne!(
+        first,
+        cp.dns.dns_controller.forwarder().policy_id().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -3438,7 +3474,7 @@ async fn client_subnet_reload_injects_upstream_query() {
         Some("198.51.100.0/24".parse().unwrap())
     );
     let expected_policy = honk_dns::policy::PolicyId::from_config(&config.dns).unwrap();
-    let runtime = cp.dns_controller.runtime_provider().current();
+    let runtime = cp.dns.dns_controller.runtime_provider().current();
     assert_eq!(
         runtime
             .forwarder()
@@ -3474,7 +3510,8 @@ async fn client_subnet_reload_injects_upstream_query() {
 #[tokio::test]
 async fn routing_push_failure_keeps_active_policy_and_userspace_generation() {
     let cp = test_cp().await;
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)
@@ -3499,8 +3536,9 @@ async fn routing_push_failure_keeps_active_policy_and_userspace_generation() {
 #[tokio::test]
 async fn domain_route_staging_failure_keeps_the_active_generation() {
     let cp = test_cp().await;
-    let before = cp.ebpf.read().await.active_routing_slot().unwrap();
-    cp.ebpf
+    let before = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::DomainRouting, 1)
@@ -3513,7 +3551,10 @@ async fn domain_route_staging_failure_keeps_the_active_generation() {
             .await,
         ReloadOutcome::Rejected
     );
-    assert_eq!(cp.ebpf.read().await.active_routing_slot().unwrap(), before);
+    assert_eq!(
+        cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
+        before
+    );
     assert_eq!(
         cp.config_handle().read().await.runtime().check_tolerance_ms,
         Config::default().runtime().check_tolerance_ms,
@@ -3525,8 +3566,9 @@ async fn domain_route_staging_failure_keeps_the_active_generation() {
 #[tokio::test]
 async fn repeated_publication_failures_preserve_serving_generation() {
     let cp = test_cp().await;
-    let active = cp.ebpf.read().await.active_routing_slot().unwrap();
-    cp.ebpf
+    let active = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 2)
@@ -3543,7 +3585,10 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         assert!(cp.is_datapath_healthy());
         assert!(!drain.should_reject());
         assert!(!cp.drain_tracker.should_reject());
-        assert_eq!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
+        assert_eq!(
+            cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
+            active
+        );
         assert_eq!(
             cp.core
                 .state
@@ -3564,7 +3609,10 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         .await
         .accepted()
     );
-    assert_ne!(cp.ebpf.read().await.active_routing_slot().unwrap(), active);
+    assert_ne!(
+        cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
+        active
+    );
     assert_eq!(
         cp.core
             .state
@@ -3600,7 +3648,7 @@ async fn default_udp_warm_is_disabled_without_a_task_or_metrics() {
     cp.start_udp_warm_coordinator(generation).await;
 
     assert!(
-        cp.udp_warm_task.lock().await.is_none(),
+        cp.warm.udp_warm_task.lock().await.is_none(),
         "the default zero count must not spawn udp_warm_task"
     );
     let snapshot = cp.core.stats.udp_snapshot();
@@ -3723,7 +3771,7 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
     *cp.core.state.config.write().await = Arc::new(config);
     *cp.core.state.group_manager.write() = Arc::clone(&manager);
     *cp.core.state.runtime_registry.write() = Arc::clone(&generation);
-    install_selector_warm_callback(&manager, &cp.selector_warm_notify, &cp.core.alive_set);
+    install_selector_warm_callback(&manager, &cp.warm.selector_warm_notify, &cp.core.alive_set);
 
     cp.start_selector_warm_coordinator(Arc::clone(&generation))
         .await;
@@ -3790,8 +3838,8 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
         group_manager: cp.core.state.group_manager.clone(),
         connection_pool: cp.core.connection_pool.clone(),
         stats: cp.core.stats.clone(),
-        selected_ids: cp.selector_warm_ids.clone(),
-        bare_warm: cp.selector_bare_warm.clone(),
+        selected_ids: cp.warm.selector_warm_ids.clone(),
+        bare_warm: cp.warm.selector_bare_warm.clone(),
     };
 
     warm_selector_candidate(node.clone(), resources.clone(), Duration::from_secs(1)).await;
@@ -3800,7 +3848,10 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
         .expect("initial selector must preconnect")
         .unwrap();
     assert!(cp.core.connection_pool.has_live_bare_entry(&old_addr));
-    assert_eq!(cp.selector_bare_warm.lock().get(&node.id), Some(&old_addr));
+    assert_eq!(
+        cp.warm.selector_bare_warm.lock().get(&node.id),
+        Some(&old_addr)
+    );
 
     let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let unavailable_socket = unavailable.local_addr().unwrap();
@@ -3812,7 +3863,7 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
     warm_selector_candidate(moved, resources, Duration::from_millis(100)).await;
 
     assert!(!cp.core.connection_pool.has_live_bare_entry(&old_addr));
-    assert!(!cp.selector_bare_warm.lock().contains_key(&node.id));
+    assert!(!cp.warm.selector_bare_warm.lock().contains_key(&node.id));
     assert_eq!(
         cp.core
             .stats
@@ -4589,11 +4640,11 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
             honk_outbound::proxy::WarmOutcome::Ready
         ));
         if selector {
-            cp.selector_warm_ids.lock().insert(node.id);
+            cp.warm.selector_warm_ids.lock().insert(node.id);
             cp.start_selector_warm_coordinator(Arc::clone(&generation))
                 .await;
         } else {
-            cp.udp_warm_ids.lock().insert(node.id);
+            cp.warm.udp_warm_ids.lock().insert(node.id);
             cp.start_udp_warm_coordinator(Arc::clone(&generation)).await;
         }
         let started = tokio::time::timeout(Duration::from_secs(1), gate.started.notified()).await;
@@ -4990,7 +5041,7 @@ async fn a_trace_dictionary_over_its_bound_turns_kernel_tracing_off() {
         )
         .unwrap()
     };
-    let tracing = |cp: &ControlPlane| cp.active_routing_plan.read().plan.trace_enabled();
+    let tracing = |cp: &ControlPlane| cp.routing.active_routing_plan.read().plan.trace_enabled();
 
     assert!(!tracing(&plane(native_config(80))), "startup");
     let mut cp = plane(native_config(1));
@@ -5192,10 +5243,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     )));
     cp.start_datapath_flags_coordinator()?;
     cp.initialize_datapath_flags(false, false).await?;
-    let compiled = Arc::clone(&cp.active_routing_plan.read().plan);
+    let compiled = Arc::clone(&cp.routing.active_routing_plan.read().plan);
     let runtimes = Arc::clone(&cp.core.state.runtime_registry.read());
     let kernel_state = async || -> anyhow::Result<(u32, u64)> {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         Ok((
             backend.active_routing_slot()?,
             backend.routing_policy_generation(),
@@ -5220,7 +5271,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     };
     let base = OutboundIndex::UserBase as u8;
     let slots = async |domain: ProbeDomain| -> anyhow::Result<(bool, bool)> {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         Ok((
             backend.get_outbound_alive(base, domain as u32, 0)?,
             backend.get_outbound_alive(base + 1, domain as u32, 0)?,
@@ -5230,12 +5281,12 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         .alive_set
         .report_unavailable_forced(leaf.id, ProbeDomain::DataUdp, IpVersion::V4);
     publish_group_connectivity(
-        cp.ebpf.write().await.as_mut(),
+        cp.datapath.ebpf.write().await.as_mut(),
         &group_connectivity_snapshot(&config, &published, &cp.core.alive_set),
     )?;
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
     #[cfg(feature = "reload_bench_counters")]
     let before = writes.load(std::sync::atomic::Ordering::Relaxed);
 
@@ -5279,7 +5330,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     cp.reload_group_manager().await?;
     let current = Arc::clone(&cp.core.state.group_manager.read());
     assert!(!Arc::ptr_eq(&published, &current));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.runtime_registry.read(),
         &runtimes
@@ -5291,14 +5345,14 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     );
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
     #[cfg(feature = "reload_bench_counters")]
     assert_eq!(writes.load(std::sync::atomic::Ordering::Relaxed), before);
 
     let publisher = Arc::new(super::runtime::OutboundHealthPublisher::new(
-        cp.ebpf.clone(),
+        cp.datapath.ebpf.clone(),
         cp.core.state.config.clone(),
-        cp.active_routing_plan.clone(),
+        cp.routing.active_routing_plan.clone(),
         cp.core.state.group_manager.clone(),
         cp.core.alive_set.clone(),
     ));
@@ -5312,7 +5366,8 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     // The caller has already written this order into config. Full activation
     // must still compile it, and rejection must preserve the old live slots.
     let candidate = cp.core.state.config.read().await.as_ref().clone();
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)?;
@@ -5321,7 +5376,10 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
             .await,
         ReloadOutcome::Rejected
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.runtime_registry.read(),
         &runtimes
@@ -5344,7 +5402,7 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
     ));
     assert_eq!(slots(ProbeDomain::Tcp).await?, (true, false));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (true, false));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base);
 
     let outcome = cp
         .apply_runtime_config(candidate, Default::default(), &DrainTracker::new())
@@ -5358,12 +5416,12 @@ async fn manager_only_reload_keeps_the_compiled_groups_numeric_slots() -> anyhow
         (kernel_slot ^ 1, fenced_generation + 2)
     );
     assert_eq!(
-        cp.active_routing_plan.read().plan.fallback.outbound,
+        cp.routing.active_routing_plan.read().plan.fallback.outbound,
         base + 1
     );
     assert_eq!(slots(ProbeDomain::Tcp).await?, (false, true));
     assert_eq!(slots(ProbeDomain::DataUdp).await?, (false, true));
-    assert_eq!(cp.outbound_id_map.read()[&leaf.id], base + 1);
+    assert_eq!(cp.routing.outbound_id_map.read()[&leaf.id], base + 1);
     Ok(())
 }
 
@@ -5386,16 +5444,16 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
     config.ensure_builtin_nodes();
     config.ebpf_inbound_mut().nfqueue_enable = false;
     let cp = control_plane(config.clone());
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     let initial = group_connectivity_snapshot(
         &config,
         &cp.core.state.group_manager.read(),
         &cp.core.alive_set,
     );
-    publish_group_connectivity(cp.ebpf.write().await.as_mut(), &initial)?;
+    publish_group_connectivity(cp.datapath.ebpf.write().await.as_mut(), &initial)?;
     let base = OutboundIndex::UserBase as u8;
     let installed = async || -> anyhow::Result<[[bool; 6]; 3]> {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         let mut values = [[false; 6]; 3];
         for (offset, group) in values.iter_mut().enumerate() {
             for (slot, alive) in group.iter_mut().enumerate() {
@@ -5411,7 +5469,7 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
     let before = [[true; 6], [false; 6], [false; 6]];
     assert_eq!(installed().await?, before);
     let (slot, generation) = {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         (
             backend.active_routing_slot()?,
             backend.routing_policy_generation(),
@@ -5436,7 +5494,8 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
         name: "third".into(),
         ..Default::default()
     });
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)?;
@@ -5446,13 +5505,16 @@ async fn rejected_reload_restores_slots_after_same_order_rebind() -> anyhow::Res
         ReloadOutcome::Rejected,
     );
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &rebound));
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert_eq!(
         installed().await?,
         before,
         "rollback must restore every slot the transition opened"
     );
-    let backend = cp.ebpf.read().await;
+    let backend = cp.datapath.ebpf.read().await;
     assert_eq!(backend.active_routing_slot()?, slot);
     assert_eq!(backend.routing_policy_generation(), generation + 1);
     Ok(())
@@ -5475,7 +5537,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
     let cp = control_plane(config.clone());
     let udp = UdpLoopState::new(&cp, true);
     let base = OutboundIndex::UserBase as u8;
-    let generation = cp.ebpf.read().await.routing_policy_generation();
+    let generation = cp.datapath.ebpf.read().await.routing_policy_generation();
     let admit = async |outbound, generation| {
         udp.admit_routed_dns_at(
             DatagramPayload::Borrowed(b"dns reservation"),
@@ -5513,7 +5575,8 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
         UdpSlowPathWork::Done
     ));
 
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(RoutingPushPhase::Root, 1)?;
@@ -5522,7 +5585,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
             .await,
         ReloadOutcome::Rejected,
     );
-    let fenced = cp.ebpf.read().await.routing_policy_generation();
+    let fenced = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert_eq!(fenced, generation + 1);
     assert!(matches!(
         admit(base, generation).await,
@@ -5686,7 +5749,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         config.ensure_builtin_nodes();
         let cp = control_plane(config.clone());
         let published = Arc::clone(&cp.core.state.group_manager.read());
-        let dns = cp.dns_controller.runtime_provider().current();
+        let dns = cp.dns.dns_controller.runtime_provider().current();
         published
             .set_selector_choice("root", "b", SelectorNetworks::Both)
             .unwrap();
@@ -5700,7 +5763,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         assert!(Arc::ptr_eq(&current, &published));
         assert!(Arc::ptr_eq(
             &dns,
-            &cp.dns_controller.runtime_provider().current()
+            &cp.dns.dns_controller.runtime_provider().current()
         ));
         assert_eq!(
             current

@@ -62,6 +62,10 @@ mod retirement_worker;
 #[cfg(all(unix, feature = "ebpf"))]
 mod sockets;
 #[cfg(all(unix, feature = "ebpf"))]
+mod state;
+#[cfg(all(unix, feature = "ebpf"))]
+use state::*;
+#[cfg(all(unix, feature = "ebpf"))]
 mod udp_dial;
 #[cfg(all(unix, feature = "ebpf"))]
 pub mod udp_endpoint;
@@ -186,12 +190,10 @@ impl Drop for PublicationPause {
 #[cfg(all(unix, feature = "ebpf"))]
 pub struct ControlPlane {
     pub(crate) core: Arc<crate::engine::EngineCore>,
-    dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
+    dns: DnsState,
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
-    ebpf: Arc<RwLock<Box<dyn EbpfBackend>>>,
-    dns_controller: Arc<crate::control::dns_control::DnsController>,
-    dns_resolver: Arc<DnsResolver>,
+    datapath: DatapathState,
     drain_tracker: Arc<DrainTracker>,
     udp_pool: Arc<UdpEndpointPool>,
     sniffer_pool: Arc<PacketSnifferPool>,
@@ -207,56 +209,18 @@ pub struct ControlPlane {
     retirement: Arc<retirement_worker::RetirementPort>,
     /// Features running reduced; shared with startup and the native API.
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
-    /// First group slot for raw health callbacks, extended with routed dependencies.
-    outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
     concurrency_limit: Arc<tokio::sync::Semaphore>,
     tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
     /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
     udp_concurrency_limit: Arc<tokio::sync::Semaphore>,
     health_task: Option<tokio::task::JoinHandle<()>>,
-    /// Generation-owned UDP warm coordinator, joined before transport retirement.
-    udp_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
-    /// UDP warm NodeIds survive task replacement so a reload can release
-    /// retention that disappeared from the replacement plan.
-    udp_warm_ids: Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
-    /// Generation-owned task that pins every Selector's configured leaf.
-    selector_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
-    /// Choice changes wake reconciliation immediately; a short periodic pass
-    /// repairs sessions lost independently of group changes.
-    selector_warm_notify: Arc<tokio::sync::Notify>,
-    /// Desired selector NodeIds survive task replacement across reloads so
-    /// reused runtimes can release choices that disappeared.
-    selector_warm_ids: Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
-    /// Bare-TCP pins are userspace-pool resources rather than NodeRuntime
-    /// state, so their addresses are tracked separately for exact cleanup.
-    selector_bare_warm: Arc<parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, String>>>,
+    warm: WarmState,
     /// Whether `set_mode_state` has installed the startup mode snapshot.
     mode_state_initialized: bool,
-    /// Sole writer for mode state and DATAPATH_FLAGS_MAP publication.
-    datapath_flags: Option<crate::mode::DatapathFlagsHandle>,
-    #[cfg(feature = "ebpf")]
-    pending_udp_verdicts: Option<Arc<nfqueue::PendingUdpVerdicts>>,
-    #[cfg(feature = "ebpf")]
-    nfqueue_prebind: Option<
-        std::thread::JoinHandle<Result<honk_nfqueue::PreparedNfqueue, honk_nfqueue::StartError>>,
-    >,
-    datapath_healthy: Arc<std::sync::atomic::AtomicBool>,
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
-    active_routing_plan: routing_matcher::SharedRoutingPlan,
-    s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
-    s1_slot_owners: parking_lot::RwLock<S1SlotOwners>,
-    #[cfg(feature = "reload_bench_counters")]
-    reload_slow_path_entries: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(any(test, feature = "test_support"))]
-    publication_pause: parking_lot::Mutex<Option<PublicationPause>>,
-    /// Interface watcher, stopped and joined before `detach_hooks` during
-    /// shutdown so it cannot re-attach hooks mid-drain.
-    #[cfg(feature = "ebpf")]
-    iface_watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
+    routing: RoutingState,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
 }
 
@@ -298,7 +262,7 @@ impl ControlPlane {
     }
 
     pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
-        Arc::clone(&self.datapath_healthy)
+        Arc::clone(&self.datapath.datapath_healthy)
     }
 
     pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
@@ -316,7 +280,7 @@ impl ControlPlane {
     /// Install the startup mode snapshot before the flags writer starts.
     pub fn set_mode_state(&mut self, mode_state: crate::mode::SharedModeState) {
         assert!(
-            self.datapath_flags.is_none(),
+            self.datapath.datapath_flags.is_none(),
             "mode state cannot be replaced after datapath flags startup"
         );
         let shared = self.core.state.mode_controller.shared_state();
@@ -337,29 +301,30 @@ impl ControlPlane {
             >,
         >,
     ) {
-        self.nfqueue_prebind = prebind;
+        self.datapath.nfqueue_prebind = prebind;
     }
 
     /// Install the serialized flags writer after the mode state is initialized.
     pub fn start_datapath_flags_coordinator(&mut self) -> anyhow::Result<()> {
-        if self.datapath_flags.is_some() {
+        if self.datapath.datapath_flags.is_some() {
             anyhow::bail!("datapath flags writer already started");
         }
         if !self.mode_state_initialized {
             anyhow::bail!("mode state is not initialized");
         }
         let mode_state = Arc::clone(self.core.state.mode_controller.shared_state());
-        let handle = crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state);
+        let handle =
+            crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.datapath.ebpf), mode_state);
         self.core
             .state
             .mode_controller
             .set_datapath_flags(handle.clone());
-        self.datapath_flags = Some(handle);
+        self.datapath.datapath_flags = Some(handle);
         Ok(())
     }
 
     pub fn datapath_flags_handle(&self) -> Option<crate::mode::DatapathFlagsHandle> {
-        self.datapath_flags.clone()
+        self.datapath.datapath_flags.clone()
     }
 
     pub async fn initialize_datapath_flags(
@@ -376,7 +341,8 @@ impl ControlPlane {
             .ebpf_inbound()
             .vpn_server_bypass
             .enabled;
-        self.datapath_flags
+        self.datapath
+            .datapath_flags
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("datapath flags writer is not running"))?
             .initialize(nfqueue_enabled, nfqueue_ready, vpn_gate)
@@ -407,13 +373,14 @@ impl ControlPlane {
 
     #[cfg(feature = "reload_bench_counters")]
     pub fn reload_slow_path_entries(&self) -> u64 {
-        self.reload_slow_path_entries
+        self.routing
+            .reload_slow_path_entries
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Shared backend cell, used by the interface watcher for dynamic attach.
     pub fn ebpf_handle(&self) -> Arc<RwLock<Box<dyn EbpfBackend>>> {
-        self.ebpf.clone()
+        self.datapath.ebpf.clone()
     }
 
     /// Hand the interface watcher to the control plane so shutdown can stop
@@ -423,7 +390,7 @@ impl ControlPlane {
         &mut self,
         watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
     ) {
-        self.iface_watcher = watcher;
+        self.datapath.iface_watcher = watcher;
     }
 
     pub fn stats_handle(&self) -> Arc<StatsManager> {
@@ -463,7 +430,7 @@ impl ControlPlane {
     }
 
     pub fn dns_service(&self) -> honk_dns::DnsService {
-        self.dns_controller.dns_service()
+        self.dns.dns_controller.dns_service()
     }
 
     pub fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
@@ -480,7 +447,7 @@ impl ControlPlane {
         unlocked: Arc<tokio::sync::Notify>,
         resume: std::sync::mpsc::Receiver<()>,
     ) {
-        *self.publication_pause.lock() = Some(PublicationPause { unlocked, resume });
+        *self.routing.publication_pause.lock() = Some(PublicationPause { unlocked, resume });
     }
 
     #[cfg(any(test, feature = "test_support"))]
@@ -490,7 +457,7 @@ impl ControlPlane {
 
     #[cfg(any(test, feature = "test_support"))]
     pub async fn lock_udp_warm_task_for_test(&self) -> impl Drop + '_ {
-        self.udp_warm_task.lock().await
+        self.warm.udp_warm_task.lock().await
     }
 
     #[cfg(any(test, feature = "test_support"))]
@@ -499,7 +466,8 @@ impl ControlPlane {
         phase: honk_ebpf_runtime::ebpf::RoutingPushPhase,
         countdown: usize,
     ) -> anyhow::Result<()> {
-        self.ebpf
+        self.datapath
+            .ebpf
             .write()
             .await
             .inject_routing_fault(phase, countdown)
@@ -529,7 +497,8 @@ impl ControlPlane {
     }
 
     pub fn is_datapath_healthy(&self) -> bool {
-        self.datapath_healthy
+        self.datapath
+            .datapath_healthy
             .load(std::sync::atomic::Ordering::Acquire)
     }
 }
@@ -554,7 +523,8 @@ impl ControlPlane {
     #[cfg(feature = "reload_bench_counters")]
     #[doc(hidden)]
     pub fn reload_benchmark_dns_generation(&self) -> u64 {
-        self.dns_controller
+        self.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get()

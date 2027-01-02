@@ -131,7 +131,7 @@ impl ControlPlane {
                     cleanup_stage(queue.finish_pending_drain()).await,
                 );
                 queue.abort_tasks().await;
-                self.pending_udp_verdicts = None;
+                self.datapath.pending_udp_verdicts = None;
             }
             #[cfg(feature = "ebpf")]
             {
@@ -144,7 +144,10 @@ impl ControlPlane {
                 error.get_or_insert(fatal);
             }
         }
-        retain_error(&mut error, self.ebpf.write().await.clear_listener_sockets());
+        retain_error(
+            &mut error,
+            self.datapath.ebpf.write().await.clear_listener_sockets(),
+        );
         retain_error(
             &mut error,
             cleanup_stage(async {
@@ -163,9 +166,9 @@ impl ControlPlane {
                 self.core.stats.clear_warm(runtime.node.id, reason);
             }
         }
-        self.udp_warm_ids.lock().clear();
-        self.selector_warm_ids.lock().clear();
-        self.selector_bare_warm.lock().clear();
+        self.warm.udp_warm_ids.lock().clear();
+        self.warm.selector_warm_ids.lock().clear();
+        self.warm.selector_bare_warm.lock().clear();
         if let Some(retry) = self.network_refresh_retry.as_mut() {
             retry.abort();
             if let Err(join_error) = retry.await
@@ -179,7 +182,8 @@ impl ControlPlane {
     }
 
     pub(crate) fn mark_failed(&self) {
-        self.datapath_healthy
+        self.datapath
+            .datapath_healthy
             .store(false, std::sync::atomic::Ordering::Release);
         self.publish_phase(EnginePhase::Failed);
     }
@@ -202,14 +206,14 @@ impl ControlPlane {
             self.quiesce_udp_epoch(epoch.as_deref_mut()).await,
         );
         #[cfg(feature = "ebpf")]
-        if let Some(watcher) = self.iface_watcher.take() {
+        if let Some(watcher) = self.datapath.iface_watcher.take() {
             watcher.shutdown(STAGE_TIMEOUT).await;
         }
         if let Some(watcher) = self.vpn_watcher.take() {
             watcher.shutdown(STAGE_TIMEOUT).await;
         }
         // No watcher can reattach after this terminal boundary.
-        retain_error(&mut fatal, self.ebpf.write().await.detach_hooks());
+        retain_error(&mut fatal, self.datapath.ebpf.write().await.detach_hooks());
         if self.health_task.is_some() {
             retain_error(
                 &mut fatal,
@@ -241,7 +245,7 @@ impl ControlPlane {
             }
         }
         retain_error(&mut fatal, self.stop_network_epoch(epoch).await);
-        if let Some(flags) = &self.datapath_flags {
+        if let Some(flags) = &self.datapath.datapath_flags {
             retain_error(&mut fatal, flags.disable().await);
         }
         fatal.map_or(Ok(()), Err)
@@ -278,7 +282,10 @@ mod tests {
             let mut config = Config::default();
             config.runtime_mut().shutdown_wait_connections = wait;
             let mut plane = control_plane(config);
-            plane.datapath_healthy.store(!unhealthy, Ordering::Release);
+            plane
+                .datapath
+                .datapath_healthy
+                .store(!unhealthy, Ordering::Release);
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let (client, accepted) = tokio::join!(
                 TcpStream::connect(listener.local_addr()?),

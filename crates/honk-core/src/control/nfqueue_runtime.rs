@@ -437,7 +437,7 @@ pub(super) async fn wait_nfqueue_event(
 impl ControlPlane {
     #[cfg(feature = "ebpf")]
     pub(super) async fn rotate_udp_decision_generation(&self) -> anyhow::Result<bool> {
-        let mut backend = self.ebpf.write().await;
+        let mut backend = self.datapath.ebpf.write().await;
         backend
             .verify_udp_decision_sequence()
             .map_err(|error| anyhow::anyhow!("verify UDP decision sequence: {error}"))?;
@@ -470,6 +470,7 @@ impl ControlPlane {
         let fenced_now = runtime.sequence_ready;
         if fenced_now {
             let flags = self
+                .datapath
                 .datapath_flags
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("datapath flags writer is not initialized"))?;
@@ -494,7 +495,8 @@ impl ControlPlane {
             .await
             .map_err(anyhow::Error::new)?;
         runtime.pending.open_admission();
-        self.datapath_flags
+        self.datapath
+            .datapath_flags
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("datapath flags writer is not initialized"))?
             .reopen_nfqueue()
@@ -520,12 +522,12 @@ impl ControlPlane {
         }
 
         let (pending, pending_fatal) = nfqueue::PendingUdpVerdicts::new(
-            Arc::clone(&self.ebpf),
+            Arc::clone(&self.datapath.ebpf),
             Arc::clone(&self.udp_pool),
             Arc::clone(&self.core.stats),
         );
         let pending = Arc::new(pending);
-        self.pending_udp_verdicts = Some(Arc::clone(&pending));
+        self.datapath.pending_udp_verdicts = Some(Arc::clone(&pending));
 
         type IngestRequest = (
             honk_nfqueue::QueuedPacket,
@@ -565,7 +567,7 @@ impl ControlPlane {
             }
             slot.send((packet, guard, epoch));
         });
-        let started = if let Some(prebind) = self.nfqueue_prebind.take() {
+        let started = if let Some(prebind) = self.datapath.nfqueue_prebind.take() {
             let prepared = tokio::task::spawn_blocking(move || prebind.join())
                 .await
                 .map_err(|error| anyhow::anyhow!("join NFQUEUE prebind task: {error}"))?
@@ -580,7 +582,7 @@ impl ControlPlane {
         let (service, listener_fatal) = match started {
             Ok(runtime) => runtime,
             Err(error) => {
-                self.pending_udp_verdicts = None;
+                self.datapath.pending_udp_verdicts = None;
                 return Err(anyhow::anyhow!("start UDP NFQUEUE service: {error}"));
             }
         };

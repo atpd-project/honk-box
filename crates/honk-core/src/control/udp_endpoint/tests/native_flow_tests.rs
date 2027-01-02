@@ -656,7 +656,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
                 ..Default::default()
             },
         );
-        *plane.ebpf.write().await = Box::new(backend);
+        *plane.datapath.ebpf.write().await = Box::new(backend);
         drop(config_guard);
         let mut received = [0; 64];
         let (length, _) =

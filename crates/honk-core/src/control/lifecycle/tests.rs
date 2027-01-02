@@ -372,7 +372,7 @@ fn udp_trace_is_reported_until_a_listener_generation_traces() {
 
 async fn mock_plane(backend: honk_ebpf_runtime::ebpf::mock::MockEbpfBackend) -> ControlPlane {
     let plane = crate::control::tests::support::control_plane(Config::default());
-    *plane.ebpf.write().await = Box::new(backend);
+    *plane.datapath.ebpf.write().await = Box::new(backend);
     plane
 }
 
@@ -387,7 +387,7 @@ async fn shutdown_quiesces_nfqueue_before_closing_datapath_admission() -> anyhow
     plane.start_datapath_flags_coordinator()?;
     plane.initialize_datapath_flags(true, true).await?;
     {
-        let mut ebpf = plane.ebpf.write().await;
+        let mut ebpf = plane.datapath.ebpf.write().await;
         ebpf.publish_listener_sockets(0, None, &[], &[])?;
         ebpf.set_datapath_ready(true)?;
     }

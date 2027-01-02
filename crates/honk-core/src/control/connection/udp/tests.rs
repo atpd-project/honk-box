@@ -484,7 +484,7 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
         }
         Ok(())
     };
-    let generation = cp.ebpf.read().await.routing_policy_generation();
+    let generation = cp.datapath.ebpf.read().await.routing_policy_generation();
     check(generation).await?;
     let mut groups = config.groups_vec();
     groups.swap(0, 1);
@@ -505,7 +505,8 @@ async fn ordinary_udp_handoff_and_staged_mapping_use_the_committed_group_owner()
                 .is_err()
         );
     }
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
@@ -669,7 +670,8 @@ async fn udp_handoff_full_capability_flips_publish_fresh_roots() -> anyhow::Resu
     )
     .await;
 
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;
@@ -790,7 +792,8 @@ async fn udp_handoff_affected_slot_reuse_requires_full_publication() -> anyhow::
         assert_udp_handoff_generations(&handle, OWNER_SLOT, "owner", &[], &[fenced]).await;
     }
 
-    cp.ebpf
+    cp.datapath
+        .ebpf
         .write()
         .await
         .inject_routing_fault(honk_ebpf_runtime::ebpf::RoutingPushPhase::Root, 1)?;

@@ -372,15 +372,27 @@ impl ControlPlane {
         let dns_resolver = Arc::new(DnsResolver::with_service(core.dns_service()));
         let cp = Self {
             core,
-            dns_audit: dns_audit_worker,
+            dns: DnsState {
+                dns_audit: dns_audit_worker,
+                dns_controller,
+                dns_resolver,
+            },
             log_files: LogFiles {
                 cli_override: None,
                 effective: effective_log_file,
             },
             startup_downgrades: StartupDowngrades::default(),
-            ebpf: ebpf_arc,
-            dns_controller,
-            dns_resolver,
+            datapath: DatapathState {
+                ebpf: ebpf_arc,
+                datapath_flags: None,
+                #[cfg(feature = "ebpf")]
+                pending_udp_verdicts: None,
+                #[cfg(feature = "ebpf")]
+                nfqueue_prebind: None,
+                datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                #[cfg(feature = "ebpf")]
+                iface_watcher: None,
+            },
             drain_tracker: Arc::new(DrainTracker::new()),
             udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
                 resource_budget.udp_endpoints,
@@ -394,7 +406,6 @@ impl ControlPlane {
             janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
             retirement: Arc::new(retirement_worker::RetirementPort::default()),
             degradations,
-            outbound_id_map,
             concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
                 resource_budget.active_tcp_flows,
             )),
@@ -405,35 +416,32 @@ impl ControlPlane {
                 resource_budget.udp_slow_path,
             )),
             health_task: None,
-            udp_warm_task: tokio::sync::Mutex::new(None),
-            udp_warm_ids: Default::default(),
-            selector_warm_task: tokio::sync::Mutex::new(None),
-            selector_warm_notify: Arc::new(tokio::sync::Notify::new()),
-            selector_warm_ids: Default::default(),
-            selector_bare_warm: Default::default(),
+            warm: WarmState {
+                udp_warm_task: tokio::sync::Mutex::new(None),
+                udp_warm_ids: Default::default(),
+                selector_warm_task: tokio::sync::Mutex::new(None),
+                selector_warm_notify: Arc::new(tokio::sync::Notify::new()),
+                selector_warm_ids: Default::default(),
+                selector_bare_warm: Default::default(),
+            },
             mode_state_initialized: false,
-            datapath_flags: None,
-            #[cfg(feature = "ebpf")]
-            pending_udp_verdicts: None,
-            #[cfg(feature = "ebpf")]
-            nfqueue_prebind: None,
-            datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             configuration: None,
             native_owner: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
-            s1_slot_fences: Arc::new(parking_lot::RwLock::new(
-                [0; honk_config::Config::S1_USER_SLOTS],
-            )),
-            s1_slot_owners: parking_lot::RwLock::new(initial_s1_owners),
-            #[cfg(feature = "reload_bench_counters")]
-            reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            pre_dns_publication_hook: parking_lot::Mutex::new(None),
-            #[cfg(any(test, feature = "test_support"))]
-            publication_pause: parking_lot::Mutex::new(None),
-            #[cfg(feature = "ebpf")]
-            iface_watcher: None,
+            routing: RoutingState {
+                outbound_id_map,
+                active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
+                s1_slot_fences: Arc::new(parking_lot::RwLock::new(
+                    [0; honk_config::Config::S1_USER_SLOTS],
+                )),
+                s1_slot_owners: parking_lot::RwLock::new(initial_s1_owners),
+                #[cfg(feature = "reload_bench_counters")]
+                reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(test)]
+                pre_dns_publication_hook: parking_lot::Mutex::new(None),
+                #[cfg(any(test, feature = "test_support"))]
+                publication_pause: parking_lot::Mutex::new(None),
+            },
             vpn_watcher: None,
         };
         install_interrupt_callback(
@@ -446,7 +454,7 @@ impl ControlPlane {
         );
         install_selector_warm_callback(
             &cp.core.state.group_manager.read(),
-            &cp.selector_warm_notify,
+            &cp.warm.selector_warm_notify,
             &cp.core.alive_set,
         );
         cp.install_node_death_callback();
@@ -506,10 +514,10 @@ impl ControlPlane {
             Some(Arc::clone(&native)),
         );
         let config = Arc::clone(&*self.core.state.config.read().await);
-        let provider = self.dns_controller.runtime_provider();
+        let provider = self.dns.dns_controller.runtime_provider();
         #[cfg(feature = "ebpf")]
         {
-            let plan = Arc::clone(&self.active_routing_plan.read().plan);
+            let plan = Arc::clone(&self.routing.active_routing_plan.read().plan);
             let trace_config = config_with_s1_trace_groups(&config, &plan);
             if let Some(dict) = honk_ebpf_runtime::kernel::KernelTraceDictionary::prepare(
                 &native.instance_id,
@@ -518,14 +526,19 @@ impl ControlPlane {
                 &trace_config,
                 &plan,
             ) {
-                self.ebpf.write().await.bind_kernel_trace_dictionary(dict);
+                self.datapath
+                    .ebpf
+                    .write()
+                    .await
+                    .bind_kernel_trace_dictionary(dict);
             }
         }
         provider
             .current()
             .bind_flow_catalog(native.catalog.snapshot());
         provider.enable_lifecycle();
-        self.dns_controller
+        self.dns
+            .dns_controller
             .dns_service()
             .attach_observer(Arc::downgrade(&native.dns));
         install_interrupt_callback(

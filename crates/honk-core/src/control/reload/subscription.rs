@@ -15,6 +15,7 @@ impl ControlPlane {
         if nodes.is_empty() {
             return Ok(ReloadOutcome::Noop {
                 generation: self
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()
@@ -219,6 +220,7 @@ mod tests {
                 config.ebpf_inbound_mut().nfqueue_enable = false;
                 let cp = crate::control::tests::support::control_plane(config);
                 let before_generation = cp
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()
@@ -251,6 +253,7 @@ mod tests {
                     .await;
 
                 let after_generation = cp
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()
