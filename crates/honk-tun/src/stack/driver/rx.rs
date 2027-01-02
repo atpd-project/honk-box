@@ -44,12 +44,28 @@ impl<D: Device> Driver<D> {
     }
 
     pub(super) fn drain_rx(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        self.drain_rx_mode(cx, false)
+    }
+
+    #[cfg(all(windows, not(test)))]
+    pub(super) fn drain_rx_nonblocking(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
+        self.drain_rx_mode(cx, true)
+    }
+
+    fn drain_rx_mode(&mut self, cx: &mut Context<'_>, nonblocking: bool) -> io::Result<bool> {
         let mut buf = std::mem::take(&mut self.rx_buf);
         let mut round = ReadRound::default();
         let mut outcome = Ok(());
         loop {
             let mut gather = Gather::default();
-            let again = self.read_into(cx, &mut buf, &mut round, &mut outcome, &mut gather);
+            let again = self.read_into(
+                cx,
+                &mut buf,
+                &mut round,
+                &mut outcome,
+                &mut gather,
+                nonblocking,
+            );
             self.tcp.flush(&mut gather);
             if !again {
                 break;
@@ -68,6 +84,7 @@ impl<D: Device> Driver<D> {
         round: &mut ReadRound,
         outcome: &mut io::Result<()>,
         gather: &mut Gather<'a>,
+        nonblocking: bool,
     ) -> bool {
         let device_batch = D::BATCH.clamp(1, MAX_BATCH);
         let min_batch = RX_BATCH_START.min(device_batch);
@@ -85,15 +102,30 @@ impl<D: Device> Driver<D> {
                 return false;
             }
             let wanted = lens.get_mut(..want).unwrap_or_default();
-            let received = match self.dev.poll_recv_batch(cx, free, stride, wanted) {
-                Poll::Pending => return false,
-                Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Poll::Ready(Err(err)) => {
-                    tracing::error!("tun device read failed, the stack stops: {err}");
-                    *outcome = Err(err);
-                    return false;
+            let received = if nonblocking
+                && let Some(res) = self.dev.try_recv_batch(free, stride, wanted)
+            {
+                match res {
+                    Ok(0) => return false,
+                    Ok(received) => received.min(want),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        tracing::error!("tun device read failed, the stack stops: {err}");
+                        *outcome = Err(err);
+                        return false;
+                    }
                 }
-                Poll::Ready(Ok(received)) => received.min(want),
+            } else {
+                match self.dev.poll_recv_batch(cx, free, stride, wanted) {
+                    Poll::Pending => return false,
+                    Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Poll::Ready(Err(err)) => {
+                        tracing::error!("tun device read failed, the stack stops: {err}");
+                        *outcome = Err(err);
+                        return false;
+                    }
+                    Poll::Ready(Ok(received)) => received.min(want),
+                }
             };
             if device_batch > 1 {
                 if received == want {
@@ -131,6 +163,9 @@ impl<D: Device> Driver<D> {
                     }
                     None => self.pool.stats.count_drop(DropReason::Malformed),
                 }
+            }
+            if nonblocking && received < want {
+                return false;
             }
             if gather.is_empty() && round.has_room() {
                 return true;

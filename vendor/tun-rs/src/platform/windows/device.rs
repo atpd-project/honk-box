@@ -156,6 +156,17 @@ impl DeviceImpl {
             Driver::Tun(tun) => tun.wait_readable_interruptible(&event.handle, timeout),
         }
     }
+    #[cfg(feature = "async_tokio")]
+    pub(crate) fn wait_readable_or_handle(
+        &self,
+        handle: &std::os::windows::io::OwnedHandle,
+        timeout: Option<std::time::Duration>,
+    ) -> io::Result<()> {
+        match &self.driver {
+            Driver::Tap(tap) => tap.wait_readable_interruptible(handle, timeout),
+            Driver::Tun(tun) => tun.wait_readable_interruptible(handle, timeout),
+        }
+    }
     #[cfg(feature = "interruptible")]
     pub(crate) fn read_interruptible(
         &self,
