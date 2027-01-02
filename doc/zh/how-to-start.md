@@ -510,7 +510,7 @@ sysupgrade -l
 
 ## 使用 Docker 运行
 
-仓库的 `Dockerfile` 把已发布的 Linux musl 归档（[Releases](https://github.com/atpd-project/honk-box/releases) 中的 `honk-box-linux-<arch>-musl.tar.gz`）和仓库固定版本的 GeoIP、Geosite 文件一起打包成镜像，每个下载文件都做 SHA-256 校验。Compose 文件把本地构建的镜像标记为 `ghcr.io/atpd-project/honk-box:<去掉 v 的版本号>`。
+仓库的 `Dockerfile` 把已发布的 Linux musl 归档（[Releases](https://github.com/atpd-project/honk-box/releases) 中的 `honk-box-linux-<arch>-musl.tar.gz`）打包成镜像，并用该版本的 `SHA256SUMS` 校验。镜像不含域名或 IP 列表，请用规则集声明。Compose 文件把本地构建的镜像标记为 `ghcr.io/atpd-project/honk-box:<去掉 v 的版本号>`。
 
 honk 要加载并挂接 eBPF 程序、创建 `dae0` 和 `daens` 命名空间、修改 sysctl，还要在宿主机的 bpffs 上固定 map，所以容器以特权模式运行，并共享宿主机的网络和 PID 命名空间。它对宿主机的改动和直接安装一样，没有任何隔离。宿主机必须满足[内核要求](#linux-内核要求)，包括 Linux 6.12+ 和已挂载的 bpffs。
 

@@ -1,3 +1,2 @@
 *
-!.github/ci/pins.env
-!install/docker.dae
+!install/docker.json
