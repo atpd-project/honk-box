@@ -7,13 +7,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+mod support;
 
 fn serve_socks_echo() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -77,7 +71,7 @@ fn round_trip_socks_echo(inbound_port: u16, payload: &[u8]) -> std::io::Result<V
 #[test]
 fn minimal_build_serves_light_inbound_and_outbound_end_to_end() {
     let upstream = serve_socks_echo();
-    let inbound_port = free_port();
+    let inbound_port = support::free_port();
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("config.json");
     let log = directory.path().join("log");
@@ -236,7 +230,7 @@ fn naive_inbound_admitted_and_outbound_fails_closed_without_naive_outbound() {
     std::fs::write(&key_path, &pem[..split]).unwrap();
     std::fs::write(&cert_path, &pem[split..]).unwrap();
 
-    let inbound_port = free_port();
+    let inbound_port = support::free_port();
     let inbound_cfg = directory.path().join("naive-in.json");
     let inbound_log = directory.path().join("naive-in.log");
     std::fs::write(
@@ -332,7 +326,7 @@ fn mcp_service_fails_closed_without_mcp_feature() {
             "services": [{
                 "type": "mcp",
                 "enabled": true,
-                "listen": format!("127.0.0.1:{}", free_port()),
+                "listen": format!("127.0.0.1:{}", support::free_port()),
                 "secret": "test-mcp-secret"
             }],
             "route": { "final": "direct" },
@@ -473,14 +467,14 @@ fn an_api_service_alone_serves_grpc_and_dashboard() {
 #[test]
 fn an_api_service_works_in_the_ebpf_gateway() {
     let inbound = serde_json::json!([{
-        "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+        "type": "ebpf", "tag": "ebpf-in", "tproxy_port": support::free_port(), "nfqueue_enable": false
     }]);
     assert_api_service_works(inbound, &["--mock-ebpf"]);
 }
 
 #[cfg(feature = "sing_api")]
 fn assert_api_service_works(inbounds: serde_json::Value, args: &[&str]) {
-    let port = free_port();
+    let port = support::free_port();
     let directory = tempfile::tempdir().unwrap();
     let dashboard = directory.path().join("data/dashboard");
     let config = directory.path().join("config.json");
@@ -585,7 +579,7 @@ fn custom_clash_modes_switch_through_the_native_api() {
             serde_json::json!({ "default_mode": "Google VPN", "mode_list": ["Google VPN"] }),
         ),
     ] {
-        let port = free_port();
+        let port = support::free_port();
         let directory = tempfile::tempdir().unwrap();
         let config = directory.path().join("config.json");
         let log = directory.path().join("log");

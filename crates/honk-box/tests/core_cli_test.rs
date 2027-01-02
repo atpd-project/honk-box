@@ -5,15 +5,13 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod support;
+
 #[test]
 fn test_daemon_reports_timer_diagnostics_on_startup_and_sighup() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
-    let port = std::net::TcpListener::bind("[::]:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::free_port();
     let data_dir = directory.path().join("data");
     let source = |domain: &str| {
         serde_json::to_string_pretty(&serde_json::json!({
@@ -266,16 +264,11 @@ fn assert_sighup_during_start_up_reloads(
     }
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("[::]:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 #[test]
 fn sighup_during_gateway_start_up_reloads_once_it_is_running() {
     assert_sighup_during_start_up_reloads(
         serde_json::json!([{
-            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": support::free_port(), "nfqueue_enable": false
         }]),
         serde_json::json!({}),
         "SIGHUP reload request 1 applied",
@@ -286,11 +279,11 @@ fn sighup_during_gateway_start_up_reloads_once_it_is_running() {
 fn sighup_during_native_api_gateway_start_up_reloads_once_it_is_running() {
     assert_sighup_during_start_up_reloads(
         serde_json::json!([{
-            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+            "type": "ebpf", "tag": "ebpf-in", "tproxy_port": support::free_port(), "nfqueue_enable": false
         }]),
         serde_json::json!({
             "enabled": true,
-            "listen": format!("127.0.0.1:{}", free_port()),
+            "listen": format!("127.0.0.1:{}", support::free_port()),
             "secret": "early-sighup-secret"
         }),
         "SIGHUP reload applied",
@@ -301,7 +294,7 @@ fn sighup_during_native_api_gateway_start_up_reloads_once_it_is_running() {
 fn sighup_during_userspace_start_up_reloads_once_it_is_running() {
     assert_sighup_during_start_up_reloads(
         serde_json::json!([{
-            "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": free_port()
+            "type": "mixed", "tag": "in", "listen": "127.0.0.1", "listen_port": support::free_port()
         }]),
         serde_json::json!({}),
         "SIGHUP configuration reloaded",
@@ -536,11 +529,7 @@ fn an_ebpf_inbound_runs_beside_a_tailscale_endpoint() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.json");
     let log = directory.path().join("log");
-    let port = std::net::TcpListener::bind("[::]:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = support::free_port();
     std::fs::write(
         &path,
         serde_json::json!({
@@ -814,11 +803,7 @@ fn portable_store_db_and_outbound_dispatch_on_ebpf_build() {
     let config_path = directory.path().join("config.json");
     let data_dir = directory.path().join("data");
     let log_path = directory.path().join("log");
-    let api_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let api_port = support::free_port();
     std::fs::write(
         &config_path,
         serde_json::json!({
@@ -978,11 +963,7 @@ fn native_api_reload_works_on_portable_config_in_ebpf_build() {
     let config_path = directory.path().join("config.json");
     let data_dir = directory.path().join("data");
     let log_path = directory.path().join("log");
-    let api_port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let api_port = support::free_port();
     let secret = "stage1-portable-native-secret";
     let write_cfg = |domain: &str| {
         std::fs::write(

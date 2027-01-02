@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+mod support;
+
 const TARGET: [u8; 4] = [192, 0, 2, 1];
 
 fn serve(handle: impl Fn(TcpStream) -> std::io::Result<()> + Send + Sync + 'static) -> SocketAddr {
@@ -62,11 +64,7 @@ fn assert_provider_carries_traffic(provider: &serde_json::Value, requests: &mpsc
     let directory = tempfile::tempdir().unwrap();
     let config = directory.path().join("config.json");
     let log = directory.path().join("log");
-    let inbound = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let inbound = support::free_port();
     let source = serde_json::json!({
         "providers": [provider],
         "inbounds": [{
@@ -170,9 +168,7 @@ fn a_reload_during_start_up_reaches_the_inbounds() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.json");
         let log = directory.path().join("log");
-        let held: [TcpListener; 3] =
-            std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-        let [api, first, second] = held.map(|listener| listener.local_addr().unwrap().port());
+        let [api, first, second] = std::array::from_fn(|_| support::free_port());
         let write = |inbounds: &[u16]| {
             let inbounds: Vec<_> = inbounds
                 .iter()

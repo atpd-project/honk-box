@@ -20,3 +20,19 @@ pub(in crate::control) struct DatapathState {
     #[cfg(feature = "ebpf")]
     pub(in crate::control) iface_watcher: Option<honk_ebpf_runtime::ebpf::real::IfaceWatcher>,
 }
+
+/// The published routing plan, its health index and the Selector slot fences.
+pub(in crate::control) struct RoutingState {
+    /// First group slot for raw health callbacks, extended with routed dependencies.
+    pub(in crate::control) outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
+    pub(in crate::control) active_routing_plan: routing_matcher::SharedRoutingPlan,
+    pub(in crate::control) s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
+    pub(in crate::control) s1_slot_owners: parking_lot::RwLock<S1SlotOwners>,
+    #[cfg(feature = "reload_bench_counters")]
+    pub(in crate::control) reload_slow_path_entries: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    pub(in crate::control) pre_dns_publication_hook:
+        parking_lot::Mutex<Option<PreDnsPublicationHook>>,
+    #[cfg(any(test, feature = "test_support"))]
+    pub(in crate::control) publication_pause: parking_lot::Mutex<Option<PublicationPause>>,
+}

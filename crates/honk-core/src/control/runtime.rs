@@ -690,8 +690,8 @@ impl ControlPlane {
             group_manager: self.core.state.group_manager.clone(),
             stats: self.core.stats.clone(),
             ebpf: self.datapath.ebpf.clone(),
-            active_routing_plan: self.active_routing_plan.clone(),
-            s1_slot_fences: Arc::clone(&self.s1_slot_fences),
+            active_routing_plan: self.routing.active_routing_plan.clone(),
+            s1_slot_fences: Arc::clone(&self.routing.s1_slot_fences),
             udp_pool: self.udp_pool.clone(),
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: self.datapath.pending_udp_verdicts.clone(),

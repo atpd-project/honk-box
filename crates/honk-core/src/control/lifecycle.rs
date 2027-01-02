@@ -83,7 +83,7 @@ impl HealthUpdates {
         let publisher = Arc::new(OutboundHealthPublisher::new(
             plane.datapath.ebpf.clone(),
             plane.core.state.config.clone(),
-            plane.active_routing_plan.clone(),
+            plane.routing.active_routing_plan.clone(),
             plane.core.state.group_manager.clone(),
             plane.core.alive_set.clone(),
         ));
@@ -442,7 +442,7 @@ impl ControlPlane {
                 let mut ebpf = self.datapath.ebpf.write().await;
                 let manager = self.core.state.group_manager.read();
                 let snapshot = initial_route_connectivity(
-                    &self.active_routing_plan.read().plan,
+                    &self.routing.active_routing_plan.read().plan,
                     &manager,
                     &self.core.alive_set,
                 );
@@ -1292,7 +1292,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     config.runtime_mut().udp_check_dns = Some(vec![dns.to_string()]);
     config.ensure_builtin_nodes();
     let cp = control_plane(config.clone());
-    let compiled = cp.active_routing_plan.read().plan.clone();
+    let compiled = cp.routing.active_routing_plan.read().plan.clone();
     assert_eq!(compiled.group_slots[0].1, "chosen");
     let baseline = group_connectivity_snapshot(
         &config,
@@ -1300,7 +1300,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         &cp.core.alive_set,
     );
     publish_group_connectivity(cp.datapath.ebpf.write().await.as_mut(), &baseline)?;
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     let mut updates = HealthUpdates::start(&cp);
 
     let mut groups = config.groups_vec();
@@ -1309,8 +1309,11 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     config.set_groups(groups);
     *cp.core.state.config.write().await = Arc::new(config);
     cp.reload_group_manager().await?;
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     assert!(!cp.core.alive_set.is_registered(land_id));
 
     let base = OutboundIndex::UserBase as u8;
@@ -1393,7 +1396,10 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
         .await,
         ReloadOutcome::Rejected
     );
-    assert!(Arc::ptr_eq(&cp.active_routing_plan.read().plan, &compiled));
+    assert!(Arc::ptr_eq(
+        &cp.routing.active_routing_plan.read().plan,
+        &compiled
+    ));
     assert!(Arc::ptr_eq(&cp.core.state.group_manager.read(), &manager));
     wait_slot(false).await?;
 
@@ -1439,7 +1445,7 @@ async fn orphaned_udp_hop_republishes_committed_slot_after_manager_rebind() -> a
     .await??;
     assert_eq!(plan().targets[0].key(), chain_key);
     wait_slot(true).await?;
-    assert!(!cp.outbound_id_map.read().contains_key(&land_id));
+    assert!(!cp.routing.outbound_id_map.read().contains_key(&land_id));
     front_peer.finish(1).await;
     exit_peer.finish(1).await;
     updates.stop().await

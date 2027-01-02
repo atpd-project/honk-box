@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use nix::sys::signal::Signal;
 
+mod support;
+
 struct Honk {
     child: Child,
     directory: tempfile::TempDir,
@@ -22,8 +24,7 @@ impl Drop for Honk {
 }
 
 fn free_ports<const N: usize>() -> [u16; N] {
-    let held: [TcpListener; N] = std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-    held.map(|listener| listener.local_addr().unwrap().port())
+    std::array::from_fn(|_| support::free_port())
 }
 
 fn opened(port: u16) -> bool {
