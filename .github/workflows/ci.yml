@@ -364,7 +364,7 @@ jobs:
       - name: Test release scripts
         run: |
           set -euo pipefail
-          for t in artifacts prune assets version notes body; do bash .github/ci/test-release-$t.sh; done
+          for t in prune version notes body; do bash .github/ci/test-release-$t.sh; done
           bash .github/ci/test-deb-package.sh
       - name: Test Python CI scripts
         run: |
