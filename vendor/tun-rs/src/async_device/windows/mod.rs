@@ -299,6 +299,22 @@ impl AsyncDevice {
             }
         }
     }
+    /// Blocks the calling thread until a packet is readable, `wake_event` is signaled,
+    /// or `timeout` elapses, bypassing IOCP/HandleWait completely.
+    #[cfg(feature = "async_tokio")]
+    pub fn wait_readable_or_event(
+        &self,
+        wake_event: &OwnedHandle,
+        timeout: Option<std::time::Duration>,
+    ) -> io::Result<()> {
+        match self.inner.wait_readable_or_handle(wake_event, timeout) {
+            Ok(()) => Ok(()),
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::TimedOut) => {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
     /// Finishes an in-flight `poll_send` task if one exists, without starting a new send.
     pub fn poll_pending_send(&self, cx: &mut Context<'_>) -> Option<Poll<io::Result<usize>>> {
         let mut guard = self.send_task_lock.lock().unwrap();

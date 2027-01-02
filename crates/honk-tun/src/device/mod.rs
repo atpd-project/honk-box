@@ -150,6 +150,26 @@ pub trait Device: Send + Sync + 'static {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    /// Non-blocking batch read bypassing async readiness registration; `None` when unsupported.
+    fn try_recv_batch(
+        &self,
+        _buf: &mut [u8],
+        _stride: usize,
+        _lens: &mut [usize],
+    ) -> Option<io::Result<usize>> {
+        None
+    }
+
+    /// Blocks a dedicated driver thread until readable, `wake_event` is signaled, or `timeout`.
+    #[cfg(windows)]
+    fn wait_ready(
+        &self,
+        _wake_event: &std::os::windows::io::OwnedHandle,
+        _timeout: Option<std::time::Duration>,
+    ) -> Option<io::Result<()>> {
+        None
+    }
+
     /// Reads packets into consecutive `stride`-sized slots of `buf`; a length of 0 marks a
     /// packet that did not fit.
     fn poll_recv_batch(

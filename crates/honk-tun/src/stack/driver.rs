@@ -154,14 +154,206 @@ async fn run_queue<D: Device>(
     let Prepared { dev, ready } = prepared;
     let stop = stop.child_token();
     let cancelled = stop.clone();
-    let work = move || async move {
+    let _cancel = cancelled.drop_guard();
+    #[cfg(all(windows, not(test)))]
+    {
+        let runtime = tokio::runtime::Handle::current();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("honk-tun-driver".into())
+            .spawn(move || {
+                let _enter = runtime.enter();
+                let driver = Driver::new(options, dev, sink, queue);
+                let result = drive_native_windows(driver, stop, ready);
+                let _ = tx.send(result);
+            })?;
+        return rx
+            .await
+            .unwrap_or_else(|_| Err(io::Error::other("tun driver thread exited")));
+    }
+    #[cfg(not(all(windows, not(test))))]
+    {
         let driver = Driver::new(options, dev, sink, queue);
         drive(driver, stop, ready).await
-    };
-    let _cancel = cancelled.drop_guard();
-    work().await
+    }
 }
 
+#[cfg(all(windows, not(test)))]
+struct NativeEventWaker {
+    event: std::os::windows::io::OwnedHandle,
+    signaled: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(all(windows, not(test)))]
+impl NativeEventWaker {
+    #[allow(
+        unsafe_code,
+        reason = "Win32 auto-reset event for native Wintun driver loop"
+    )]
+    fn new() -> io::Result<Arc<Self>> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+        use windows_sys::Win32::System::Threading::CreateEventW;
+
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let event = unsafe { OwnedHandle::from_raw_handle(handle as RawHandle) };
+        Ok(Arc::new(Self {
+            event,
+            signaled: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    #[allow(unsafe_code, reason = "Signal Win32 auto-reset wake event")]
+    fn signal(&self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::SetEvent;
+
+        if !self
+            .signaled
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            unsafe {
+                SetEvent(self.event.as_raw_handle() as _);
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+impl std::task::Wake for NativeEventWaker {
+    fn wake(self: Arc<Self>) {
+        self.signal();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.signal();
+    }
+}
+
+#[cfg(all(windows, not(test)))]
+fn drive_native_windows<D: Device>(
+    mut driver: Driver<D>,
+    stop: CancellationToken,
+    mut ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> io::Result<()> {
+    let event_waker = NativeEventWaker::new()?;
+    let waker = Waker::from(Arc::clone(&event_waker));
+    let mut cx = Context::from_waker(&waker);
+    let mut cancelled = Box::pin(stop.cancelled_owned());
+
+    driver.pool.register_driver(&waker);
+    driver.tcp.register_waker(&waker);
+    if let QueueRole::Multi { index, queues } = &driver.queue {
+        queues.register(*index, &waker);
+    }
+    if let Some(ready) = ready.take() {
+        let _ = ready.send(());
+    }
+
+    loop {
+        if cancelled.as_mut().poll(&mut cx).is_ready() {
+            return Ok(());
+        }
+        event_waker
+            .signaled
+            .store(false, std::sync::atomic::Ordering::Release);
+
+        let mut busy = true;
+        let mut first = true;
+        let mut deadline = None;
+        let mut replies_left = false;
+        let mut spins = 0usize;
+        while busy && spins < 128 {
+            spins += 1;
+            driver.udp.set_now(driver.tcp.now());
+            busy = false;
+            let sink = Arc::clone(&driver.sink);
+            if let Some(bridging) = &mut driver.bridging {
+                bridging.begin_round(&*sink);
+            }
+            let mut drained = Ok(false);
+            sink.udp_round(&mut || {
+                drained = driver
+                    .drain_rx_nonblocking(&mut cx)
+                    .map(|read| driver.drain_handoffs() | driver.drain_verdicts(&mut cx) | read);
+            });
+            if let Some(bridging) = &mut driver.bridging {
+                bridging.end_round();
+            }
+            match drained {
+                Ok(read) => busy |= read,
+                Err(err) => return Err(err),
+            }
+            if std::mem::take(&mut first) {
+                replies_left = driver.replies.drain();
+            }
+            let mut egress = PoolEgress::new(&driver.pool, &driver.dev, driver.tx_empty());
+            deadline = driver.tcp.poll(&mut egress);
+            driver.announce();
+            busy |= driver.flush(&mut cx);
+            busy |= driver.blocked_frame.is_none()
+                && driver.tcp.has_blocked()
+                && driver.pool.free_count() > 0;
+            busy |= driver.tcp.has_dirty();
+        }
+        let now = driver.tcp.now();
+        driver.fragments.expire(now);
+        if now >= driver.next_sweep {
+            let now_i = i64::try_from(now).unwrap_or(i64::MAX);
+            driver.udp.sweep(now_i);
+            if let Some(bridging) = &mut driver.bridging {
+                let timeout = driver.options.udp_timeout.as_micros();
+                bridging.sweep(now, u64::try_from(timeout).unwrap_or(u64::MAX));
+            }
+            report(
+                &driver.pool.stats.udp_sessions,
+                &mut driver.udp_reported,
+                driver.udp.len(),
+            );
+            if let QueueRole::Multi { index, queues } = &driver.queue {
+                queues.retain(*index, |(local, remote)| driver.tcp.owns(*local, *remote));
+            }
+            driver.next_sweep = now + SWEEP_INTERVAL;
+        }
+        report(
+            &driver.pool.stats.tcp_active,
+            &mut driver.tcp_reported,
+            driver.tcp.len(),
+        );
+        driver.retire_rx();
+        busy |= replies_left || driver.replies.servable() || driver.tcp.has_dirty();
+        if busy
+            || event_waker
+                .signaled
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            continue;
+        }
+        if cancelled.as_mut().poll(&mut cx).is_ready() {
+            return Ok(());
+        }
+        let next = [
+            deadline,
+            driver.fragments.next_deadline(),
+            driver.blocked_frame.as_ref().map(|frame| frame.deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(driver.next_sweep, u64::min);
+        let wait_us = next.saturating_sub(driver.tcp.now());
+        if wait_us == 0 {
+            continue;
+        }
+        let timeout = Duration::from_micros(wait_us).max(Duration::from_millis(1));
+        if let Some(res) = driver.dev.wait_ready(&event_waker.event, Some(timeout)) {
+            res?;
+        }
+    }
+}
+
+#[cfg(not(all(windows, not(test))))]
 async fn drive<D: Device>(
     mut driver: Driver<D>,
     stop: CancellationToken,

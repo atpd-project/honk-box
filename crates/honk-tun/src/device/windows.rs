@@ -65,6 +65,44 @@ impl Device for TunDevice {
         self.inner.try_send_with(total, fill)
     }
 
+    fn try_recv_batch(
+        &self,
+        buf: &mut [u8],
+        stride: usize,
+        lens: &mut [usize],
+    ) -> Option<io::Result<usize>> {
+        if lens.is_empty() || stride == 0 {
+            return Some(Ok(0));
+        }
+        let mut count = 0usize;
+        for (slot, out_len) in buf.chunks_exact_mut(stride).zip(lens.iter_mut()) {
+            match self.inner.try_recv(slot) {
+                Ok(n) => {
+                    *out_len = n;
+                    count += 1;
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(err) => {
+                    return if count > 0 {
+                        Some(Ok(count))
+                    } else {
+                        Some(Err(err))
+                    };
+                }
+            }
+        }
+        Some(Ok(count))
+    }
+
+    fn wait_ready(
+        &self,
+        wake_event: &std::os::windows::io::OwnedHandle,
+        timeout: Option<std::time::Duration>,
+    ) -> Option<io::Result<()>> {
+        let DeviceIo::Tokio(device) = &self.inner;
+        Some(device.wait_readable_or_event(wake_event, timeout))
+    }
+
     fn poll_recv_batch(
         &self,
         cx: &mut Context<'_>,
