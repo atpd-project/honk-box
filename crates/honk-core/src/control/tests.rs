@@ -2137,10 +2137,11 @@ async fn tcp_dns_write_error_is_returned_without_tcp_fallthrough() -> anyhow::Re
         DnsResolver::new(&honk_config::dns::DnsConfig::default())?,
         udp_test_forwarder(),
     )?;
-    plane.dns_controller = production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    }));
+    plane.dns.dns_controller =
+        production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }));
     let handle = plane.spawn_handle();
     let retirement = support::TestRetirement::start(&handle);
     store_active_tcp_flow(&handle, original_dst, client_addr).await?;
@@ -3242,10 +3243,11 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
         udp_test_forwarder(),
     )
     .unwrap();
-    plane.dns_controller = production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
-        entered: entered.clone(),
-        release: release.clone(),
-    }));
+    plane.dns.dns_controller =
+        production_dns_controller_with_upstream(Arc::new(BlockingUpstream {
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
     let drain = Arc::new(DrainTracker::new());
     let client = addr("10.0.0.3:53000");
     let dst = addr("203.0.113.3:53");
@@ -3254,7 +3256,7 @@ async fn udp_dns_dispatch_registers_connection_guard_before_task_poll() {
         udp_pool: Arc::clone(&plane.udp_pool),
         stats: Arc::clone(&plane.core.stats),
         udp_concurrency_limit: Arc::clone(&plane.udp_concurrency_limit),
-        dns_controller: Arc::clone(&plane.dns_controller),
+        dns_controller: Arc::clone(&plane.dns.dns_controller),
         drain: Arc::clone(&drain),
         requires_dns_route_mark: false,
         handle: plane.spawn_handle(),

@@ -82,7 +82,7 @@ impl ControlPlane {
             &runtime_generation,
             &router,
             &group_manager,
-            self.dns_controller.cache().await,
+            self.dns.dns_controller.cache().await,
             &self.core.dns.socket_budget,
             hosts_snapshot,
             dns_policy,

@@ -453,7 +453,7 @@ impl ControlPlane {
         if owns_udp_routes {
             install_selector_warm_callback(
                 &new_gm,
-                &self.selector_warm_notify,
+                &self.warm.selector_warm_notify,
                 &self.core.alive_set,
             );
         }

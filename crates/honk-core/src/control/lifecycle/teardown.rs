@@ -166,9 +166,9 @@ impl ControlPlane {
                 self.core.stats.clear_warm(runtime.node.id, reason);
             }
         }
-        self.udp_warm_ids.lock().clear();
-        self.selector_warm_ids.lock().clear();
-        self.selector_bare_warm.lock().clear();
+        self.warm.udp_warm_ids.lock().clear();
+        self.warm.selector_warm_ids.lock().clear();
+        self.warm.selector_bare_warm.lock().clear();
         if let Some(retry) = self.network_refresh_retry.as_mut() {
             retry.abort();
             if let Err(join_error) = retry.await

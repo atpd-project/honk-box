@@ -307,7 +307,7 @@ impl ControlPlane {
         let prepared_catalog = native
             .as_ref()
             .map(|native| native.catalog.prepare(&new_config));
-        let current_dns_forwarder = self.dns_controller.forwarder();
+        let current_dns_forwarder = self.dns.dns_controller.forwarder();
         let current_dns_router = current_dns_forwarder.routing_snapshot();
         let box_rt = self.core.box_runtime();
         let box_reload_degraded = box_rt
@@ -630,7 +630,8 @@ impl ControlPlane {
             new_group_manager.group_can_compose_udp(name)
         });
         let generation = honk_dns::runtime::RuntimeGeneration::new(
-            self.dns_controller
+            self.dns
+                .dns_controller
                 .runtime_provider()
                 .current_generation()
                 .get()
@@ -648,7 +649,7 @@ impl ControlPlane {
             )
         });
         let old_projection_snapshot = {
-            let current = self.dns_controller.runtime_provider().current();
+            let current = self.dns.dns_controller.runtime_provider().current();
             Arc::clone(current.routing_projection())
         };
         let projection_snapshot = Arc::new(honk_dns::runtime::RoutingProjectionSnapshot::new(
@@ -765,7 +766,7 @@ impl ControlPlane {
                 None
             };
             let mut ebpf = self.datapath.ebpf.write().await;
-            let projection_publication = self.dns_controller.prepare_projection_publication();
+            let projection_publication = self.dns.dns_controller.prepare_projection_publication();
             let mut group_guard = self.core.state.group_manager.write();
             let mut outbound_guard = self.routing.outbound_id_map.write();
             let mut plan_guard = self.routing.active_routing_plan.write();
@@ -813,7 +814,7 @@ impl ControlPlane {
                             .iter()
                             .map(|(ip, bitmap)| (ip, &bitmap.bitmap)));
                 drop(old_projection);
-                let provider = self.dns_controller.runtime_provider();
+                let provider = self.dns.dns_controller.runtime_provider();
 
                 if let Err(error) = open_group_connectivity(ebpf.as_mut(), transition_group_count) {
                     let restore = publish_group_connectivity(ebpf.as_mut(), &old_connectivity);
@@ -899,7 +900,7 @@ impl ControlPlane {
                 );
                 install_selector_warm_callback(
                     &new_group_manager,
-                    &self.selector_warm_notify,
+                    &self.warm.selector_warm_notify,
                     &self.core.alive_set,
                 );
                 if let Some(db) = self.core.cache_db() {
@@ -932,7 +933,8 @@ impl ControlPlane {
                     hook(&new_group_manager);
                 }
                 publication.commit();
-                self.dns_controller
+                self.dns
+                    .dns_controller
                     .dns_service()
                     .reverse
                     .set_enabled(new_config.dns.reverse_mapping);

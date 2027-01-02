@@ -252,9 +252,9 @@ impl ControlPlane {
         let cfg = self.core.state.config.read().await.clone();
         let interval_secs = cfg.runtime().check_interval_secs;
         let check_timeout = Duration::from_secs(5);
-        let service = self.dns_controller.dns_service();
+        let service = self.dns.dns_controller.dns_service();
         let recovery_resolver = crate::engine::build::dns_resolve_hook(&service, false);
-        let controller = self.dns_controller.clone();
+        let controller = self.dns.dns_controller.clone();
         let resolver: honk_group::alive::ResolveHook = Arc::new(move |host: String, port: u16| {
             let controller = controller.clone();
             Box::pin(async move {
@@ -344,7 +344,7 @@ impl ControlPlane {
         let prepared = async {
             if let Some(bound) = epoch.listeners.dns.take() {
                 epoch.dns = Some(bound.spawn(
-                    self.dns_controller.clone(),
+                    self.dns.dns_controller.clone(),
                     self.concurrency_limit.clone(),
                     self.core.stats.clone(),
                     self.drain_tracker.clone(),
@@ -543,7 +543,7 @@ impl ControlPlane {
 
     pub(crate) async fn start_epoch_maintenance(&self, epoch: &mut RuntimeEpoch) {
         let registry = self.core.state.runtime_registry.clone();
-        let dns = self.dns_controller.runtime_provider();
+        let dns = self.dns.dns_controller.runtime_provider();
         let groups = self.core.state.group_manager.clone();
         let tasks = &mut epoch.maintenance.0;
         tasks.push(self.udp_pool.spawn_janitor());
@@ -1227,7 +1227,7 @@ async fn nested_exit_failures_and_selector_changes_republish_effective_slots() -
         Duration::from_millis(1),
     );
     slot(root, 2, 0, true).await?;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before = provider.current_generation();
     let mut successor = (**cp.core.state.config.read().await).clone();
     successor.groups_mut().nth(6).unwrap().name = "gated-successor".into();

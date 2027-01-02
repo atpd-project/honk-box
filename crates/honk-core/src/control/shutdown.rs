@@ -29,11 +29,11 @@ impl ControlPlane {
             Ok(())
         };
         info!("shutdown: stopping DNS controller");
-        self.dns_controller.shutdown(STAGE_TIMEOUT).await;
-        if let Some(mut audit) = self.dns_audit.take() {
+        self.dns.dns_controller.shutdown(STAGE_TIMEOUT).await;
+        if let Some(mut audit) = self.dns.dns_audit.take() {
             audit.shutdown().await;
         }
-        let dns_cache = self.dns_controller.cache().await;
+        let dns_cache = self.dns.dns_controller.cache().await;
         let persistence = dns_cache.lock().await.persistence();
         if let Some(persistence) = persistence {
             // The worker is a std thread that cannot be aborted, but the

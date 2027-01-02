@@ -36,3 +36,33 @@ pub(in crate::control) struct RoutingState {
     #[cfg(any(test, feature = "test_support"))]
     pub(in crate::control) publication_pause: parking_lot::Mutex<Option<PublicationPause>>,
 }
+
+/// DNS audit, control and resolution.
+pub(in crate::control) struct DnsState {
+    pub(in crate::control) dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
+    pub(in crate::control) dns_controller: Arc<crate::control::dns_control::DnsController>,
+    pub(in crate::control) dns_resolver: Arc<DnsResolver>,
+}
+
+/// Warm-up tasks and the sessions they keep.
+pub(in crate::control) struct WarmState {
+    /// Generation-owned UDP warm coordinator, joined before transport retirement.
+    pub(in crate::control) udp_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
+    /// UDP warm NodeIds survive task replacement so a reload can release
+    /// retention that disappeared from the replacement plan.
+    pub(in crate::control) udp_warm_ids:
+        Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
+    /// Generation-owned task that pins every Selector's configured leaf.
+    pub(in crate::control) selector_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
+    /// Choice changes wake reconciliation immediately; a short periodic pass
+    /// repairs sessions lost independently of group changes.
+    pub(in crate::control) selector_warm_notify: Arc<tokio::sync::Notify>,
+    /// Desired selector NodeIds survive task replacement across reloads so
+    /// reused runtimes can release choices that disappeared.
+    pub(in crate::control) selector_warm_ids:
+        Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
+    /// Bare-TCP pins are userspace-pool resources rather than NodeRuntime
+    /// state, so their addresses are tracked separately for exact cleanup.
+    pub(in crate::control) selector_bare_warm:
+        Arc<parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, String>>>,
+}

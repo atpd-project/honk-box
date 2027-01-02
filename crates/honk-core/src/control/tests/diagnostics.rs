@@ -159,7 +159,8 @@ async fn c14_reload_replaces_snapshot_at_commit() {
     let active = snapshot(&cp).await;
     assert_eq!(
         active.generation,
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get()

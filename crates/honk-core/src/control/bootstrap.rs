@@ -372,7 +372,11 @@ impl ControlPlane {
         let dns_resolver = Arc::new(DnsResolver::with_service(core.dns_service()));
         let cp = Self {
             core,
-            dns_audit: dns_audit_worker,
+            dns: DnsState {
+                dns_audit: dns_audit_worker,
+                dns_controller,
+                dns_resolver,
+            },
             log_files: LogFiles {
                 cli_override: None,
                 effective: effective_log_file,
@@ -389,8 +393,6 @@ impl ControlPlane {
                 #[cfg(feature = "ebpf")]
                 iface_watcher: None,
             },
-            dns_controller,
-            dns_resolver,
             drain_tracker: Arc::new(DrainTracker::new()),
             udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
                 resource_budget.udp_endpoints,
@@ -414,12 +416,14 @@ impl ControlPlane {
                 resource_budget.udp_slow_path,
             )),
             health_task: None,
-            udp_warm_task: tokio::sync::Mutex::new(None),
-            udp_warm_ids: Default::default(),
-            selector_warm_task: tokio::sync::Mutex::new(None),
-            selector_warm_notify: Arc::new(tokio::sync::Notify::new()),
-            selector_warm_ids: Default::default(),
-            selector_bare_warm: Default::default(),
+            warm: WarmState {
+                udp_warm_task: tokio::sync::Mutex::new(None),
+                udp_warm_ids: Default::default(),
+                selector_warm_task: tokio::sync::Mutex::new(None),
+                selector_warm_notify: Arc::new(tokio::sync::Notify::new()),
+                selector_warm_ids: Default::default(),
+                selector_bare_warm: Default::default(),
+            },
             mode_state_initialized: false,
             configuration: None,
             native_owner: None,
@@ -450,7 +454,7 @@ impl ControlPlane {
         );
         install_selector_warm_callback(
             &cp.core.state.group_manager.read(),
-            &cp.selector_warm_notify,
+            &cp.warm.selector_warm_notify,
             &cp.core.alive_set,
         );
         cp.install_node_death_callback();
@@ -510,7 +514,7 @@ impl ControlPlane {
             Some(Arc::clone(&native)),
         );
         let config = Arc::clone(&*self.core.state.config.read().await);
-        let provider = self.dns_controller.runtime_provider();
+        let provider = self.dns.dns_controller.runtime_provider();
         #[cfg(feature = "ebpf")]
         {
             let plan = Arc::clone(&self.routing.active_routing_plan.read().plan);
@@ -533,7 +537,8 @@ impl ControlPlane {
             .current()
             .bind_flow_catalog(native.catalog.snapshot());
         provider.enable_lifecycle();
-        self.dns_controller
+        self.dns
+            .dns_controller
             .dns_service()
             .attach_observer(Arc::downgrade(&native.dns));
         install_interrupt_callback(

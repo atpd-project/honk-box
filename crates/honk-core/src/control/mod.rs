@@ -190,12 +190,10 @@ impl Drop for PublicationPause {
 #[cfg(all(unix, feature = "ebpf"))]
 pub struct ControlPlane {
     pub(crate) core: Arc<crate::engine::EngineCore>,
-    dns_audit: Option<honk_dns::audit::DnsAuditWorker>,
+    dns: DnsState,
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
     datapath: DatapathState,
-    dns_controller: Arc<crate::control::dns_control::DnsController>,
-    dns_resolver: Arc<DnsResolver>,
     drain_tracker: Arc<DrainTracker>,
     udp_pool: Arc<UdpEndpointPool>,
     sniffer_pool: Arc<PacketSnifferPool>,
@@ -216,22 +214,7 @@ pub struct ControlPlane {
     /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
     udp_concurrency_limit: Arc<tokio::sync::Semaphore>,
     health_task: Option<tokio::task::JoinHandle<()>>,
-    /// Generation-owned UDP warm coordinator, joined before transport retirement.
-    udp_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
-    /// UDP warm NodeIds survive task replacement so a reload can release
-    /// retention that disappeared from the replacement plan.
-    udp_warm_ids: Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
-    /// Generation-owned task that pins every Selector's configured leaf.
-    selector_warm_task: tokio::sync::Mutex<Option<reload::WarmTask>>,
-    /// Choice changes wake reconciliation immediately; a short periodic pass
-    /// repairs sessions lost independently of group changes.
-    selector_warm_notify: Arc<tokio::sync::Notify>,
-    /// Desired selector NodeIds survive task replacement across reloads so
-    /// reused runtimes can release choices that disappeared.
-    selector_warm_ids: Arc<parking_lot::Mutex<std::collections::HashSet<uuid::Uuid>>>,
-    /// Bare-TCP pins are userspace-pool resources rather than NodeRuntime
-    /// state, so their addresses are tracked separately for exact cleanup.
-    selector_bare_warm: Arc<parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, String>>>,
+    warm: WarmState,
     /// Whether `set_mode_state` has installed the startup mode snapshot.
     mode_state_initialized: bool,
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
@@ -447,7 +430,7 @@ impl ControlPlane {
     }
 
     pub fn dns_service(&self) -> honk_dns::DnsService {
-        self.dns_controller.dns_service()
+        self.dns.dns_controller.dns_service()
     }
 
     pub fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
@@ -474,7 +457,7 @@ impl ControlPlane {
 
     #[cfg(any(test, feature = "test_support"))]
     pub async fn lock_udp_warm_task_for_test(&self) -> impl Drop + '_ {
-        self.udp_warm_task.lock().await
+        self.warm.udp_warm_task.lock().await
     }
 
     #[cfg(any(test, feature = "test_support"))]
@@ -540,7 +523,8 @@ impl ControlPlane {
     #[cfg(feature = "reload_bench_counters")]
     #[doc(hidden)]
     pub fn reload_benchmark_dns_generation(&self) -> u64 {
-        self.dns_controller
+        self.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get()

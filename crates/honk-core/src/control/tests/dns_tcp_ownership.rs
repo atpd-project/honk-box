@@ -141,7 +141,8 @@ where
         udp_test_forwarder(),
     )?;
     let queries = Arc::new(AtomicUsize::new(0));
-    plane.dns_controller = production_dns_controller(Arc::clone(&queries), dns_response_payload());
+    plane.dns.dns_controller =
+        production_dns_controller(Arc::clone(&queries), dns_response_payload());
     Ok((plane, queries))
 }
 

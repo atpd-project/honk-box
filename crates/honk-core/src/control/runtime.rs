@@ -556,7 +556,8 @@ impl ControlPlane {
                             Some(spawn_network_refresh_retry(self.command_sender()));
                     }
                 }
-                self.dns_controller
+                self.dns
+                    .dns_controller
                     .runtime_provider()
                     .current()
                     .invalidate_upstream_addrs();
@@ -686,7 +687,7 @@ impl ControlPlane {
             router: self.core.state.router.clone(),
             proxy_registry: self.core.proxy_registry.clone(),
             runtime_registry: self.core.state.runtime_registry.clone(),
-            dns_resolver: Arc::clone(&self.dns_resolver),
+            dns_resolver: Arc::clone(&self.dns.dns_resolver),
             group_manager: self.core.state.group_manager.clone(),
             stats: self.core.stats.clone(),
             ebpf: self.datapath.ebpf.clone(),
@@ -697,7 +698,7 @@ impl ControlPlane {
             pending_udp_verdicts: self.datapath.pending_udp_verdicts.clone(),
             tcp_sniff_neg_cache: self.tcp_sniff_neg_cache.clone(),
             sniffer_pool: self.sniffer_pool.clone(),
-            dns_controller: self.dns_controller.clone(),
+            dns_controller: self.dns.dns_controller.clone(),
             alive_set: self.core.alive_set.clone(),
             connection_pool: self.core.connection_pool.clone(),
             connection_tracker: self.core.connection_tracker.clone(),
@@ -877,6 +878,7 @@ mod tests {
         .unwrap();
         let invalidations = Arc::new(AtomicUsize::new(0));
         plane
+            .dns
             .dns_controller
             .runtime_provider()
             .publish(DnsRuntime::new(DnsRuntimeParts {
@@ -900,6 +902,10 @@ mod tests {
                 .await
         );
         assert_eq!(invalidations.load(Ordering::SeqCst), 1);
-        plane.dns_controller.shutdown(Duration::from_secs(2)).await;
+        plane
+            .dns
+            .dns_controller
+            .shutdown(Duration::from_secs(2))
+            .await;
     }
 }

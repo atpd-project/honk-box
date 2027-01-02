@@ -1529,7 +1529,8 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let derived = snapshot_sources().unwrap();
     assert_eq!(derived.0, accepted.0);
     assert!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get()
@@ -1733,7 +1734,7 @@ async fn reload_publishes_score_authority_before_dns_snapshot_is_reachable() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let old_manager = cp.core.state.group_manager.read().clone();
     let observed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1805,7 +1806,7 @@ async fn failed_reload_keeps_old_score_authority() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let before_manager = cp.core.state.group_manager.read().clone();
     let mut invalid = score_reload_config(first_revision + 1);
@@ -1866,7 +1867,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         .await
         .accepted()
     );
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_dns = provider.current_generation();
     let before_manager = cp.core.state.group_manager.read().clone();
     {
@@ -1947,7 +1948,11 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
             .await
             .accepted()
     );
-    let before_generation = cp.dns_controller.runtime_provider().current_generation();
+    let before_generation = cp
+        .dns
+        .dns_controller
+        .runtime_provider()
+        .current_generation();
     let mut config = score_reload_config(2);
     config.runtime_mut().udp_warm_node_count = 1;
     let node = config.nodes_mut().next().unwrap();
@@ -2089,7 +2094,7 @@ async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
 #[tokio::test]
 async fn empty_subscription_merge_does_not_publish_runtime() {
     let cp = test_cp().await;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let before_generation = provider.current_generation();
     let before_retired = provider.retired_count();
 
@@ -2598,7 +2603,7 @@ async fn valid_reload_commits() {
     let expected_tolerance = Config::default().runtime().check_tolerance_ms + 1;
     let cp = test_cp().await;
     let before_routing_generation = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
-    let before_runtime = cp.dns_controller.runtime_provider().current();
+    let before_runtime = cp.dns.dns_controller.runtime_provider().current();
     let cache = before_runtime.cache();
     let before_forwarder = Arc::clone(before_runtime.forwarder());
     let before_dns_router = before_forwarder.routing_snapshot();
@@ -2623,7 +2628,7 @@ async fn valid_reload_commits() {
         cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
         before_routing_generation,
     );
-    let after_runtime = cp.dns_controller.runtime_provider().current();
+    let after_runtime = cp.dns.dns_controller.runtime_provider().current();
     let after_forwarder = Arc::clone(after_runtime.forwarder());
     assert!(Arc::ptr_eq(&after_runtime.cache(), &cache));
     assert_eq!(after_runtime.routing_projection().generation(), 1);
@@ -2648,12 +2653,13 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     );
     let config = cp.config_handle().read().await.as_ref().clone();
     let dns_generation = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
         .get();
     let routing_generation = cp.datapath.ebpf.read().await.active_routing_slot().unwrap();
-    let forwarder = cp.dns_controller.forwarder();
+    let forwarder = cp.dns.dns_controller.forwarder();
     let cache = forwarder.cache();
     let group_manager = cp.core.state.group_manager.read().clone();
     let runtime_registry = cp.core.state.runtime_registry.read().clone();
@@ -2674,7 +2680,8 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
     );
 
     assert_eq!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get(),
@@ -2692,8 +2699,11 @@ async fn identical_effective_reload_retains_runtime_identity_and_writes_nothing(
             .datapath_flags_write_log()
             .is_empty()
     );
-    assert!(Arc::ptr_eq(&cp.dns_controller.forwarder(), &forwarder));
-    assert!(Arc::ptr_eq(&cp.dns_controller.forwarder().cache(), &cache));
+    assert!(Arc::ptr_eq(&cp.dns.dns_controller.forwarder(), &forwarder));
+    assert!(Arc::ptr_eq(
+        &cp.dns.dns_controller.forwarder().cache(),
+        &cache
+    ));
     assert!(Arc::ptr_eq(
         &cp.core.state.group_manager.read(),
         &group_manager
@@ -2754,6 +2764,7 @@ async fn accepted_noop_activation_clears_automatic_pins_and_keeps_selector_choic
     assert!(manager.has_override("auto", SelectionNetwork::Tcp));
 
     let generation = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
@@ -2885,6 +2896,7 @@ async fn reload_preserves_group_identity_by_name_not_position() {
             }
         }
         let generation = cp
+            .dns
             .dns_controller
             .runtime_provider()
             .current_generation()
@@ -3069,7 +3081,7 @@ async fn native_dns_selection_keeps_catalog_ownership_across_reload_and_rejectio
     )
     .await;
     let native = &*obs;
-    let provider = cp.dns_controller.runtime_provider();
+    let provider = cp.dns.dns_controller.runtime_provider();
     let old_lease = provider.try_acquire().unwrap();
     let old_manager = cp.core.state.group_manager.read().clone();
     let old_id = native.catalog.snapshot().groups["catalog-root"].clone();
@@ -3347,6 +3359,7 @@ async fn identical_subscription_merge_skips_runtime_generation() {
             .accepted()
     );
     let before = cp
+        .dns
         .dns_controller
         .runtime_provider()
         .current_generation()
@@ -3359,7 +3372,8 @@ async fn identical_subscription_merge_skips_runtime_generation() {
         .await;
 
     assert_eq!(
-        cp.dns_controller
+        cp.dns
+            .dns_controller
             .runtime_provider()
             .current_generation()
             .get(),
@@ -3382,7 +3396,7 @@ async fn changed_hosts_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let first_forwarder = cp.dns_controller.forwarder();
+    let first_forwarder = cp.dns.dns_controller.forwarder();
     let first = first_forwarder.hosts_snapshot();
     let first_hosts = first.hosts().unwrap();
     let first_policy = first_forwarder.policy_id().unwrap();
@@ -3394,7 +3408,7 @@ async fn changed_hosts_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let second_forwarder = cp.dns_controller.forwarder();
+    let second_forwarder = cp.dns.dns_controller.forwarder();
     let second = second_forwarder.hosts_snapshot();
 
     assert_ne!(first.fingerprint(), second.fingerprint());
@@ -3423,7 +3437,7 @@ async fn changed_hosts_server_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    let first = cp.dns_controller.forwarder().policy_id().unwrap();
+    let first = cp.dns.dns_controller.forwarder().policy_id().unwrap();
 
     std::fs::write(&path, "192.0.2.2 reload.invalid\n").unwrap();
     assert!(
@@ -3431,7 +3445,10 @@ async fn changed_hosts_server_file_rebuilds_reload_snapshot() {
             .await
             .accepted()
     );
-    assert_ne!(first, cp.dns_controller.forwarder().policy_id().unwrap());
+    assert_ne!(
+        first,
+        cp.dns.dns_controller.forwarder().policy_id().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -3457,7 +3474,7 @@ async fn client_subnet_reload_injects_upstream_query() {
         Some("198.51.100.0/24".parse().unwrap())
     );
     let expected_policy = honk_dns::policy::PolicyId::from_config(&config.dns).unwrap();
-    let runtime = cp.dns_controller.runtime_provider().current();
+    let runtime = cp.dns.dns_controller.runtime_provider().current();
     assert_eq!(
         runtime
             .forwarder()
@@ -3631,7 +3648,7 @@ async fn default_udp_warm_is_disabled_without_a_task_or_metrics() {
     cp.start_udp_warm_coordinator(generation).await;
 
     assert!(
-        cp.udp_warm_task.lock().await.is_none(),
+        cp.warm.udp_warm_task.lock().await.is_none(),
         "the default zero count must not spawn udp_warm_task"
     );
     let snapshot = cp.core.stats.udp_snapshot();
@@ -3754,7 +3771,7 @@ async fn selector_choice_switch_replaces_bare_tcp_pin_immediately() {
     *cp.core.state.config.write().await = Arc::new(config);
     *cp.core.state.group_manager.write() = Arc::clone(&manager);
     *cp.core.state.runtime_registry.write() = Arc::clone(&generation);
-    install_selector_warm_callback(&manager, &cp.selector_warm_notify, &cp.core.alive_set);
+    install_selector_warm_callback(&manager, &cp.warm.selector_warm_notify, &cp.core.alive_set);
 
     cp.start_selector_warm_coordinator(Arc::clone(&generation))
         .await;
@@ -3821,8 +3838,8 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
         group_manager: cp.core.state.group_manager.clone(),
         connection_pool: cp.core.connection_pool.clone(),
         stats: cp.core.stats.clone(),
-        selected_ids: cp.selector_warm_ids.clone(),
-        bare_warm: cp.selector_bare_warm.clone(),
+        selected_ids: cp.warm.selector_warm_ids.clone(),
+        bare_warm: cp.warm.selector_bare_warm.clone(),
     };
 
     warm_selector_candidate(node.clone(), resources.clone(), Duration::from_secs(1)).await;
@@ -3831,7 +3848,10 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
         .expect("initial selector must preconnect")
         .unwrap();
     assert!(cp.core.connection_pool.has_live_bare_entry(&old_addr));
-    assert_eq!(cp.selector_bare_warm.lock().get(&node.id), Some(&old_addr));
+    assert_eq!(
+        cp.warm.selector_bare_warm.lock().get(&node.id),
+        Some(&old_addr)
+    );
 
     let unavailable = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let unavailable_socket = unavailable.local_addr().unwrap();
@@ -3843,7 +3863,7 @@ async fn changed_selector_bare_endpoint_is_purged_before_failed_replacement() {
     warm_selector_candidate(moved, resources, Duration::from_millis(100)).await;
 
     assert!(!cp.core.connection_pool.has_live_bare_entry(&old_addr));
-    assert!(!cp.selector_bare_warm.lock().contains_key(&node.id));
+    assert!(!cp.warm.selector_bare_warm.lock().contains_key(&node.id));
     assert_eq!(
         cp.core
             .stats
@@ -4620,11 +4640,11 @@ async fn stopping_warm_coordinators_does_not_wait_for_retention_cleanup() {
             honk_outbound::proxy::WarmOutcome::Ready
         ));
         if selector {
-            cp.selector_warm_ids.lock().insert(node.id);
+            cp.warm.selector_warm_ids.lock().insert(node.id);
             cp.start_selector_warm_coordinator(Arc::clone(&generation))
                 .await;
         } else {
-            cp.udp_warm_ids.lock().insert(node.id);
+            cp.warm.udp_warm_ids.lock().insert(node.id);
             cp.start_udp_warm_coordinator(Arc::clone(&generation)).await;
         }
         let started = tokio::time::timeout(Duration::from_secs(1), gate.started.notified()).await;
@@ -5729,7 +5749,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         config.ensure_builtin_nodes();
         let cp = control_plane(config.clone());
         let published = Arc::clone(&cp.core.state.group_manager.read());
-        let dns = cp.dns_controller.runtime_provider().current();
+        let dns = cp.dns.dns_controller.runtime_provider().current();
         published
             .set_selector_choice("root", "b", SelectorNetworks::Both)
             .unwrap();
@@ -5743,7 +5763,7 @@ async fn manager_only_reload_rejects_adding_retaining_and_removing_an_exit() {
         assert!(Arc::ptr_eq(&current, &published));
         assert!(Arc::ptr_eq(
             &dns,
-            &cp.dns_controller.runtime_provider().current()
+            &cp.dns.dns_controller.runtime_provider().current()
         ));
         assert_eq!(
             current

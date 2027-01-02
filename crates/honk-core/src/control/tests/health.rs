@@ -1143,7 +1143,7 @@ async fn control_plane_idle_probe_lifecycle_startup_restore_reload_and_timeout_h
     // pauses right after publication locks drop, before warm coordinators run.
     let plane = Arc::new(plane);
     let next = build_config(&[&n_sel1], &[&n_auto1, &n_new], Some(0));
-    let warm_guard = plane.udp_warm_task.lock().await;
+    let warm_guard = plane.warm.udp_warm_task.lock().await;
     let generation = plane.core.state.runtime_registry.read().generation();
     let reload_plane = Arc::clone(&plane);
     let reload = tokio::spawn(async move {
