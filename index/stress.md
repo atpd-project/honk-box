@@ -1,6 +1,6 @@
 # Linux 20G Stress Compare (`stress-compare.yml`)
 
-- **Runs**: `149` (valid: `116`)
+- **Runs**: `150` (valid: `117`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
@@ -150,6 +150,7 @@
 | 2026-12-09 | [`47931987481`](../runs/47931987481/summary.md) | `73bd3d6a` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-09 | [`47923391311`](../runs/47923391311/summary.md) | `73bd3d6a` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-0a65327` | aws / 7.0.0-1018-aws | yes |
 | 2026-12-09 | [`47845111369`](../runs/47845111369/summary.md) | `73bd3d6a` | 29.79 MiB | sing-box: `sing-box version testing-ebpf-fe3c755` | azure / 7.0.0-1020-azure | yes |
+| - | [`52956363532`](../runs/52956363532/summary.md) | `-` | 45.2 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | - | [`52917205093`](../runs/52917205093/summary.md) | `-` | 45.22 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | - | [`52905739126`](../runs/52905739126/summary.md) | `-` | 46.65 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |
 | - | [`52894767104`](../runs/52894767104/summary.md) | `-` | 46.64 MiB | sing-box: `sing-box version testing-ebpf-feea104`; concord: `main-0b9ec3d` | aws / 7.0.0-1018-aws | yes |

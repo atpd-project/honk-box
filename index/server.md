@@ -1,6 +1,6 @@
 # Linux Server Protocol Bench (`bench-server.yml`)
 
-- **Runs**: `225` (valid: `225`)
+- **Runs**: `226` (valid: `226`)
 - Back to [README.md](../README.md) | [`index.json`](../index.json)
 
 | Date | Run | Commit | Honk | Competitors | Runner / Kernel | Valid |
@@ -229,4 +229,5 @@
 | 2026-12-13 | [`server-49109055971`](../runs/server-49109055971/summary.md) | `720d485b` | - | - | linux | yes |
 | 2026-12-13 | [`server-49105067442`](../runs/server-49105067442/summary.md) | `097570bd` | - | - | linux | yes |
 | 2026-12-13 | [`server-49104428505`](../runs/server-49104428505/summary.md) | `85f005d5` | - | - | linux | yes |
+| - | [`server-52951134483`](../runs/server-52951134483/summary.md) | `-` | - | - | linux | yes |
 | - | [`server-52873171305`](../runs/server-52873171305/summary.md) | `-` | - | - | linux | yes |

@@ -1,14 +1,29 @@
 {
   "schema_version": 1,
-  "total_runs": 606,
+  "total_runs": 609,
   "counts_by_suite": {
-    "stress": 149,
-    "server": 225,
-    "windows": 224,
+    "stress": 150,
+    "server": 226,
+    "windows": 225,
     "android": 7,
     "nfqueue": 1
   },
   "runs": [
+    {
+      "suite": "windows",
+      "run_id": "windows-53256947175",
+      "path": "runs/windows-53256947175",
+      "date": "2027-01-02",
+      "commit": "cbb84952",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "",
+      "kernel": "",
+      "valid": false,
+      "note": "missing report.json",
+      "summary_path": "",
+      "report_path": ""
+    },
     {
       "suite": "windows",
       "run_id": "windows-52951134483",
@@ -9706,6 +9721,39 @@
       "note": "",
       "summary_path": "runs/47845111369/summary.md",
       "report_path": "runs/47845111369/stress-report.json"
+    },
+    {
+      "suite": "stress",
+      "run_id": "52956363532",
+      "path": "runs/52956363532",
+      "date": "",
+      "commit": "",
+      "honk_version": "45.2 MiB",
+      "competitors": {
+        "sing-box": "sing-box version testing-ebpf-feea104",
+        "concord": "main-0b9ec3d"
+      },
+      "runner": "aws",
+      "kernel": "7.0.0-1018-aws",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/52956363532/summary.md",
+      "report_path": "runs/52956363532/stress-report.json"
+    },
+    {
+      "suite": "server",
+      "run_id": "server-52951134483",
+      "path": "runs/server-52951134483",
+      "date": "",
+      "commit": "",
+      "honk_version": "",
+      "competitors": {},
+      "runner": "linux",
+      "kernel": "",
+      "valid": true,
+      "note": "",
+      "summary_path": "runs/server-52951134483/summary.md",
+      "report_path": "runs/server-52951134483/report.json"
     },
     {
       "suite": "stress",
