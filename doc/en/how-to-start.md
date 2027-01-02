@@ -510,7 +510,7 @@ The backup does not restore `/usr/bin/honk-box` or kernel modules. Install those
 
 ## Run with Docker
 
-The repository `Dockerfile` repackages a published Linux musl release archive (`honk-box-linux-<arch>-musl.tar.gz` from [Releases](https://github.com/atpd-project/honk-box/releases)) together with the GeoIP and Geosite files pinned by the repository, checking every download against its SHA-256 checksum. The Compose file tags the locally built image `ghcr.io/atpd-project/honk-box:<version without v>`.
+The repository `Dockerfile` repackages a published Linux musl release archive (`honk-box-linux-<arch>-musl.tar.gz` from [Releases](https://github.com/atpd-project/honk-box/releases)) after checking it against the release's `SHA256SUMS`. It contains no domain or IP lists; declare those as rule-sets. The Compose file tags the locally built image `ghcr.io/atpd-project/honk-box:<version without v>`.
 
 The container runs privileged in the host's network and PID namespaces. It needs that access because honk loads and attaches eBPF programs, creates `dae0` and the `daens` namespace, changes sysctls, and pins maps on the host's bpffs. It therefore changes the host exactly as a native installation does and provides no isolation. The host must meet the [kernel requirements](#linux-kernel-requirements), including Linux 6.12+ and a mounted bpffs.
 

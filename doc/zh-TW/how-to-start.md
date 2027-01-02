@@ -510,7 +510,7 @@ sysupgrade -l
 
 ## 使用 Docker 執行
 
-儲存庫的 `Dockerfile` 把已發行的 Linux musl 歸檔（[Releases](https://github.com/atpd-project/honk-box/releases) 中的 `honk-box-linux-<arch>-musl.tar.gz`）和儲存庫固定版本的 GeoIP、Geosite 檔案一起打包成映像，每個下載檔案都做 SHA-256 驗證。Compose 檔案把本機建置的映像標記為 `ghcr.io/atpd-project/honk-box:<去掉 v 的版本號>`。
+儲存庫的 `Dockerfile` 把已發行的 Linux musl 歸檔（[Releases](https://github.com/atpd-project/honk-box/releases) 中的 `honk-box-linux-<arch>-musl.tar.gz`）打包成映像，並用該版本的 `SHA256SUMS` 驗證。映像不含網域或 IP 清單，請用規則集宣告。Compose 檔案把本機建置的映像標記為 `ghcr.io/atpd-project/honk-box:<去掉 v 的版本號>`。
 
 honk 要載入並掛接 eBPF 程式、建立 `dae0` 和 `daens` 命名空間、修改 sysctl，還要在主機的 bpffs 上固定 map，所以容器以特權模式執行，並共用主機的網路和 PID 命名空間。它對主機的改動和直接安裝一樣，沒有任何隔離。主機必須符合[核心要求](#linux-核心要求)，包括 Linux 6.12+ 和已掛載的 bpffs。
 
