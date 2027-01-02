@@ -1,7 +1,0 @@
-Changed
-
-- Retired the separate Windows server release package `honk-box-server-windows-x86_64.zip` (`honk-server.exe`). Windows now ships a single unified `honk-box-windows-x86_64.zip` (`honk-box.exe`) built with the 9-feature superset (`clash_api,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme`), embedded `wintun.dll` and WinDivert, and no eBPF.
-- Updated Windows `BUILD_INFO` in `.github/workflows/build.yml` to include `profile=release-perf` alongside `source_commit`, `target`, `wintun_version`, `windivert_version`, and `features`.
-- Upgrade path: repoint Windows services, scheduled tasks, shortcuts, and scripts from `honk-server.exe` to `honk-box.exe` with the same config JSON. In file mode on Windows, keep an explicit `-c`/`--config` or `-C`/`--config-directory` (there is no `%ProgramData%\honk\config.json` default, and `-D`/`--directory` alone is rejected). With `--store db`, pass a single explicit `-c`/`--config <file>` (`-C`, `-D` alone, and `stdin` are rejected).
-- Rollback path: reinstall the previous release's `honk-box-server-windows-x86_64.zip` (`honk-server.exe`) and repoint service/script paths back to it; config JSON remains compatible.
-- Documented Windows single-package artifacts, explicit config source rules, and removed stale `core`-feature references across `README.md`, `README.zh.md`, `doc/en/`, `doc/zh/`, `doc/zh-TW/`, and `.agents/rules/release.md`.

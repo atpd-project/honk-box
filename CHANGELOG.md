@@ -6,6 +6,192 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 Entries live in [changes/](changes/) until release.
 
+## [0.1.0-beta.22] - 2027-01-02
+
+### Before you upgrade
+
+Read the [migration page](https://github.com/atpd-project/honk-box/blob/v0.1.0-beta.22/doc/migration/en/v0.1.0-beta.22.md) ([中文](https://github.com/atpd-project/honk-box/blob/v0.1.0-beta.22/doc/migration/zh/v0.1.0-beta.22.md)) and run the new version's `honk-box check` on your configuration first.
+
+- **The Clash API is gone.** honk does not start with a configuration that sets any other option than `default_mode` and `mode_list` under `experimental.clash_api`. Use `experimental.native_api`. zashboard v3.30.0 or later works with it as a backend of type `dae`; dashboards that know only the Clash API stop working.
+- **There is one package per platform.** The `honk-box-server` packages are gone. On Debian and Ubuntu, run `sudo systemctl enable --now honk-box` once after upgrading from `honk-box-server`. On Windows, point services and scripts from `honk-server.exe` to `honk-box.exe`.
+
+### Changed
+
+- Replanned `honk-box` Cargo features around an adaptive single binary where client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
+- Defined the user-facing Cargo features (`acme`, `cloudflared`, `ebpf`, `grpc`, `jemalloc`, `mcp`, `naive_outbound`, `quic`, `reality`, `tailscale`, `tsubasa`, `sing_api`, `wireguard`).
+- Switched `honk-box` to opt-in defaults (`default = []`, aligned with sing-box, #363): `jemalloc` and all optional capabilities are explicitly listed per platform in release recipes (including `grpc` and the Windows server recipe), and a bare `cargo build` compiles only the adaptive light-protocol client+server.
+- Deleted `native_api` as a Cargo feature (now always on in `honk-box` / `honk-core`; listener remains off until `experimental.native_api.enabled` is set).
+- Deleted `server_inbounds`, `server`, `userspace`, `rprx`, and `dns_syslog` (now always on; remove them from `--features`).
+- Deleted `native_api_ebpf` (use `--features ebpf`).
+- Dropped the `with_*` feature prefix with no aliases.
+- Updated feature gating and fail-closed behavior (#363): `mcp` gates both stdio and HTTP `POST /mcp`; `acme` fails closed when disabled; `quic` gates Hysteria2/TUIC inbound+outbound, DoQ/DoH3, and TrustTunnel/XHTTP H3 inbounds; `grpc` gates both outbound and inbound gRPC with no lite fallback; `reality` is cfg-only while BoringSSL uTLS fingerprints remain always available; `wireguard` gates both WireGuard and MASQUE outbound/endpoint; `jemalloc` is Unix-only (compile-time error on non-Unix); `v2ray_api` is decoupled from `clash_api` in both userspace and Unix eBPF gateway.
+- Narrowed `naive_outbound` to gate only the outbound client (naive inbound is always on).
+- Restricted `ebpf` to Linux/Android (explicitly enabling it on macOS/Windows produces a compile-time error).
+- Unified `FlowRouter` pre-resolved stale-generation upgrades, UDP pre-establishment member failover, and unconnected direct UDP multi-address/multi-target handling.
+- Shared 1–10s `connect_timeout_ms` clamping across gateway and userspace engines.
+- The release packages for Linux, Windows and Android now have the same features, apart from what a platform cannot have. `mcp` is included in all of them.
+- Memory telemetry in the native API reads its procfs and cgroup files in one blocking task instead of up to eight at once.
+- Switched shipped Linux (`x86_64`/`aarch64` musl tarballs and `.deb`) and Windows (`x86_64` zip) release builds in `.github/workflows/build.yml` from `release-perf` back to the compact `release` profile (`opt-level = "z"` globally while optimizing `honk-box` for `-O3` Fat LTO plus crypto/QUIC/`honk-netstack`, protocol/transport/inbound/outbound/tun/core, and `tokio`/`tokio-util`/`futures-util`/`mio`/`bytes`/`socket2`/`boring`/`tokio-boring` at `opt-level = 3`, with `honk-dns`/`honk-router`/`honk-group` at `opt-level = 2`), and added `[profile.release-android]` (wired via `HONK_ANDROID_PROFILE=release-android`) preserving the exact pre-#394 Android optimization table so Android arm64 keeps its compact binary size (#394).
+- Switch AnyTLS client `session_demux` to a single zero-copy 512 KiB `BytesMut` slab (matching `honk-inbound`) and make `TcpInbound` retention tracking lock-free (`AtomicUsize` + `AtomicU64`).
+- Eliminate per-connection heap allocations, empty `ReverseMapping` mutex/clock overhead, non-Global mode node scans, and redundant outer `tokio::time::timeout` registration on the direct IP `FlowRouter` hot path.
+- Cached a pre-built immutable `Arc<FlowSnapshot>` on `EngineStateHandles` (refreshed atomically on `publish_sync_view`, `set_os_resolver`, `set_outbound_override`, `set_native`, and epoch-validated against `ModeState` and `Observation` catalog updates) and made `FlowStateSource::snapshot()` synchronous, eliminating `#[async_trait]` `Box<dyn Future>` heap allocations and the 11-lock fanout on every snapshot read (#394).
+- Reused a single `Arc<FlowSnapshot>` across `FlowRouter` connection setup (`prepare_with` → `sniff_plan_with` → `tcp_flow`/`udp_flow`/`bridge_flow` → `decide_flow_with`), added an atomic `is_current` fast path to `upgrade_stale`, and wired `handle_dns` directly to `FlowStateSource::dns_handles()` to bypass `FlowSnapshot` on every DNS query (#394).
+- Replaced `watch::Receiver<bool>` in `honk-inbound::InboundShutdown` with a lock-free `AtomicBool` + `tokio::sync::Notify` signal and pinned `shutdown.wait()` outside hot TCP accept and per-packet UDP loops (`tproxy`, `redirect`, `direct`, `ss`, `ss2022`, `snell`, `vless`, `hysteria2`, `tuic`) with `biased;` `tokio::select!`, eliminating per-packet/per-accept `watch` `RwLock` contention, `Notify` waiter register/unlink churn, and select RNG overhead.
+- Unified `honk-native-api` and embedded 43-tool MCP across Linux and Windows onto a single shared `EngineCore` control plane (`DatapathCapability` abstraction, userspace TCP/UDP/DNS flow observation, cross-platform `ControlMutationCommand::SelectGroup`, shared `EventHub`/`Observation` injection).
+- honk refuses `--mock-ebpf` together with `-b`/`--bpf-object` or `--bpf-pin-root`, and refuses all three options on Windows.
+- Replaced the standalone Windows CLI `--tun` bridge in `crates/honk-box/src/tun.rs` with pure synthesis into `InboundConfig::Tun` via `crates/honk-config/src/inbound/cli_tun.rs` (`synthesize_cli_tun`, `effective_tun_excluded_ifaces`, `CliTunOptions`, `CLI_TUN_TAG = "honk-cli-tun"`), applied uniformly across startup, reload, and validation entrypoints.
+- Synthesized `--tun` defaults to `interface_name = "honk"`, `address = ["198.18.0.1/24"]`, `mtu = 9000`, `auto_route = strict_route = --auto-route`, reusing a single compatible explicit TUN with its original tag and rejecting zero/multiple matches or tag collisions before device/route setup; `--tun-dns` remains resolver-only.
+- Moved `--tun --auto-route` bypass server IP collection to a startup-only snapshot (`collect_bypass_server_ips` -> `honk_inbound::tun::set_startup_bypass_ips`), excluded from `S`, `E`, config hash, and `restart_required_fields`.
+- Unified `DaemonCli` flags across platforms/builds and implemented the 9-row post-load, post-synthesis backend selection matrix (`launch::decide_backend` and inline `runtime/gateway.rs`), with explicit `--outbound` rejection on eBPF inbounds and lazy `bpf_pin_root_or_default()`.
+- Added portable `--store db` support to `UnifiedNativeApiComponent` via `PortableDbStartup`, acquiring exclusive `data_dir` lock (`lock_data_dir`) before `open_db` (and `instance_lock(false)` before BTF/netns/device setup for real eBPF).
+- Retired the separate Windows server release package `honk-box-server-windows-x86_64.zip` (`honk-server.exe`). Windows now ships a single unified `honk-box-windows-x86_64.zip` (`honk-box.exe`) built with the same features as the other packages, embedded `wintun.dll` and WinDivert, and no eBPF.
+- Upgrade path: repoint Windows services, scheduled tasks, shortcuts, and scripts from `honk-server.exe` to `honk-box.exe` with the same config JSON. In file mode on Windows, keep an explicit `-c`/`--config` or `-C`/`--config-directory` (there is no `%ProgramData%\honk\config.json` default, and `-D`/`--directory` alone is rejected). With `--store db`, pass a single explicit `-c`/`--config <file>` (`-C`, `-D` alone, and `stdin` are rejected).
+- Rollback path: reinstall the previous release's `honk-box-server-windows-x86_64.zip` (`honk-server.exe`) and repoint service/script paths back to it; config JSON remains compatible.
+- Unified userspace and Unix eBPF gateway engines onto a single cross-platform `EngineCore` and two-phase `Reloadable` `BoxRuntime`, with overlap-safe listener and endpoint port handover, bounded `AddrInUse` retries, and `CommittedDegraded` reporting.
+- Added cross-platform `honk_platform::secure_fs` (Windows protected SID DACLs, reparse-point rejection, high-offset sentinel file locks, and atomic file replacement) so `StateDb` persistence and `SubscriptionSupervisor` work across Unix and Windows, while making `honk_core::observe` portable and isolating kernel trace dictionaries under `native_api_ebpf`.
+- Enabled routing directly to bare proxy nodes in eBPF mode via compact `S1` synthetic single-node BPF slots, with `S1_SYNTHETIC_GROUP_LIMIT` redacted diagnostics, cold-UDP reuse fences, and fail-closed `Block` degradation for awaiting or removed subscription targets.
+- Made userspace config reload, file persistence (`replace_source` and `reload_file`), and mode mutations daemon-owned so client disconnects mid-operation never leave in-memory state and disk out of sync.
+- Dispatch `honk-box` at runtime between the portable `BoxRuntime` daemon (when the validated configuration has no `ebpf` inbound) and the eBPF datapath (when an `ebpf` inbound is present), unifying pre-dispatch validation, CLI TUN synthesis, feature admission, and backend selection across builds.
+- Reject configurations declaring multiple `ebpf` inbounds during validation (`duplicate-ebpf-inbound`) instead of silently overwriting earlier entries.
+- Unify the single-instance `ebpf` inbound into `InboundComponent` via cycle-free `InboundHandle` / `InboundFactory` traits and `GatewayEbpfFactory` (removing `EbpfInboundStub` and `InboundServer`'s silent skip), with idempotent `EbpfDatapathHandle` teardown, `EBPF_DRAIN_TIMEOUT` (25s) plus second-`SIGINT`/`SIGTERM` escalation, shared `EbpfInboundConfig::structural_eq` (`dial_mode`-only hot-reload), and `"inbounds.ebpf"` add/remove/modify restart guards. No config schema change. (#358)
+- Unified Linux releases into a single static musl package per architecture (`honk-box-linux-{x86_64,aarch64}-musl.tar.gz` and `honk-box-linux-{x86_64,aarch64}.deb`), retiring `honk-box-server-linux-{x86_64,aarch64}-musl.tar.gz`, `honk-box-server-linux-{x86_64,aarch64}.deb`, `build-linux-server`, and `LINUX_SERVER_FEATURES`.
+- Debian package `honk-box` declares `Provides`/`Replaces`/`Conflicts: honk-box-server`, ships the default template at `/usr/share/doc/honk-box/config.min.json`, installs `/etc/honk-box/config.json` on fresh installs, migrates `/etc/honk-box/server.json` with `cp -p` while preserving `server.json` as backup on upgrade, leaves existing `/etc/honk-box/config.json` untouched, and never deletes config files on removal.
+- **Upgrade warning (`honk-box-server` → `honk-box`):** Upgrading from legacy `honk-box-server` stops and disables `honk-box-server.service` during old-package removal and does **not** auto-enable or auto-start `honk-box.service` (CI has no live-systemd upgrade test); run `sudo systemctl enable --now honk-box` once after upgrading.
+- On Windows, the TUN moves packets on its own thread that waits on Wintun directly, which makes downloads faster and uses less memory. (#497)
+
+### Fixed
+
+- The Docker image builds again. The build could not find its default configuration file, and it downloaded `geoip.dat` and `geosite.dat`, which honk no longer reads.
+- Name lookups work while the Docker container runs on a host with systemd-resolved. If you start honk without the repository's `docker-compose.yml`, also mount `/run/systemd/resolve`.
+- Custom `clash_mode` names, `default_mode` and `mode_list` work without the Clash API. Switch modes through the native API.
+- Subscription updates and reloads that change only nodes no longer fail when `dns.rules` use `rule_set`. The failure left every subscription at 0 nodes in userspace and TUN mode (#427).
+- A rejected subscription update now logs a warning with the reason (#427).
+- `honk-box` applies a configuration reload that arrives while it is still starting. The reload used to report success without opening, closing or changing any inbound or endpoint.
+- Without an `ebpf` inbound, `SIGHUP` and `honk-box reload` with `--store db` reload the active configuration revision instead of the `-c` file.
+- Without an `ebpf` inbound, the native API shows the configuration that a `SIGHUP` loaded, and reloads through it download new remote rule sets.
+- Ctrl-C during a `SIGHUP` reload stops honk-box once the reload finishes. Before, instances without an `ebpf` inbound ignored it.
+- Tear down and rebuild direct UDP DNS `UdpPool` shards after socket-invalidating local errors: handle `libc::SO_EE_ORIGIN_LOCAL` `MSG_ERRQUEUE` errors and Unix `EACCES` in `send_invalidated_socket`, wake `receive_loop` immediately via `Notify` on `stop()`/`close()`, and evict stopped shards with a single transparent rebuild in `exchange_udp_shards` (#376).
+- A `SIGHUP` that arrives while honk-box is still starting, for example from `honk-box reload`, no longer kills the process. The reload runs once start-up has finished.
+- Skip blocking eBPF re-drain and slot lock wait in `EbpfDatapathHandle::finalize_shutdown` after `EBPF_DRAIN_TIMEOUT` expires so shutdown stays bounded while keeping second-signal escalation intact, and add concurrent real-handle drain/finalize and timeout tests (`crates/honk-core/src/runtime/ebpf_component.rs`).
+- Formatted JSON route rule expressions in `/api/v1/rules` and `/api/v1/routing/trace` in `sing-box` style (`key=val`, `key=[v1 v2]`, `&&`/`||`, `!(...)`), omitting non-condition metadata (`outbound`, `action`, `name`, `mark`, `_*` comments) and expanding `not` blocks per field instead of exposing raw JSON rule objects.
+- Skipped non-routing action rules (`sniff`, `resolve`, `hijack-dns`, `route-options`) in `honk_config::json_edit::source_indices` so subsequent route rules align with their own source location and expression.
+- Align `suspend`/`resume` OpenAPI contract responses with `404 capability_not_supported` and advertise `runtime_mode` under discovery `links["x-honk"]`.
+- Update the audited native SSE log target allowlist for the extracted `honk-native-api` crate, admitting `native HTTP listener recovered` and `native_api: rejected anonymous write request` while continuing to withhold remote `peer_ip`, `domain`, and rejection `status` values.
+- Starting two honk processes at once on a new data directory no longer fails with "foreign application id or a newer schema".
+- Resolve `route.default_domain_resolver` DNS-server tags centrally via `Config::resolve_default_domain_resolver` across all runtime consumers (supporting IPv4/IPv6 numeric literals and plain `udp`/`tcp` server tags, and failing closed on unknown tags, unsupported protocols, hostname endpoints, and malformed literals), fixing Android bootstrap DNS resolution without `/etc/resolv.conf` (#378).
+- Install and hot-reload the global bootstrap resolver on the userspace / `BoxRuntime` daemon path (`run_userspace_daemon`, `EngineCore::build_with_observation`, and `EngineCore::reload_config`) before remote rule-set fetches, subscription fetches, or outbound dials (#378).
+- Create a crash-consistent, permission-preserving `honk.db.v<old_version>.bak` snapshot via SQLite's online backup API before any in-place `honk.db` schema upgrade, retaining the newest 2 backups and aborting migration fail-closed (`StateError::BackupFailed`) if the backup cannot be written (#378).
+- Fixed QUIC BBRv3 throughput stalling at ~7-10 Mbit/s on high-RTT links (e.g. 120 ms RTT) by bumping `honk-quinn` (`fe78db4d`): BBRv3 now measures first-ACK RTT directly from packet send time (avoiding `min_rtt` poisoning by `initial_rtt = 20ms`), runs model/control updates once per ACK frame in `on_end_acks()` after `GenerateRateSample`, clears stale `delivery_rate` when `interval < min_rtt`, and snapshots `cwnd >= inflight_longterm` before `ProbeBw(Up)` raises `inflight_longterm`.
+- Raised `Hy2CongestionConfig` BBR fallback initial congestion window from 64 KiB to 256 KiB to match TUIC and Hysteria2 outbound BBR defaults.
+- An old `cache.db` that holds a saved Clash mode is now imported and removed on the first start. honk used to keep it and read it again on every start.
+- honk no longer deletes an old `cache.db` that also holds the saved choices of another instance (`cache_id`).
+- Gateway server inbounds honour Clash and Native mode overrides and resolve direct and IP-only outbounds through configured DNS instead of unmarked host DNS.
+- `TrustTunnel` and `packetaddr` UDP outbounds honour configured DNS rules without falling back to bootstrap resolution.
+- Userspace UDP domain targets match domain routing rules before resolving DNS locally.
+- Decouple non-ephemeral Tailscale node identities from `state/honk.db` into private, schema-free `<root>/state/tailscale/<sha256>.identity.json` files (`0700`/`0600`, atomic write + directory sync) with automatic one-time migration from legacy `tailscale_state` rows, dual-write rollback mirroring (newer `updated_at` wins, ties go to file), and merged read-only `inspect_tailscale_state` reporting (#399).
+- Fail closed before starting any Tailscale engine (and before submitting `auth_key`) when a non-ephemeral instance's identity is missing or corrupt despite prior state evidence (`honk.db`, `honk.db.corrupt`, `honk.db.v*.bak`, or an unreadable/unsupported database), attempting read-only recovery from the newest `honk.db.v*.bak` first (#399).
+
+### Removed
+
+- The Clash API is gone, together with the `clash_api` build feature. `experimental.clash_api` accepts only `default_mode` and `mode_list`; any other setting is refused with an error that points to `experimental.native_api`.
+- `honk-box api` no longer has `status`, `version`, `outbounds`, `group`, `mode`, `connection` and `reload`, which spoke only to the Clash API. `honk-box reload` still reloads.
+- The `v2ray_api` build feature is now called `sing_api`. It still adds the sing-box `services[type=api]`, whose dashboard now also shows logs, and the release packages still do not include it.
+
+### Only in builds from source
+
+The release packages do not include these. Build with `--features tsubasa` or `--features sing_api`.
+
+- Tsubasa: a node with `look: quic` and a site name in `sni` opens its session like Chrome 159 opens an HTTP/3 connection to that site. The handshake takes one round trip and is post-quantum. It works with one path only for now: `paths` above 1, `server_ports`, `also` and `obfs` are refused next to it.
+- Tsubasa: an inbound answers such sessions by itself, without a setting. It does not stand in for a real site yet: whoever probes it with something else gets no answer, which a website would give.
+- Tsubasa can spread one connection over several UDP paths, set with `paths`, `server_ports` and `also`.
+- A Tsubasa connection no longer hangs or fails when packets are lost or arrive out of order while it starts.
+- Tsubasa transfers no longer collapse when acknowledgements take longer than 120 ms, as on distant or busy servers.
+- Tsubasa `CAP_ALONG` (bit 17): sliding-window FEC on client and server, with a per-path `came` bitmap in reports.
+- Tsubasa lossy-WAN benchmark (`ci/tsubasa-bench-wan.py`) and an on-demand `bench_wan` workflow job.
+- Tsubasa paths find their rate from one-way delay and delivery rate. A short, slower stretch of sending tells loss of the path itself from loss caused by sending too fast; moderate jitter, route changes and quiet times do not slow the sender for long.
+- Tsubasa sends bulk data in stripes of up to 48 packets, and repairs are built when they are sent, so they do not pile up.
+- Tsubasa resends `ServerHello` under loss, keeps TCP frames that arrive before their `Open`, and ends a finished stream on a `SEEN` report too.
+- Tsubasa finds the longest packet a path takes and keeps to it. Connections over links that drop long packets, such as some tunnels and mobile networks, work instead of hanging.
+- Tsubasa keeps to the packet sizes its peer declares, and answers size probes with packets of exactly the size asked for.
+- Tsubasa marks its packets not to be fragmented (Linux and Android) and does not send packets that are longer than the first link takes.
+- Large downloads through an official Tsubasa v314.03 server no longer stall.
+- Tsubasa path Reports keep the newest packet number when packets arrive out of order.
+- UDP through a Tsubasa server that sends error correction no longer loses every reply.
+- A Tsubasa server no longer stops answering a client that is idle right after the handshake.
+- Cancelling downloads or uploads no longer blocks every other connection on the same Tsubasa session.
+- A Tsubasa client using obfuscation can reconnect from the same address right after a crash, instead of waiting for the server's idle timeout.
+- Tsubasa waits longer between resends while the other side does not answer, instead of sending everything again every 120 ms.
+- A Tsubasa UDP flow closed right after sending no longer sends the close ahead of its last datagrams, which made the peer drop them, and many closed flows no longer make new flows lose their first datagram.
+- A long-lived Tsubasa session no longer keeps a record of every TCP connection that has finished.
+- After an outage, Tsubasa resends lost packets at the normal pace again instead of waiting up to 4 seconds.
+- UDP between honk and official Tsubasa v314.03 programs works: an official client's datagrams no longer get lost at a honk server, and a honk client's no longer arrive with extra bytes in front. Datagrams longer than a packet go through as well. Update both ends together when both are honk.
+- The sing-box API service (`services` of type `api`) accepts gRPC-Web over WebSocket (`grpc-websockets`), so panels that use it, such as `ruaue/zashboard`, get live data.
+- Opening the sing-box dashboard page at the moment its first download finished no longer returns an empty page.
+
+### Internal
+
+- TC program verification and startup prebinding moved out of `bindings.rs` into `bindings/load.rs`, so no production file exceeds the size limit. No behaviour change (#382 A3).
+- `honk-dns` asks for outbound paths and reports its exchanges through the `DnsPaths` contract in `honk-adapter`, which `honk-group` implements, and no longer depends on `honk-group`. No behaviour change; the `honk-dns -> honk_group::` ceiling drops from `41` to `0` (#382 B4b).
+- `honk-ebpf-runtime` no longer depends on `honk-dns` or `honk-group`: it takes statistics, trace records and address families from the crates below, and the control plane answers its two questions about a group. No behaviour change (#382 B6).
+- The accepted configuration sources, their digests and the start-up reload policy moved from `honk-core` to `honk-config`.
+- The native API admits and activates an operator configuration through interfaces in `honk-adapter`; `honk-core` implements them and `honk-box` passes them in.
+- The engine phase, build information, Tailscale control errors and janitor telemetry the native API reports moved out of `honk-core`.
+- The engine reads its attached `BoxRuntime` through one accessor instead of three separate upgrades of the weak link, and tests pin that an unchanged reload still runs while a component is degraded (#382 E2).
+- TCP flow ownership and UDP slot ownership moved out of `control/connection/handoff.rs` into `tcp_flow.rs` and `udp_group.rs`, and the connection files name what they import instead of taking everything from `control`. No behaviour change (#382 E3).
+- The captured packet route type lives with UDP endpoint admission, so `udp_endpoint` no longer refers back to `udp_ingress`. No behaviour change (#382 E4).
+- Linux musl release builds now route rustc through pinned sccache (GHA cache backend, per-arch/profile isolation) so unchanged workspace crates are not recompiled every run. Feature branches read the cache only; `testing`/`main`/`stable` write it. The shipped profile, features, and fat-LTO final link are unchanged.
+- Eliminated the 5 real `dead_code` / `unused_imports` warnings from PR #367 CI run `52441859997` without adding `#[allow(dead_code)]` or `#[allow(unused_*)]` attributes and without touching protected kernel paths.
+- `crates/honk-dns/src/transport/doh3.rs`: gated `Doh3Client::with_quic_config` with `#[cfg(any(feature = "quic", all(unix, test)))]`.
+- `crates/honk-dns/src/transport/doq.rs`: gated `DoqClient::with_quic_config` with `#[cfg(any(feature = "quic", all(unix, test)))]`.
+- `crates/honk-dns/src/transport/quic.rs`: gated `SharedQuicEndpoint::new` with `#[cfg(any(feature = "quic", all(unix, test), all(test, feature = "native_api")))]`.
+- `crates/honk-native-api/src/gateway/config_write.rs` and `portable.rs`: removed the dead non-Unix `remove_stale_temporaries` stub and its unused re-export.
+- `crates/honk-transport/src/tx_pipeline.rs`: tightened `MAX_CONCURRENT_PIPELINES` from `#[cfg(any(unix, test))]` to `#[cfg(unix)]`.
+- Intentionally retained `Doh3Client::new` / `new_tracked` and `DoqClient::new` (public API error stubs without `quic`), `crates/honk-core/src/flow_sniff.rs:165` (`test_packets::ECH`, used by unconditional `#[cfg(test)]` tests in `crates/honk-core/src/userspace.rs`), and the informational `honk-ebpf-runtime` build-script notice.
+- Gate the `TestRouter::shared_outbounds` and `dns_resolver` test helpers (and the `DnsResolver` import) behind `feature = "tailscale"`, matching their only callers, so builds without the tailscale feature no longer warn about dead code.
+- Disable default `rustls-ring` and `platform-verifier` features on workspace `quinn` and `quinn-proto` (`default-features = false`, enabling only `runtime-tokio`, `ring`, `log`, `bloom` for `quinn` and `ring`, `log`, `bloom` for `quinn-proto`), keeping `quinn/rustls-ring` scoped strictly to test `[dev-dependencies]` and `honk-transport/test_util` (#394).
+- Add `ci/check-rustls-guard.py` (with unit tests in `ci/test-check-rustls-guard.py`) to the ordinary-PR `lint` fast-gate lane so any regression reintroducing `rustls` via `quinn`, `quinn-proto`, `reqwest`, or non-ACME `hyper-rustls` paths fails CI immediately.
+- Extracted the marked/routed BoringSSL HTTP/1.1 client from `honk-provider::marked_http` into `honk-transport::http_client` with a streaming `HttpTransport` trait, explicit `DialPolicy` (`MarkedDirect` / `ViaOutbound`), and URL/credential redaction helpers.
+- Migrated all `marked_http` consumers (`honk-provider` subscriptions, remote rule-sets, geodata refreshes, dashboard downloads, and `honk-box` WARP CLI) onto `honk-transport::http_client`.
+- Migrated `honk-service` ACME (`instant-acme` via custom `HttpClient` adapter) and Cloudflare DNS-01 HTTPS requests onto `honk-transport::http_client`, dropping `hyper-rustls` from `instant-acme` and removing `reqwest` from `honk-service` and `honk-provider`.
+- Tightened `ci/check-rustls-guard.py` (and `ci/test-check-rustls-guard.py`) to remove the temporary `instant-acme` allowlist and enforce strict zero `rustls` / `rustls-webpki` / `rustls-platform-verifier` / `hyper-rustls` across all shipped Linux feature sets including `acme`.
+- Pass `--new-run`, `--date`, and `--commit` to `tools/generate_index.py` when archiving Windows benchmark runs to the `bench` branch so newly archived runs record accurate metadata before commit.
+- The sing-box `services[type=api]` lives in the new `honk-sing-api` crate and calls the engine directly.
+- Removed crate-level `#![cfg_attr(not(all(unix, feature = "ebpf")), allow(dead_code))]` from `honk-core` and `honk-native-api`, tightening `#[cfg(...)]` gates across both crates and narrowing justified schema/pool allows to item or module scope.
+- Updated `ci/check-arch-limits.py` to recognize `#[cfg(all(..., test))] mod tests` when counting production lines.
+- Consolidate duplicated `ControlPlane` runtime state (`reload_lock`, `state_db`, `cache_db`, `mode_db`, `state_tick`, `quic_score_target`, `phase`, `native`, `subscriptions`, `mode_state`, and shared `Arc` handles) into `EngineCore` so `ControlPlane` retains `Arc<EngineCore>`, datapath-exclusive state, and gateway-only control-plane/runtime handles (`log_files`, `configuration`, `native_owner`, `ui_download`, `startup_downgrades`, `dns_audit`, `dns_controller`, `dns_resolver`).
+- Unify `honk_core::control` into a single unconditional module in `crates/honk-core/src/lib.rs`, gating eBPF-only items inside `crates/honk-core/src/control/mod.rs`.
+- Fix `ci/check-arch-limits.py` production SLOC counting to exclude `*_tests/` / `tests_*` test modules and count production code after early `#[cfg(test)]` items, recalibrate `honk-core` soft/hard limits (`45,000`/`48,000`), add ratcheted legacy file-size exceptions for `bindings.rs` (`1,676`) and `sing_box.rs` (`1,649`), add reverse-dependency edge ceilings for #382, and wire `ci/test-check-arch-limits.py` into CI (#382 A1).
+- Split `crates/honk-provider/src/subscription/json/sing_box.rs` (1,649 prod SLOC) via a pure move of shared packet-network, multiplex/UoT, stream-transport, TLS/REALITY, and QUIC option parsers into `sing_box/options.rs`, bringing both files below the 1,500-SLOC limit and removing the legacy exception from `ci/check-arch-limits.py` (#382 A2).
+- Unwrap `h2::Error::get_io()` inside `honk_transport::error::find_packet_rejection` (and re-export `packet_rejection` / `is_packet_rejection` from `honk-outbound`) so HTTP/2 packet rejections are detected identically without going through `honk-outbound` (#382 B1).
+- Import `honk-adapter` and `honk-transport` types directly in `honk-dns` instead of via `honk_outbound::` re-exports, lowering the `honk-dns -> honk_outbound::` reverse-dependency ceiling from `138` to `20` (#382 B1).
+- Move DNS atomic statistics (`stats.rs` and `stats/snapshot.rs`) down from `honk-dns` to `honk-adapter::dns_stats`, keeping `honk_dns::stats` as a re-export (no changes to `honk-ebpf-runtime`, whose imports move in B6), switching `honk-provider` to `honk_adapter::dns_stats`, removing `honk-dns` from `honk-provider`'s `[dependencies]`, and lowering the `honk-provider -> honk_dns::` ceiling from `1` to `0` (#382 B2).
+- Move dial failure classification and the QUIC endpoint over a proxied packet transport from `honk-outbound` to `honk-transport` without changing behaviour. `honk-outbound` still exports them, `honk-dns` takes them from `honk-transport`, and the `honk-dns -> honk_outbound::` ceiling drops from `20` to `11` (#382 B3a).
+- `honk-dns` dials through the `DnsDialer` contract in `honk-adapter` instead of calling `honk-outbound`, which now implements it. Queries through a node behave as before; the `honk-dns -> honk_outbound::` ceiling drops from `11` to `0` (#382 B3b).
+- Move the plain selection and dial data that `honk-dns` reads out of `honk-group` into `honk-config` and `honk-adapter`, and the control APIs' selection values into `honk-group`. `honk-group` still exports the moved types.
+- Remove the live group and router handles of the DNS upstream pool, which each generation's snapshots had already replaced. Behaviour is unchanged; the `honk-dns -> honk_group::` ceiling drops from `53` to `41` (#382 B4a).
+- Move the routed download dialing/Score implementation (`Outbounds`, `SharedOutbounds`, `Route`, `DownloadProxy`, `Tunnel`, `admit`, `settlement`) and `ntp.rs` upward from `honk-provider` into `honk-core`, keep pure types + `fetch_direct` + `DownloadRouter`/`DownloadSession` seam in `honk-provider`, and ratchet `honk-provider` reverse-dep ceilings (`honk_outbound: 13 -> 5`, `honk_group: 6 -> 2`) (#382 B5).
+- Move shared plain-TCP unwrap (`PlainTcpUnwrap`, `DeferredPlainTcp`, `try_unwrap_plain_tcp`, `is_deferred_plain_tcp`), Windows QUIC relay-runtime tagging (`RelayRuntimeStream`, `try_take_relay_runtime`), and packet error classification (`PacketErrorClass`, `packet_error_class`, `io_packet_rejection`) down into `honk-transport`, point `honk-inbound` directly at `honk-proto-snell`, `honk-proto-hysteria2` (optional under `quic`), and `honk-transport`, remove `honk-outbound` from `honk-inbound`'s `[dependencies]`/`[features]`, and ratchet `honk-inbound -> honk_outbound::` from `17` to `0` (#382 B7).
+- Inject `SsmServerRegistry` / `SsmServerHandle` into `honk_service::ssmapi::SsmApiService` from `honk-core` (`box_runtime.rs`), removing `honk-service`'s dependency on `honk-inbound` and lowering the `honk-service -> honk_inbound::` reverse-dependency ceiling from `1` to `0` (#382 B8).
+- Move the four concrete lifecycle managers out of `honk-adapter`: `CertificateProviderManager` and `ServiceManager` to `honk-service` (`honk_service::manager`), and `HttpClientManager` and `ProviderManager` to `honk-core` (`honk_core::box_runtime::managers`), leaving only contracts and shared types/helpers in `honk-adapter` and removing its unused `parking_lot` dev-dependency (#382 C1).
+- Move `mcp_tools.rs`, `mcp_dispatch.rs`, `SHARED_MCP_TOOLS`, `is_read_only_mcp_tool`, `SseFrame`, `parse_sse_frame`, and `encode_path_segment` out of `honk-adapter` into `honk-mcp`, wire `honk-native-api`'s optional `mcp = ["dep:honk-mcp"]` feature, and reconcile all 43 shared MCP tool definitions 1:1 with zero drift (#382 C2).
+- Extract standalone `honk-observe` crate (`vocab`, `rules`, `catalog` identity/revision, and bounded `flows` store/records/producer) out of `honk-dns` with zero `honk-dns`, `honk-group`, or `honk-core` dependencies; retain DNS-internal and `honk-group`-typed helpers plus `pub use` shims in `honk-dns` (zero edits to `honk-ebpf-runtime`), migrate `honk-native-api` directly onto `honk-observe`, and ratchet `honk-native-api -> honk_core::` from `107` to `65` (#382 D1).
+- Group 15 of `EngineCore`'s 31 top-level fields into four domain sub-structs (`EngineDns`, `EnginePersistence`, `EngineSubscriptions`, `EngineMutations`), reducing `EngineCore` to 20 top-level fields with behavior and lock ordering unchanged (#382 E1).
+- Updated build feature documentation across `doc/en/`, `doc/zh/`, and `doc/zh-TW/`, and synced stale feature references in `AGENTS.md`.
+- Updated `ci/build-android.sh`, `ci/check-shipped-recipes.py`, `.github/ci/build-deb.sh`, `.github/ci/render-release-body.py`, `.github/workflows/bench.yml`, `.github/workflows/stress-compare.yml`, `.agents/rules/release.md`, and `.agents/skills/honk-release/SKILL.md` to default to and enforce `release` / `release-android` while keeping `[profile.release-perf]` available as an opt-in benchmark profile.
+- Deleted `crates/honk-box/src/tun.rs` (179 lines) after moving runtime hosting to `honk_inbound::tun::start` and `honk_core::box_runtime::InboundComponent` with bounded 8s close drain, `clear_bootstrap_cache()`, and `keep_running` restart on device loss.
+- Merged `crates/honk-box/src/core_entry.rs` and `mod userspace_entry` into a single `main()` and unified daemon runner in `crates/honk-box/src/main.rs`, deleting dual `main()` selection, `Cli::select_datapath()`, `Cli::userspace_only`, and `preload_startup_btf()`.
+- Replaced `EngineBackgroundComponent::gateway_mode` with `external_startup`, `with_gateway_supervisor` with `with_prepared_supervisor`, and `publish_userspace_instance` with `lock_data_dir`.
+- Documented Windows single-package artifacts, explicit config source rules, and removed stale `core`-feature references across `README.md`, `README.zh.md`, `doc/en/`, `doc/zh/`, `doc/zh-TW/`, and `.agents/rules/release.md`.
+- Remove the retired `crates/honk-core/src/userspace.rs` and `crates/honk-core/src/userspace/{decide,inspect,bridge,resolve}.rs` thin `UserspaceRouter` facade (`-529` prod lines; `honk-core` prod LOC `50,200 -> 49,671`) and its `pub mod userspace;` export.
+- Switch `crates/honk-box/src/main.rs` and `crates/honk-core/src/box_runtime.rs` tests directly to `EngineCore`, `FlowRouter`, and `honk_transport::util::set_wan_device`.
+- Migrate all 80 unit tests verbatim into `crates/honk-core/src/engine/router_tests.rs` (plus `bridge_tests.rs` and `resolve_tests.rs`) and refresh stale `.agents/rules/native-api.md` wording.
+- Replaced `.github/ci/build-server-deb.sh` and `install/honk-server.service` with `.github/ci/build-deb.sh` and `install/honk-box.service` (`Type=simple`, `LimitMEMLOCK=infinity`, `ExecStart=/usr/bin/honk-box -c /etc/honk-box/config.json`, `Alias=honk-box-server.service`).
+- Added `.github/ci/test-deb-package.sh` and wired it into the `scripts` CI job to verify `.deb` metadata, fresh install, legacy `honk-box-server` upgrade migration, existing `config.json` preservation, and `Alias=honk-box-server.service`.
+- Updated release notes rendering, release workflow verification, `README.md`, `README.zh.md`, `doc/{en,zh,zh-TW}/{how-to-start.md,reference/api.md,design/overview.md}`, and `.agents/rules/release.md` for the unified Linux package set.
+- Added `honk_adapter::RuntimeControlPort` (along with neutral `RuntimeModeSnapshot`, `SelectionNetworkScope`, `SelectionResult`, and `ControlError` types) and routed `honk-native-api` runtime mode and native group selection/override mutations through it, lowering the frozen `honk-native-api` production `honk_core::` direct-reference ceiling in `ci/check-arch-limits.py`.
+- Split `crates/honk-core/src/tailscale/mod.rs` by domain into `transport.rs` (`CoreTailscaleTransport`, `dial_routed`), `inbound.rs` (`CoreInboundForwarder`, UDP NAT), and `mod.rs` (`TailscaleManager`, snapshots, identity helpers) with unchanged public API and behavior.
+- The Windows TUN driver passes the Windows lint again. (#499)
+
 ## [0.1.0-beta.21] - 2026-12-27
 
 ### Performance Highlights
@@ -787,7 +973,8 @@ Summarised from the [release notes](https://github.com/daeuniverse/honk/releases
 - Shared UDP sources survive malformed SOCKS5, Trojan and Juicity datagrams.
 - QUIC session tickets honour `skip_cert_verify`, and a reload restores warm carriers and probes.
 
-[Unreleased]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.21...HEAD
+[Unreleased]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.22...HEAD
+[0.1.0-beta.22]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.21...v0.1.0-beta.22
 [0.1.0-beta.21]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.20...v0.1.0-beta.21
 [0.1.0-beta.20]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.19...v0.1.0-beta.20
 [0.1.0-beta.19]: https://github.com/atpd-project/honk-box/compare/v0.1.0-beta.18...v0.1.0-beta.19
