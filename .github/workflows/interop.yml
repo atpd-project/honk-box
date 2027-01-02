@@ -1,0 +1,329 @@
+name: Interop
+
+# PR-layer interoperability gate: every case runs through
+# ci/run-exact-ignored-tests.sh, so a renamed/removed case or a zero-test
+# selection fails instead of going green. Peers are pinned (version + SHA256
+# in .github/ci/pins.env, docker digests below); upgrading a peer is its own
+# PR. Nightly bidirectional matrices and old-peer compatibility lanes are
+# plus the full bidirectional role matrix job below (functional-only).
+on:
+  pull_request:
+    branches: [main, stable, testing, android]
+    paths:
+      - 'crates/honk-outbound/**'
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-core/**'
+      - 'ci/unified-e2e-stress.py'
+      - 'crates/honk-group/**'
+      - 'crates/honk-config/**'
+      - 'crates/honk-transport/**'
+      - 'crates/protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.config/nextest.toml'
+      - '.github/ci/pins.env'
+      - '.github/workflows/interop.yml'
+      - 'ci/run-exact-ignored-tests.sh'
+      - 'ci/fetch-chain-interop-peers.sh'
+  push:
+    branches: [testing]
+    paths:
+      - 'crates/honk-outbound/**'
+      - 'crates/honk-inbound/**'
+      - 'crates/honk-core/**'
+      - 'ci/unified-e2e-stress.py'
+      - 'crates/honk-group/**'
+      - 'crates/honk-config/**'
+      - 'crates/honk-transport/**'
+      - 'crates/protocol/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.config/nextest.toml'
+      - '.github/ci/pins.env'
+      - '.github/workflows/interop.yml'
+      - 'ci/run-exact-ignored-tests.sh'
+      - 'ci/fetch-chain-interop-peers.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: interop-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  vless-chain:
+    name: Interop VLESS/chain/shared-source (sing-box + Xray)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: interop-vless-chain-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+      - name: Install build and archive dependencies
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev unzip
+      - name: Read peer cache key
+        id: pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=$SING_BOX_SHA256-$XRAY_SHA256" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/chain-interop
+          key: chain-interop-${{ runner.os }}-${{ steps.pins.outputs.key }}
+      - name: Install pinned sing-box and Xray peers
+        run: |
+          set -euo pipefail
+          peers="$RUNNER_TEMP/chain-interop"
+          if ! test -x "$peers/sing-box" || ! test -x "$peers/xray"; then
+            ci/fetch-chain-interop-peers.sh "$peers"
+          fi
+          echo "HONK_SING_BOX_BIN=$peers/sing-box" >> "$GITHUB_ENV"
+          echo "HONK_XRAY_BIN=$peers/xray" >> "$GITHUB_ENV"
+          "$peers/sing-box" version
+          "$peers/xray" version
+      - name: Enable loopback IPv6 and low ports on the ephemeral runner
+        run: |
+          set -euo pipefail
+          test "${{ runner.environment }}" = github-hosted
+          sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.lo.disable_ipv6=0 net.ipv4.ip_unprivileged_port_start=0
+          ip -6 address show dev lo scope host | grep -F '::1/128'
+      - name: Configured TCP chain interoperability
+        run: ci/run-exact-ignored-tests.sh -p honk-group --features honk-outbound/quic,honk-outbound/grpc,honk-outbound/reality,honk-outbound/naive_outbound,honk-outbound/wireguard,honk-outbound/tailscale --test chain_interop official_peers_carry_configured_tcp_chains
+      - name: Public VLESS loopback interoperability
+        run: |
+          set -euo pipefail
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test vless_udp \
+            official_xray_and_sing_box_vless_udp_loopback_interop \
+            'chain::official_xray_carries_auto_udp_through_a_chain' \
+            'reality::official_xray_reality_authenticates_first_connection_and_rejects_wrong_key'
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --lib \
+            proxy::vless::handler::tests::interop::official_vision_peers_switch_inner_tls_to_direct
+          ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test shared_source_sing_box \
+            sing_box_shared_source_eim_eif_and_domain_matrix
+      - name: Upload interop JUnit
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-vless-chain-junit
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+  snell:
+    name: Interop Snell official server (docker)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: interop-snell-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+      - name: Install boring-sys build deps (cmake + libclang for bindgen)
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
+      - name: Pull pinned snell-server docker images
+        run: |
+          set -euo pipefail
+          # tag 3.0.1
+          docker pull geekdada/snell-server@sha256:d7368c7d145b370255827c8f22a5ebc4a649b56426c6c36a9914a1bca0d409f0
+          # tag 4.1.1
+          docker pull geekdada/snell-server@sha256:d893d1f22a308d39975252543dc5ec214a9618e266bb70cae785a673c0db3210
+          # tag 5.0.1
+          docker pull geekdada/snell-server@sha256:d79bd3405c58c3122c28e0f7533f1cdc0f3cebfe5b7fc80f08ad04070ca5ff6a
+          # tag 6.0.0
+          docker pull geekdada/snell-server@sha256:37ebe56a46b7509e2bcd32a6b80b76aab77fa69663bc56b9f5d2c6dc9a30570f
+      - name: Run exact Snell interop tests
+        run: |
+          ci/run-exact-ignored-tests.sh --test snell_server_interop \
+            snell_v3_docker_interop \
+            snell_v4_docker_interop \
+            snell_v4_obfs_http_docker_interop \
+            snell_v5_docker_interop \
+            snell_v6_default_mode_docker_interop \
+            snell_v6_unshaped_mode_docker_interop \
+            snell_v6_unsafe_raw_mode_docker_interop
+      - name: Upload interop JUnit
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-snell-junit
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+  shoes-trusttunnel:
+    name: Interop shoes matrix + TrustTunnel endpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: interop-shoes-trusttunnel-${{ steps.toolchain.outputs.stable }}
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest
+      - name: Install boring-sys build deps (cmake + libclang for bindgen)
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev
+      - name: Read peer cache key
+        id: pins
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          echo "key=$BENCH_SHOES_SHA256-$BENCH_TRUSTTUNNEL_SHA256" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/interop-peers
+          key: interop-peers-${{ runner.os }}-${{ steps.pins.outputs.key }}
+      - name: Install pinned shoes and TrustTunnel peers
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          peers="$RUNNER_TEMP/interop-peers"
+          mkdir -p "$peers"
+          if ! test -x "$peers/shoes"; then
+            asset="shoes_${BENCH_SHOES_VERSION}_amd64.deb"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$peers/$asset" \
+              "https://github.com/atpd-project/shoes/releases/download/v$BENCH_SHOES_VERSION/$asset"
+            echo "$BENCH_SHOES_SHA256  $peers/$asset" | sha256sum -c -
+            dpkg-deb -x "$peers/$asset" "$peers/shoes-root"
+            install -m 0755 "$peers/shoes-root/usr/bin/shoes" "$peers/shoes"
+            rm -rf "$peers/shoes-root" "$peers/$asset"
+          fi
+          if ! test -x "$peers/trusttunnel_endpoint"; then
+            asset="trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz"
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$peers/$asset" \
+              "https://github.com/TrustTunnel/TrustTunnel/releases/download/v$BENCH_TRUSTTUNNEL_VERSION/$asset"
+            echo "$BENCH_TRUSTTUNNEL_SHA256  $peers/$asset" | sha256sum -c -
+            mkdir -p "$peers/tt-extract"
+            tar -xzf "$peers/$asset" -C "$peers/tt-extract"
+            bin=$(find "$peers/tt-extract" -type f -name 'trusttunnel_endpoint' | head -n 1)
+            test -n "$bin"
+            install -m 0755 "$bin" "$peers/trusttunnel_endpoint"
+            rm -rf "$peers/tt-extract" "$peers/$asset"
+          fi
+          echo "SHOES_BIN=$peers/shoes" >> "$GITHUB_ENV"
+          echo "HONK_TRUSTTUNNEL_BIN=$peers/trusttunnel_endpoint" >> "$GITHUB_ENV"
+          printf 'shoes v%s; TrustTunnel v%s\n' "$BENCH_SHOES_VERSION" "$BENCH_TRUSTTUNNEL_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run exact shoes matrix interop test
+        run: ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test shoes_interop honk_outbound_matrix_interoperates_with_shoes_server
+      - name: Run exact TrustTunnel official endpoint interop test
+        run: ci/run-exact-ignored-tests.sh --features quic,grpc,reality,naive_outbound,wireguard,tailscale --test trusttunnel_interop trusttunnel_official_endpoint_v131_tcp_echo
+      - name: Upload interop JUnit
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interop-shoes-trusttunnel-junit
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
+
+  matrix-bidirectional:
+    name: Interop bidirectional matrix (all protocols, both roles)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read Rust toolchain
+        id: toolchain
+        run: echo "stable=$(grep -oP '^channel\s*=\s*"\K[^"]+' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.stable }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-unified-e2e
+          cache-on-failure: true
+          save-if: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/testing' }}
+      - name: Install boring-sys build deps
+        run: |
+          set -euo pipefail
+          sudo grep -lE 'dl\.google\.com|packages\.microsoft\.com' /etc/apt/sources.list.d/* | xargs -r sudo rm -f || true
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y cmake libclang-dev openssl
+      - name: Build unified honk-box binary (release)
+        run: cargo build --locked --release -p honk-box --bin honk-box --features quic,naive_outbound,wireguard,cloudflared,grpc,reality,acme,tailscale
+      - name: Download pinned peers (sing-box reF1nd, shoes, TrustTunnel)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source .github/ci/pins.env
+          asset="sing-box-$BENCH_SING_BOX_VERSION-linux-amd64-glibc.tar.gz"
+          gh release download "v$BENCH_SING_BOX_VERSION" -R reF1nd/sing-box-releases -p "$asset" -D "$RUNNER_TEMP/ref1nd-dl"
+          echo "$BENCH_SING_BOX_LINUX_SHA256  $RUNNER_TEMP/ref1nd-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/ref1nd-dl/$asset" -C "$RUNNER_TEMP/ref1nd-dl"
+          cp "$(find "$RUNNER_TEMP/ref1nd-dl" -type f -name sing-box | head -n 1)" ./sing-box
+          chmod +x ./sing-box && ./sing-box version
+          asset="shoes_${BENCH_SHOES_VERSION}_amd64.deb"
+          gh release download "v$BENCH_SHOES_VERSION" -R atpd-project/shoes -p "$asset" -D "$RUNNER_TEMP/shoes-deb"
+          echo "$BENCH_SHOES_SHA256  $RUNNER_TEMP/shoes-deb/$asset" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/shoes-deb/$asset" "$RUNNER_TEMP/shoes-root"
+          cp "$RUNNER_TEMP/shoes-root/usr/bin/shoes" ./shoes && chmod +x ./shoes
+          asset="trusttunnel-v$BENCH_TRUSTTUNNEL_VERSION-linux-x86_64.tar.gz"
+          gh release download "v$BENCH_TRUSTTUNNEL_VERSION" -R TrustTunnel/TrustTunnel -p "$asset" -D "$RUNNER_TEMP/tt-dl"
+          echo "$BENCH_TRUSTTUNNEL_SHA256  $RUNNER_TEMP/tt-dl/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/tt-dl/$asset" -C "$RUNNER_TEMP/tt-dl"
+          cp "$(find "$RUNNER_TEMP/tt-dl" -type f -name trusttunnel_endpoint | head -n 1)" ./trusttunnel_endpoint
+          chmod +x ./trusttunnel_endpoint
+      # Both roles for every protocol with a honk inbound/outbound pair:
+      # honk client -> sing-box/shoes/official server AND sing-box client ->
+      # honk server (ss AEAD/2022/multi, vless plain/vision/reality, trojan,
+      # hy2, snell v6, vmess, anytls, tuic, naive, http, socks, shadowtls x6,
+      # trusttunnel h2/h3), TCP verify64k + UDP echo where UDP-capable.
+      # --require-peers: a missing peer is FAIL, never N/A.
+      # Excluded by construction: wireguard/masque/tailscale have no honk
+      # inbound (client direction covered by shoes matrix job); snell v3-v5
+      # server direction covered by docker job above.
+      - name: Run bidirectional interop matrix (functional only)
+        run: |
+          python3 ci/unified-e2e-stress.py ./target/release/honk-box \
+            --functional-only --require-peers \
+            --sing-box ./sing-box --shoes ./shoes --trusttunnel ./trusttunnel_endpoint

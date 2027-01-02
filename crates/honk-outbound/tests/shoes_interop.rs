@@ -76,8 +76,13 @@ struct Credentials {
 
 impl Credentials {
     fn new(directory: &Path) -> Result<Self> {
-        let rcgen::CertifiedKey { cert, signing_key } =
-            rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        // Pad the SAN list so the REALITY cover flight's encrypted record
+        // exceeds 512 bytes: shoes (like XTLS) treats a smaller first
+        // encrypted record as separate mode and waits for records a
+        // single-flight cover never sends, then forwards to dest.
+        let mut sans = vec!["localhost".to_string()];
+        sans.extend((0..16).map(|i| format!("reality-pad-{i:02}.localhost")));
+        let rcgen::CertifiedKey { cert, signing_key } = rcgen::generate_simple_self_signed(sans)?;
         let cert_path = directory.join("cert.pem");
         let key_path = directory.join("key.pem");
         fs::write(&cert_path, cert.pem())?;

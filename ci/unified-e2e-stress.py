@@ -30,6 +30,11 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+FUNCTIONAL_ONLY = False
+# Legs with a tracked interop bug: reported as KNOWN-FAIL (visible in log and
+# summary), never downgraded to WARN/N/A. Remove the entry when the issue closes.
+KNOWN_FAIL_HONK_TO_SINGBOX: dict[str, str] = {}
+UDP_CAPABLE = {"ss-aes256","ss-chacha20","ss-2022","ss-2022-multi","vless-plain","vless-tls-vision","vless-reality-vision","trojan-tls","hysteria2","snell-v6","vmess","anytls","tuic","socks"}
 TARGET_HTTP_PORT = 18080
 FALLBACK_TLS_PORT = 18443
 
@@ -456,6 +461,12 @@ def print_par4_cpu(name: str, res: dict) -> None:
 
 
 def bench_protocol(name: str, proxy_port: int, bulk_mb: int = 32, parallel_mb: int = 16, cpu_pids=None):
+    if FUNCTIONAL_ONLY:
+        # Interop gate: the 64 KiB SHA-256 verify already ran before this call;
+        # skip bulk/latency so the full bidirectional matrix fits a PR lane.
+        return {"name": name, "single_mbs": 0.0, "single_min_mbs": 0.0, "single_max_mbs": 0.0,
+                "par4_mbs": 0.0, "par4_min_mbs": 0.0, "par4_max_mbs": 0.0,
+                "p50_ms": 0.0, "p95_ms": 0.0, "max_ms": 0.0, "reqs": 0}
     # 1. Single-stream throughput: one download swings widely between runs on
     # unchanged code, so report the median and range of several.
     expected_len = bulk_mb * 1024 * 1024
@@ -1078,7 +1089,12 @@ def run_singbox_client_against(
                     cpu_pids={"client": sb_client_proc.pid, "server": server_pid, "harness": os.getpid()},
                 )
                 print_par4_cpu(f"sing-box/{tag}/{name}", results[name])
-                if name in profile_protocols():
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-{tag}-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                    print(f"[bench-singbox] PASS {tag}/{name}-udp", flush=True)
+                if name in profile_protocols() and not FUNCTIONAL_ONLY:
                     syscall_profile(
                         f"sing-box/{tag}/{name}",
                         {"server": server_pid, "client": sb_client_proc.pid},
@@ -1274,10 +1290,12 @@ def run_singbox_control_group(
                 "tag": "sb-hysteria2",
                 "listen": "127.0.0.1",
                 "listen_port": 22008,
-                "users": [{"password": HY2_PASS}],
+                "users": [{"password": HY2_PASS}], "ignore_client_bandwidth": True,
+                "masquerade": "https://www.bing.com",
                 "tls": {
                     "enabled": True,
                     "server_name": "localhost",
+                    "alpn": ["h3"],
                     "certificate_path": cert_path,
                     "key_path": key_path,
                 },
@@ -1371,6 +1389,7 @@ def run_singbox_control_group(
             server_log_path=sb_srv_log_path,
             sb_server_cfg=sb_cfg,
         )
+        results.update(run_honk_client_against_singbox(honk_bin, workdir, pub_b64, selected_protocols))
         return results
     except Exception as exc:
         sb_log.flush()
@@ -1632,7 +1651,7 @@ def node_for_protocol(name: str, sport: int, pub_b64: str) -> dict[str, object]:
     if name == "trojan-tls":
         return {"tag": name, "type": "trojan", "server": "127.0.0.1", "server_port": sport, "password": TROJAN_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
     if name == "hysteria2":
-        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "tls": {"enabled": True, "server_name": "localhost", "insecure": True}}
+        return {"tag": name, "type": "hysteria2", "server": "127.0.0.1", "server_port": sport, "password": HY2_PASS, "up_mbps": 100, "down_mbps": 100, "tls": {"enabled": True, "server_name": "localhost", "insecure": True, "alpn": ["h3"]}}
     if name == "snell-v6":
         return {"tag": name, "type": "snell", "server": "127.0.0.1", "server_port": sport, "psk": SNELL_PSK, "version": 6, "mode": "default"}
     if name == "vmess":
@@ -1730,6 +1749,86 @@ def run_concord_client_group(concord_bin, workdir, client_protocols, server_pid)
     return results
 
 
+def run_honk_client_against_singbox(honk_bin, workdir, pub_b64, selected_protocols):
+    """honk client -> sing-box server for every protocol sing-box can serve.
+
+    Mirror of run_singbox_client_against (sing-box client -> honk server):
+    together they are the bidirectional role matrix. TCP verify64k for all,
+    UDP echo for UDP_CAPABLE. Failures are recorded, never downgraded.
+    """
+    # name -> sing-box server port (22000 base, same offsets as honk server)
+    cases = [
+        ("ss-aes256", 22002), ("ss-chacha20", 22003), ("ss-2022", 22012),
+        ("ss-2022-multi", 22013), ("vless-plain", 22004),
+        ("vless-tls-vision", 22005), ("vless-reality-vision", 22006),
+        ("trojan-tls", 22007), ("hysteria2", 22008), ("snell-v6", 22010),
+        ("vmess", 22014), ("anytls", 22015), ("tuic", 22016),
+        ("naive", 22017), ("http", 22001), ("socks", 22001),
+        ("shadowtls", 22011), ("shadowtls-ss2022", 22021),
+        ("shadowtls-snell-v6", 22022), ("shadowtls-vless-plain", 22023),
+        ("shadowtls-vmess", 22024), ("shadowtls-trojan", 22025),
+    ]
+    if selected_protocols is not None:
+        cases = [c for c in cases if c[0] in selected_protocols]
+    results = {}
+    procs = []
+    try:
+        for i, (name, sport) in enumerate(cases):
+            cport = 27000 + i
+            node = dict(node_for_protocol(name, sport, pub_b64))
+            node["tag"] = "target_node"
+            if name.startswith("shadowtls"):
+                # node_for_protocol hardcodes honk-server inner ports (200xx);
+                # sing-box shadowtls detours to its own inner inbound (220xx),
+                # so the inner node port is nominal but keep it consistent.
+                node["server_port"] = sport
+            outbounds = [node]
+            if name.startswith("shadowtls"):
+                outbounds.insert(0, {
+                    "tag": "shadowtls_detour", "type": "shadowtls",
+                    "server": "127.0.0.1", "server_port": sport, "version": 3,
+                    "password": SHADOWTLS_PASS,
+                    "tls": {"enabled": True, "server_name": "localhost", "insecure": True},
+                })
+            outbounds.append({"tag": "proxy", "type": "selector", "outbounds": ["target_node"]})
+            ccfg = os.path.join(workdir, f"honk_to_singbox_{name}.json")
+            with open(ccfg, "w") as f:
+                json.dump({"log": {"level": "info"},
+                           "inbounds": [{"tag": "local_in", "type": "mixed", "listen": f"127.0.0.1:{cport}"}],
+                           "outbounds": outbounds, "route": {"final": "proxy"}}, f)
+            clog = open(os.path.join(workdir, f"honk_to_singbox_{name}.log"), "w")
+            proc = subprocess.Popen([honk_bin, "--config", ccfg], stdout=clog, stderr=subprocess.STDOUT)
+            procs.append((name, cport, proc, clog))
+        for name, cport, proc, clog in procs:
+            try:
+                wait_port(cport, timeout=10.0)
+                body = http_get_via_socks5(cport, "/verify64k")
+                assert hashlib.sha256(body).hexdigest() == CHUNK_64K_SHA256, f"{name} SHA-256 mismatch"
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-honk-to-singbox-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                if name in KNOWN_FAIL_HONK_TO_SINGBOX:
+                    print(f"::warning::[interop] XPASS honk->singbox/{name} now passes; remove known-fail marker ({KNOWN_FAIL_HONK_TO_SINGBOX[name]})", flush=True)
+                print(f"[interop] PASS honk->singbox/{name}", flush=True)
+                results[f"honk-to-singbox-{name}"] = {"name": name, "single_mbs": 0.0, "par4_mbs": 0.0, "p50_ms": 0.0}
+            except Exception as exc:
+                clog.flush()
+                with open(os.path.join(workdir, f"honk_to_singbox_{name}.log")) as f:
+                    print(f.read()[-1500:], file=sys.stderr, flush=True)
+                if name in KNOWN_FAIL_HONK_TO_SINGBOX:
+                    print(f"[interop] KNOWN-FAIL honk->singbox/{name}: {exc} (tracked: {KNOWN_FAIL_HONK_TO_SINGBOX[name]})", flush=True)
+                    results[f"honk-to-singbox-{name}"] = {"known_fail": f"{exc} ({KNOWN_FAIL_HONK_TO_SINGBOX[name]})"}
+                else:
+                    print(f"[interop] FAIL honk->singbox/{name}: {exc}", flush=True)
+                    results[f"honk-to-singbox-{name}"] = {"failed": str(exc)}
+        return results
+    finally:
+        for _, _, proc, clog in procs:
+            proc.terminate()
+            clog.close()
+
+
 def parse_protocols(raw: str) -> set[str] | None:
     tokens = [t.strip().lower().replace("_", "-") for t in raw.replace(",", " ").split() if t.strip()]
     if not tokens or tokens == ["all"]:
@@ -1791,8 +1890,16 @@ def main():
     parser.add_argument("--json-out", dest="json_out", default=None, help="Optional path to write structured JSON report")
     parser.add_argument("--md-out", dest="md_out", default=None, help="Optional path to write Markdown summary report")
     parser.add_argument("--protocols", dest="protocols", default="", help="Comma-separated protocol filter (empty = all)")
+    parser.add_argument("--functional-only", action="store_true", help="Skip bulk/latency benchmarks; run only functional interop verifies (PR gate)")
+    parser.add_argument("--require-peers", action="store_true", help="Fail if sing-box/shoes/trusttunnel peer binaries are missing (no silent N/A)")
     args = parser.parse_args()
     selected_protocols = parse_protocols(args.protocols)
+    global FUNCTIONAL_ONLY
+    FUNCTIONAL_ONLY = args.functional_only
+    if args.require_peers:
+        missing = [n for n, v in (("--sing-box", args.singbox_bin), ("--shoes", args.shoes_bin), ("--trusttunnel", args.trusttunnel_bin)) if not v or not os.path.exists(v)]
+        if missing:
+            raise SystemExit(f"error: --require-peers missing peer binaries: {missing}")
     honk_bin = args.honk_bin
 
     with tempfile.TemporaryDirectory(prefix="honk-e2e-") as workdir:
@@ -2145,7 +2252,12 @@ def main():
                     )
                 )
                 print_par4_cpu(name, bench_results[-1])
-                if name in profile_protocols():
+                if name in UDP_CAPABLE:
+                    msg = f"interop-udp-honk-{name}".encode()
+                    got = udp_echo_via_socks5(cport, msg)
+                    assert got == b"echo:" + msg, f"{name} UDP mismatch: {got!r}"
+                    print(f"[e2e] PASS honk/{name}-udp", flush=True)
+                if name in profile_protocols() and not FUNCTIONAL_ONLY:
                     syscall_profile(name, {"server": server_proc.pid, "client": client_pid}, cport)
 
             # 6. Optional sing-box & meow-rs server control groups (same runner, same honk client, same certs/keys)
@@ -2246,8 +2358,8 @@ def main():
                         continue
                     sb_s1 = rate_cell(sb, "single") if sb else "-"
                     sb_s4 = rate_cell(sb, "par4") if sb else "-"
-                    d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
-                    d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb else "-"
+                    d1 = f"{(b['single_mbs'] / sb['single_mbs'] - 1.0) * 100:+.1f}%" if sb and sb.get("single_mbs") else "-"
+                    d4 = f"{(b['par4_mbs'] / sb['par4_mbs'] - 1.0) * 100:+.1f}%" if sb and sb.get("par4_mbs") else "-"
                     sb_p50 = f"{sb['p50_ms']:.2f}" if sb else "-"
                     lines.append(
                         f"| `{b['name']}` | **{rate_cell(b, 'single')}** | {sb_s1} | {d1} "
@@ -2288,9 +2400,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(sh, 'single')} "
-                        f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / sh['single_mbs'] - 1.0) * 100:+.1f}% " if sh.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(sh, 'par4')} "
-                        f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |"
+                        f"| {(b['par4_mbs'] / sh['par4_mbs'] - 1.0) * 100:+.1f}% |" if sh.get('par4_mbs') else '| - |'
                     )
 
             if tt_official_results:
@@ -2314,9 +2426,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(tt, 'single')} "
-                        f"| {(b['single_mbs'] / tt['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / tt['single_mbs'] - 1.0) * 100:+.1f}% " if tt.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(tt, 'par4')} "
-                        f"| {(b['par4_mbs'] / tt['par4_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['par4_mbs'] / tt['par4_mbs'] - 1.0) * 100:+.1f}% " if tt.get('par4_mbs') else '| - '
                         f"| {b['p50_ms']:.2f} / {tt['p50_ms']:.2f} ms "
                         f"| {b.get('par4_cpu_ms_per_mb_server', 0):.3f} / {tt.get('par4_cpu_ms_per_mb_server', 0):.3f} ms/MB |"
                     )
@@ -2347,9 +2459,9 @@ def main():
                         continue
                     lines.append(
                         f"| `{b['name']}` | {rate_cell(b, 'single')} | {rate_cell(opp, 'single')} "
-                        f"| {(b['single_mbs'] / opp['single_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['single_mbs'] / opp['single_mbs'] - 1.0) * 100:+.1f}% " if opp.get('single_mbs') else '| - '
                         f"| {rate_cell(b, 'par4')} | {rate_cell(opp, 'par4')} "
-                        f"| {(b['par4_mbs'] / opp['par4_mbs'] - 1.0) * 100:+.1f}% "
+                        f"| {(b['par4_mbs'] / opp['par4_mbs'] - 1.0) * 100:+.1f}% " if opp.get('par4_mbs') else '| - '
                         f"| {b['p50_ms']:.2f} / {opp['p50_ms']:.2f} ms |"
                     )
                 sec_num += 1
@@ -2395,6 +2507,8 @@ def main():
             ):
                 if isinstance(mapping, dict):
                     for proto, entry in mapping.items():
+                        if isinstance(entry, dict) and entry.get("known_fail"):
+                            print(f"[bench] KNOWN-FAIL {label}/{proto}: {entry['known_fail']}", flush=True)
                         if isinstance(entry, dict) and entry.get("failed"):
                             control_failures.append(f"{label}/{proto}: {entry['failed']}")
             if control_failures:
