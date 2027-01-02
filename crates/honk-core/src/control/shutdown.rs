@@ -17,7 +17,7 @@ impl ControlPlane {
         if let Err(error) = runtime.finish_pending_drain().await {
             error!(%error, "failed to drain NFQUEUE after startup failure");
         }
-        self.pending_udp_verdicts = None;
+        self.datapath.pending_udp_verdicts = None;
     }
 
     /// Stop the retained DNS/persistence owners and clean up backend state.
@@ -29,11 +29,11 @@ impl ControlPlane {
             Ok(())
         };
         info!("shutdown: stopping DNS controller");
-        self.dns_controller.shutdown(STAGE_TIMEOUT).await;
-        if let Some(mut audit) = self.dns_audit.take() {
+        self.dns.dns_controller.shutdown(STAGE_TIMEOUT).await;
+        if let Some(mut audit) = self.dns.dns_audit.take() {
             audit.shutdown().await;
         }
-        let dns_cache = self.dns_controller.cache().await;
+        let dns_cache = self.dns.dns_controller.cache().await;
         let persistence = dns_cache.lock().await.persistence();
         if let Some(persistence) = persistence {
             // The worker is a std thread that cannot be aborted, but the
@@ -50,7 +50,7 @@ impl ControlPlane {
             }
         }
         info!("shutdown: cleaning up eBPF backend");
-        let backend = self.ebpf.write().await.cleanup().await;
+        let backend = self.datapath.ebpf.write().await.cleanup().await;
         state_tick?;
         backend?;
         info!("Control plane stopped");

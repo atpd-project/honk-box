@@ -200,7 +200,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
     let handle = cp.spawn_handle();
     let base = OutboundIndex::UserBase as u8;
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![
             (base, "plain_a".to_owned()),
             (base + 1, "chain_a".to_owned())
@@ -209,7 +209,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
 
     // D3: s1_slot_owners seeded at startup so an identical reload is a true no-op.
     let initial_cfg = cp.core.state.config.read().await.as_ref().clone();
-    let gen0 = cp.ebpf.read().await.routing_policy_generation();
+    let gen0 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(matches!(
         cp.apply_runtime_config(
             initial_cfg.clone(),
@@ -219,9 +219,12 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
         .await,
         ReloadOutcome::Noop { .. }
     ));
-    assert_eq!(cp.ebpf.read().await.routing_policy_generation(), gen0);
+    assert_eq!(
+        cp.datapath.ebpf.read().await.routing_policy_generation(),
+        gen0
+    );
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert_eq!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen0)
@@ -245,10 +248,10 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen1 = cp.ebpf.read().await.routing_policy_generation();
+    let gen1 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen1 > gen0);
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen0)
@@ -279,17 +282,17 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen2 = cp.ebpf.read().await.routing_policy_generation();
+    let gen2 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen2 > gen1);
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![
             (base, "plain_b".to_owned()),
             (base + 1, "chain_a".to_owned())
         ]
     );
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base, gen1)
@@ -313,10 +316,10 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
             .await,
         ReloadOutcome::Committed { .. }
     ));
-    let gen3 = cp.ebpf.read().await.routing_policy_generation();
+    let gen3 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen3 > gen2);
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             handle
                 .resolve_udp_handoff_group(backend.as_ref(), base + 1, gen2)
@@ -361,7 +364,7 @@ async fn restart_with_cached_subscription_body_passes_pre_merge_validation_and_r
     let assembled = cfg.assemble(honk_config::resolve_group_filters).unwrap();
     let cp = s1_control_plane(assembled);
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
     );
     assert!(
@@ -396,7 +399,14 @@ async fn restart_after_refresh_removed_subscription_target_starts_fail_closed_to
     cfg.validate_detailed().unwrap();
     let assembled = cfg.assemble(honk_config::resolve_group_filters).unwrap();
     let cp = s1_control_plane(assembled);
-    assert!(cp.active_routing_plan.read().plan.group_slots.is_empty());
+    assert!(
+        cp.routing
+            .active_routing_plan
+            .read()
+            .plan
+            .group_slots
+            .is_empty()
+    );
     assert_eq!(
         cp.core.state.router.read().await.compiled_routes()[0]
             .action
@@ -404,7 +414,9 @@ async fn restart_after_refresh_removed_subscription_target_starts_fail_closed_to
         "block"
     );
     assert_eq!(
-        cp.active_routing_plan.read().plan.rules[0].action.outbound,
+        cp.routing.active_routing_plan.read().plan.rules[0]
+            .action
+            .outbound,
         OutboundIndex::Block as u8
     );
     let static_diags = &cp.core.diagnostics.read().buckets.static_diagnostics;
@@ -583,7 +595,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
     let publisher = Arc::new(crate::control::runtime::OutboundHealthPublisher::new(
         cp.ebpf_handle(),
         cp.config_handle(),
-        Arc::clone(&cp.active_routing_plan),
+        Arc::clone(&cp.routing.active_routing_plan),
         cp.group_manager(),
         cp.alive_set(),
     ));
@@ -600,7 +612,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         )
         .await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
@@ -625,7 +637,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         )
         .await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base + 1, ProbeDomain::Tcp as u32, IpVersion::V4 as u32)
@@ -648,7 +660,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
         .report_available_traffic(hop1_id, ProbeDomain::Tcp, IpVersion::V4);
     Arc::clone(&publisher).publish(Some(hop1_id), None).await;
     {
-        let backend = cp.ebpf.read().await;
+        let backend = cp.datapath.ebpf.read().await;
         assert!(
             backend
                 .get_outbound_alive(base + 1, ProbeDomain::DnsUdp as u32, IpVersion::V4 as u32)
@@ -712,7 +724,12 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
         );
     }
     assert_eq!(
-        cp_awaiting.active_routing_plan.read().plan.group_slots,
+        cp_awaiting
+            .routing
+            .active_routing_plan
+            .read()
+            .plan
+            .group_slots,
         vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
     );
 

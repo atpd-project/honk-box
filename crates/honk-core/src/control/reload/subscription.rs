@@ -15,6 +15,7 @@ impl ControlPlane {
         if nodes.is_empty() {
             return Ok(ReloadOutcome::Noop {
                 generation: self
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()
@@ -80,7 +81,7 @@ impl ControlPlane {
         nodes: Vec<Node>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
     ) {
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         let _reload = self.core.reload_lock.lock().await;
         if let Err(error) = self
             .merge_subscription_nodes_locked(subscription_id, nodes, diagnostics, &drain)
@@ -219,6 +220,7 @@ mod tests {
                 config.ebpf_inbound_mut().nfqueue_enable = false;
                 let cp = crate::control::tests::support::control_plane(config);
                 let before_generation = cp
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()
@@ -251,6 +253,7 @@ mod tests {
                     .await;
 
                 let after_generation = cp
+                    .dns
                     .dns_controller
                     .runtime_provider()
                     .current_generation()

@@ -374,7 +374,7 @@ async fn check_route_recovery(response: Reply, recovered: bool) {
             assert!(origin.accept().now_or_never().is_none());
             drop(client);
 
-            let dns = plane.dns_controller.runtime_provider();
+            let dns = plane.dns.dns_controller.runtime_provider();
             let before = dns.current_generation().get();
             let retired_receipt = revision.admit();
             let mut candidate = config.read().await.as_ref().clone();

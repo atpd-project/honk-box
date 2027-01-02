@@ -50,13 +50,14 @@ impl super::ControlPlane {
     /// Drive mutations for an embedded engine whose caller owns ingress and shutdown.
     pub async fn serve_control_commands(&mut self) -> anyhow::Result<()> {
         let mut receiver = self
+            .lifecycle
             .command_rx
             .take()
             .ok_or_else(|| anyhow::anyhow!("control command receiver is already owned"))?;
         let mut authorizations = honk_provider::subscription::SubscriptionAuthorizations::new(
             &self.core.state.config.read().await.subscriptions,
         )?;
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         while let Some(command) = receiver.recv().await {
             if !self
                 .dispatch_control_command(command, &drain, &mut authorizations)

@@ -18,7 +18,7 @@ async fn android_profile_rejects_public_reload_before_publication() {
     )
     .unwrap();
     let accepted = plane.config_handle().read().await.clone();
-    let plan = Arc::clone(&plane.active_routing_plan.read().plan);
+    let plan = Arc::clone(&plane.routing.active_routing_plan.read().plan);
     let mut candidate = config;
     candidate.routing.default_mark = 0x42;
     assert!(
@@ -30,5 +30,8 @@ async fn android_profile_rejects_public_reload_before_publication() {
         plane.config_handle().read().await.as_ref(),
         accepted.as_ref()
     );
-    assert!(Arc::ptr_eq(&plane.active_routing_plan.read().plan, &plan));
+    assert!(Arc::ptr_eq(
+        &plane.routing.active_routing_plan.read().plan,
+        &plan
+    ));
 }

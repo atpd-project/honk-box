@@ -6,6 +6,7 @@ Enforces:
 - honk-core/Cargo.toml contains no forbidden HTTP/UI/eBPF dependencies
 - API->core production `honk_core::` reference ceilings
 - Reverse-dependency production reference ceilings (#382)
+- Top-level field ceiling of `ControlPlane` (#493)
 - Production .rs file <= 1,500 SLOC (with ratcheted legacy exceptions; hard fail with --strict-files)
 """
 
@@ -23,6 +24,9 @@ CRATES = ROOT / "crates"
 HONK_CORE_SOFT = 45_000
 HONK_CORE_HARD = 48_000
 FILE_LIMIT = 1_500
+
+# Top-level fields of `ControlPlane`, lowered by each slice of #493.
+CONTROL_PLANE_FIELD_CEILING = 8
 
 # Files still above FILE_LIMIT, each ratcheted at its current SLOC.
 FILE_LIMIT_EXCEPTIONS: dict[str, int] = {}
@@ -446,6 +450,23 @@ def check_file_sizes(
     return sorted(oversized, reverse=True), errors
 
 
+def check_control_plane_fields(
+    text: str, ceiling: int = CONTROL_PLANE_FIELD_CEILING
+) -> tuple[int, list[str]]:
+    """Count the top-level fields of `ControlPlane`, including those behind `#[cfg]`."""
+    clean = strip_rust_comments_and_strings(text)
+    body = re.search(r"^pub struct ControlPlane \{\n(.*?)^\}", clean, re.M | re.S)
+    count = len(re.findall(r"^ {4}(?:pub(?:\([^)]*\))? )?(?:r#)?\w+:", body[1], re.M)) if body else 0
+    if count == 0:
+        return 0, ["cannot count the fields of `pub struct ControlPlane`; fix this check"]
+    if count > ceiling:
+        return count, [
+            f"ControlPlane has {count} top-level fields > ceiling {ceiling}; "
+            "put new state in one of its groups (control/state.rs)"
+        ]
+    return count, []
+
+
 def check_core_deps() -> list[str]:
     toml = (CRATES / "honk-core" / "Cargo.toml").read_text(encoding="utf-8")
     in_deps = False
@@ -499,6 +520,11 @@ def main() -> int:
         if (src, dst) in rev_counts
     )
     print(f"Reverse-dep prod refs (actual/ceiling): {rev_summary}")
+
+    control_mod = CRATES / "honk-core" / "src" / "control" / "mod.rs"
+    fields, field_errors = check_control_plane_fields(control_mod.read_text(encoding="utf-8"))
+    errors.extend(field_errors)
+    print(f"ControlPlane top-level fields: {fields}/{CONTROL_PLANE_FIELD_CEILING}")
 
     oversized, file_errors = check_file_sizes(file_sloc)
     if oversized:

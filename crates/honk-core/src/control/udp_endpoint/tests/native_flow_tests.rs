@@ -234,7 +234,7 @@ async fn assert_native_udp_builtin_plan(selector_block: bool) {
         test_dns_forwarder(),
     )
     .unwrap();
-    control.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+    control.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
         2,
         Arc::new(UdpTestReplySocketFactory),
     ));
@@ -538,7 +538,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
         plan.enable_trace(true);
         let mut plane = control_plane(config.clone());
         plane.diagnostics_handle().write().generation = 17;
-        plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+        plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
             2,
             Arc::new(UdpTestReplySocketFactory),
         ));
@@ -656,7 +656,7 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
                 ..Default::default()
             },
         );
-        *plane.ebpf.write().await = Box::new(backend);
+        *plane.datapath.ebpf.write().await = Box::new(backend);
         drop(config_guard);
         let mut received = [0; 64];
         let (length, _) =
@@ -711,6 +711,6 @@ async fn native_udp_queued_packet_cannot_borrow_recreated_token_zero_witness() {
                 format!("{}:kernel:{first_id}", core.instance_id)
             );
         }
-        assert!(plane.udp_pool.shutdown().await.joined);
+        assert!(plane.flows.udp_pool.shutdown().await.joined);
     }
 }
