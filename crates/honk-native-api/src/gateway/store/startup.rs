@@ -133,7 +133,7 @@ impl DatabaseStartup {
             let config =
                 operator.admit(loaded.config, loaded.sources[0].source.clone(), diagnostics)?;
             same_data_dir(&config, data_dir)?;
-            no_clash_api(&config)?;
+            no_api_service(&config)?;
             return Ok(Self {
                 store,
                 config,
@@ -215,7 +215,7 @@ impl FreshImport {
             native.enabled && native.config_write && native.credentialed(),
             "--store db needs experimental.native_api with enabled, config_write and a credential"
         );
-        no_clash_api(&config)?;
+        no_api_service(&config)?;
         same_data_dir(&config, data_dir)?;
         let (loaded, forbidden) =
             import_tree(entry, &config, &originals).map_err(|error| match error {
@@ -276,11 +276,7 @@ fn same_data_dir(config: &Config, data_dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn no_clash_api(config: &Config) -> anyhow::Result<()> {
-    ensure!(
-        config.experimental.clash_api.external_controller.is_empty(),
-        "experimental.clash_api.external_controller is set; --store db runs without the Clash API"
-    );
+fn no_api_service(config: &Config) -> anyhow::Result<()> {
     ensure!(
         config.api_services().next().is_none(),
         "services has an entry of type 'api'; --store db runs without the sing-box API"

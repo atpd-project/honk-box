@@ -467,8 +467,8 @@ impl ControlPlane {
         let check_urls = group_check_url_registrations(&config);
         let group_count = config_groups.len();
         let ((added, removed), probe_wake) = {
-            #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
-            let _after_unlock = self.clash_publication_pause.lock().take();
+            #[cfg(any(test, feature = "test_support"))]
+            let _after_unlock = self.publication_pause.lock().take();
             let mut group_manager = self.core.state.group_manager.write();
             new_gm.publish_score_membership();
             let probe_wake = publish_group_probe_state(

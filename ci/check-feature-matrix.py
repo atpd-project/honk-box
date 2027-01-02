@@ -22,7 +22,6 @@ EXPECTED_DEFAULT: list[str] = []
 
 EXPECTED_USER_FEATURES: list[str] = [
     "acme",
-    "clash_api",
     "cloudflared",
     "ebpf",
     "grpc",
@@ -31,9 +30,9 @@ EXPECTED_USER_FEATURES: list[str] = [
     "naive_outbound",
     "quic",
     "reality",
+    "sing_api",
     "tailscale",
     "tsubasa",
-    "v2ray_api",
     "wireguard",
 ]
 
@@ -41,9 +40,7 @@ EXCLUDED_FROM_MATRIX = {"default"}
 
 KEY_PAIRS = [
     ("ebpf", "mcp"),
-    ("clash_api", "v2ray_api"),
-    ("ebpf", "clash_api"),
-    ("ebpf", "v2ray_api"),
+    ("ebpf", "sing_api"),
     ("tailscale", "wireguard"),
     ("quic", "naive_outbound"),
     ("acme", "reality"),
@@ -62,7 +59,6 @@ EMPTY_FORBIDDEN_DEPS = [
     "honk-proto-tuic",
     "honk-proto-tsubasa",
     "honk-tsubasa",
-    "honk-clash-api",
     "honk-sing-api",
     "honk-mcp",
     "tikv-jemallocator",
@@ -217,31 +213,12 @@ def check_dependency_trees() -> None:
         sys.exit(1)
     print("Tree OK (ebpf): has honk-native-api, honk-ebpf-runtime, and honk-ebpf-runtime/native_api")
 
-    clash_only = tree_packages("clash_api")
-    if "honk-clash-api" not in clash_only:
-        print("ERROR: --features clash_api missing honk-clash-api", file=sys.stderr)
-        sys.exit(1)
-    if "prost" in clash_only:
-        print("ERROR: --features clash_api unexpectedly pulled prost", file=sys.stderr)
-        sys.exit(1)
-    print("Tree OK (clash_api only): has honk-clash-api, no prost")
-
-    v2ray_pkgs = tree_packages("v2ray_api")
+    sing_pkgs = tree_packages("sing_api")
     for dep in ("honk-sing-api", "prost"):
-        if dep not in v2ray_pkgs:
-            print(f"ERROR: --features v2ray_api missing {dep}", file=sys.stderr)
+        if dep not in sing_pkgs:
+            print(f"ERROR: --features sing_api missing {dep}", file=sys.stderr)
             sys.exit(1)
-    if "honk-clash-api" in v2ray_pkgs:
-        print("ERROR: --features v2ray_api unexpectedly pulled honk-clash-api", file=sys.stderr)
-        sys.exit(1)
-    print("Tree OK (v2ray_api only): has honk-sing-api and prost, no honk-clash-api")
-
-    clash_v2ray = tree_packages("clash_api,v2ray_api")
-    for dep in ("honk-clash-api", "honk-sing-api", "prost"):
-        if dep not in clash_v2ray:
-            print(f"ERROR: --features clash_api,v2ray_api missing {dep}", file=sys.stderr)
-            sys.exit(1)
-    print("Tree OK (clash_api,v2ray_api): has honk-clash-api, honk-sing-api and prost")
+    print("Tree OK (sing_api only): has honk-sing-api and prost")
 
 
 def build_combos(features: list[str]) -> list[tuple[str, list[str]]]:

@@ -465,7 +465,6 @@ fn check_rejects_a_dangling_dns_detour_and_accepts_the_minimal_example() {
     }
 }
 
-#[cfg(feature = "clash_api")]
 #[test]
 fn check_accepts_custom_modes_and_rule_sets_that_are_not_downloaded() {
     let directory = tempfile::tempdir().unwrap();
@@ -644,11 +643,8 @@ fn a_config_this_build_cannot_run_never_reaches_the_datapath() {
 }
 
 /// No `--mock-ebpf` and no root: nothing in the configuration needs the kernel datapath.
-#[cfg(feature = "clash_api")]
 #[test]
 fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
-    use std::io::Write as _;
-
     if nix::unistd::geteuid().is_root() {
         eprintln!("skipped as root: a regression would replace the host's dae0");
         return;
@@ -656,7 +652,6 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
     struct Instance {
         child: std::process::Child,
         directory: tempfile::TempDir,
-        api: u16,
     }
     impl Drop for Instance {
         fn drop(&mut self) {
@@ -676,34 +671,17 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
             }
         }
         fn write_config(&self, level: &str, inbounds: serde_json::Value) {
-            write_config(self.directory.path(), self.api, level, inbounds);
+            write_config(self.directory.path(), level, inbounds);
         }
-        fn put(&self, path: &std::path::Path) -> String {
-            let body = serde_json::json!({ "path": path }).to_string();
-            let mut stream = std::net::TcpStream::connect(("127.0.0.1", self.api)).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(15)))
-                .unwrap();
-            write!(
-                stream,
-                "PUT /configs?force=true HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\
-                 Content-Type: application/json\r\nContent-Length: {}\r\n\
-                 Connection: close\r\n\r\n{body}",
-                self.api,
-                body.len()
+        fn sighup(&self) {
+            nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(self.child.id() as i32),
+                nix::sys::signal::Signal::SIGHUP,
             )
             .unwrap();
-            let mut answer = String::new();
-            stream.read_to_string(&mut answer).unwrap();
-            answer
         }
     }
-    fn write_config(
-        directory: &std::path::Path,
-        api: u16,
-        level: &str,
-        inbounds: serde_json::Value,
-    ) {
+    fn write_config(directory: &std::path::Path, level: &str, inbounds: serde_json::Value) {
         let config = serde_json::json!({
             "inbounds": inbounds,
             "outbounds": [
@@ -712,7 +690,6 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
             ],
             "route": { "rules": [{ "domain": [level], "outbound": "proxy" }], "final": "direct" },
             "experimental": {
-                "clash_api": { "external_controller": format!("127.0.0.1:{api}") },
                 "runtime": {
                     "data_dir": directory.join("data"),
                     "tcp_check_url": ["http://127.0.0.1:1/"],
@@ -722,21 +699,13 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
         });
         std::fs::write(directory.join("config.json"), config.to_string()).unwrap();
     }
-    let start = |merged: bool| {
+    let start = || {
         let directory = tempfile::tempdir().unwrap();
-        let api = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        write_config(directory.path(), api, "one.example", serde_json::json!([]));
-        std::fs::write(directory.path().join("extra.json"), "{}").unwrap();
+        write_config(directory.path(), "one.example", serde_json::json!([]));
         let output = std::fs::File::create(directory.path().join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
             .arg("-c")
             .arg(directory.path().join("config.json"))
-            .args(merged.then_some("-c"))
-            .args(merged.then(|| directory.path().join("extra.json")))
             .arg("--data-dir")
             .arg(directory.path())
             .env("RUST_LOG", "info")
@@ -745,17 +714,13 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
             .stdout(output)
             .spawn()
             .unwrap();
-        let instance = Instance {
-            child,
-            directory,
-            api,
-        };
+        let instance = Instance { child, directory };
         instance.wait_for("honk-box unified BoxRuntime started", 1);
         instance
     };
     // Two at once: they share neither a lock nor the TPROXY port.
-    let first = start(false);
-    let second = start(false);
+    let first = start();
+    let second = start();
 
     let reload = Command::new(env!("CARGO_BIN_EXE_honk-box"))
         .arg("--data-dir")
@@ -772,39 +737,26 @@ fn a_config_without_an_ebpf_inbound_runs_and_reloads_without_the_datapath() {
     first.wait_for("SIGHUP configuration reloaded", 1);
     assert!(!second.log().contains("SIGHUP configuration reloaded"));
 
-    // The API listens a moment after the instance reports that it runs.
-    let wait_for_api = |instance: &Instance| {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while std::net::TcpStream::connect(("127.0.0.1", instance.api)).is_err() {
-            assert!(Instant::now() < deadline, "{}", instance.log());
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    wait_for_api(&second);
     let config = second.directory.path().join("config.json");
     second.write_config("two.example", serde_json::json!([]));
-    let answer = second.put(&config);
-    assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    second.sighup();
+    second.wait_for("SIGHUP configuration reloaded", 1);
     second.write_config(
         "three.example",
         serde_json::json!([{ "type": "ebpf", "tag": "ebpf-in" }]),
     );
-    let answer = second.put(&config);
-    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    second.sighup();
+    second.wait_for("SIGHUP reload rejected", 1);
     std::fs::write(&config, "{").unwrap();
-    let answer = second.put(&config);
-    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
-    let answer = second.put(&first.directory.path().join("config.json"));
-    assert!(
-        answer.contains("not the running configuration file"),
-        "{answer}"
+    second.sighup();
+    second.wait_for("SIGHUP reload rejected", 2);
+    assert_eq!(
+        second
+            .log()
+            .matches("SIGHUP configuration reloaded")
+            .count(),
+        1
     );
-
-    // It runs from a copy, so a reload would report success and change nothing.
-    let merged = start(true);
-    wait_for_api(&merged);
-    let answer = merged.put(&merged.directory.path().join("config.json"));
-    assert!(answer.contains("merged configuration sources"), "{answer}");
 }
 
 #[test]

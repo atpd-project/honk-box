@@ -275,6 +275,7 @@ fn head_moved_before_the_instance_lock_refuses_startup() {
     assert!(error.to_string().contains("moved"), "{error}");
 }
 
+const NO_CLASH_API: &str = "no longer has a Clash API";
 const CONTROLLER: &str =
     "\"clash_api\": { \"external_controller\": \"127.0.0.1:9090\" },\n    \"native_api\": {";
 
@@ -294,10 +295,7 @@ fn clash_controller_refuses_the_import() {
     )
     .err()
     .expect("a Clash controller must refuse the import");
-    assert!(
-        error.to_string().contains("without the Clash API"),
-        "{error}"
-    );
+    assert!(format!("{error:#}").contains(NO_CLASH_API), "{error:#}");
     let store = DbStore::open_in(&data_dir, &entry).unwrap();
     assert_eq!(store.head(), Ok(None));
 }
@@ -341,10 +339,7 @@ fn clash_controller_in_the_head_refuses_startup() {
     )
     .err()
     .expect("a head with a Clash controller must refuse startup");
-    assert!(
-        error.to_string().contains("without the Clash API"),
-        "{error}"
-    );
+    assert!(format!("{error:#}").contains(NO_CLASH_API), "{error:#}");
 }
 
 struct Refusal {
@@ -374,7 +369,7 @@ const REFUSALS: &[Refusal] = &[
     Refusal {
         name: "clash controller",
         edit: |_, auth| replace_in(auth, "\"native_api\": {", CONTROLLER),
-        needle: "without the Clash API",
+        needle: NO_CLASH_API,
     },
     Refusal {
         name: "data dir mismatch",
@@ -399,15 +394,15 @@ const REFUSALS: &[Refusal] = &[
 ];
 
 fn refused(entry: &Path, data_dir: &Path) -> String {
-    DatabaseStartup::open(
+    let error = DatabaseStartup::open(
         entry,
         data_dir,
         &honk_core::configuration::OperatorConfig,
         &mut Vec::new(),
     )
     .err()
-    .expect("the start must be refused")
-    .to_string()
+    .expect("the start must be refused");
+    format!("{error:#}")
 }
 
 #[test]
@@ -478,10 +473,10 @@ fn a_good_config_creates_the_data_dir_and_records_revision_one() {
 
 #[test]
 fn the_first_failing_precondition_is_the_one_reported() {
-    // Native API, Clash controller and data dir all wrong, then the first one fixed in turn.
+    // Clash controller, native API and data dir all wrong, then the first one fixed in turn.
     let steps = [
+        NO_CLASH_API,
         "--store db needs experimental.native_api",
-        "without the Clash API",
         "differs from --data-dir",
     ];
     for existing_empty_db in [false, true] {
@@ -502,7 +497,7 @@ fn the_first_failing_precondition_is_the_one_reported() {
                 "--store db needs experimental.native_api" => {
                     replace_in(&auth, "\"enabled\": false", "\"enabled\": true")
                 }
-                "without the Clash API" => replace_in(
+                NO_CLASH_API => replace_in(
                     &auth,
                     "\"external_controller\": \"127.0.0.1:9090\"",
                     "\"external_controller\": \"\"",

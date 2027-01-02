@@ -56,7 +56,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
-# HTTP control-plane APIs (`honk-clash-api`, `honk-native-api`, `honk-mcp`) live
+# HTTP control-plane APIs (`honk-native-api`, `honk-sing-api`, `honk-mcp`) live
 # in dedicated sibling crates above `honk-core`.
 
 [target.'cfg(unix)'.dependencies]
@@ -93,10 +93,8 @@ grpc = ["honk-transport/grpc", "honk-outbound/grpc", "honk-inbound/grpc"]
 reality = ["honk-transport/reality", "honk-inbound/reality", "honk-outbound/reality"]
 # Enable real eBPF support (requires Linux kernel 6.12+)
 ebpf = ["dep:honk-ebpf-runtime", "honk-ebpf-runtime/ebpf", "honk-ebpf-runtime/native_api", "honk-provider/ebpf", "dep:honk-nfqueue", "honk-router/ebpf"]
-# Enable Clash API runtime hooks (HTTP/WS server lives in `crates/honk-clash-api`)
-clash_api = ["honk-provider/clash_api"]
-# Marker for builds that include the V2Ray/sing-box gRPC API service (`services: [{ type: "api" }]`).
-v2ray_api = []
+# Enable the hooks and log capture of sing-box's `services: [{ type: "api" }]` (`crates/honk-sing-api`)
+sing_api = ["honk-provider/sing_api"]
 dns_bench = ["honk-dns/dns_bench", "dep:honk-ebpf-runtime", "honk-ebpf-runtime/dns_bench"]
 udp_bench = []
 reload_bench = []

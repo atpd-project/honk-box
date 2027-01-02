@@ -128,9 +128,6 @@ pub struct Cli {
     /// Configuration store: the `-c` file tree or `<data-dir>/state/honk.db`
     #[arg(long, value_enum, default_value = "file")]
     pub store: ConfigStore,
-    /// `config` is a merged copy of the user's files, made once at startup.
-    #[arg(skip)]
-    pub merged_config: bool,
     /// Runtime data directory, instead of the configured one; with `--store db` both must be equal
     #[arg(long, value_name = "PATH", default_value = honk_config::paths::DEFAULT_DATA_DIR, global = true)]
     pub data_dir: PathBuf,

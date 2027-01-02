@@ -1,4 +1,4 @@
-//! Log streaming support for the clash API `/logs` endpoint.
+//! Live log lines for the `SubscribeLog` call of `services[type=api]`.
 //!
 //! The API layer is disabled at the callsite while no client is attached.
 //! Each client raises the layer's dynamic ceiling for its subscription lifetime;
@@ -19,7 +19,7 @@ use tracing_subscriber::layer::{Context, Filter, Layer};
 pub const LOG_CHANNEL_CAPACITY: usize = 256;
 const LEVEL_COUNT: usize = 5;
 
-/// One formatted log event distributed to `/logs` subscribers.
+/// One formatted log event distributed to subscribers.
 #[derive(Debug, Clone)]
 pub struct LogEvent {
     pub level: tracing::Level,
@@ -89,14 +89,14 @@ fn level_rank(level: tracing::Level) -> u8 {
     }
 }
 
-/// Active-level-aware handle shared by the Clash API state.
+/// Active-level-aware handle for subscribing.
 #[derive(Clone)]
-pub struct ClashLogHandle {
+pub struct LogStreamHandle {
     tx: broadcast::Sender<LogEvent>,
     interest: Arc<LogInterest>,
 }
 
-impl ClashLogHandle {
+impl LogStreamHandle {
     /// Subscribe through `level` until the returned guard is dropped.
     pub fn subscribe(&self, level: tracing::Level) -> LogSubscription {
         let receiver = self.tx.subscribe();
@@ -137,11 +137,11 @@ fn is_quiet(target: &str) -> bool {
     target == crate::QUIET_TARGET || target.starts_with("h2::")
 }
 
-struct ClashLogFilter {
+struct LogStreamFilter {
     interest: Arc<LogInterest>,
 }
 
-impl<S> Filter<S> for ClashLogFilter {
+impl<S> Filter<S> for LogStreamFilter {
     fn enabled(&self, metadata: &tracing::Metadata<'_>, _cx: &Context<'_, S>) -> bool {
         !is_quiet(metadata.target()) && self.interest.includes(*metadata.level())
     }
@@ -162,29 +162,28 @@ impl<S> Filter<S> for ClashLogFilter {
 }
 
 /// Tracing layer that broadcasts formatted events.
-pub struct ClashLogLayer {
+pub struct LogStreamLayer {
     tx: broadcast::Sender<LogEvent>,
 }
 
-/// Create a dynamically filtered layer and handle for the Clash API state.
-pub fn layer<S>() -> (impl Layer<S>, ClashLogHandle)
+/// Create a dynamically filtered layer and handle for the API service.
+pub fn layer<S>() -> (impl Layer<S>, LogStreamHandle)
 where
     S: tracing::Subscriber + for<'span> tracing_subscriber::registry::LookupSpan<'span>,
 {
     let (tx, _) = broadcast::channel(LOG_CHANNEL_CAPACITY);
     let interest = Arc::new(LogInterest::new());
-    let handle = ClashLogHandle {
+    let handle = LogStreamHandle {
         tx: tx.clone(),
         interest: Arc::clone(&interest),
     };
     (
-        ClashLogLayer { tx }.with_filter(ClashLogFilter { interest }),
+        LogStreamLayer { tx }.with_filter(LogStreamFilter { interest }),
         handle,
     )
 }
 
-/// Parse a clash `?level=` query value into a tracing level.
-/// Returns `None` for unknown names (the endpoint maps that to a 400).
+/// Parse a configured log level; `None` for unknown names.
 pub fn parse_level(level: &str) -> Option<tracing::Level> {
     match level.to_ascii_lowercase().as_str() {
         "trace" => Some(tracing::Level::TRACE),
@@ -220,7 +219,7 @@ impl Visit for EventFields {
     }
 }
 
-impl<S> Layer<S> for ClashLogLayer
+impl<S> Layer<S> for LogStreamLayer
 where
     S: tracing::Subscriber,
 {

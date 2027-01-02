@@ -382,6 +382,7 @@ async fn a_refused_write_logs_its_reason_on_the_request_line() {
 #[tokio::test]
 async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
     use tracing_subscriber::layer::SubscriberExt as _;
+    const COPY: &str = "extra/native-config-fixture-credential.json";
     if crate::gateway::logs::tests::run_isolated(
         "gateway::config::tests::source_authority::a_listener_secret_in_source_text_warns_once_per_accepted_reload",
     ) {
@@ -394,10 +395,6 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
     let fixture = Fixture::new_custom(Access::Admin, false, |directory, files| {
         std::fs::create_dir(directory.join("extra")).unwrap();
-        let auth = files.get_mut("auth.json").unwrap();
-        let mut parsed: Value = serde_json::from_str(auth).unwrap();
-        parsed["experimental"]["clash_api"] = json!({"secret": "clash-listener-token"});
-        *auth = serde_json::to_string_pretty(&parsed).unwrap();
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
         parsed["include"]
@@ -406,16 +403,13 @@ async fn a_listener_secret_in_source_text_warns_once_per_accepted_reload() {
             .push(json!("extra/*.json"));
         *main = serde_json::to_string_pretty(&parsed).unwrap();
         files.insert(
-            "extra/clash-listener-token.json",
-            r#"{"_note":"clash-listener-token copied here"}"#.into(),
+            COPY,
+            json!({ "_note": format!("{SECRET} copied here") }).to_string(),
         );
     })
     .await;
     let config = fixture.get(CONFIG).await;
-    let collided = source(
-        &config,
-        &fixture.originals["extra/clash-listener-token.json"],
-    );
+    let collided = source(&config, &fixture.originals[COPY]);
     assert_eq!(collided["read_only_reason"], "listener_secret_in_content");
     let auth = source(&config, &fixture.originals["auth.json"]);
     let expected = vec![

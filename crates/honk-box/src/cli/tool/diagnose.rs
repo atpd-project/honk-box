@@ -8,22 +8,13 @@ use std::{ffi::OsString, io, path::PathBuf};
 use clap::Args;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
-/// Default URL and version path of the control API this build serves.
-/// The Native API is off by default, so it is checked only on request.
-const API: (&str, &str) = if cfg!(feature = "clash_api") {
-    ("http://127.0.0.1:9090", "/version")
-} else {
-    ("", "/api/v1/version")
-};
-
 #[derive(Args)]
 pub struct DiagnoseArgs {
     /// BPF pin root.
     #[arg(long, default_value = "/sys/fs/bpf")]
     pub pin_root: PathBuf,
-    /// Base URL of the Clash API, or of the Native API in builds without
-    /// `clash_api` (empty = skip the API check).
-    #[arg(long, default_value = API.0)]
+    /// Base URL of the Native API, which is off by default (empty = skip the API check).
+    #[arg(long, default_value = "")]
     pub api: String,
     /// API Bearer token (overrides HONK_API_SECRET).
     #[arg(long, env = "HONK_API_SECRET", hide_env_values = true)]
@@ -87,7 +78,7 @@ pub async fn run(args: DiagnoseArgs) -> anyhow::Result<()> {
     }
 
     if !args.api.is_empty() {
-        let url = format!("{}{}", args.api.trim_end_matches('/'), API.1);
+        let url = format!("{}/api/v1/version", args.api.trim_end_matches('/'));
         match reqwest_get(&url, args.secret.as_deref()).await {
             Ok(body) => println!("[ok] control API {}: {}", args.api, body.trim()),
             Err(e) => {

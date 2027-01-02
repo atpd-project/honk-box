@@ -1,7 +1,7 @@
-#![cfg(all(unix, feature = "ebpf"))]
-#![allow(clippy::clone_on_ref_ptr)]
+//! Delay tests against a live control plane: whose measurement may be recorded after a reload.
 
-use honk_clash_api::gateway::{self as clash_api, ClashState};
+use super::{DelayContext, DelayQuery, GroupDelayView, build_proxies_map};
+use axum::http::StatusCode;
 use honk_core::control::ControlPlane;
 use honk_core::mode::ModeState;
 use honk_ebpf_runtime::ebpf::RoutingPushPhase;
@@ -148,7 +148,6 @@ use honk_config::{
     node::{Group, Node},
 };
 use honk_group::alive::{IpVersion, ProbeDomain};
-use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use std::{future::Future, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -204,24 +203,22 @@ fn chain_config(front: &Socks5Relay, exit: &Socks5Relay) -> (Config, Uuid) {
     (config, id)
 }
 
-struct ClashDelay {
-    api: SocketAddr,
-    client: Client,
+struct Delay {
+    api: Arc<ControlPlane>,
     exit: Option<Socks5Relay>,
     path: &'static str,
     result_name: &'static str,
 }
 
-impl ClashDelay {
+impl Delay {
     fn new(
-        api: SocketAddr,
+        api: &Arc<ControlPlane>,
         exit: Option<Socks5Relay>,
         path: &'static str,
         result_name: &'static str,
     ) -> Self {
         Self {
-            api,
-            client: Client::builder().no_proxy().build().unwrap(),
+            api: Arc::clone(api),
             exit,
             path,
             result_name,
@@ -244,16 +241,11 @@ impl ClashDelay {
         let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = target.local_addr().unwrap();
         let probe = async {
-            let response = self
-                .client
-                .get(format!(
-                    "http://{}{}?url=http://{addr}/probe&timeout=8000",
-                    self.api, self.path
-                ))
-                .send()
-                .await
-                .unwrap();
-            (response.status(), response.json().await.unwrap())
+            let query = DelayQuery {
+                url: format!("http://{addr}/probe"),
+                timeout: Some(8000),
+            };
+            Box::pin(self.request(query)).await
         };
         let peer = async {
             let (stream, _) = target.accept().await.unwrap();
@@ -286,21 +278,49 @@ impl ClashDelay {
         delay
     }
 
-    async fn document(&self, path: &str) -> Value {
-        self.client
-            .get(format!("http://{}{path}", self.api))
-            .send()
+    async fn request(&self, query: DelayQuery) -> (StatusCode, Value) {
+        let context = DelayContext {
+            alive_set: self.api.alive_set(),
+            group_manager: self.api.group_manager(),
+            runtime_registry: self.api.runtime_registry(),
+            proxy_registry: self.api.proxy_registry(),
+        };
+        let [_, list, tag, _] = self.path.split('/').collect::<Vec<_>>()[..] else {
+            panic!("{}", self.path);
+        };
+        let config = self.api.config_handle();
+        let config = config.read().await;
+        let alive = self.api.alive_set();
+        let permit = alive.acquire_health_probe().unwrap();
+        let cancel = permit.cancellation();
+        let response = match list {
+            "proxies" => super::proxy_delay(context, config, tag.to_owned(), query, cancel).await,
+            _ => {
+                let view = GroupDelayView::Members;
+                super::group_delay(&context, config, tag, &query, cancel, view).await
+            }
+        };
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap()
+            .unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    async fn proxies(&self) -> serde_json::Map<String, Value> {
+        let config = self.api.config_handle();
+        let config = config.read().await;
+        build_proxies_map(
+            &config,
+            "",
+            &self.api.group_manager().read().clone(),
+            &self.api.alive_set(),
+            &self.api.runtime_registry().read(),
+        )
     }
 
     async fn visible_delay(&self, name: &str) -> Option<u64> {
-        self.document(&format!("/proxies/{name}")).await["history"]
+        self.proxies().await[name]["history"]
             .as_array()
             .unwrap()
             .first()
@@ -340,17 +360,17 @@ where
 }
 
 #[test]
-fn clash_node_delay_is_registration_scoped() {
+fn node_delay_is_registration_scoped() {
     run_with_large_stack(delay_is_registration_scoped("/proxies/via/delay", "delay"));
 }
 
 #[test]
-fn clash_group_delay_is_registration_scoped() {
+fn group_delay_is_registration_scoped() {
     run_with_large_stack(delay_is_registration_scoped("/group/pool/delay", "via"));
 }
 
 #[test]
-fn clash_delay_of_a_detoured_node_crosses_its_detour() {
+fn delay_of_a_detoured_node_crosses_its_detour() {
     run_with_large_stack(async {
         let front = socks5_relay().await;
         let exit = socks5_http_exit().await;
@@ -368,7 +388,7 @@ fn clash_delay_of_a_detoured_node_crosses_its_detour() {
             ..Default::default()
         });
         config.ebpf_inbound_mut().nfqueue_enable = false;
-        let (_control, api, server) = spawn_clash(config).await;
+        let control = start(config).await;
         for (path, result_name) in [
             ("/proxies/land/delay", "delay"),
             ("/group/pool/delay", "land"),
@@ -379,59 +399,25 @@ fn clash_delay_of_a_detoured_node_crosses_its_detour() {
                 requests: Arc::clone(&exit.requests),
             };
             let exit_addr = exit.addr;
-            let delay = ClashDelay::new(api, Some(exit), path, result_name);
+            let delay = Delay::new(&control, Some(exit), path, result_name);
             let (response, ()) = delay.measure("204 No Content", async {}).await;
             delay.success(response);
             assert_eq!(*front.requests.lock(), [exit_addr], "{path}");
         }
-        server.abort();
     });
 }
 
-async fn spawn_clash(config: Config) -> (Arc<ControlPlane>, SocketAddr, JoinHandle<()>) {
+async fn start(config: Config) -> Arc<ControlPlane> {
     let mut control = control_plane(config);
-    let mode_state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "pool")));
-    control.set_mode_state(Arc::clone(&mode_state));
-    let mode_state = control.mode_state_handle();
+    control.set_mode_state(Arc::new(parking_lot::RwLock::new(ModeState::new(
+        "Rule", "pool",
+    ))));
     control.start_datapath_flags_coordinator().unwrap();
     control
         .initialize_datapath_flags(false, false)
         .await
         .unwrap();
-    let control = Arc::new(control);
-    let state = Arc::new(ClashState {
-        config: control.config_handle(),
-        diagnostics: control.diagnostics_handle(),
-        stats: control.stats_handle(),
-        alive_set: control.alive_set(),
-        group_manager: control.group_manager(),
-        cache_db: None,
-        connection_tracker: control.connection_tracker(),
-        proxy_registry: control.proxy_registry(),
-        runtime_registry: control.runtime_registry(),
-        mode_state,
-        engine: None,
-        datapath_flags: control.datapath_flags_handle(),
-        control: None,
-        reload: honk_core::configuration::ReloadRequester::new(None).0,
-        ui_download: control.ui_download_handle(),
-        access: honk_clash_api::AccessControl::default(),
-        secret: String::new(),
-        connection_pool: control.connection_pool(),
-        external_ui: String::new(),
-        router: control.traffic_router(),
-        log_handle: clash_api::logs::layer::<tracing_subscriber::Registry>().1,
-        dns_service: control.dns_service(),
-        stream_samplers: Arc::new(clash_api::StreamSamplers::new()),
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, clash_api::router(state))
-            .await
-            .unwrap();
-    });
-    (control, api, server)
+    Arc::new(control)
 }
 
 async fn reload(control: &ControlPlane, config: Config) {
@@ -472,8 +458,8 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     let (config_b, b) = chain_config(&front, &replacement);
     assert_ne!(a, b);
 
-    let (control, api, server) = spawn_clash(config_a.clone()).await;
-    let mut delay = ClashDelay::new(api, Some(exit), path, result_name);
+    let control = start(config_a.clone()).await;
+    let mut delay = Delay::new(&control, Some(exit), path, result_name);
     let alive = control.alive_set();
     let history = |id| alive.get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4);
     let successes = |id| {
@@ -674,7 +660,6 @@ async fn delay_is_registration_scoped(path: &'static str, result_name: &'static 
     assert!(reload.await.unwrap());
     assert!(!alive.registered_nodes().contains_key(&a));
     assert!(history(a).is_empty() && last(a).is_none());
-    server.abort();
 }
 
 fn urltest_config(nodes: Vec<Node>) -> Config {
@@ -696,13 +681,13 @@ fn peer_node(name: &str, peer: &Socks5Relay) -> Node {
 }
 
 #[tokio::test]
-async fn clash_node_delay_keeps_only_retained_physical_health() {
+async fn node_delay_keeps_only_retained_physical_health() {
     let exit = socks5_http_exit().await;
     let node = peer_node("steady", &exit);
     let id = node.id;
     let mut config = urltest_config(vec![node]);
-    let (control, api, server) = spawn_clash(config.clone()).await;
-    let delay = ClashDelay::new(api, Some(exit), "/proxies/steady/delay", "delay");
+    let control = start(config.clone()).await;
+    let delay = Delay::new(&control, Some(exit), "/proxies/steady/delay", "delay");
     let runtime = || control.runtime_registry().read().get(&id).unwrap();
     let history = || {
         control
@@ -791,7 +776,6 @@ async fn clash_node_delay_keeps_only_retained_physical_health() {
     assert_eq!(delay.visible_delay("steady").await, None);
     resume.send(()).unwrap();
     assert!(reload.await.unwrap());
-    server.abort();
 }
 
 fn pause_after_publication(
@@ -799,19 +783,19 @@ fn pause_after_publication(
 ) -> (Arc<tokio::sync::Notify>, std::sync::mpsc::Sender<()>) {
     let unlocked = Arc::new(tokio::sync::Notify::new());
     let (resume_tx, resume) = std::sync::mpsc::channel();
-    control.install_clash_publication_pause(Arc::clone(&unlocked), resume);
+    control.install_publication_pause(Arc::clone(&unlocked), resume);
     (unlocked, resume_tx)
 }
 
 #[tokio::test]
-async fn clash_ungrouped_delay_only_updates_display_history() {
+async fn ungrouped_delay_only_updates_display_history() {
     let exit = socks5_http_exit().await;
     let node = peer_node("measured", &exit);
     let id = node.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
     config.push_node(node);
-    let (control, api, server) = spawn_clash(config).await;
-    let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
+    let control = start(config).await;
+    let delay = Delay::new(&control, Some(exit), "/proxies/measured/delay", "delay");
     let alive = control.alive_set();
     let (domain, family) = (ProbeDomain::Tcp, IpVersion::V4);
     assert!(!alive.registered_nodes().contains_key(&id));
@@ -833,17 +817,14 @@ async fn clash_ungrouped_delay_only_updates_display_history() {
         measured = delay.success(response);
         assert_eq!(delay.visible_delay("measured").await, Some(measured));
     }
-    let list = delay.document("/proxies").await;
-    let history = &list["proxies"]["measured"]["history"];
+    let list = delay.proxies().await;
+    let history = &list["measured"]["history"];
     assert_eq!(history.as_array().unwrap().len(), 1);
     assert_eq!(history[0]["delay"], measured);
     assert!(history[0]["time"].as_str().is_some());
     let (failed, ()) = delay.measure("503 Service Unavailable", async {}).await;
     assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
-        &delay.document("/proxies/measured").await["history"],
-        history
-    );
+    assert_eq!(&delay.proxies().await["measured"]["history"], history);
     assert!(!alive.registered_nodes().contains_key(&id));
     assert!(!alive.is_alive_for(id, domain, family));
     assert_eq!(alive.get_moving_average(id, domain, family), average);
@@ -861,29 +842,28 @@ async fn clash_ungrouped_delay_only_updates_display_history() {
             assert_eq!(delay.visible_delay("measured").await, None);
             let (fresh, ()) = delay.measure("204 No Content", async {}).await;
             let fresh = delay.success(fresh);
-            let successor = delay.document("/proxies/measured").await;
+            let successor = delay.proxies().await["measured"].clone();
             assert_eq!(successor["history"][0]["delay"], fresh);
             successor
         })
         .await;
     delay.success(response);
     assert_eq!(
-        delay.document("/proxies/measured").await["history"],
+        delay.proxies().await["measured"]["history"],
         successor["history"]
     );
     assert!(alive.get_probe_history(id, domain, family).is_empty());
-    server.abort();
 }
 
 #[tokio::test]
-async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_leaf() {
+async fn ungrouped_delay_survives_publications_that_retain_its_physical_leaf() {
     let exit = socks5_http_exit().await;
     let node = peer_node("measured", &exit);
     let id = node.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
     config.push_node(node);
-    let (control, api, server) = spawn_clash(config.clone()).await;
-    let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
+    let control = start(config.clone()).await;
+    let delay = Delay::new(&control, Some(exit), "/proxies/measured/delay", "delay");
     let restored = Duration::from_millis(394);
     let restored_at = std::time::SystemTime::now() + Duration::from_secs(3600);
     control
@@ -896,7 +876,7 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
         .measure_with_reply(None, async {
             let (response, ()) = delay.measure("204 No Content", async {}).await;
             let measured = delay.success(response);
-            let node = delay.document("/proxies/measured").await;
+            let node = delay.proxies().await["measured"].clone();
             let history = node["history"].clone();
             assert_eq!(history[0]["delay"], measured);
             assert_ne!(
@@ -907,14 +887,10 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
         })
         .await;
     delay.success(fallback);
-    assert_eq!(delay.document("/proxies/measured").await["history"], newer);
-    assert_eq!(
-        delay.document("/proxies").await["proxies"]["measured"]["history"],
-        newer
-    );
+    assert_eq!(delay.proxies().await["measured"]["history"], newer);
 
     for full_reload in [false, true] {
-        let before = delay.document("/proxies/measured").await;
+        let before = delay.proxies().await["measured"].clone();
         let generation = control.runtime_registry().read().generation();
         let (response, ()) = delay
             .measure("204 No Content", async {
@@ -930,13 +906,13 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
                 );
                 assert!(!control.alive_set().registered_nodes().contains_key(&id));
                 assert_eq!(
-                    delay.document("/proxies/measured").await["history"],
+                    delay.proxies().await["measured"]["history"],
                     before["history"]
                 );
             })
             .await;
         let measured = delay.success(response);
-        let after = delay.document("/proxies/measured").await;
+        let after = delay.proxies().await["measured"].clone();
         assert_eq!(after["history"][0]["delay"], measured);
         assert_ne!(after["history"][0]["time"], before["history"][0]["time"]);
     }
@@ -952,17 +928,16 @@ async fn clash_ungrouped_delay_survives_publications_that_retain_its_physical_le
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
-    server.abort();
 }
 
 #[tokio::test]
-async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
+async fn ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
     let exit = socks5_http_exit().await;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
     config.push_node(peer_node("measured", &exit));
     let id = config.nodes().nth(1).unwrap().id;
-    let (control, api, server) = spawn_clash(config.clone()).await;
-    let delay = ClashDelay::new(api, Some(exit), "/proxies/measured/delay", "delay");
+    let control = start(config.clone()).await;
+    let delay = Delay::new(&control, Some(exit), "/proxies/measured/delay", "delay");
     let (response, ()) = delay.measure("204 No Content", async {}).await;
     let measured = delay.success(response);
     assert_eq!(delay.visible_delay("measured").await, Some(measured));
@@ -1007,13 +982,9 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
         })
         .await;
     delay.success(response);
-    let removed = delay
-        .client
-        .get(format!("http://{api}/proxies/measured"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    assert!(!delay.proxies().await.contains_key("measured"));
+    let (status, _) = delay.request(DelayQuery::default()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
     reload(&control, config).await;
     assert_eq!(delay.visible_delay("measured").await, None);
     assert!(
@@ -1022,11 +993,10 @@ async fn clash_ungrouped_delay_cannot_credit_a_replaced_or_removed_leaf() {
             .get_probe_history(id, ProbeDomain::Tcp, IpVersion::V4)
             .is_empty()
     );
-    server.abort();
 }
 
 #[tokio::test]
-async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild() {
+async fn group_delay_cannot_credit_or_reselect_after_manager_only_rebuild() {
     let old_exit = socks5_http_exit().await;
     let new_exit = socks5_http_exit().await;
     let old = peer_node("old", &old_exit);
@@ -1034,8 +1004,8 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
     let (old_id, new_id) = (old.id, new.id);
     let mut config = urltest_config(vec![old]);
     config.push_node(new);
-    let (control, api, server) = spawn_clash(config).await;
-    let mut delay = ClashDelay::new(api, Some(old_exit), "/group/pool/delay", "old");
+    let control = start(config).await;
+    let mut delay = Delay::new(&control, Some(old_exit), "/group/pool/delay", "old");
     let generation = control.runtime_registry().read().generation();
     let (unlocked, resume_tx) = pause_after_publication(&control);
     let (response, (rebuild, resume_tx)) = delay
@@ -1087,23 +1057,22 @@ async fn clash_group_delay_cannot_credit_or_reselect_after_manager_only_rebuild(
         Some("new")
     );
     assert!(!control.alive_set().is_group_idle("pool"));
-    server.abort();
 }
 
 #[test]
-fn clash_unregistered_direct_delay_survives_reload_but_not_registration_aba() {
+fn unregistered_direct_delay_survives_reload_but_not_registration_aba() {
     run_with_large_stack(
-        clash_unregistered_direct_delay_survives_reload_but_not_registration_aba_inner(),
+        unregistered_direct_delay_survives_reload_but_not_registration_aba_inner(),
     );
 }
 
-async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_aba_inner() {
+async fn unregistered_direct_delay_survives_reload_but_not_registration_aba_inner() {
     let direct = Config::builtin_direct_node();
     let id = direct.id;
     let mut config = urltest_config(vec![Config::builtin_block_node()]);
     config.push_node(direct);
-    let (control, api, server) = spawn_clash(config.clone()).await;
-    let delay = ClashDelay::new(api, None, "/proxies/direct/delay", "delay");
+    let control = start(config.clone()).await;
+    let delay = Delay::new(&control, None, "/proxies/direct/delay", "delay");
     let runtime = || control.runtime_registry().read().get(&id).unwrap();
     let retained = runtime();
     let registered = || control.alive_set().registered_nodes().contains_key(&id);
@@ -1160,16 +1129,15 @@ async fn clash_unregistered_direct_delay_survives_reload_but_not_registration_ab
             .is_empty()
     );
     assert_eq!(delay.visible_delay("direct").await, None);
-    server.abort();
 }
 
 #[tokio::test]
-async fn clash_group_delay_cannot_select_a_successor_urltest_member() {
+async fn group_delay_cannot_select_a_successor_urltest_member() {
     delay_cannot_select_a_successor("/group/pool/delay", "old", "new").await;
 }
 
 #[tokio::test]
-async fn clash_proxy_group_delay_projects_its_captured_urltest_member() {
+async fn proxy_group_delay_projects_its_captured_urltest_member() {
     delay_cannot_select_a_successor("/proxies/pool/delay", "delay", "delay").await;
 }
 
@@ -1182,8 +1150,8 @@ async fn delay_cannot_select_a_successor(
     let new = socks5_http_exit().await;
     let old_node = peer_node("old", &old);
     let old_id = old_node.id;
-    let (control, api, server) = spawn_clash(urltest_config(vec![old_node])).await;
-    let mut delay = ClashDelay::new(api, Some(old), path, old_key);
+    let control = start(urltest_config(vec![old_node])).await;
+    let mut delay = Delay::new(&control, Some(old), path, old_key);
     let successor = urltest_config(vec![peer_node("new", &new), Config::builtin_block_node()]);
     let choice = || control.group_manager().read().get_urltest_selection("pool");
     let idle = || control.alive_set().is_group_idle("pool");
@@ -1224,5 +1192,131 @@ async fn delay_cannot_select_a_successor(
     delay.success(response);
     assert_eq!(choice().as_deref(), Some("new"));
     assert!(!idle());
-    server.abort();
+}
+
+#[tokio::test]
+async fn a_score_group_reports_its_current_winner() {
+    use honk_group::group::{ScoreOutcome, ScoreSelectionContext, SelectionNetwork};
+
+    let dead = canonical_socks5("dead", "127.0.0.1:1", 1, None);
+    let winner = Config::builtin_direct_node();
+    let (dead_id, winner_id) = (dead.id, winner.id);
+    let mut config = urltest_config(vec![dead, winner]);
+    config.groups_mut().next().unwrap().policy = GroupPolicy::Score;
+    let control = start(config).await;
+    let manager = control.group_manager().read().clone();
+    let feedback = |id| {
+        let context = ScoreSelectionContext::aggregate(
+            SelectionNetwork::Tcp,
+            ProbeDomain::Tcp,
+            IpVersion::V4,
+        );
+        let feedback = manager.feedback_for_group_node("pool", id, context);
+        feedback.unwrap().start()
+    };
+    feedback(dead_id).setup_failed(ScoreOutcome::Timeout);
+    let reporter = feedback(winner_id);
+    reporter.setup_succeeded();
+    reporter.tx(1);
+    reporter.rx(1);
+    reporter.finish(ScoreOutcome::Success);
+
+    let delay = Delay::new(&control, None, "/proxies/pool/delay", "delay");
+    let (response, ()) = delay.measure("204 No Content", async {}).await;
+    delay.success(response);
+}
+
+#[tokio::test]
+async fn a_failed_member_is_omitted_and_keeps_its_latency() {
+    let node = canonical_socks5("dead", "127.0.0.1:1", 1, None);
+    let id = node.id;
+    let control = start(urltest_config(vec![node])).await;
+    let alive = control.alive_set();
+    let (domain, family) = (ProbeDomain::Tcp, IpVersion::V4);
+    let known = Duration::from_millis(123);
+    alive.record_probe_latency(id, domain, family, known);
+    let query = || DelayQuery {
+        url: "http://127.0.0.1:1/".into(),
+        timeout: Some(1000),
+    };
+    for _ in 0..3 {
+        let group = Delay::new(&control, None, "/group/pool/delay", "dead");
+        assert_eq!(group.request(query()).await, (StatusCode::OK, json!({})));
+        let node = Delay::new(&control, None, "/proxies/dead/delay", "delay");
+        let (status, _) = node.request(query()).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(alive.get_last_latency(id, domain, family), Some(known));
+    assert!(!alive.is_failure_demoted(id, domain, family));
+}
+
+#[test]
+fn a_nested_group_reports_its_leaf() {
+    run_with_large_stack(async {
+        let (front, exit) = (socks5_relay().await, socks5_http_exit().await);
+        let (mut config, _) = chain_config(&front, &exit);
+        config.push_group(Group {
+            name: "parent".into(),
+            groups: vec!["pool".into()],
+            ..Default::default()
+        });
+        let control = start(config).await;
+        for (path, result_name) in [
+            ("/group/parent/delay", "pool"),
+            ("/proxies/parent/delay", "delay"),
+        ] {
+            let delay = Delay::new(&control, None, path, result_name);
+            let (response, ()) = delay.measure("204 No Content", async {}).await;
+            delay.success(response);
+        }
+    });
+}
+
+/// Runs in its own process: the delay resolver is process-wide.
+#[test]
+fn a_resolver_refusal_does_not_demote_the_node() {
+    const ISOLATED: &str = "HONK_DELAY_REFUSAL_ISOLATED";
+    if std::env::var_os(ISOLATED).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "proxies::tests::a_resolver_refusal_does_not_demote_the_node",
+                "--nocapture",
+            ])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    run_with_large_stack(async {
+        let node = canonical_socks5("local", "127.0.0.1:1", 1, None);
+        let id = node.id;
+        let control = start(urltest_config(vec![node])).await;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&asked);
+        honk_group::urltest::set_urltest_resolver(Arc::new(move |_, _| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Box::pin(async { Err(honk_outbound::proxy::PacketRejection::Policy.into()) })
+        }));
+        let alive = control.alive_set();
+        let (domain, family) = (ProbeDomain::Tcp, IpVersion::V4);
+        alive.record_probe_latency(id, domain, family, Duration::from_millis(123));
+        let delay = Delay::new(&control, None, "/proxies/local/delay", "delay");
+        for _ in 0..2 {
+            let query = DelayQuery {
+                url: "https://packet-refusal.invalid/".into(),
+                timeout: Some(1000),
+            };
+            let (status, _) = delay.request(query).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 0);
+        assert!(!alive.is_failure_demoted(id, domain, family));
+    });
 }

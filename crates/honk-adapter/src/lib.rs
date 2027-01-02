@@ -16,7 +16,7 @@ pub mod selection;
 pub mod transport;
 pub use activation::{
     ActivationCompletion, ActivationFailure, ActivationPort, ActivationRequest, OperatorConfigPort,
-    PendingActivation, ReloadAnswer,
+    PendingActivation,
 };
 pub use contracts::{
     AtomicModeProvider, CacheStoreError, ControlError, DatapathCapability,

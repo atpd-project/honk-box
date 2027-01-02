@@ -1,8 +1,8 @@
 //! sing-box's `services[type="api"]`: its gRPC and gRPC-Web control API with the
 //! dashboard.
 //!
-//! Without a secret the same rules apply as for the Clash API: loopback only,
-//! and no page of another site unless it is listed.
+//! Without a secret it is loopback only, and refuses pages of other sites unless
+//! they are listed.
 
 mod dashboard;
 mod grpc;
@@ -25,6 +25,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use honk_adapter::constant_time_eq;
 use honk_config::Config;
 use honk_config::experimental::ApiServiceConfig;
+use honk_core::{engine::EngineCore, log_stream::LogStreamHandle};
 use tokio::sync::watch;
 
 use crate::access::AccessControl;
@@ -34,29 +35,30 @@ pub use service::Engine;
 use service::Service;
 
 /// Managed [`honk_adapter::Lifecycle`] component for `services: [{ type: "api" }]`
-/// running directly on [`honk_core::engine::EngineCore`].
+/// running directly on [`EngineCore`].
 pub fn component(
     cfg: &Config,
-    engine: Arc<honk_core::engine::EngineCore>,
+    engine: Arc<EngineCore>,
+    log_handle: LogStreamHandle,
 ) -> anyhow::Result<Option<Arc<dyn honk_adapter::Lifecycle>>> {
     if cfg.api_services().next().is_none() {
         return Ok(None);
     }
-    Ok(Some(Arc::new(V2RayApiComponent {
-        engine: Engine::from_core(engine),
+    Ok(Some(Arc::new(ApiComponent {
+        engine: Engine::from_core(engine).with_logs(log_handle),
         listeners: tokio::sync::Mutex::new(None),
     })))
 }
 
-struct V2RayApiComponent {
+struct ApiComponent {
     engine: Engine,
     listeners: tokio::sync::Mutex<Option<Listeners>>,
 }
 
 #[async_trait::async_trait]
-impl honk_adapter::Lifecycle for V2RayApiComponent {
+impl honk_adapter::Lifecycle for ApiComponent {
     fn name(&self) -> &str {
-        "v2ray-api"
+        "sing-api"
     }
 
     async fn start(&self, stage: honk_adapter::StartStage) -> anyhow::Result<()> {
@@ -139,7 +141,6 @@ impl Listeners {
         engine.core.connection_tracker().enable();
 
         let service = Arc::new(Service::new(engine.clone(), log_level));
-        #[cfg(feature = "clash_api")]
         if let Some(log_handle) = &engine.log_handle {
             self.tasks.spawn(service.record_logs(log_handle, log_level));
         }
@@ -153,7 +154,7 @@ impl Listeners {
             Arc::new(Api {
                 service,
                 secret: config.secret.clone(),
-                access: AccessControl::from_parts(
+                access: AccessControl::new(
                     &config.access_control_allow_origin,
                     config.access_control_allow_private_network,
                 ),

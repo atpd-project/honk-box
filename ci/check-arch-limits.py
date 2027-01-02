@@ -31,7 +31,6 @@ API_CORE_EDGE_CEILINGS: dict[str, int] = {
     "honk-adapter": 0,
     "honk-mcp": 0,
     "honk-native-api": 21,
-    "honk-clash-api": 36,
     "honk-sing-api": 14,
 }
 

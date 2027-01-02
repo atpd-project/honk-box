@@ -8,18 +8,16 @@ pub const TARGET: &str = env!("HONK_TARGET");
 pub use honk_platform::configure_process_environment;
 
 use crate::box_runtime;
-#[cfg(feature = "clash_api")]
-use crate::clash_log;
 pub use crate::configuration::load_operator_config;
 pub use crate::configuration::load_operator_config_captured;
 use crate::configuration::{self, ActivationPort as _};
+#[cfg(feature = "sing_api")]
+use crate::log_stream;
 pub(crate) use crate::logging::RotatingLogFile;
 pub use crate::logging::console_log_layer;
 use crate::logging::{
     LOG_FILE_LIMIT, LocalTime, QUIET_LOG_TARGETS, console_ansi, resolved_log_file_path,
 };
-#[cfg(feature = "clash_api")]
-use crate::mode;
 use crate::native_bridge;
 use crate::rule_set_remote;
 use honk_config::Config;
@@ -170,8 +168,8 @@ struct AbortState {
     ebpf: Option<Arc<GatewayEbpfFactory>>,
     core: Option<Arc<crate::engine::EngineCore>>,
     subscriptions: Option<subscription::SubscriptionSupervisor>,
-    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-    clash_api: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>>,
+    #[cfg(feature = "sing_api")]
+    sing_api: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>>,
     native: Option<NativeShutdown>,
 }
 
@@ -190,8 +188,8 @@ impl AbortState {
         if let Some(n) = &self.native {
             n.shutdown(true).await;
         }
-        #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-        if let Some(c) = self.clash_api.lock().await.take() {
+        #[cfg(feature = "sing_api")]
+        if let Some(c) = self.sing_api.lock().await.take() {
             let _ = c.close().await;
         }
         if let Some(c) = &self.core {
@@ -332,43 +330,12 @@ async fn prepare_control_plane_inputs(
     .map_err(|error| anyhow::anyhow!("control-plane preparation blocking task panicked: {error}"))?
 }
 
-/// Runtime handles passed from `honk-core` into `honk-clash-api`.
-#[cfg(feature = "clash_api")]
-pub struct ClashApiLaunch {
-    pub core: Arc<crate::engine::EngineCore>,
-    pub listen: Option<std::net::SocketAddr>,
-    pub ready_rx: tokio::sync::oneshot::Receiver<()>,
-    pub diagnostics: config_diagnostics::SharedDiagnostics,
-    pub config: Arc<tokio::sync::RwLock<Arc<Config>>>,
-    pub stats: Arc<crate::stats::StatsManager>,
-    pub alive_set: Arc<honk_group::alive::AliveDialerSet>,
-    pub group_manager: honk_group::group::SharedGroupManager,
-    pub cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    pub connection_tracker: Arc<crate::connection_tracker::ConnectionTracker>,
-    pub proxy_registry: Arc<proxy::ProxyRegistry>,
-    pub runtime_registry: honk_outbound::runtime::SharedRuntimeRegistry,
-    pub mode_state: mode::SharedModeState,
-    pub datapath_flags: mode::DatapathFlagsHandle,
-    pub control: Option<crate::control::ControlClient>,
-    pub reload: configuration::ReloadRequester,
-    pub ui_download: Arc<tokio::sync::Mutex<Option<crate::control::ui_download::UiDownloadTask>>>,
-    pub settings: honk_config::experimental::ClashApiConfig,
-    pub connection_pool: Arc<crate::pool::ConnectionPool>,
-    pub external_ui: String,
-    pub router: Arc<tokio::sync::RwLock<routing::Router>>,
-    pub log_handle: clash_log::ClashLogHandle,
-    pub dns_service: honk_dns::DnsService,
-}
-
-#[cfg(feature = "clash_api")]
-pub type ClashApiFactory =
-    Box<dyn FnOnce(ClashApiLaunch) -> anyhow::Result<Arc<dyn honk_adapter::Lifecycle>> + Send>;
-
-#[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-pub type V2rayApiFactory = Box<
+#[cfg(feature = "sing_api")]
+pub type SingApiFactory = Box<
     dyn FnOnce(
             &Config,
             Arc<crate::engine::EngineCore>,
+            log_stream::LogStreamHandle,
         ) -> anyhow::Result<Option<Arc<dyn honk_adapter::Lifecycle>>>
         + Send,
 >;
@@ -376,53 +343,16 @@ pub type V2rayApiFactory = Box<
 pub async fn run(cli: Cli) -> anyhow::Result<()> {
     Box::pin(run_with_apis(
         cli,
-        #[cfg(feature = "clash_api")]
-        None,
-        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+        #[cfg(feature = "sing_api")]
         None,
         None,
     ))
     .await
-}
-
-pub async fn run_with_clash_api(
-    cli: Cli,
-    #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
-) -> anyhow::Result<()> {
-    Box::pin(run_with_apis(
-        cli,
-        #[cfg(feature = "clash_api")]
-        clash_api_factory,
-        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-        None,
-        None,
-    ))
-    .await
-}
-
-#[cfg(feature = "clash_api")]
-fn parse_external_controller(raw: &str) -> anyhow::Result<Option<std::net::SocketAddr>> {
-    let controller = raw.trim();
-    if controller.is_empty() {
-        return Ok(None);
-    }
-    let listen_str = if controller.starts_with(':') {
-        format!("0.0.0.0{controller}")
-    } else {
-        controller.to_owned()
-    };
-    listen_str
-        .parse::<std::net::SocketAddr>()
-        .map(Some)
-        .map_err(|error| anyhow::anyhow!("invalid clash_api external_controller '{raw}': {error}"))
 }
 
 pub async fn run_with_apis(
     cli: Cli,
-    #[cfg(feature = "clash_api")] clash_api_factory: Option<ClashApiFactory>,
-    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))] v2ray_api_factory: Option<
-        V2rayApiFactory,
-    >,
+    #[cfg(feature = "sing_api")] sing_api_factory: Option<SingApiFactory>,
     native_api_bridge: Option<Box<dyn native_bridge::NativeApiBridge>>,
 ) -> anyhow::Result<()> {
     let native_api_bridge: Option<Arc<dyn native_bridge::NativeApiBridge>> =
@@ -441,8 +371,6 @@ pub async fn run_with_apis(
     #[cfg(feature = "ebpf")]
     let mut btf_preload = None;
     let (mut userspace_only, mut mock_mode) = (false, true);
-    #[cfg(feature = "clash_api")]
-    let mut clash_listen = None;
     let mut db_startup_meta: Option<(Arc<honk_provider::state::StateDb>, PathBuf)> = None;
     let startup = (|| -> anyhow::Result<_> {
         let mut config = if cli.store == ConfigStore::Db {
@@ -486,11 +414,6 @@ pub async fn run_with_apis(
             "--outbound is not supported with ebpf inbounds"
         );
         CompiledFeatures::THIS_BUILD.admit(&config)?;
-        #[cfg(feature = "clash_api")]
-        {
-            clash_listen =
-                parse_external_controller(&config.experimental.clash_api.external_controller)?;
-        }
         platform::validate_android_datapath_config(
             &config,
             cfg!(target_os = "android") && !mock_mode,
@@ -577,8 +500,8 @@ pub async fn run_with_apis(
         env_filter,
     ) = startup.inspect_err(|_| report_startup_failure(&diagnostics))?;
 
-    #[cfg(feature = "clash_api")]
-    let (clash_log_layer, clash_log_handle) = clash_log::layer();
+    #[cfg(feature = "sing_api")]
+    let (log_stream_layer, log_stream_handle) = log_stream::layer();
     let native_log_layer = native_api_bridge.as_deref().map(|b| b.tracing_layer());
     use tracing_subscriber::prelude::*;
     let (console_filter, console_level) =
@@ -595,8 +518,8 @@ pub async fn run_with_apis(
             console_filter,
         ))
         .with(log_file_layer);
-    #[cfg(feature = "clash_api")]
-    let registry = registry.with(clash_log_layer);
+    #[cfg(feature = "sing_api")]
+    let registry = registry.with(log_stream_layer);
     registry.init();
     let engine_level = {
         let mut engine = native_bridge::EngineLevel::default();
@@ -901,16 +824,16 @@ pub async fn run_with_apis(
             .startup_downgrades()
             .record_nfqueue_unavailable();
     }
-    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-    let clash_api_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>> =
+    #[cfg(feature = "sing_api")]
+    let sing_api_slot: Arc<tokio::sync::Mutex<Option<Arc<dyn honk_adapter::Lifecycle>>>> =
         Arc::new(tokio::sync::Mutex::new(None));
     let mut abort = AbortState {
         cp: None,
         ebpf: None,
         core: Some(Arc::clone(&core)),
         subscriptions: None,
-        #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-        clash_api: Arc::clone(&clash_api_slot),
+        #[cfg(feature = "sing_api")]
+        sing_api: Arc::clone(&sing_api_slot),
         native: None,
     };
     macro_rules! fail {
@@ -974,19 +897,16 @@ pub async fn run_with_apis(
     } else {
         None
     };
-    #[cfg_attr(not(feature = "clash_api"), allow(unused_variables))]
-    let (reload_requester, mut reload_requests) =
-        configuration::ReloadRequester::new((!cli.merged_config).then(|| cli.config.clone()));
-    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+    #[cfg(feature = "sing_api")]
     {
         let cfg = control_plane.config_handle().read().await.clone();
         if cfg.api_services().next().is_some() {
-            let Some(factory) = v2ray_api_factory else {
+            let Some(factory) = sing_api_factory else {
                 fail!(anyhow::anyhow!(
-                    "services[type=\"api\"] is configured, but no v2ray API constructor was registered"
+                    "services[type=\"api\"] is configured, but no API service constructor was registered"
                 ));
             };
-            let component = match factory(&cfg, Arc::clone(&core)) {
+            let component = match factory(&cfg, Arc::clone(&core), log_stream_handle) {
                 Ok(c) => c,
                 Err(err) => fail!(err),
             };
@@ -996,86 +916,12 @@ pub async fn run_with_apis(
                     honk_adapter::StartStage::Start,
                 ] {
                     if let Err(err) = component.start(stage).await {
-                        *abort.clash_api.lock().await = Some(component);
+                        *abort.sing_api.lock().await = Some(component);
                         fail!(err);
                     }
                 }
-                *clash_api_slot.lock().await = Some(component);
+                *sing_api_slot.lock().await = Some(component);
             }
-        }
-    }
-    #[cfg(feature = "clash_api")]
-    let clash_cfg = control_plane
-        .config_handle()
-        .read()
-        .await
-        .experimental
-        .clash_api
-        .clone();
-    #[cfg(feature = "clash_api")]
-    let has_api_services = control_plane
-        .config_handle()
-        .read()
-        .await
-        .api_services()
-        .next()
-        .is_some();
-    #[cfg(feature = "clash_api")]
-    if clash_listen.is_some() || has_api_services {
-        let external_ui = if clash_cfg.external_ui.is_empty() {
-            String::new()
-        } else {
-            honk_config::paths::resolve_dependency_path(&clash_cfg.external_ui)
-                .to_string_lossy()
-                .into_owned()
-        };
-        let listen = clash_listen;
-        if listen.is_some() || has_api_services {
-            let Some(factory) = clash_api_factory else {
-                fail!(anyhow::anyhow!(
-                    "a control API is configured, but no Clash API constructor was registered"
-                ));
-            };
-            let component = match factory(ClashApiLaunch {
-                core: Arc::clone(&core),
-                listen,
-                ready_rx: control_plane.subscribe_clash_api_ready(),
-                diagnostics: core.diagnostics(),
-                config: core.config_handle(),
-                stats: core.stats(),
-                alive_set: core.alive_set(),
-                group_manager: core.group_manager(),
-                cache_db: core.cache_db(),
-                connection_tracker: core.connection_tracker(),
-                proxy_registry: core.proxy_registry(),
-                runtime_registry: core.runtime_registry(),
-                mode_state,
-                datapath_flags: control_plane
-                    .datapath_flags_handle()
-                    .expect("flags started"),
-                control: Some(control_plane.control_client()),
-                reload: reload_requester.clone(),
-                ui_download: control_plane.ui_download_handle(),
-                settings: clash_cfg,
-                connection_pool: core.connection_pool(),
-                external_ui,
-                router: core.router_handle(),
-                log_handle: clash_log_handle.clone(),
-                dns_service: core.dns_service(),
-            }) {
-                Ok(c) => c,
-                Err(err) => fail!(err),
-            };
-            for stage in [
-                honk_adapter::StartStage::Initialize,
-                honk_adapter::StartStage::Start,
-            ] {
-                if let Err(err) = component.start(stage).await {
-                    *abort.clash_api.lock().await = Some(component);
-                    fail!(err);
-                }
-            }
-            *clash_api_slot.lock().await = Some(component);
         }
     }
     let cmd_tx = control_plane.command_sender();
@@ -1128,16 +974,16 @@ pub async fn run_with_apis(
     {
         let factory = Arc::clone(&ebpf_factory);
         let core = Arc::clone(&core);
-        #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-        let clash_api_slot = Arc::clone(&clash_api_slot);
+        #[cfg(feature = "sing_api")]
+        let sing_api_slot = Arc::clone(&sing_api_slot);
         let native_shutdown = native_shutdown.clone();
         box_rt.set_pre_close_drain(move || {
             Box::pin(async move {
                 if let Some(n) = &native_shutdown {
                     n.shutdown(true).await;
                 }
-                #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-                if let Some(component) = clash_api_slot.lock().await.take() {
+                #[cfg(feature = "sing_api")]
+                if let Some(component) = sing_api_slot.lock().await.take() {
                     let _ = component.close().await;
                 }
                 if let Err(err) = factory.drain_and_retire(true).await {
@@ -1170,14 +1016,11 @@ pub async fn run_with_apis(
         }
         let mut request_id = 0u64;
         loop {
-            let answer = tokio::select! {
-                _ = sighup.recv() => None,
-                Some(answer) = reload_requests.recv() => Some(answer),
-            };
+            sighup.recv().await;
             request_id = request_id.wrapping_add(1).max(1);
             info!("SIGHUP reload request {request_id} received");
             if let Some(service) = &native_configuration {
-                if service.request_sighup(answer).is_err() {
+                if service.request_sighup().is_err() {
                     warn!("SIGHUP reload coordinator is unavailable or busy");
                 }
                 continue;
@@ -1210,9 +1053,6 @@ pub async fn run_with_apis(
                     Err(configuration::ActivationFailure::Rejected)
                 }
             };
-            if let Some(answer) = answer {
-                let _ = answer.send(completion);
-            }
             match completion {
                 Ok(_) | Err(configuration::ActivationFailure::Rejected) => {}
                 Err(configuration::ActivationFailure::Degraded(generation)) => {
@@ -1259,8 +1099,8 @@ pub async fn run_with_apis(
         if let Some(n) = &native_shutdown {
             n.shutdown(fatal_err.is_some()).await;
         }
-        #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
-        if let Some(component) = clash_api_slot.lock().await.take() {
+        #[cfg(feature = "sing_api")]
+        if let Some(component) = sing_api_slot.lock().await.take() {
             let _ = component.close().await;
         }
         let drain_res = ebpf_factory

@@ -10,7 +10,6 @@ use honk_config::diagnostic::{DetailedDiagnostic, DiagnosticSources, SourceRef};
 use honk_config::error::DetailedConfigError;
 use honk_config::reload_policy::{LogFiles, RestartField, StartupDowngrades};
 use honk_config::sources::{LoadedConfig, SourceLimits};
-use tokio::sync::oneshot;
 
 use crate::ReloadOutcome;
 
@@ -33,9 +32,6 @@ pub enum ActivationFailure {
 }
 
 pub type ActivationCompletion = Result<ReloadOutcome, ActivationFailure>;
-
-/// Receives the outcome of a requested reload.
-pub type ReloadAnswer = oneshot::Sender<ActivationCompletion>;
 
 /// The rest of an activation the engine took. It runs only while awaited: subscription workers
 /// are reconciled after the engine answers, by whoever awaits it. Dropping it before it completes

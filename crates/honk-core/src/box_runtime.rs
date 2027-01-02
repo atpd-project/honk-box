@@ -17,17 +17,13 @@ pub use honk_service::{CertificateProviderManager, ServiceManager};
 #[path = "runtime/compiled.rs"]
 mod compiled;
 pub(crate) use compiled::CompiledFeatures;
+pub use compiled::admit_clash_api;
 mod managers;
 pub use managers::{HttpClientManager, ProviderManager};
 
 /// Refuses a configuration that needs a Cargo feature this build lacks.
 pub fn admit_compiled_features(config: &Config) -> anyhow::Result<()> {
     CompiledFeatures::THIS_BUILD.admit(config)
-}
-
-/// Refuses Clash API settings in a build without the `clash_api` feature.
-pub fn admit_clash_api(config: &Config) -> anyhow::Result<()> {
-    CompiledFeatures::THIS_BUILD.admit_clash_api(config)
 }
 
 /// Refuses heavy protocol inbounds/outbounds whose Cargo feature is not compiled in.
@@ -209,12 +205,12 @@ impl BoxRuntime {
                 honk_config::experimental::SystemServiceConfig::Mcp(_) => {
                     anyhow::bail!("mcp is not included in this build, rebuild with --features mcp")
                 }
-                // The Clash API or v2ray API component runs it.
-                #[cfg(feature = "v2ray_api")]
+                // The sing_api component runs it.
+                #[cfg(feature = "sing_api")]
                 honk_config::experimental::SystemServiceConfig::Api(_) => {}
-                #[cfg(not(feature = "v2ray_api"))]
+                #[cfg(not(feature = "sing_api"))]
                 honk_config::experimental::SystemServiceConfig::Api(_) => anyhow::bail!(
-                    "v2ray_api is not included in this build, rebuild with --features v2ray_api"
+                    "services[type=\"api\"] is not included in this build, rebuild with --features sing_api"
                 ),
                 honk_config::experimental::SystemServiceConfig::OomKiller {
                     tag,

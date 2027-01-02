@@ -806,10 +806,6 @@ impl ControlPlane {
             tokio::time::sleep(Duration::from_millis(300)).await;
             crate::reclaim_memory();
         });
-        #[cfg(feature = "clash_api")]
-        if let Some(ready_tx) = self.clash_api_ready.take() {
-            let _ = ready_tx.send(());
-        }
         self.publish_phase(EnginePhase::Running);
         #[cfg(target_os = "linux")]
         if let Err(error) =

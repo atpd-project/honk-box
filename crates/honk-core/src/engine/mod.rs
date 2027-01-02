@@ -170,7 +170,6 @@ pub(crate) struct EngineDns {
 pub(crate) struct EnginePersistence {
     pub(crate) state_db: parking_lot::RwLock<Option<Arc<StateDb>>>,
     pub(crate) cache_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
-    pub(crate) mode_db: parking_lot::RwLock<Option<Arc<CacheDb>>>,
     pub(crate) state_tick: parking_lot::Mutex<Option<StateTick>>,
 }
 
@@ -274,13 +273,6 @@ impl EngineCore {
     #[cfg(all(unix, feature = "ebpf"))]
     pub(crate) fn set_cache_db(&self, db: Option<Arc<CacheDb>>) {
         *self.persistence.cache_db.write() = db;
-    }
-    pub fn mode_db(&self) -> Option<Arc<CacheDb>> {
-        self.persistence.mode_db.read().clone()
-    }
-    #[cfg(all(unix, feature = "ebpf"))]
-    pub(crate) fn set_mode_db(&self, db: Option<Arc<CacheDb>>) {
-        *self.persistence.mode_db.write() = db;
     }
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.persistence.state_db.read().clone()

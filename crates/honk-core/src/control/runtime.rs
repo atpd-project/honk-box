@@ -418,14 +418,6 @@ impl ControlPlane {
                                 .apply_clash_mode(&mode, &config, &view.endpoints)
                                 .await
                         }
-                        #[cfg(feature = "clash_api")]
-                        super::client::ModeRequest::ClashSelection(selection) => {
-                            self.core
-                                .state
-                                .mode_controller
-                                .apply_global_selection(selection, &config, &view.endpoints)
-                                .await
-                        }
                     }
                     .map_err(|err| match err {
                         crate::mode::ModeMutationError::Unavailable(_) => {

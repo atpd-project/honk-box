@@ -124,7 +124,7 @@ impl UnifiedNativeApiComponent {
     /// Queues a reload from the store this instance runs from; `false` if it was refused.
     #[cfg(unix)]
     pub fn request_sighup(&self) -> bool {
-        self.observation.configuration.request_sighup(None).is_ok()
+        self.observation.configuration.request_sighup().is_ok()
     }
 
     pub fn local_addr(&self) -> Option<SocketAddr> {
