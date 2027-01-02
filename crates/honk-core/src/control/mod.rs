@@ -211,8 +211,6 @@ pub struct ControlPlane {
     retirement: Arc<retirement_worker::RetirementPort>,
     /// Features running reduced; shared with startup and the native API.
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
-    /// First group slot for raw health callbacks, extended with routed dependencies.
-    outbound_id_map: Arc<parking_lot::RwLock<OutboundHealthIndex>>,
     concurrency_limit: Arc<tokio::sync::Semaphore>,
     tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
     /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
@@ -239,15 +237,7 @@ pub struct ControlPlane {
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
-    active_routing_plan: routing_matcher::SharedRoutingPlan,
-    s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
-    s1_slot_owners: parking_lot::RwLock<S1SlotOwners>,
-    #[cfg(feature = "reload_bench_counters")]
-    reload_slow_path_entries: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(any(test, feature = "test_support"))]
-    publication_pause: parking_lot::Mutex<Option<PublicationPause>>,
+    routing: RoutingState,
     vpn_watcher: Option<vpn_ready::VpnWatcher>,
 }
 
@@ -400,7 +390,8 @@ impl ControlPlane {
 
     #[cfg(feature = "reload_bench_counters")]
     pub fn reload_slow_path_entries(&self) -> u64 {
-        self.reload_slow_path_entries
+        self.routing
+            .reload_slow_path_entries
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -473,7 +464,7 @@ impl ControlPlane {
         unlocked: Arc<tokio::sync::Notify>,
         resume: std::sync::mpsc::Receiver<()>,
     ) {
-        *self.publication_pause.lock() = Some(PublicationPause { unlocked, resume });
+        *self.routing.publication_pause.lock() = Some(PublicationPause { unlocked, resume });
     }
 
     #[cfg(any(test, feature = "test_support"))]

@@ -200,7 +200,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
     let handle = cp.spawn_handle();
     let base = OutboundIndex::UserBase as u8;
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![
             (base, "plain_a".to_owned()),
             (base + 1, "chain_a".to_owned())
@@ -285,7 +285,7 @@ async fn s1_slot_reused_or_uuid_changed_fences_old_generation_cold_udp_for_plain
     let gen2 = cp.datapath.ebpf.read().await.routing_policy_generation();
     assert!(gen2 > gen1);
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![
             (base, "plain_b".to_owned()),
             (base + 1, "chain_a".to_owned())
@@ -364,7 +364,7 @@ async fn restart_with_cached_subscription_body_passes_pre_merge_validation_and_r
     let assembled = cfg.assemble(honk_config::resolve_group_filters).unwrap();
     let cp = s1_control_plane(assembled);
     assert_eq!(
-        cp.active_routing_plan.read().plan.group_slots,
+        cp.routing.active_routing_plan.read().plan.group_slots,
         vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
     );
     assert!(
@@ -399,7 +399,14 @@ async fn restart_after_refresh_removed_subscription_target_starts_fail_closed_to
     cfg.validate_detailed().unwrap();
     let assembled = cfg.assemble(honk_config::resolve_group_filters).unwrap();
     let cp = s1_control_plane(assembled);
-    assert!(cp.active_routing_plan.read().plan.group_slots.is_empty());
+    assert!(
+        cp.routing
+            .active_routing_plan
+            .read()
+            .plan
+            .group_slots
+            .is_empty()
+    );
     assert_eq!(
         cp.core.state.router.read().await.compiled_routes()[0]
             .action
@@ -407,7 +414,9 @@ async fn restart_after_refresh_removed_subscription_target_starts_fail_closed_to
         "block"
     );
     assert_eq!(
-        cp.active_routing_plan.read().plan.rules[0].action.outbound,
+        cp.routing.active_routing_plan.read().plan.rules[0]
+            .action
+            .outbound,
         OutboundIndex::Block as u8
     );
     let static_diags = &cp.core.diagnostics.read().buckets.static_diagnostics;
@@ -586,7 +595,7 @@ async fn s1_health_publisher_updates_all_six_slots_for_plain_and_chain_prefix_ho
     let publisher = Arc::new(crate::control::runtime::OutboundHealthPublisher::new(
         cp.ebpf_handle(),
         cp.config_handle(),
-        Arc::clone(&cp.active_routing_plan),
+        Arc::clone(&cp.routing.active_routing_plan),
         cp.group_manager(),
         cp.alive_set(),
     ));
@@ -715,7 +724,12 @@ async fn s1_subscription_refresh_clears_startup_warning_and_never_duplicates_acr
         );
     }
     assert_eq!(
-        cp_awaiting.active_routing_plan.read().plan.group_slots,
+        cp_awaiting
+            .routing
+            .active_routing_plan
+            .read()
+            .plan
+            .group_slots,
         vec![(OutboundIndex::UserBase as u8, "sub-node".to_owned())]
     );
 

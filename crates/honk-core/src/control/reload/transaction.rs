@@ -48,9 +48,9 @@ impl ControlPlane {
         &self,
         hook: impl FnOnce(&Arc<GroupManager>) + Send + 'static,
     ) -> PreDnsPublicationHookGuard<'_> {
-        *self.pre_dns_publication_hook.lock() = Some(Box::new(hook));
+        *self.routing.pre_dns_publication_hook.lock() = Some(Box::new(hook));
         PreDnsPublicationHookGuard {
-            hook: &self.pre_dns_publication_hook,
+            hook: &self.routing.pre_dns_publication_hook,
         }
     }
     /// Atomically publish a rebuilt router, config, group manager, outbound
@@ -250,7 +250,7 @@ impl ControlPlane {
         }
         // Equality covers the private chain binding as well as the public node ID.
         let (old_plan, manager_matches_config) = {
-            let active = self.active_routing_plan.read();
+            let active = self.routing.active_routing_plan.read();
             (
                 Arc::clone(&active.plan),
                 active.manager_matches(&current_config),
@@ -298,6 +298,7 @@ impl ControlPlane {
                 manager.group_can_compose_udp(name)
             });
             uncommitted_composition = self
+                .routing
                 .active_routing_plan
                 .read()
                 .needs_udp_publication(&capable);
@@ -336,7 +337,11 @@ impl ControlPlane {
                 && current_dns_forwarder
                     .policy_id()
                     .is_some_and(|policy| policy.matches_artifacts(&hosts_fingerprint))
-                && !self.active_routing_plan.read().rebind_requires_commit()
+                && !self
+                    .routing
+                    .active_routing_plan
+                    .read()
+                    .rebind_requires_commit()
             {
                 if let Some(prepared) = &prepared_sources
                     && self
@@ -383,7 +388,8 @@ impl ControlPlane {
                     *config = Arc::new(new_config);
                 }
                 if sources_replaced || !manager_matches_config {
-                    self.active_routing_plan
+                    self.routing
+                        .active_routing_plan
                         .write()
                         .note_manager_config(&config);
                 }
@@ -456,7 +462,8 @@ impl ControlPlane {
         }
 
         #[cfg(feature = "reload_bench_counters")]
-        self.reload_slow_path_entries
+        self.routing
+            .reload_slow_path_entries
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         if let Err(error) =
@@ -749,7 +756,7 @@ impl ControlPlane {
         let mut mode_reset_failed = false;
         let old_registry_result = {
             #[cfg(any(test, feature = "test_support"))]
-            let _after_unlock = self.publication_pause.lock().take();
+            let _after_unlock = self.routing.publication_pause.lock().take();
             let mut router_guard = self.core.state.router.write().await;
             let mut config_guard = self.core.state.config.write().await;
             let mut mode_publication = if replaces_sources {
@@ -760,8 +767,8 @@ impl ControlPlane {
             let mut ebpf = self.datapath.ebpf.write().await;
             let projection_publication = self.dns_controller.prepare_projection_publication();
             let mut group_guard = self.core.state.group_manager.write();
-            let mut outbound_guard = self.outbound_id_map.write();
-            let mut plan_guard = self.active_routing_plan.write();
+            let mut outbound_guard = self.routing.outbound_id_map.write();
+            let mut plan_guard = self.routing.active_routing_plan.write();
             let mut runtime_guard = self.core.state.runtime_registry.write();
             let endpoints_guard = self.core.state.endpoints.write();
             let mut published_guard = self.core.state.published_view.write();
@@ -793,7 +800,7 @@ impl ControlPlane {
                 };
                 let old_projection = projection_publication.project(&old_projection_snapshot);
                 let new_projection = projection_publication.project(&projection_snapshot);
-                let s1_owners_changed = *self.s1_slot_owners.read() != next_s1_owners;
+                let s1_owners_changed = *self.routing.s1_slot_owners.read() != next_s1_owners;
                 // Recover a degraded runtime with a complete generation before reopening admission.
                 let routing_publication_needed = !self.is_datapath_healthy()
                     || plan_guard.needs_udp_publication(&new_composition)
@@ -919,7 +926,7 @@ impl ControlPlane {
                 }
                 #[cfg(test)]
                 if let Some(hook) = {
-                    let mut hook = self.pre_dns_publication_hook.lock();
+                    let mut hook = self.routing.pre_dns_publication_hook.lock();
                     hook.take()
                 } {
                     hook(&new_group_manager);
@@ -992,8 +999,8 @@ impl ControlPlane {
                     &config_guard,
                 );
                 if s1_owners_changed || routing_publication_needed {
-                    let mut owners = self.s1_slot_owners.write();
-                    let mut fences = self.s1_slot_fences.write();
+                    let mut owners = self.routing.s1_slot_owners.write();
+                    let mut fences = self.routing.s1_slot_fences.write();
                     for (idx, (old_owner, new_owner)) in
                         owners.iter().zip(next_s1_owners.iter()).enumerate()
                     {

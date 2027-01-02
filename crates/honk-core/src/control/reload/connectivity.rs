@@ -468,7 +468,7 @@ impl ControlPlane {
         let group_count = config_groups.len();
         let ((added, removed), probe_wake) = {
             #[cfg(any(test, feature = "test_support"))]
-            let _after_unlock = self.publication_pause.lock().take();
+            let _after_unlock = self.routing.publication_pause.lock().take();
             let mut group_manager = self.core.state.group_manager.write();
             new_gm.publish_score_membership();
             let probe_wake = publish_group_probe_state(
@@ -492,7 +492,7 @@ impl ControlPlane {
                     .alive_set
                     .sync_registrations_retaining_delays(targets, retain_delay)
             };
-            self.active_routing_plan.write().rebind_manager(
+            self.routing.active_routing_plan.write().rebind_manager(
                 group_udp(&group_manager),
                 group_udp(&new_gm),
                 &config,
