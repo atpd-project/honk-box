@@ -33,7 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 FUNCTIONAL_ONLY = False
 # Legs with a tracked interop bug: reported as KNOWN-FAIL (visible in log and
 # summary), never downgraded to WARN/N/A. Remove the entry when the issue closes.
-KNOWN_FAIL_HONK_TO_SINGBOX = {"hysteria2": "https://github.com/atpd-project/honk-box/issues/352"}
+KNOWN_FAIL_HONK_TO_SINGBOX: dict[str, str] = {}
 UDP_CAPABLE = {"ss-aes256","ss-chacha20","ss-2022","ss-2022-multi","vless-plain","vless-tls-vision","vless-reality-vision","trojan-tls","hysteria2","snell-v6","vmess","anytls","tuic","socks"}
 TARGET_HTTP_PORT = 18080
 FALLBACK_TLS_PORT = 18443
