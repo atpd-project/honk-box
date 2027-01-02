@@ -336,13 +336,6 @@ pub enum ModeMutationError {
     Unavailable(String),
 }
 
-#[cfg(all(unix, feature = "ebpf"))]
-enum Persistence {
-    None,
-    Mode,
-    Global,
-}
-
 /// Staged mode reset prepared before Phase 3 commit for source-replacing reloads.
 pub struct PreparedModePublication {
     state: SharedModeState,
@@ -434,18 +427,6 @@ impl ModeController {
             #[cfg(all(unix, feature = "ebpf"))]
             datapath_flags: parking_lot::RwLock::new(None),
         }
-    }
-
-    /// Reset the mode state in place, preserving `shared_state()` identity.
-    #[cfg(all(unix, feature = "ebpf"))]
-    pub(crate) fn reset_to_config(&self, config: &honk_config::Config) {
-        let modes: Arc<[String]> = config.experimental.clash_api.effective_modes().into();
-        let restored = if config.experimental.native_api.enabled {
-            ModeState::native(modes)
-        } else {
-            Self::configured_state(config, modes)
-        };
-        publish_mode(&self.state, restored);
     }
 
     fn configured_state(config: &honk_config::Config, modes: Arc<[String]>) -> ModeState {
@@ -713,7 +694,6 @@ impl DatapathFlagsState {
 struct DatapathFlagsInner {
     backend: SharedEbpfBackend,
     mode_state: SharedModeState,
-    cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     state: DatapathFlagsState,
 }
 
@@ -759,17 +739,12 @@ fn apply_native_clash_mode(
 
 #[cfg(all(unix, feature = "ebpf"))]
 impl DatapathFlagsHandle {
-    pub fn new(
-        backend: SharedEbpfBackend,
-        mode_state: SharedModeState,
-        cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    ) -> Self {
+    pub fn new(backend: SharedEbpfBackend, mode_state: SharedModeState) -> Self {
         Self {
             mode_state: Arc::clone(&mode_state),
             inner: Arc::new(tokio::sync::Mutex::new(DatapathFlagsInner {
                 backend,
                 mode_state,
-                cache_db,
                 state: DatapathFlagsState {
                     nfqueue_enabled: false,
                     nfqueue_ready: false,
@@ -797,7 +772,7 @@ impl DatapathFlagsHandle {
         self.update(false, move |state, current| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
             apply_native_clash_mode(current, mode, config, groups).map_err(anyhow::Error::from)?;
-            Ok(Persistence::Mode)
+            Ok(())
         })
         .await
     }
@@ -820,7 +795,7 @@ impl DatapathFlagsHandle {
             } else {
                 Selection::Name(selection)
             };
-            Ok(Persistence::Global)
+            Ok(())
         })
         .await
     }
@@ -835,12 +810,12 @@ impl DatapathFlagsHandle {
     async fn update(
         &self,
         quiesce: bool,
-        change: impl FnOnce(&mut DatapathFlagsState, &mut ModeState) -> anyhow::Result<Persistence>,
+        change: impl FnOnce(&mut DatapathFlagsState, &mut ModeState) -> anyhow::Result<()>,
     ) -> anyhow::Result<ModeState> {
         let mut inner = self.inner.lock().await;
         let mut state = inner.state.clone();
         let mut mode = inner.mode_state.read().clone();
-        let persistence = change(&mut state, &mut mode)?;
+        change(&mut state, &mut mode)?;
         let flags = state.compose(&mode);
         let quiescence = {
             let mut backend = inner.backend.write().await;
@@ -862,16 +837,6 @@ impl DatapathFlagsHandle {
         publish_mode(&inner.mode_state, mode.clone());
         // The flags write already fenced READY even if staged-state cleanup failed.
         quiescence?;
-        let persist = !mode.is_native();
-        if let Some(db) = &inner.cache_db
-            && persist
-        {
-            match persistence {
-                Persistence::None => {}
-                Persistence::Mode => db.save_clash_mode(&mode.mode),
-                Persistence::Global => db.save_clash_global(mode.global_selection()),
-            }
-        }
         Ok(mode)
     }
 
@@ -889,7 +854,7 @@ impl DatapathFlagsHandle {
             state.vpn_ready = false;
             state.initialized = true;
             state.quiescence_failed = false;
-            Ok(Persistence::None)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -899,7 +864,7 @@ impl DatapathFlagsHandle {
         self.update(false, |state, _| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
             state.vpn_ready = ready;
-            Ok(Persistence::None)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -941,7 +906,7 @@ impl DatapathFlagsHandle {
             );
             let mode = current.resolve(mode).context("invalid clash mode")?;
             current.set(mode);
-            Ok(Persistence::Mode)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -955,7 +920,7 @@ impl DatapathFlagsHandle {
                 "native selection requires identity-aware control"
             );
             mode.selection = Selection::Name(selection);
-            Ok(Persistence::Global)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -965,7 +930,7 @@ impl DatapathFlagsHandle {
         self.update(true, |state, _| {
             anyhow::ensure!(state.initialized, "datapath flags are not initialized");
             state.nfqueue_ready = false;
-            Ok(Persistence::None)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -979,7 +944,7 @@ impl DatapathFlagsHandle {
                 "NFQUEUE requires a complete fence before reopening"
             );
             state.nfqueue_ready = state.nfqueue_enabled;
-            Ok(Persistence::None)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -994,7 +959,7 @@ impl DatapathFlagsHandle {
             state.vpn_gate = false;
             state.vpn_ready = false;
             state.initialized = false;
-            Ok(Persistence::None)
+            Ok(())
         })
         .await
         .map(|_| ())
@@ -1336,7 +1301,7 @@ mod tests {
         let writes = backend.datapath_flags_writes.clone();
         let backend: SharedEbpfBackend = Arc::new(tokio::sync::RwLock::new(Box::new(backend)));
         let state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "Proxy")));
-        let handle = DatapathFlagsHandle::new(Arc::clone(&backend), Arc::clone(&state), None);
+        let handle = DatapathFlagsHandle::new(Arc::clone(&backend), Arc::clone(&state));
         (handle, state, writes, backend)
     }
 
@@ -1387,7 +1352,7 @@ mod tests {
         );
         let backend: SharedEbpfBackend = Arc::new(tokio::sync::RwLock::new(Box::new(mock)));
         let state = Arc::new(parking_lot::RwLock::new(ModeState::new("Rule", "Proxy")));
-        let handle = DatapathFlagsHandle::new(Arc::clone(&backend), state, None);
+        let handle = DatapathFlagsHandle::new(Arc::clone(&backend), state);
 
         handle.initialize(true, true, false).await.unwrap();
         handle.fence_nfqueue().await.unwrap();

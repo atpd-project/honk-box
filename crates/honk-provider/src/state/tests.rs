@@ -520,7 +520,6 @@ fn tables_of_disabled_owners_are_cleared_and_strict_tables_kept() {
     let owners = ActiveOwners {
         cache: true,
         dns: false,
-        clash: true,
         subscriptions: true,
     };
     clear_inactive(&state, owners).unwrap();
@@ -530,20 +529,8 @@ fn tables_of_disabled_owners_are_cleared_and_strict_tables_kept() {
     clear_inactive(
         &state,
         ActiveOwners {
-            clash: false,
-            ..owners
-        },
-    )
-    .unwrap();
-    assert_eq!(tables.map(count), [1, 1, 0, 1, 1, 1]);
-
-    seed();
-    clear_inactive(
-        &state,
-        ActiveOwners {
             cache: false,
             dns: true,
-            clash: true,
             subscriptions: true,
         },
     )

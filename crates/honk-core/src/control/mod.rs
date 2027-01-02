@@ -349,8 +349,7 @@ impl ControlPlane {
             anyhow::bail!("mode state is not initialized");
         }
         let mode_state = Arc::clone(self.core.state.mode_controller.shared_state());
-        let handle =
-            crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
+        let handle = crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state);
         self.core
             .state
             .mode_controller

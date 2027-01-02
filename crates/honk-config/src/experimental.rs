@@ -106,14 +106,13 @@ impl<'de> serde::Deserialize<'de> for IgnoredRemovedField {
     }
 }
 
-/// Persistence of runtime state (mode/selection, delays, DNS cache) in the
+/// Persistence of runtime state (selections, delays, DNS cache) in the
 /// state database.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CacheFileConfig {
-    /// Unset keeps Selector choices and delay samples; `true` also keeps the
-    /// Clash mode, the Clash GLOBAL selection and, with `store_dns`, DNS
-    /// answers; `false` keeps nothing.
+    /// Unset keeps Selector choices and delay samples; `true` with `store_dns`
+    /// also keeps DNS answers; `false` keeps nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Store DNS cache answers across restarts.
@@ -140,12 +139,6 @@ impl CacheFileConfig {
     /// mihomo's `store-selected` defaults on.
     pub fn stores_selections(&self) -> bool {
         self.enabled != Some(false)
-    }
-
-    /// The Clash mode and GLOBAL selection stay opt-in, as sing-box's
-    /// `cache_file` defaults off: a cached mode would override `default_mode`.
-    pub fn stores_mode(&self) -> bool {
-        self.enabled == Some(true)
     }
 
     pub fn stores_dns(&self) -> bool {

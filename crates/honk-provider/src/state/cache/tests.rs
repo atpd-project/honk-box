@@ -5,8 +5,17 @@ fn member(name: &str) -> SelectorMember {
     SelectorMember::Group(name.to_owned())
 }
 
+fn save(db: &CacheDb, name: &str) {
+    db.save_network_selector("proxy", SelectionNetwork::Tcp, &member(name));
+}
+
+fn load(db: &CacheDb) -> Option<SelectorMember> {
+    db.load_network_selector("proxy", SelectionNetwork::Tcp)
+        .map(Result::unwrap)
+}
+
 #[test]
-fn selector_and_clash_state_round_trip() {
+fn selectors_round_trip() {
     let directory = tempfile::tempdir().unwrap();
     let db = CacheDb::in_dir(directory.path());
     assert!(
@@ -15,8 +24,6 @@ fn selector_and_clash_state_round_trip() {
     );
     db.save_network_selector("proxy", SelectionNetwork::Tcp, &member("a"));
     db.save_network_selector("proxy", SelectionNetwork::Udp, &member("b"));
-    db.save_clash_mode("Global");
-    db.save_clash_global("proxy");
     db.flush_pending().unwrap();
     drop(db);
 
@@ -27,8 +34,6 @@ fn selector_and_clash_state_round_trip() {
             member(expected)
         );
     }
-    assert_eq!(db.load_clash_mode().as_deref(), Some("Global"));
-    assert_eq!(db.load_clash_global().as_deref(), Some("proxy"));
 }
 
 #[cfg(unix)]
@@ -84,14 +89,14 @@ fn point_writes_are_latest_wins_without_blocking_readers() {
     let writer = Arc::clone(&db);
     let worker = std::thread::spawn(move || {
         for value in 0..10_000 {
-            writer.save_clash_global(&value.to_string());
+            save(&writer, &value.to_string());
         }
     });
     for _ in 0..10_000 {
-        let _ = db.load_clash_global();
+        let _ = load(&db);
     }
     worker.join().unwrap();
-    assert_eq!(db.load_clash_global().as_deref(), Some("9999"));
+    assert_eq!(load(&db), Some(member("9999")));
 }
 
 #[test]
@@ -102,14 +107,14 @@ fn point_save_does_not_wait_for_sqlite() {
     let (completed, completion) = mpsc::channel();
     let saving = Arc::clone(&db);
     let worker = std::thread::spawn(move || {
-        saving.save_clash_global("node-a");
+        save(&saving, "node-a");
         completed.send(()).unwrap();
     });
 
     completion
         .recv_timeout(std::time::Duration::from_millis(100))
         .expect("point save must not wait for SQLite");
-    assert_eq!(db.load_clash_global().as_deref(), Some("node-a"));
+    assert_eq!(load(&db), Some(member("node-a")));
     drop(writer_guard);
     worker.join().unwrap();
     db.flush_pending().unwrap();
@@ -119,7 +124,7 @@ fn point_save_does_not_wait_for_sqlite() {
 fn periodic_flush_bounds_point_write_durability() {
     let directory = tempfile::tempdir().unwrap();
     let db = CacheDb::in_dir(directory.path());
-    db.save_clash_mode("Direct");
+    save(&db, "a");
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     loop {
@@ -127,13 +132,11 @@ fn periodic_flush_bounds_point_write_durability() {
             .conn
             .lock()
             .unwrap()
-            .query_row(
-                "SELECT value FROM clash_state WHERE key = 'mode'",
-                [],
-                |row| row.get::<_, String>(0),
-            )
-            .ok();
-        if stored.as_deref() == Some("Direct") {
+            .query_row("SELECT count(*) FROM selector", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap();
+        if stored == 1 {
             break;
         }
         assert!(
@@ -174,7 +177,7 @@ fn delay_sample_save_load_and_age_out() {
 fn dns_rows_write_load_and_flush_without_touching_other_tables() {
     let directory = tempfile::tempdir().unwrap();
     let db = CacheDb::in_dir(directory.path());
-    db.save_clash_global("proxy");
+    save(&db, "a");
     db.write_dns(vec![("opaque".into(), 1_000, vec![0, 255, 1])])
         .unwrap();
     assert_eq!(db.load_dns().unwrap(), [("opaque".into(), vec![0, 255, 1])]);
@@ -183,7 +186,7 @@ fn dns_rows_write_load_and_flush_without_touching_other_tables() {
 
     db.flush_dns().unwrap();
     assert!(db.load_dns().unwrap().is_empty());
-    assert_eq!(db.load_clash_global().as_deref(), Some("proxy"));
+    assert_eq!(load(&db), Some(member("a")));
 }
 
 #[test]
@@ -218,13 +221,13 @@ fn an_idle_cache_does_not_wake_the_writer() {
     std::thread::sleep(std::time::Duration::from_millis(350));
     assert_eq!(wakeups(), 0, "the writer woke with nothing pending");
 
-    db.save_clash_mode("Direct");
+    save(&db, "a");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     while db
         .conn
         .lock()
         .unwrap()
-        .query_row("SELECT count(*) FROM clash_state", [], |row| {
+        .query_row("SELECT count(*) FROM selector", [], |row| {
             row.get::<_, i64>(0)
         })
         .unwrap()

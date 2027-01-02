@@ -365,8 +365,6 @@ pub struct ActiveOwners {
     pub cache: bool,
     /// `cache_file.store_dns`.
     pub dns: bool,
-    /// Clash mode and GLOBAL; nothing owns them since the Clash API is gone.
-    pub clash: bool,
     /// `global.store_subscribe`: subscription bodies.
     pub subscriptions: bool,
 }
@@ -376,13 +374,10 @@ pub struct ActiveOwners {
 pub fn clear_inactive(state: &StateDb, owners: ActiveOwners) -> Result<(), StateError> {
     let mut tables = Vec::new();
     if !owners.cache {
-        tables.extend(["selector", "delay_sample"]);
+        tables.extend(["selector", "delay_sample", "clash_state"]);
     }
     if !owners.cache || !owners.dns {
         tables.push("dns_answer");
-    }
-    if !owners.cache {
-        tables.push("clash_state");
     }
     if !owners.subscriptions {
         tables.push("subscription_body");

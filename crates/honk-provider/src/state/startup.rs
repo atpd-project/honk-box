@@ -227,7 +227,6 @@ impl DeferredClaimSpec {
             owners: state::ActiveOwners {
                 cache: experimental.cache_file.stores_selections(),
                 dns: experimental.cache_file.stores_dns(),
-                clash: false,
                 subscriptions: config.runtime().store_subscribe,
             },
             store_subscribe: config.runtime().store_subscribe,

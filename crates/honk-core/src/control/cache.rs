@@ -223,8 +223,8 @@ pub(crate) fn start_state_tick(
 impl ControlPlane {
     /// Open the cache tables of the state database, import a legacy
     /// `cache.db`, restore and persist Selector choices and delay samples, and
-    /// start the maintenance tick. `cache_file.enabled: true` also keeps the
-    /// Clash mode and, with `store_dns`, DNS answers; `enabled: false` starts
+    /// start the maintenance tick. `cache_file.enabled: true` with
+    /// `store_dns` also keeps DNS answers; `enabled: false` starts
     /// only the tick, for subscription bodies. No-op when there is no state
     /// database. Called once from `run()`, with the instance lock held.
     pub async fn init_cache_db(
@@ -291,9 +291,6 @@ impl ControlPlane {
             Arc::clone(&self.core.alive_set),
             Arc::clone(&self.core.state.config),
         ));
-        if self.datapath_flags.is_none() && !self.mode_state_initialized {
-            self.core.state.mode_controller.reset_to_config(&cfg);
-        }
         self.core.set_cache_db(cache_db);
     }
     /// The state database, when `init_cache_db` had one.
