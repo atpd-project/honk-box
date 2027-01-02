@@ -44,12 +44,25 @@ fn seed(path: &Path) -> Connection {
     connection
 }
 
+/// Leaves only the rows of the instance without a `cache_id`.
+fn seed_plain(path: &Path) -> Connection {
+    let connection = seed(path);
+    connection
+        .execute_batch(
+            "DELETE FROM kv WHERE key GLOB 'gw:*';
+             INSERT INTO kv (key, value) VALUES
+               ('delay:gone', '{\"delay_ms\":7,\"measured_at\":0}'),
+               ('dns:example.com:1', '{}'), ('fakeip:1.2.3.4', 'x');",
+        )
+        .unwrap();
+    connection
+}
+
 /// The configuration the seeded rows belong to.
 fn scope() -> ImportScope {
     ImportScope {
         selector_groups: ["proxy".to_owned()].into(),
         nodes: ["fresh".to_owned(), "stale".to_owned()].into(),
-        clash: true,
     }
 }
 
@@ -87,13 +100,7 @@ fn cache_id_selects_the_imported_prefix_and_keeps_the_file() {
     import_cache_db(&state, &cache, &scope());
     assert_eq!(
         all_rows(&state),
-        [
-            "fresh=42",
-            "global=proxy",
-            "mode=Global",
-            "proxy/tcp=\"gw-tcp\"",
-            "proxy/udp=\"gw-udp\""
-        ]
+        ["fresh=42", "proxy/tcp=\"gw-tcp\"", "proxy/udp=\"gw-udp\""]
     );
     assert!(path.exists(), "another instance may share the file");
 
@@ -110,7 +117,7 @@ fn cache_id_selects_the_imported_prefix_and_keeps_the_file() {
 fn empty_cache_id_imports_plain_keys_and_removes_the_file_and_sidecars_only() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cache.db");
-    let legacy = seed(&path);
+    let legacy = seed_plain(&path);
     let wal = directory.path().join("cache.db-wal");
     assert!(wal.exists());
     let corrupt = directory.path().join("cache.db.corrupt-1700000000");
@@ -119,7 +126,7 @@ fn empty_cache_id_imports_plain_keys_and_removes_the_file_and_sidecars_only() {
     state
         .strict()
         .execute(
-            "INSERT INTO clash_state (key, value) VALUES ('mode', 'Rule')",
+            "INSERT INTO selector (grp, network, member) VALUES ('proxy', 'tcp', '\"kept\"')",
             [],
         )
         .unwrap();
@@ -133,7 +140,7 @@ fn empty_cache_id_imports_plain_keys_and_removes_the_file_and_sidecars_only() {
     );
     assert_eq!(
         all_rows(&state),
-        ["mode=Rule", "proxy/tcp=\"plain-tcp\""],
+        ["proxy/tcp=\"kept\""],
         "existing rows win"
     );
     for gone in [&path, &wal, &directory.path().join("cache.db-shm")] {
@@ -151,7 +158,7 @@ fn empty_cache_id_imports_plain_keys_and_removes_the_file_and_sidecars_only() {
 fn a_copied_file_left_behind_is_removed_without_new_rows() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cache.db");
-    drop(seed(&path));
+    drop(seed_plain(&path));
     let state = StateDb::open(directory.path()).unwrap();
     let file = LegacyFile::open(&path).unwrap();
     assert_eq!(
@@ -256,108 +263,56 @@ fn rows_for_groups_and_nodes_outside_the_configuration_are_not_imported() {
             path,
             cache_id: "gw".into(),
         },
-        &ImportScope {
-            clash: true,
-            ..Default::default()
-        },
+        &ImportScope::default(),
     );
-    assert_eq!(all_rows(&state), ["global=proxy", "mode=Global"]);
+    assert!(all_rows(&state).is_empty());
     drop(legacy);
 }
 
 #[test]
-fn clash_mode_and_global_are_not_imported_for_a_disabled_owner() {
+fn clash_rows_are_skipped_and_do_not_keep_the_file() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cache.db");
-    let legacy = seed(&path);
+    drop(seed_plain(&path));
     let state = StateDb::open(directory.path()).unwrap();
     import_cache_db(
         &state,
         &LegacyCache {
-            path,
-            cache_id: "gw".into(),
-        },
-        &ImportScope {
-            clash: false,
-            ..scope()
-        },
-    );
-    assert!(rows(&state, "SELECT key FROM clash_state").is_empty());
-    assert!(rows(&state, "SELECT source FROM legacy_import").is_empty());
-    assert_eq!(
-        rows(
-            &state,
-            "SELECT grp || '/' || network FROM selector ORDER BY 1"
-        ),
-        ["proxy/tcp", "proxy/udp"]
-    );
-    drop(legacy);
-}
-
-#[test]
-fn skipped_clash_rows_keep_cache_db_and_defer_legacy_import_completion() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("cache.db");
-    drop(seed(&path));
-    let state = StateDb::open(directory.path()).unwrap();
-    let cache = LegacyCache {
-        path: path.clone(),
-        cache_id: String::new(),
-    };
-    import_cache_db(
-        &state,
-        &cache,
-        &ImportScope {
-            clash: false,
-            ..scope()
-        },
-    );
-    assert!(rows(&state, "SELECT key FROM clash_state").is_empty());
-    assert_eq!(
-        rows(
-            &state,
-            "SELECT grp || '/' || network FROM selector ORDER BY 1"
-        ),
-        ["proxy/tcp"]
-    );
-    assert!(rows(&state, "SELECT source FROM legacy_import").is_empty());
-    assert!(path.exists(), "cache.db must stay for skipped Clash rows");
-
-    import_cache_db(&state, &cache, &scope());
-    assert_eq!(
-        rows(&state, "SELECT key || '=' || value FROM clash_state"),
-        ["mode=Direct"]
-    );
-    assert_eq!(rows(&state, "SELECT source FROM legacy_import").len(), 1);
-    assert!(!path.exists(), "cache.db is removed once fully imported");
-
-    let no_clash_dir = tempfile::tempdir().unwrap();
-    let no_clash_path = no_clash_dir.path().join("cache.db");
-    let no_clash_legacy = Connection::open(&no_clash_path).unwrap();
-    no_clash_legacy
-        .execute_batch(
-            "CREATE TABLE kv (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
-             INSERT INTO kv VALUES ('selector:tcp:proxy', '\"p\"');",
-        )
-        .unwrap();
-    drop(no_clash_legacy);
-    let no_clash_state = StateDb::open(no_clash_dir.path()).unwrap();
-    import_cache_db(
-        &no_clash_state,
-        &LegacyCache {
-            path: no_clash_path.clone(),
+            path: path.clone(),
             cache_id: String::new(),
         },
-        &ImportScope {
-            clash: false,
-            ..scope()
-        },
+        &scope(),
     );
-    assert_eq!(
-        rows(&no_clash_state, "SELECT source FROM legacy_import").len(),
-        1
-    );
-    assert!(!no_clash_path.exists());
+    assert_eq!(all_rows(&state), ["proxy/tcp=\"plain-tcp\""]);
+    assert_eq!(rows(&state, "SELECT source FROM legacy_import").len(), 1);
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_file_with_rows_of_another_cache_id_is_kept() {
+    // A `cache_id` may look like the start of a plain key.
+    for cache_id in ["gw", "dns"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.db");
+        seed(&path)
+            .execute(
+                "UPDATE kv SET key = ?1 || substr(key, 3) WHERE key GLOB 'gw:*'",
+                [cache_id],
+            )
+            .unwrap();
+        let state = StateDb::open(directory.path()).unwrap();
+        let cache = LegacyCache {
+            path: path.clone(),
+            cache_id: String::new(),
+        };
+        // The second start finds the import already recorded.
+        for _ in 0..2 {
+            import_cache_db(&state, &cache, &scope());
+            assert_eq!(all_rows(&state), ["proxy/tcp=\"plain-tcp\""]);
+            assert_eq!(rows(&state, "SELECT source FROM legacy_import").len(), 1);
+            assert!(path.exists(), "{cache_id}");
+        }
+    }
 }
 
 #[test]

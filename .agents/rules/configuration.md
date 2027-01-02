@@ -51,7 +51,7 @@ Held-first-packet UDP has exactly one `global` key:
 ```
 
 Legacy `experimental { udp_nfqueue { enabled: ... } }` warns and migrates to `global.nfqueue_enable`; serialization omits the removed section.
-Removed `experimental.cache_file` keys (`path`, `cache_id`, `store_fakeip`) are `skip_serializing` legacy fields: they warn `legacy-cache-file` at parse and seed, have no effect, and only `legacy_cache_file()` reads `path`/`cache_id`, for the one-time `cache.db` import.
+Removed `experimental.cache_file` keys (`path`, `cache_id`, `store_fakeip`) are `skip_serializing` legacy fields: they warn `legacy-cache-file` at parse and seed, and have no effect, not even on the one-time `cache.db` import.
 
 Default on for Linux, off for Android. Android startup also disables explicit
 true with a warning before any NFQUEUE/nftables probe. Default-false startup
