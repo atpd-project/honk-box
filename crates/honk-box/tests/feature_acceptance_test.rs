@@ -466,6 +466,20 @@ fn mode_command_does_not_write_a_config_this_build_refuses() {
 #[cfg(feature = "sing_api")]
 #[test]
 fn an_api_service_alone_serves_grpc_and_dashboard() {
+    assert_api_service_works(serde_json::json!([]), &[]);
+}
+
+#[cfg(all(unix, feature = "sing_api", feature = "ebpf"))]
+#[test]
+fn an_api_service_works_in_the_ebpf_gateway() {
+    let inbound = serde_json::json!([{
+        "type": "ebpf", "tag": "ebpf-in", "tproxy_port": free_port(), "nfqueue_enable": false
+    }]);
+    assert_api_service_works(inbound, &["--mock-ebpf"]);
+}
+
+#[cfg(feature = "sing_api")]
+fn assert_api_service_works(inbounds: serde_json::Value, args: &[&str]) {
     let port = free_port();
     let directory = tempfile::tempdir().unwrap();
     let dashboard = directory.path().join("data/dashboard");
@@ -474,6 +488,7 @@ fn an_api_service_alone_serves_grpc_and_dashboard() {
     std::fs::write(
         &config,
         serde_json::json!({
+            "inbounds": inbounds,
             "services": [{
                 "type": "api",
                 "listen": "127.0.0.1",
@@ -492,6 +507,7 @@ fn an_api_service_alone_serves_grpc_and_dashboard() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_honk-box"))
         .arg("--config")
         .arg(&config)
+        .args(args)
         .env("HONK_RUNTIME_DIR", directory.path())
         .stdin(Stdio::null())
         .stderr(output.try_clone().unwrap())
