@@ -49,15 +49,13 @@ impl LegacyCache {
     }
 }
 
-/// The Selector groups and nodes of the running configuration, and whether
-/// the Clash API owns mode and GLOBAL; rows for any other group or node, or
-/// for a disabled owner, are not imported, so the import stays within what the
+/// The Selector groups and nodes of the running configuration; rows for any
+/// other group or node are not imported, so the import stays within what the
 /// maintenance tick would keep.
 #[derive(Debug, Clone, Default)]
 pub struct ImportScope {
     pub selector_groups: std::collections::HashSet<String>,
     pub nodes: std::collections::HashSet<String>,
-    pub clash: bool,
 }
 
 #[cfg(unix)]
@@ -75,11 +73,12 @@ fn done_at() -> i64 {
 /// Imports `legacy` and removes it; call with the instance lock held.
 ///
 /// Keys under this instance's `cache_id` prefix are copied: per-network
-/// Selector choices, Clash mode and GLOBAL, and delay samples newer than 24 h.
-/// Name-only Selector rows, DNS answers and FakeIP rows are not read. Rows
-/// already in the state db win. With a non-empty `cache_id` another instance
-/// may share the file, so it stays. A file that is not a private regular file,
-/// or that cannot be read as a `cache.db`, is left alone and not recorded.
+/// Selector choices and delay samples newer than 24 h. Name-only Selector rows,
+/// the Clash mode and GLOBAL, DNS answers and FakeIP rows are not read. Rows
+/// already in the state db win. With a non-empty `cache_id`, or rows of another
+/// one, another instance may share the file, so it stays. A file that is not a
+/// private regular file, or that cannot be read as a `cache.db`, is left alone
+/// and not recorded.
 #[cfg(unix)]
 pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScope) {
     let Some(file) = LegacyFile::open(&legacy.path) else {
@@ -88,13 +87,6 @@ pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScop
     let source = source_key(&file.path, &legacy.cache_id);
     match copy_cache_db(state, &file, &legacy.cache_id, &source, scope) {
         Ok(CopyOutcome::AlreadyDone) => {}
-        Ok(CopyOutcome::Partial) => {
-            tracing::info!(
-                path = %file.path.display(),
-                "imported non-Clash rows from the legacy cache.db; the file is kept because Clash rows were skipped"
-            );
-            return;
-        }
         Ok(CopyOutcome::Complete) if !legacy.cache_id.is_empty() => tracing::info!(
             path = %file.path.display(),
             "imported this instance's cache_id from the legacy cache.db; the file is kept because another instance may use it"
@@ -107,9 +99,26 @@ pub fn import_cache_db(state: &StateDb, legacy: &LegacyCache, scope: &ImportScop
             return;
         }
     }
-    if legacy.cache_id.is_empty() {
+    if legacy.cache_id.is_empty() && !holds_other_rows(&file) {
         remove_cache_db(&file.path);
     }
+}
+
+/// Whether rows of another `cache_id` are in the file; an unreadable file counts.
+#[cfg(unix)]
+fn holds_other_rows(file: &LegacyFile) -> bool {
+    file.connect()
+        .and_then(|legacy| {
+            let found = legacy.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kv WHERE key GLOB '*:clash_mode'
+                   OR key GLOB '*:selector:*' OR key GLOB '*:delay:*'
+                   OR key GLOB '*:dns:*' OR key GLOB '*:fakeip:*')",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(found)
+        })
+        .unwrap_or(true)
 }
 
 #[cfg(not(unix))]
@@ -235,14 +244,11 @@ fn source_key(canonical: &Path, cache_id: &str) -> String {
 enum CopyOutcome {
     AlreadyDone,
     Complete,
-    Partial,
 }
 
 /// `Ok(Complete)` when this call copied all matching rows and recorded
-/// completion; `Ok(Partial)` when `!scope.clash` skipped Clash rows so the
-/// source stays eligible for a later import; `Ok(AlreadyDone)` when an earlier
-/// start already completed the import. Any read error rolls the copy back and
-/// records nothing.
+/// completion; `Ok(AlreadyDone)` when an earlier start already did. Any read
+/// error rolls the copy back and records nothing.
 #[cfg(unix)]
 fn copy_cache_db(
     state: &StateDb,
@@ -284,7 +290,6 @@ fn copy_cache_db(
     };
     // Only the imported keys, as text: `dns:v2:` values are BLOBs, and DNS and
     // FakeIP rows are unbounded.
-    let exact = ["clash_mode", "selector:GLOBAL"].map(|key| format!("{prefix}{key}"));
     let ranges = ["selector:tcp:", "selector:udp:", "delay:"].map(|key| {
         let start = format!("{prefix}{key}");
         // Every range prefix ends in ':', and ';' is the next byte.
@@ -292,12 +297,10 @@ fn copy_cache_db(
         (start, end)
     });
     let mut statement = legacy.prepare(
-        "SELECT key, value FROM kv WHERE typeof(value) = 'text' AND (key = ?1 OR key = ?2
-           OR (key >= ?3 AND key < ?4) OR (key >= ?5 AND key < ?6) OR (key >= ?7 AND key < ?8))",
+        "SELECT key, value FROM kv WHERE typeof(value) = 'text'
+           AND ((key >= ?1 AND key < ?2) OR (key >= ?3 AND key < ?4) OR (key >= ?5 AND key < ?6))",
     )?;
     let mut rows = statement.query(params![
-        exact[0],
-        exact[1],
         ranges[0].0,
         ranges[0].1,
         ranges[1].0,
@@ -306,15 +309,10 @@ fn copy_cache_db(
         ranges[2].1,
     ])?;
     let now = now_unix();
-    let mut skipped_clash = false;
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         let value: String = row.get(1)?;
         if let Some(key) = key.strip_prefix(&prefix) {
-            if !scope.clash && (key == "clash_mode" || key == "selector:GLOBAL") {
-                skipped_clash = true;
-                continue;
-            }
             import_row(&transaction, key, &value, now, scope)?;
         }
     }
@@ -322,18 +320,12 @@ fn copy_cache_db(
     if super::used_pages(&transaction)? > state.cache_budget_pages() {
         return Err(ImportError::OverBudget);
     }
-    if !skipped_clash {
-        transaction.execute(
-            "INSERT INTO legacy_import (source, done_at) VALUES (?1, ?2)",
-            params![source, done_at()],
-        )?;
-    }
+    transaction.execute(
+        "INSERT INTO legacy_import (source, done_at) VALUES (?1, ?2)",
+        params![source, done_at()],
+    )?;
     transaction.commit()?;
-    Ok(if skipped_clash {
-        CopyOutcome::Partial
-    } else {
-        CopyOutcome::Complete
-    })
+    Ok(CopyOutcome::Complete)
 }
 
 #[cfg(unix)]
@@ -344,20 +336,7 @@ fn import_row(
     now: u64,
     scope: &ImportScope,
 ) -> rusqlite::Result<()> {
-    if key == "clash_mode" || key == "selector:GLOBAL" {
-        if !scope.clash {
-            return Ok(());
-        }
-        let target = if key == "clash_mode" {
-            "mode"
-        } else {
-            "global"
-        };
-        connection.execute(
-            "INSERT OR IGNORE INTO clash_state (key, value) VALUES (?1, ?2)",
-            params![target, value],
-        )?;
-    } else if let Some((network, group)) = key
+    if let Some((network, group)) = key
         .strip_prefix("selector:tcp:")
         .map(|group| ("tcp", group))
         .or_else(|| {

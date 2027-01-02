@@ -65,7 +65,6 @@ pub(crate) fn open_state_cache_sync(
                 .map(|g| g.name.clone())
                 .collect(),
             nodes: cfg.nodes().map(|n| n.name.clone()).collect(),
-            clash: false,
         };
         honk_provider::state::import::import_cache_db(state, legacy, &scope);
     }

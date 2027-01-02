@@ -354,9 +354,7 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 ### 舊版欄位
 
-`path`、`cache_id` 和 `store_fakeip` 已不再是設定項。它們仍能解析，但只產生 `legacy-cache-file` warning，不起作用；SIGHUP 也不會因修改它們而拒絕。`path` 和 `cache_id` 只在匯入舊 `cache.db` 時讀取一次，見[從 `cache.db` 升級](#從-cachedb-升級)。
-
-`path` 省略或為空時指 `cache.db`；`cache_id` 省略時為 `""`，也就是 key 不帶字首。
+`path`、`cache_id` 和 `store_fakeip` 已不再是設定項。它們仍能解析，但只產生 `legacy-cache-file` warning，不起作用；SIGHUP 也不會因修改它們而拒絕。匯入舊 `cache.db` 時也不讀取它們，見[從 `cache.db` 升級](#從-cachedb-升級)。
 
 ### 持久化的狀態
 
@@ -394,15 +392,15 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 ### 從 `cache.db` 升級
 
-在有狀態資料庫，且 `enabled` 不是 `false` 時，首次啟動會匯入 `path` 指向的舊 `cache.db`。絕對路徑依原樣使用；相對路徑依序在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下，以及原設定目錄的相對位置找已存在的檔案。
+在有狀態資料庫，且 `enabled` 不是 `false` 時，首次啟動會匯入舊的 `cache.db`。honk 依序在 `experimental.runtime.data_dir`、`/var/share/honk` 和原設定目錄裡尋找，使用找到的第一個。
 
-honk 只讀本實例 `cache_id` 字首下的 key，複製設定裡 Selector 群組在各網路上的選擇，以及已設定節點 24 小時內的延遲樣本。Clash 模式和 Clash GLOBAL 選擇不會複製。狀態資料庫裡已有的列優先。舊版本依名稱儲存的 Selector 選擇、DNS 應答和 FakeIP 記錄不匯入，所以已持久化的 DNS 應答需要重新查詢。
+honk 只讀不帶 `cache_id` 字首的 key，複製設定裡 Selector 群組在各網路上的選擇，以及已設定節點 24 小時內的延遲樣本。Clash 模式和 Clash GLOBAL 選擇不會複製。狀態資料庫裡已有的列優先。舊版本依名稱儲存的 Selector 選擇、DNS 應答和 FakeIP 記錄不匯入，所以已持久化的 DNS 應答需要重新查詢。
 
-honk 依檔案和 `cache_id` 在狀態資料庫裡記錄匯入進度；舊版本即使重新建了該檔案，也不會再匯入一次。其他 `cache_id` 仍能從保留下來的檔案裡匯入各自的 key。如果 `cache.db` 是符號連結、不是 honk 使用者所有的一般檔案、能被其他使用者寫入，或者無法當作 `cache.db` 讀取，honk 會保留該檔案並記一條 warning，下次啟動再試。
+honk 依檔案在狀態資料庫裡記錄匯入；舊版本即使重新建了該檔案，也不會再匯入一次。如果 `cache.db` 是符號連結、不是 honk 使用者所有的一般檔案、能被其他使用者寫入，或者無法當作 `cache.db` 讀取，honk 會保留該檔案並記一條 warning，下次啟動再試。
 
 資料庫模式下，上述回退使用目前 revision 儲存的原始入口目錄；即使本次 `-c` 指向其他位置、啟動時不讀取它，也不會改變舊快取的位置。
 
-`cache_id` 為空時，honk 隨後刪掉 `cache.db` 及其 `-wal`、`-shm`，但保留 `cache.db.corrupt-*` 副本。`cache_id` 非空時，這個檔案可能被其他實例共用，honk 會保留它，只記一條 warning。之後舊版本再啟動時找不到 `cache.db`，執行時狀態從空開始。
+honk 隨後刪掉 `cache.db` 及其 `-wal`、`-shm`，但保留 `cache.db.corrupt-*` 副本。如果檔案裡還有帶 `cache_id` 字首的 key，它可能被其他實例共用，honk 會保留它。之後舊版本再啟動時找不到 `cache.db`，執行時狀態從空開始。
 
 ## 相關文件
 

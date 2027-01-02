@@ -354,9 +354,7 @@ With `enabled: true`, also persist and restore DNS cache answers. The default is
 
 ### Legacy keys
 
-`path`, `cache_id` and `store_fakeip` are no longer settings. They still parse, emit a `legacy-cache-file` warning and have no effect, and SIGHUP accepts edits to them. `path` and `cache_id` are read once, to import a legacy `cache.db` (see [Upgrading from `cache.db`](#upgrading-from-cachedb)).
-
-An omitted or empty `path` means `cache.db`, and an omitted `cache_id` means `""`, which leaves keys without a prefix.
+`path`, `cache_id` and `store_fakeip` are no longer settings. They still parse, emit a `legacy-cache-file` warning and have no effect, and SIGHUP accepts edits to them. The import of a legacy `cache.db` does not read them either (see [Upgrading from `cache.db`](#upgrading-from-cachedb)).
 
 ### Persisted state
 
@@ -394,15 +392,15 @@ With `store_dns: true`, each answer is one `dns_answer` row holding an `HDNS` ve
 
 ### Upgrading from `cache.db`
 
-On the first start with a state db and `enabled` not `false`, honk imports the legacy `cache.db` that `path` names. An absolute path is used as written. A relative path prefers an existing path below `experimental.runtime.data_dir`, then below `/var/share/honk`, then relative to the original config directory.
+On the first start with a state db and `enabled` not `false`, honk imports a legacy `cache.db`. It uses the first one it finds in `experimental.runtime.data_dir`, in `/var/share/honk` and in the original config directory.
 
-Only keys under this instance's `cache_id` prefix are read. honk copies per-network Selector choices of Selector groups in the configuration, and delay samples newer than 24 hours of configured nodes. It does not copy the Clash mode or the Clash GLOBAL selection. Rows already in the state db win. Name-only Selector choices from older releases, DNS answers and FakeIP rows are not imported, so persisted DNS answers are refetched.
+Only keys without a `cache_id` prefix are read. honk copies per-network Selector choices of Selector groups in the configuration, and delay samples newer than 24 hours of configured nodes. It does not copy the Clash mode or the Clash GLOBAL selection. Rows already in the state db win. Name-only Selector choices from older releases, DNS answers and FakeIP rows are not imported, so persisted DNS answers are refetched.
 
-The import is recorded in the state db per file and `cache_id`, and it never repeats, even if an older binary recreates the file. Another `cache_id` can still import its own keys from a kept file.
+The import is recorded in the state db per file, and it never repeats, even if an older binary recreates the file.
 
-honk leaves a `cache.db` in place with a warning when it is a symlink, is not a regular file owned by the honk user, is writable by other users, or cannot be read as a `cache.db`. The next start tries again. In db mode, the relative-path fallback uses the active revision's original entry directory, even when the current `-c` points elsewhere and is ignored for startup.
+honk leaves a `cache.db` in place with a warning when it is a symlink, is not a regular file owned by the honk user, is writable by other users, or cannot be read as a `cache.db`. The next start tries again. In db mode, the config directory fallback uses the active revision's original entry directory, even when the current `-c` points elsewhere and is ignored for startup.
 
-With an empty `cache_id`, honk then deletes `cache.db`, its `-wal` and `-shm`. Any `cache.db.corrupt-*` copies stay. With a non-empty `cache_id`, another instance may share the file, so honk keeps the file and logs one warning. An older binary started afterwards finds no `cache.db` and starts with empty runtime state.
+honk then deletes `cache.db`, its `-wal` and `-shm`. Any `cache.db.corrupt-*` copies stay. If the file also holds keys with a `cache_id` prefix, another instance may share it, so honk keeps it. An older binary started afterwards finds no `cache.db` and starts with empty runtime state.
 
 ## Related docs
 

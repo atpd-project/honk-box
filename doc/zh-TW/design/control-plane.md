@@ -457,7 +457,7 @@ Native cold/warm HTTP probe 與 URLTest 共用 dial/TLS/ALPN 和 H1/H2 exchange�
 
 ## Cache DB
 
-任一 API 成功繫結，或任一設定群組使用 `interrupt_connections` 時啟用連線後設資料；真實 transport 關閉不等於移除記錄。Selector 寫入與 accepted-manager 替換序列化。執行時快取表位於固定狀態資料庫 `<data_dir>/state/honk.db`；舊 `cache_file.path` 與 `cache_id` 僅用於一次匯入舊 `cache.db`，不決定使用中的資料庫位置。升級後不設 `cache_file.enabled` 即預設儲存 Selector 選擇與延遲樣本；`true` 配合 `store_dns` 時額外啟用 DNS 應答，`false` 停用這類快取持久化。Clash 模式不持久化。目錄鎖覆蓋全部已持有 SQLite connection 的存活期，包括 cache writer connection 到執行緒退出。見 [Experimental 參考](../reference/experimental.md)。
+任一 API 成功繫結，或任一設定群組使用 `interrupt_connections` 時啟用連線後設資料；真實 transport 關閉不等於移除記錄。Selector 寫入與 accepted-manager 替換序列化。執行時快取表位於固定狀態資料庫 `<data_dir>/state/honk.db`；舊 `cache_file.path` 與 `cache_id` 會被忽略；舊 `cache.db` 只匯入一次。升級後不設 `cache_file.enabled` 即預設儲存 Selector 選擇與延遲樣本；`true` 配合 `store_dns` 時額外啟用 DNS 應答，`false` 停用這類快取持久化。Clash 模式不持久化。目錄鎖覆蓋全部已持有 SQLite connection 的存活期，包括 cache writer connection 到執行緒退出。見 [Experimental 參考](../reference/experimental.md)。
 
 - `src/stats.rs` — `StatsManager` 持有固定、無分配的 UDP 計數器。`udp.nfqueue` 包含 listener/correlator 計數、actor 佇列深度、排隊位元組數與最舊條目的等待時間、當前佇列深度、跨 hard rebind 累積的行程生命週期核心丟包數、最近一次核心讀取的可用性與累計讀取錯誤、held/peak guard gauge、生效接收緩衝大小、終態 verdict、token exhaustion/rotation、verdict error 與 `receiptToVerdict`。該延遲從 listener 收包計到 verdict 成功，不是核心佇列駐留時間。頂層 `warm.sessions` 報告保留的 `anytls`、`vless` pool session 及各協定 QUIC client。
 - API 成功繫結或任一群組設定 `interrupt_connections` 時才啟動連線後設資料追蹤。API 關閉只移除自己的 consumer；由群組觸發的中斷仍然有效。
