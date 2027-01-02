@@ -13,9 +13,9 @@ path = "src/lib.rs"
 
 [features]
 default = []
-v2ray_api = ["dep:prost", "honk-core/v2ray_api"]
-# Only compiles in the log capture behind `SubscribeLog`.
-clash_api = ["honk-core/clash_api"]
+sing_api = ["dep:prost", "honk-core/sing_api"]
+# Only selects the delay tests that need a control plane.
+ebpf = ["honk-core/ebpf"]
 
 [dependencies]
 honk-adapter.workspace = true
@@ -50,6 +50,14 @@ h2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+honk-core = { workspace = true, features = ["test_support"] }
+honk-dns.workspace = true
+honk-ebpf-runtime.workspace = true
+honk-router.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

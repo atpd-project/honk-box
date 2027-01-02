@@ -125,13 +125,6 @@ fn minimal_build_serves_light_inbound_and_outbound_end_to_end() {
     assert_eq!(echoed.as_deref(), Some(payload.as_slice()), "{log}");
 }
 
-#[cfg(any(
-    not(feature = "quic"),
-    not(feature = "naive_outbound"),
-    not(feature = "mcp"),
-    not(feature = "acme"),
-    not(feature = "clash_api"),
-))]
 fn run_with_timeout(cmd: &mut Command, label: &str) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     let log_path = dir.path().join("out.log");
@@ -398,9 +391,8 @@ fn acme_certificate_provider_fails_closed_without_acme_feature() {
     );
 }
 
-#[cfg(not(feature = "clash_api"))]
 #[test]
-fn legacy_clash_config_fails_closed_without_clash_api_feature() {
+fn a_clash_api_listener_config_fails_closed() {
     for (label, clash_api) in [
         (
             "external_controller",
@@ -440,11 +432,7 @@ fn legacy_clash_config_fails_closed_without_clash_api_feature() {
                 label,
             );
             assert!(!ok, "{label}, {subcommand}: unexpectedly accepted: {text}");
-            for part in [
-                "clash_api is not included in this build",
-                "experimental.native_api",
-                "--features clash_api",
-            ] {
+            for part in ["honk no longer has a Clash API", "experimental.native_api"] {
                 assert!(text.contains(part), "{label}, {subcommand}: {text}");
             }
         }
@@ -455,24 +443,7 @@ fn legacy_clash_config_fails_closed_without_clash_api_feature() {
     }
 }
 
-#[cfg(not(feature = "clash_api"))]
-#[test]
-fn local_clash_client_commands_name_the_missing_feature() {
-    let (ok, text) = run_with_timeout(
-        Command::new(env!("CARGO_BIN_EXE_honk-box"))
-            .args(["api", "status"])
-            .env_remove("BOX_API_URL")
-            .env_remove("HONK_API"),
-        "api status",
-    );
-    assert!(!ok, "{text}");
-    assert!(
-        text.contains("clash_api is not included in this build"),
-        "{text}"
-    );
-}
-
-#[cfg(all(unix, feature = "ebpf", not(feature = "clash_api")))]
+#[cfg(all(unix, feature = "ebpf"))]
 #[test]
 fn mode_command_does_not_write_a_config_this_build_refuses() {
     let directory = tempfile::tempdir().unwrap();
@@ -488,16 +459,13 @@ fn mode_command_does_not_write_a_config_this_build_refuses() {
         "mode global",
     );
     assert!(!ok, "{text}");
-    assert!(
-        text.contains("clash_api is not included in this build"),
-        "{text}"
-    );
+    assert!(text.contains("honk no longer has a Clash API"), "{text}");
     assert_eq!(std::fs::read_to_string(&config).unwrap(), source);
 }
 
-#[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+#[cfg(feature = "sing_api")]
 #[test]
-fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
+fn an_api_service_alone_serves_grpc_and_dashboard() {
     let port = free_port();
     let directory = tempfile::tempdir().unwrap();
     let dashboard = directory.path().join("data/dashboard");
@@ -549,6 +517,27 @@ fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
     }
     let page = call(b"GET /dashboard/ HTTP/1.0\r\nhost: 127.0.0.1\r\n\r\n");
     let proxies = call(b"GET /proxies HTTP/1.0\r\nhost: 127.0.0.1\r\n\r\n");
+    // `SetClashMode` logs a line; the log stream stays open, so read it until that line arrives.
+    let logged = || -> std::io::Result<bool> {
+        let mut stream = TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+        stream.write_all(b"POST /daemon.StartedService/SubscribeLog HTTP/1.0\r\nhost: 127.0.0.1\r\ncontent-type: application/grpc-web+proto\r\ncontent-length: 5\r\n\r\n\0\0\0\0\0")?;
+        let mut lines = Vec::new();
+        let mut chunk = [0; 4096];
+        while let Ok(length @ 1..) = stream.read(&mut chunk) {
+            lines.extend_from_slice(&chunk[..length]);
+            if String::from_utf8_lossy(&lines).contains("clash mode updated") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut log_arrived = false;
+    while !log_arrived && Instant::now() < deadline && child.try_wait().unwrap().is_none() {
+        // Field 3 of the message is the mode, "Direct".
+        let _ = call(b"POST /daemon.StartedService/SetClashMode HTTP/1.0\r\nhost: 127.0.0.1\r\ncontent-type: application/grpc-web+proto\r\ncontent-length: 13\r\n\r\n\0\0\0\0\x08\x1a\x06Direct");
+        log_arrived = logged().unwrap_or(false);
+    }
     let _ = child.kill();
     child.wait().unwrap();
     let log = String::from_utf8_lossy(&std::fs::read(&log).unwrap()).into_owned();
@@ -556,6 +545,10 @@ fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
     assert!(
         version.contains("honk ") && version.contains("grpc-status: 0"),
         "{version}\n{log}"
+    );
+    assert!(
+        log_arrived,
+        "no log line reached the dashboard: {version}\n{log}"
     );
     let page = page.unwrap();
     assert!(page.contains("honk-dashboard-page"), "{page}\n{log}");
@@ -567,9 +560,8 @@ fn an_api_service_alone_serves_grpc_and_dashboard_without_clash_api() {
     );
 }
 
-#[cfg(not(feature = "clash_api"))]
 #[test]
-fn custom_clash_modes_switch_through_the_native_api_without_clash_api() {
+fn custom_clash_modes_switch_through_the_native_api() {
     for (label, clash_api) in [
         ("named by a rule", serde_json::json!({})),
         (

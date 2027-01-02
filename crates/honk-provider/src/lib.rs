@@ -5,10 +5,10 @@
 //! direct HTTP downloads and routed-download seam (`download_route` over
 //! `honk_transport::http_client`), and configuration diagnostics (`config_diagnostics`).
 
-#[cfg(feature = "clash_api")]
-pub mod clash_log;
 pub mod config_diagnostics;
 pub mod download_route;
+#[cfg(feature = "sing_api")]
+pub mod log_stream;
 pub mod relay;
 pub mod rule_set;
 pub mod rule_set_remote;

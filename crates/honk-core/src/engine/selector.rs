@@ -6,13 +6,11 @@ use honk_group::group::SelectorNetworks;
 #[derive(Debug)]
 pub enum ModeRequest {
     ClashMode(String),
-    #[cfg(feature = "clash_api")]
-    ClashSelection(String),
 }
 
 #[derive(Debug)]
 pub enum SelectionRequest {
-    #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+    #[cfg(feature = "sing_api")]
     Name { group: String, member: String },
     Native {
         group_id: String,
@@ -66,7 +64,7 @@ impl super::EngineCore {
         let manager = self.state.group_manager.read().clone();
         let native = self.state.native.read().clone();
         let (name, member, networks) = match request {
-            #[cfg(any(feature = "clash_api", feature = "v2ray_api"))]
+            #[cfg(feature = "sing_api")]
             SelectionRequest::Name { group, member } => {
                 let selected = manager
                     .selector_member_by_name(&group, &member)

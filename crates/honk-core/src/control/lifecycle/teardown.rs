@@ -227,24 +227,6 @@ impl ControlPlane {
         if let Some(owner) = &self.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }
-        #[cfg(feature = "clash_api")]
-        {
-            let mut slot = self.ui_download.lock().await;
-            if let Some(download) = slot.as_mut() {
-                let mut stopping = std::pin::pin!(download.stop_and_join());
-                let result = match tokio::time::timeout(STAGE_TIMEOUT, &mut stopping).await {
-                    Ok(result) => result,
-                    Err(_) => {
-                        warn!(
-                            "external UI download exceeded its stop deadline; waiting for extraction"
-                        );
-                        stopping.await
-                    }
-                };
-                retain_error(&mut fatal, result);
-            }
-            slot.take();
-        }
         if fatal.is_none() && self.is_datapath_healthy() && epoch.is_some() {
             let wait_for_connections = self
                 .core

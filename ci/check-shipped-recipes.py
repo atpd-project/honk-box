@@ -7,7 +7,7 @@ may differ only by platform-forbidden capabilities:
 - ebpf: linux/android only (compile_error elsewhere)
 - jemalloc: not shipped on windows/android
 
-clash_api and v2ray_api are deliberately not shipped (#364 clash retirement);
+sing_api is deliberately not shipped (#364);
 mcp ships everywhere. Any role-named package, recipe drift, or profile drift fails
 here instead of silently shipping a lesser binary.
 """
@@ -76,12 +76,10 @@ def check_recipes(build_raw: str, release_raw: str) -> list[str]:
             errors.append(f"{name}: recipe not found in build.yml")
             continue
         got = m.group(1).split(",")
-        if "clash_api" in got:
-            errors.append(f"{name}: clash_api must not ship (#364); remove it from the recipe")
         if got != expected:
             errors.append(f"{name}: {','.join(got)} != expected {','.join(expected)}")
-    if "v2ray_api" in build_text:
-        errors.append("v2ray_api must not ship (#364); remove it from recipes")
+    if "sing_api" in build_text:
+        errors.append("sing_api must not ship (#364); remove it from recipes")
     # Shipped Linux and Windows packages use the compact `release` profile (#394);
     # Android ships `release-android` to preserve pre-#394 compact control-plane sizing.
     if build_text.count("HONK_CARGO_PROFILE=release") != 1:
@@ -115,8 +113,8 @@ def main() -> int:
     errors = check_recipes(BUILD.read_text(encoding="utf-8"), RELEASE.read_text(encoding="utf-8"))
     # Builds that copy a shipped recipe or feed a release gate or deployment.
     for path in COPIES:
-        if "clash_api" in strip_comments((ROOT / path).read_text(encoding="utf-8")):
-            errors.append(f"{path}: clash_api must not ship (#364); remove it from the recipe")
+        if "sing_api" in strip_comments((ROOT / path).read_text(encoding="utf-8")):
+            errors.append(f"{path}: sing_api must not ship (#364); remove it from the recipe")
     if errors:
         print("shipped-recipe guard FAILED:")
         for e in errors:

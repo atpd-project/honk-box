@@ -262,11 +262,6 @@ def write_honk_config(cfg_path: Path, data_dir: Path, proto: str, nfqueue_enable
                 "udp_warm_node_count": 0,
                 "preconnect_node_count": 0,
             },
-            "clash_api": {
-                "external_controller": "127.0.0.1:9090",
-                "secret": "",
-                "default_mode": "Rule",
-            },
             "native_api": {
                 "enabled": True,
                 "listen": "127.0.0.1:9080",
@@ -357,23 +352,17 @@ def wait_honk_ready(honk_proc=None, log_path: Path = None, timeout_s=15.0):
         if honk_proc is not None and honk_proc.poll() is not None:
             tail = log_path.read_text()[-1500:] if log_path and log_path.exists() else ""
             raise RuntimeError(f"honk exited early (rc={honk_proc.returncode}):\n{tail}")
-        clash = ns_exec(
-            NS_PROXY,
-            ["curl", "-fsS", "http://127.0.0.1:9090/version"],
-            check=False,
-            capture=True,
-        )
         native = ns_exec(
             NS_PROXY,
             ["curl", "-fsS", "http://127.0.0.1:9080/api/v1/version"],
             check=False,
             capture=True,
         )
-        if clash.returncode == 0 and native.returncode == 0:
+        if native.returncode == 0:
             return
         time.sleep(0.1)
     tail = log_path.read_text()[-1500:] if log_path and log_path.exists() else ""
-    raise RuntimeError(f"honk clash_api/native_api did not become ready:\n{tail}")
+    raise RuntimeError(f"honk native_api did not become ready:\n{tail}")
 
 
 def read_proc_stats(pid: int):

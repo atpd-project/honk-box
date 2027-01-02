@@ -17,8 +17,8 @@ compile_error!(
 );
 
 pub mod box_runtime;
-#[cfg(feature = "clash_api")]
-pub use honk_provider::clash_log;
+#[cfg(feature = "sing_api")]
+pub use honk_provider::log_stream;
 #[doc(hidden)]
 pub mod configuration;
 pub mod connection_tracker;

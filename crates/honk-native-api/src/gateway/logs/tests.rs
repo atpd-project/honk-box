@@ -549,7 +549,7 @@ fn extracted_targets_admit_audited_events_and_withhold_security_domain_and_statu
         mode: Some("global".into()),
         ..Projection::default()
     }
-    .finish("honk_clash_api::gateway::config");
+    .finish("honk_sing_api::api::service");
     assert_eq!(clash_msg, "clash mode updated");
     assert_eq!(
         clash_fields,

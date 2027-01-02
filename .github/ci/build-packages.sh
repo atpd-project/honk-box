@@ -12,8 +12,8 @@ version=${tag#v}
 date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 summary='Transparent proxy engine built on eBPF'
 details='Reads JSON configuration and proxies the traffic of a Linux host or gateway
-through eBPF programs attached to its interfaces. This build serves both the
-Clash API and the native API.'
+through eBPF programs attached to its interfaces. It is controlled
+through its native HTTP API.'
 
 for arch in x86_64 aarch64; do
   name="honk-core-$tag-$arch-unknown-linux-musl-full"

@@ -426,29 +426,6 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "clash_api")]
-#[tokio::test(start_paused = true)]
-async fn shutdown_waits_for_a_slow_ui_download_past_the_stage_deadline() -> anyhow::Result<()> {
-    let mut plane = mock_plane(honk_ebpf_runtime::ebpf::mock::MockEbpfBackend::new()).await;
-    let (release, parked) = tokio::sync::oneshot::channel::<()>();
-    *plane.ui_download.lock().await = Some(
-        crate::control::ui_download::UiDownloadTask::from_handle(tokio::spawn(async move {
-            let _ = parked.await;
-        })),
-    );
-    let slot = Arc::clone(&plane.ui_download);
-    let shutdown = plane.shutdown_runtime(None, None);
-    tokio::pin!(shutdown);
-    tokio::select! {
-        result = &mut shutdown => panic!("shutdown abandoned the UI download owner: {result:?}"),
-        () = tokio::time::sleep(STAGE_TIMEOUT + Duration::from_secs(1)) => {}
-    }
-    release.send(()).unwrap();
-    shutdown.await?;
-    assert!(slot.lock().await.is_none());
-    Ok(())
-}
-
 #[tokio::test]
 async fn publish_phase_updates_engine_core_observer() {
     let plane = crate::control::tests::support::control_plane(Config::default());
@@ -463,7 +440,6 @@ async fn init_cache_db_shares_state_and_cache_handles_with_engine_core() -> anyh
     let mut config = Config::default();
     config.ensure_builtin_nodes();
     config.experimental.cache_file.enabled = Some(true);
-    config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
     let dir = tempfile::tempdir()?;
     let state = Arc::new(honk_provider::state::StateDb::open(dir.path())?);
     let mut plane = crate::control::tests::support::control_plane(config);
@@ -475,9 +451,6 @@ async fn init_cache_db_shares_state_and_cache_handles_with_engine_core() -> anyh
     let plane_cache = plane.cache_db().expect("plane cache_db");
     let core_cache = plane.core().cache_db().expect("core cache_db");
     assert!(Arc::ptr_eq(&plane_cache, &core_cache));
-    let plane_mode = plane.mode_db().expect("plane mode_db");
-    let core_mode = plane.core().mode_db().expect("core mode_db");
-    assert!(Arc::ptr_eq(&plane_mode, &core_mode));
     plane.finalize_shutdown().await?;
     Ok(())
 }

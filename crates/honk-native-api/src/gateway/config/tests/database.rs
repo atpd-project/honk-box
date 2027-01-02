@@ -749,8 +749,6 @@ async fn unconfirmed_activation_blocks_writes() {
     fixture.shutdown().await;
 }
 
-const CLASH: &str = "clash-listener-token";
-
 #[tokio::test]
 async fn db_mode_never_returns_or_keeps_listener_secret_values() {
     let fixture = Fixture::new_db_custom(Access::Admin, |_, files| {
@@ -763,10 +761,6 @@ async fn db_mode_never_returns_or_keeps_listener_secret_values() {
             }))
             .unwrap(),
         );
-        let auth = files.get_mut("auth.json").unwrap();
-        let mut parsed: Value = serde_json::from_str(auth).unwrap();
-        parsed["experimental"]["clash_api"] = json!({"secret": CLASH});
-        *auth = serde_json::to_string_pretty(&parsed).unwrap();
         let main = files.get_mut("main.json").unwrap();
         let mut parsed: Value = serde_json::from_str(main).unwrap();
         parsed["include"] = json!([
@@ -780,12 +774,12 @@ async fn db_mode_never_returns_or_keeps_listener_secret_values() {
     .await;
     let store = Arc::clone(fixture.database.as_ref().unwrap());
     let leaked = |text: &str| {
-        [SECRET, CLASH, "overridden-listener-token"]
+        [SECRET, "overridden-listener-token"]
             .iter()
             .any(|secret| text.contains(secret))
     };
     let stored = store.load(&HashMap::new(), &mut Vec::new()).unwrap();
-    assert_eq!(stored.config.experimental.clash_api.secret, CLASH);
+    assert_eq!(stored.config.experimental.native_api.secret, SECRET);
     assert!(stored.sources.iter().all(|source| !leaked(&source.content)));
     assert!(!leaked(&fixture.get(CONFIG).await.to_string()));
     assert!(!leaked(
@@ -800,7 +794,7 @@ async fn db_mode_never_returns_or_keeps_listener_secret_values() {
 
     // A copy survives stripping, so import refuses rather than store it.
     let mut copied_val: Value = serde_json::from_str(&fixture.originals["main.json"]).unwrap();
-    copied_val["_note"] = json!(format!("old {CLASH} copied here"));
+    copied_val["_note"] = json!(format!("old {SECRET} copied here"));
     let copied = serde_json::to_string_pretty(&copied_val).unwrap();
     std::fs::write(fixture.path("etc/main.json"), &copied).unwrap();
     let response = fixture

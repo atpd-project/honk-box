@@ -53,10 +53,10 @@ pub(crate) fn open_state_cache_sync(
     state: Option<&Arc<StateDb>>,
     legacy: Option<&honk_provider::state::import::LegacyCache>,
     reporter: Option<&crate::engine::DegradationReporter>,
-) -> (Option<Arc<CacheDb>>, Option<Arc<CacheDb>>) {
+) -> Option<Arc<CacheDb>> {
     let cache_cfg = &cfg.experimental.cache_file;
     let Some(state) = state.filter(|_| cache_cfg.stores_selections()) else {
-        return (None, None);
+        return None;
     };
     #[cfg(unix)]
     if let Some(legacy) = legacy {
@@ -67,7 +67,7 @@ pub(crate) fn open_state_cache_sync(
                 .map(|g| g.name.clone())
                 .collect(),
             nodes: cfg.nodes().map(|n| n.name.clone()).collect(),
-            clash: honk_provider::state::startup::clash_owner_active(cfg),
+            clash: false,
         };
         honk_provider::state::import::import_cache_db(state, legacy, &scope);
     }
@@ -80,7 +80,7 @@ pub(crate) fn open_state_cache_sync(
             if let Some(report) = reporter {
                 report("state_cache_unavailable", error.reason().to_owned());
             }
-            return (None, None);
+            return None;
         }
     };
     for group in cfg.groups().filter(|g| g.policy == GroupPolicy::Selector) {
@@ -120,10 +120,7 @@ pub(crate) fn open_state_cache_sync(
     if restored > 0 {
         info!("state db: restored {restored} persisted delay sample(s)");
     }
-    (
-        Some(Arc::clone(&db)),
-        honk_provider::state::startup::clash_owner_active(cfg).then_some(db),
-    )
+    Some(db)
 }
 
 pub(crate) async fn restore_dns_cache_and_prune(
@@ -280,7 +277,7 @@ impl ControlPlane {
         });
         let cfg = Arc::clone(&*self.core.state.config.read().await);
         let manager = Arc::clone(&self.core.state.group_manager.read());
-        let (cache_db, mode_db) = open_state_cache_sync(
+        let cache_db = open_state_cache_sync(
             &cfg,
             &manager,
             &self.core.alive_set,
@@ -298,25 +295,17 @@ impl ControlPlane {
             Arc::clone(&self.core.state.config),
         ));
         if self.datapath_flags.is_none() && !self.mode_state_initialized {
-            self.core
-                .state
-                .mode_controller
-                .restore_from_cache(&cfg, mode_db.clone());
+            self.core.state.mode_controller.reset_to_config(&cfg);
         }
-        self.core.set_mode_db(mode_db);
         self.core.set_cache_db(cache_db);
     }
     /// The state database, when `init_cache_db` had one.
     pub fn state_db(&self) -> Option<Arc<StateDb>> {
         self.core.state_db()
     }
-    /// Shared handle to the persistent cache database (clash API, etc.).
+    /// Shared handle to the persistent cache database (control APIs, etc.).
     pub fn cache_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
         self.core.cache_db()
-    }
-    /// The cache database when it also keeps the Clash mode and GLOBAL selection.
-    pub fn mode_db(&self) -> Option<Arc<honk_provider::state::cache::CacheDb>> {
-        self.core.mode_db()
     }
 }
 
@@ -458,75 +447,6 @@ mod tests {
                 .degradations
                 .get(honk_ebpf_runtime::degradations::Component::StateCache)
                 .is_some()
-        );
-    }
-
-    /// A cached Clash mode still in `modes`, else `default_mode`, else `Rule`.
-    #[cfg(feature = "clash_api")]
-    fn startup_clash_mode(
-        mode_db: Option<&CacheDb>,
-        modes: &[String],
-        default_mode: &str,
-    ) -> String {
-        let known = |mode: &str| honk_config::experimental::clash_mode_id(modes, mode).is_some();
-        mode_db
-            .and_then(|db| db.load_clash_mode())
-            .filter(|mode| known(mode))
-            .or_else(|| known(default_mode).then(|| default_mode.to_owned()))
-            .unwrap_or_else(|| "Rule".to_owned())
-    }
-
-    #[cfg(feature = "clash_api")]
-    #[tokio::test]
-    async fn a_cached_clash_mode_is_restored_only_when_enabled_explicitly() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(StateDb::open(directory.path()).unwrap());
-        CacheDb::open(Arc::clone(&state))
-            .unwrap()
-            .save_clash_mode("Global");
-        for (enabled, mode) in [(None, "Direct"), (Some(true), "Global")] {
-            let mut config = Config::default();
-            config.ensure_builtin_nodes();
-            config.experimental.cache_file.enabled = enabled;
-            config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
-            let mut plane = control_plane(config);
-            plane.init_cache_db(Some(Arc::clone(&state)), None).await;
-            assert!(plane.cache_db().is_some());
-            assert_eq!(
-                startup_clash_mode(
-                    plane.mode_db().as_deref(),
-                    &honk_router::builtin_clash_modes(),
-                    "Direct"
-                ),
-                mode
-            );
-        }
-    }
-
-    #[cfg(feature = "clash_api")]
-    #[tokio::test]
-    async fn a_cached_clash_mode_restores_only_while_declared() {
-        let directory = tempfile::tempdir().unwrap();
-        let state = Arc::new(StateDb::open(directory.path()).unwrap());
-        CacheDb::open(Arc::clone(&state))
-            .unwrap()
-            .save_clash_mode("google vpn");
-        let mut config = Config::default();
-        config.ensure_builtin_nodes();
-        config.experimental.cache_file.enabled = Some(true);
-        config.experimental.clash_api.external_controller = "127.0.0.1:9090".into();
-        let mut plane = control_plane(config);
-        plane.init_cache_db(Some(Arc::clone(&state)), None).await;
-        let db = plane.mode_db();
-        let declared = ["Rule", "Global", "Direct", "Google VPN"].map(str::to_owned);
-        let restored = startup_clash_mode(db.as_deref(), &declared, "Direct");
-        // ModeState resolves the cached spelling to the declared one.
-        let state = crate::mode::ModeState::with_modes(declared.into(), &restored, "");
-        assert_eq!((state.mode.as_str(), state.mode_id), ("Google VPN", 3));
-        // A removed custom mode falls back to default_mode.
-        assert_eq!(
-            startup_clash_mode(db.as_deref(), &honk_router::builtin_clash_modes(), "Direct"),
-            "Direct"
         );
     }
 

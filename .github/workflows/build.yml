@@ -21,7 +21,7 @@ env:
   CARGO_TERM_COLOR: always
   # Shipped recipes are one capability superset minus platform-forbidden
   # items (ebpf: linux/android only; jemalloc: not windows/android).
-  # clash_api and v2ray_api are deliberately not shipped (#364); mcp ships everywhere.
+  # sing_api is deliberately not shipped (#364); mcp ships everywhere.
   # ci/check-shipped-recipes.py enforces these relationships.
   LINUX_FEATURES: ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloudflared,grpc,reality,mcp,acme
 
@@ -329,7 +329,7 @@ jobs:
           $null = $refused.Handle
           if (-not $refused.WaitForExit(30000)) { $refused.Kill(); throw "a clash_api config started a shipped binary" }
           $why = Get-Content -Raw "$dir\legacy.err"
-          if ($refused.ExitCode -eq 0 -or $why -notmatch "clash_api is not included in this build") { throw "unexpected refusal: $why" }
+          if ($refused.ExitCode -eq 0 -or $why -notmatch "honk no longer has a Clash API") { throw "unexpected refusal: $why" }
           '{"experimental":{"native_api":{"enabled":true,"listen":"127.0.0.1:19080","allow_anonymous_loopback":true}},"route":{"final":"direct"}}' | Set-Content "$dir\config.json"
           $honk = Start-Process .\target\release\honk-box.exe -ArgumentList "--config", "$dir\config.json" -PassThru -NoNewWindow
           try {

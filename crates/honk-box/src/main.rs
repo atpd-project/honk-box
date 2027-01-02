@@ -208,8 +208,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
 
     #[cfg(all(unix, feature = "ebpf"))]
     let (daemon, core_cli) = {
-        let mut cli = honk_core::Cli::parse_from(args);
-        cli.merged_config = !own_config;
+        let cli = honk_core::Cli::parse_from(args);
         if cli.command.is_some() {
             let runtime = launch::build_tokio_runtime(false, true)?;
             return block_on_worker(&runtime, async move {
@@ -354,9 +353,7 @@ fn run_daemon(args: Vec<String>, own_config: bool) -> anyhow::Result<()> {
                 let runtime = launch::build_tokio_runtime(false, true)?;
                 let fut = Box::pin(honk_core::run_with_apis(
                     core_cli,
-                    #[cfg(feature = "clash_api")]
-                    Some(Box::new(honk_clash_api::gateway::from_launch)),
-                    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+                    #[cfg(feature = "sing_api")]
                     Some(Box::new(honk_sing_api::component)),
                     Some(Box::new(
                         honk_native_api::gateway::GatewayNativeApiBridge::new(std::sync::Arc::new(
@@ -439,9 +436,9 @@ struct DaemonCli {
     auto_route: bool,
 }
 
-#[cfg(feature = "clash_api")]
-type UserspaceLogHandle = honk_core::clash_log::ClashLogHandle;
-#[cfg(not(feature = "clash_api"))]
+#[cfg(feature = "sing_api")]
+type UserspaceLogHandle = honk_core::log_stream::LogStreamHandle;
+#[cfg(not(feature = "sing_api"))]
 type UserspaceLogHandle = ();
 
 fn init_userspace_logging(
@@ -481,17 +478,17 @@ fn init_userspace_logging(
     let subscriber = tracing_subscriber::registry()
         .with(console)
         .with(file_layer);
-    #[cfg(feature = "clash_api")]
+    #[cfg(feature = "sing_api")]
     let (subscriber, log_handle) = {
-        let (layer, handle) = honk_core::clash_log::layer();
+        let (layer, handle) = honk_core::log_stream::layer();
         (subscriber.with(layer), handle)
     };
     subscriber.init();
-    #[cfg(feature = "clash_api")]
+    #[cfg(feature = "sing_api")]
     {
         Ok(log_handle)
     }
-    #[cfg(not(feature = "clash_api"))]
+    #[cfg(not(feature = "sing_api"))]
     {
         Ok(())
     }
@@ -544,13 +541,13 @@ async fn run_userspace_daemon(
             "" => None,
             path => Some(honk_config::paths::resolve_artifact_path(path)),
         });
-    #[cfg(feature = "clash_api")]
+    #[cfg(feature = "sing_api")]
     let log_handle = init_userspace_logging(
         daemon.debug,
         daemon.disable_timestamp,
         log_file_path.as_deref(),
     )?;
-    #[cfg(not(feature = "clash_api"))]
+    #[cfg(not(feature = "sing_api"))]
     init_userspace_logging(
         daemon.debug,
         daemon.disable_timestamp,
@@ -675,58 +672,9 @@ async fn run_userspace_daemon(
             background: EngineBackgroundComponent::new(Arc::clone(&core)),
         },
     )?;
-    #[cfg(feature = "clash_api")]
-    let _clash_reload_task = {
-        let (reload_requester, mut reload_rx) = honk_core::configuration::ReloadRequester::new(
-            daemon.own_config.then(|| daemon.config_path.clone()),
-        );
-        if let Some(clash_api) = honk_clash_api::gateway::GatewayClashApiComponent::from_engine(
-            &cfg,
-            Arc::clone(&core),
-            reload_requester,
-            log_handle,
-        )? {
-            box_rt.register_component(Arc::new(clash_api));
-            let reload_core = Arc::clone(&core);
-            let reload_path = daemon.config_path.clone();
-            let reload_cli_tun = daemon.cli_tun.clone();
-            Some(tokio::spawn(async move {
-                while let Some(answer) = reload_rx.recv().await {
-                    let outcome = async {
-                        let new_cfg = match honk_core::configuration::load_and_prepare_file_reload(
-                            &reload_path,
-                            reload_cli_tun.as_ref(),
-                            true,
-                        )
-                        .await
-                        {
-                            Ok(cfg) => cfg,
-                            Err(err) => {
-                                tracing::warn!(error = %err, "Clash reload rejected");
-                                return Err(honk_core::configuration::ActivationFailure::Rejected);
-                            }
-                        };
-                        match reload_core.reload_config(new_cfg, Vec::new()).await {
-                            Ok(honk_adapter::ReloadOutcome::CommittedDegraded { generation }) => {
-                                Err(honk_core::configuration::ActivationFailure::Degraded(
-                                    generation,
-                                ))
-                            }
-                            Ok(other) => Ok(other),
-                            Err(_) => Err(honk_core::configuration::ActivationFailure::Rejected),
-                        }
-                    }
-                    .await;
-                    let _ = answer.send(outcome);
-                }
-            }))
-        } else {
-            None
-        }
-    };
-    #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
-    if let Some(v2ray_api) = honk_sing_api::component(&cfg, Arc::clone(&core))? {
-        box_rt.register_component(v2ray_api);
+    #[cfg(feature = "sing_api")]
+    if let Some(sing_api) = honk_sing_api::component(&cfg, Arc::clone(&core), log_handle)? {
+        box_rt.register_component(sing_api);
     }
     #[cfg(unix)]
     let mut native_reload = None;
@@ -799,7 +747,6 @@ async fn run_userspace_daemon(
                     match honk_core::configuration::load_and_prepare_file_reload(
                         &daemon.config_path,
                         daemon.cli_tun.as_ref(),
-                        false,
                     )
                     .await
                     {

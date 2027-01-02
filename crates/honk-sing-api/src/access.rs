@@ -11,14 +11,7 @@ pub struct AccessControl {
 }
 
 impl AccessControl {
-    pub fn new(config: &honk_config::experimental::ClashApiConfig) -> Self {
-        Self::from_parts(
-            &config.access_control_allow_origin,
-            config.access_control_allow_private_network,
-        )
-    }
-
-    pub fn from_parts(origins: &[String], private_network: bool) -> Self {
+    pub fn new(origins: &[String], private_network: bool) -> Self {
         Self {
             origins: origins
                 .iter()
@@ -100,9 +93,7 @@ impl AccessControl {
             });
             same_host || self.allows(origin)
         });
-        (!admitted).then_some(
-            "experimental.clash_api.access_control_allow_origin does not list this page's origin",
-        )
+        (!admitted).then_some("access_control_allow_origin does not list this page's origin")
     }
 }
 
@@ -122,17 +113,15 @@ fn is_local(value: &HeaderValue) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-const FOREIGN_PAGE: &str = "the Clash API without a secret answers only this machine; to use it from another site, set experimental.clash_api.secret or list the site in access_control_allow_origin";
+const FOREIGN_PAGE: &str = "an api service without a secret answers only this machine; to use it from another site, set its secret or list the site in access_control_allow_origin";
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn access(origins: &[&str]) -> AccessControl {
-        AccessControl::new(&honk_config::experimental::ClashApiConfig {
-            access_control_allow_origin: origins.iter().map(|&o| o.to_owned()).collect(),
-            ..Default::default()
-        })
+        let origins: Vec<String> = origins.iter().map(|&o| o.to_owned()).collect();
+        AccessControl::new(&origins, false)
     }
 
     fn headers(host: &str, origin: Option<&str>, upgrade: bool) -> HeaderMap {

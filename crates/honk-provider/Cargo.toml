@@ -16,7 +16,7 @@ default = []
 native_api = ["honk-router/native_api"]
 test_support = []
 # Mirrors of the `honk-core` features that gate provider code paths.
-clash_api = ["dep:tracing-subscriber"]
+sing_api = ["dep:tracing-subscriber"]
 tailscale = []
 ebpf = ["dep:honk-ebpf-runtime"]
 

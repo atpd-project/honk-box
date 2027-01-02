@@ -6,7 +6,6 @@ pub use honk_router::sniff::packet_sniffer;
 pub(crate) mod probers;
 pub use honk_router::sniff::quic;
 pub use honk_router::sniff::tcp_sniff;
-pub mod ui_download;
 
 #[cfg(all(unix, feature = "ebpf"))]
 mod bootstrap;
@@ -165,30 +164,20 @@ fn spawn_network_refresh_retry(tx: mpsc::Sender<ControlCommand>) -> tokio::task:
 #[cfg(all(unix, feature = "ebpf", test))]
 type PreDnsPublicationHook = Box<dyn FnOnce(&Arc<GroupManager>) + Send>;
 
-#[cfg(all(
-    unix,
-    feature = "ebpf",
-    any(test, feature = "test_support"),
-    feature = "clash_api"
-))]
-struct ClashPublicationPause {
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
+struct PublicationPause {
     unlocked: Arc<tokio::sync::Notify>,
     resume: std::sync::mpsc::Receiver<()>,
 }
 
-#[cfg(all(
-    unix,
-    feature = "ebpf",
-    any(test, feature = "test_support"),
-    feature = "clash_api"
-))]
-impl Drop for ClashPublicationPause {
+#[cfg(all(unix, feature = "ebpf", any(test, feature = "test_support")))]
+impl Drop for PublicationPause {
     fn drop(&mut self) {
         self.unlocked.notify_one();
         assert_ne!(
             self.resume.recv_timeout(std::time::Duration::from_secs(15)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-            "Clash delay did not release publication"
+            "the delay test did not release publication"
         );
     }
 }
@@ -255,10 +244,6 @@ pub struct ControlPlane {
     configuration: Option<Arc<crate::configuration::AcceptedSources>>,
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
     shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
-    #[cfg(feature = "clash_api")]
-    ui_download: Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>>,
-    #[cfg(feature = "clash_api")]
-    clash_api_ready: Option<tokio::sync::oneshot::Sender<()>>,
     active_routing_plan: routing_matcher::SharedRoutingPlan,
     s1_slot_fences: Arc<parking_lot::RwLock<S1SlotFences>>,
     s1_slot_owners: parking_lot::RwLock<S1SlotOwners>,
@@ -266,8 +251,8 @@ pub struct ControlPlane {
     reload_slow_path_entries: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     pre_dns_publication_hook: parking_lot::Mutex<Option<PreDnsPublicationHook>>,
-    #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
-    clash_publication_pause: parking_lot::Mutex<Option<ClashPublicationPause>>,
+    #[cfg(any(test, feature = "test_support"))]
+    publication_pause: parking_lot::Mutex<Option<PublicationPause>>,
     /// Interface watcher, stopped and joined before `detach_hooks` during
     /// shutdown so it cannot re-attach hooks mid-drain.
     #[cfg(feature = "ebpf")]
@@ -355,7 +340,7 @@ impl ControlPlane {
         self.nfqueue_prebind = prebind;
     }
 
-    /// Install the serialized flags writer after cache-backed mode restoration.
+    /// Install the serialized flags writer after the mode state is initialized.
     pub fn start_datapath_flags_coordinator(&mut self) -> anyhow::Result<()> {
         if self.datapath_flags.is_some() {
             anyhow::bail!("datapath flags writer already started");
@@ -364,7 +349,6 @@ impl ControlPlane {
             anyhow::bail!("mode state is not initialized");
         }
         let mode_state = Arc::clone(self.core.state.mode_controller.shared_state());
-        // Pass cache_db: None so ModeController remains the sole CacheDb writer.
         let handle =
             crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
         self.core
@@ -491,27 +475,13 @@ impl ControlPlane {
         ControlClient::new(self.command_sender())
     }
 
-    #[cfg(feature = "clash_api")]
-    pub fn ui_download_handle(
-        &self,
-    ) -> Arc<tokio::sync::Mutex<Option<ui_download::UiDownloadTask>>> {
-        Arc::clone(&self.ui_download)
-    }
-
-    #[cfg(feature = "clash_api")]
-    pub fn subscribe_clash_api_ready(&mut self) -> tokio::sync::oneshot::Receiver<()> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.clash_api_ready = Some(tx);
-        rx
-    }
-
-    #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
-    pub fn install_clash_publication_pause(
+    #[cfg(any(test, feature = "test_support"))]
+    pub fn install_publication_pause(
         &self,
         unlocked: Arc<tokio::sync::Notify>,
         resume: std::sync::mpsc::Receiver<()>,
     ) {
-        *self.clash_publication_pause.lock() = Some(ClashPublicationPause { unlocked, resume });
+        *self.publication_pause.lock() = Some(PublicationPause { unlocked, resume });
     }
 
     #[cfg(any(test, feature = "test_support"))]

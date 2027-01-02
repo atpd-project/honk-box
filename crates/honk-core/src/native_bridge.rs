@@ -19,7 +19,7 @@ use tracing_subscriber::{Layer, Registry};
 
 #[cfg(all(unix, feature = "ebpf"))]
 use crate::configuration::ActivationPort;
-use crate::configuration::{ReloadAnswer, SourceUpdate};
+use crate::configuration::SourceUpdate;
 #[cfg(all(unix, feature = "ebpf"))]
 use crate::control::ControlPlane;
 #[cfg(all(unix, feature = "ebpf"))]
@@ -77,21 +77,19 @@ pub struct NativeDbStartup {
 /// Opaque SIGHUP forwarding handle returned by [`NativeApiBridge::start_configuration`].
 #[derive(Clone)]
 pub struct NativeSighupHandle {
-    trigger: Arc<dyn Fn(Option<ReloadAnswer>) -> Result<(), ()> + Send + Sync>,
+    trigger: Arc<dyn Fn() -> Result<(), ()> + Send + Sync>,
 }
 
 impl NativeSighupHandle {
-    pub fn new(
-        trigger: impl Fn(Option<ReloadAnswer>) -> Result<(), ()> + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(trigger: impl Fn() -> Result<(), ()> + Send + Sync + 'static) -> Self {
         Self {
             trigger: Arc::new(trigger),
         }
     }
 
     #[allow(clippy::result_unit_err)]
-    pub fn request_sighup(&self, answer: Option<ReloadAnswer>) -> Result<(), ()> {
-        (self.trigger)(answer)
+    pub fn request_sighup(&self) -> Result<(), ()> {
+        (self.trigger)()
     }
 }
 

@@ -738,8 +738,8 @@ impl ControlPlane {
         }
         let mut mode_reset_failed = false;
         let old_registry_result = {
-            #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
-            let _after_unlock = self.clash_publication_pause.lock().take();
+            #[cfg(any(test, feature = "test_support"))]
+            let _after_unlock = self.publication_pause.lock().take();
             let mut router_guard = self.core.state.router.write().await;
             let mut config_guard = self.core.state.config.write().await;
             let mut mode_publication = if replaces_sources {

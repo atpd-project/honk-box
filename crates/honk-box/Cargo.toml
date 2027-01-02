@@ -22,10 +22,10 @@ ebpf = [
     "honk-core/ebpf",
     "dep:honk-ebpf-common",
     "dep:honk-ebpf-runtime",
+    "honk-sing-api?/ebpf",
     "dep:jiff",
     "dep:serde",
     "dep:url",
-    "honk-clash-api?/ebpf",
     "honk-native-api/ebpf",
 ]
 quic = ["honk-core/quic"]
@@ -34,8 +34,7 @@ wireguard = ["honk-core/wireguard"]
 cloudflared = ["honk-core/cloudflared"]
 grpc = ["honk-core/grpc"]
 reality = ["honk-core/reality"]
-clash_api = ["honk-core/clash_api", "dep:honk-clash-api", "honk-clash-api/clash_api", "honk-native-api/clash_api"]
-v2ray_api = ["honk-core/v2ray_api", "dep:honk-sing-api", "honk-sing-api/v2ray_api", "honk-clash-api?/v2ray_api"]
+sing_api = ["honk-core/sing_api", "dep:honk-sing-api", "honk-sing-api/sing_api"]
 tailscale = ["honk-core/tailscale", "honk-native-api/tailscale"]
 tsubasa = ["honk-core/tsubasa"]
 mcp = ["honk-core/mcp", "honk-native-api/mcp"]
@@ -43,7 +42,6 @@ acme = ["honk-core/acme"]
 
 [dependencies]
 honk-adapter.workspace = true
-honk-clash-api = { workspace = true, optional = true }
 honk-sing-api = { workspace = true, optional = true }
 honk-native-api.workspace = true
 honk-config.workspace = true

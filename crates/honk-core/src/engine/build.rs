@@ -709,7 +709,7 @@ impl EngineCore {
         let legacy_cache = state_db.as_ref().map(|_| {
             honk_provider::state::import::LegacyCache::locate(None, None, legacy_config_dir)
         });
-        let (cache_db, mode_db) = crate::control::cache::open_state_cache_sync(
+        let cache_db = crate::control::cache::open_state_cache_sync(
             &active_cfg,
             &b.groups,
             &alive_set,
@@ -726,7 +726,7 @@ impl EngineCore {
             dns_provider.enable_lifecycle();
             dns_service.attach_observer(Arc::downgrade(&obs.dns));
         }
-        let mut mode_controller = ModeController::new(&active_cfg, mode_db.clone());
+        let mut mode_controller = ModeController::new(&active_cfg);
         if let Some(obs) = &native {
             mode_controller = mode_controller.with_observation(Arc::clone(obs));
         }
@@ -758,7 +758,6 @@ impl EngineCore {
             dns_socket_budget,
             state_db,
             cache_db,
-            mode_db,
             subscription_store,
             proxy_registry,
             connection_pool,
@@ -803,7 +802,6 @@ struct CoreAssembleParts {
     dns_socket_budget: DnsSocketBudget,
     state_db: Option<Arc<honk_provider::state::StateDb>>,
     cache_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
-    mode_db: Option<Arc<honk_provider::state::cache::CacheDb>>,
     subscription_store: Option<honk_provider::subscription::SubscriptionStore>,
     proxy_registry: Arc<ProxyRegistry>,
     connection_pool: Arc<ConnectionPool>,
@@ -885,7 +883,6 @@ fn assemble_core(p: CoreAssembleParts) -> Arc<EngineCore> {
         persistence: super::EnginePersistence {
             state_db: parking_lot::RwLock::new(p.state_db),
             cache_db: parking_lot::RwLock::new(p.cache_db),
-            mode_db: parking_lot::RwLock::new(p.mode_db),
             state_tick: parking_lot::Mutex::new(None),
         },
         subscriptions: super::EngineSubscriptions {
@@ -951,7 +948,7 @@ impl EngineCore {
         let endpoints: SharedEndpointManager = Arc::new(parking_lot::RwLock::new(Arc::new(
             EndpointManager::from_configs(&p.started_config.endpoints)?,
         )));
-        let mode_controller = Arc::new(ModeController::new(&p.started_config, None));
+        let mode_controller = Arc::new(ModeController::new(&p.started_config));
         Ok(assemble_core(CoreAssembleParts {
             started_config: p.started_config,
             router: p.router,
@@ -971,7 +968,6 @@ impl EngineCore {
             dns_socket_budget: p.dns_socket_budget,
             state_db: p.state_db,
             cache_db: None,
-            mode_db: None,
             subscription_store: p.subscription_store,
             proxy_registry: p.proxy_registry,
             connection_pool: p.connection_pool,

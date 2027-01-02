@@ -14,7 +14,6 @@ path = "src/lib.rs"
 [features]
 default = []
 tailscale = ["honk-core/tailscale"]
-clash_api = ["honk-core/clash_api"]
 ebpf = ["honk-core/ebpf", "dep:honk-ebpf-common", "dep:honk-ebpf-runtime"]
 mcp = ["dep:honk-mcp"]
 
@@ -67,7 +66,6 @@ libc.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
-honk-clash-api = { workspace = true, features = ["clash_api"] }
 honk-core = { workspace = true, default-features = false }
 h2.workspace = true
 jsonschema = { version = "0.64", default-features = false }

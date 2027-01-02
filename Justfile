@@ -13,7 +13,7 @@ default: build
 build:
     cargo build --release
 
-# Build honk-core with eBPF (default = []; add clash_api/etc. explicitly)
+# Build honk-core with eBPF (default = [])
 build-core:
     cargo build --release -p honk-core --features "ebpf"
 
@@ -36,7 +36,7 @@ build-musl features="ebpf,jemalloc,tailscale,quic,naive_outbound,wireguard,cloud
     fi
     ci/build-musl.sh honk-core --no-default-features --features "{{features}}"
 
-# Native-api-only musl build (no clash-api), matching the release asset.
+# Native musl build, matching the release asset.
 # Passes --no-default-features for an exact set (crate default = []).
 build-musl-native: build-ebpf
     ci/build-musl.sh honk-box --no-default-features --features "ebpf,jemalloc"
@@ -128,10 +128,6 @@ dns-ci:
 dns-smoke:
     python3 ci/dns-smoke.py
 
-# Clash API gate (including Clash-only DNS query/flush scenarios)
-clash-ci:
-    ci/clash-ci.sh
-
 # ── Run ──────────────────────────────────────────────────
 
 # Run honk-core with eBPF (Native API comes from config.json experimental section)
@@ -150,27 +146,7 @@ run-debug:
 run-mock:
     cargo run --release -p honk-core --features ebpf -- --config config.json --mock-ebpf
 
-# ── Debug (needs a clash_api build with experimental.clash_api on :9090) ──
-
-# Query clash API version/status
-debug-status:
-    @curl -s http://localhost:9090/version | python3 -m json.tool && curl -s http://localhost:9090/configs | python3 -m json.tool
-
-# Query proxy groups and selections
-debug-config:
-    @curl -s http://localhost:9090/proxies | python3 -m json.tool
-
-# Query alive nodes and per-group delay
-debug-alive:
-    @curl -s 'http://localhost:9090/group/omg/delay?timeout=3000' | python3 -m json.tool
-
-# Query per-outbound stats
-debug-stats:
-    @curl -s http://localhost:9090/stats | python3 -m json.tool
-
-# Watch live connections (refresh every 2s)
-watch-debug:
-    watch -n2 'curl -s http://localhost:9090/connections | python3 -m json.tool'
+# ── Debug ────────────────────────────────────────────────
 
 # Show BPF program stats
 bpf-progs:

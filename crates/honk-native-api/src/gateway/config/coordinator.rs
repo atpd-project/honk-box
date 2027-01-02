@@ -12,8 +12,6 @@ use super::super::{
     store::{Committed, SourceStore},
 };
 use super::*;
-#[cfg(unix)]
-use honk_adapter::ActivationFailure;
 use honk_adapter::{ActivationPort, ActivationRequest, OperatorConfigPort};
 use honk_config::reload_policy::{LogFiles, StartupDowngrades};
 use honk_config::sources::LoadedConfig;
@@ -183,7 +181,7 @@ impl Worker {
                     self.service.operations.reject(&reservation.id, error);
                 }
                 #[cfg(unix)]
-                Work::Sighup { .. } => tracing::warn!("SIGHUP refused while engine is not running"),
+                Work::Sighup => tracing::warn!("SIGHUP refused while engine is not running"),
                 _ => unreachable!("excluded non-activation work"),
             }
             return;
@@ -363,7 +361,7 @@ impl Worker {
                 }
             }
             #[cfg(unix)]
-            Work::Sighup { answer } => match self.load().await {
+            Work::Sighup => match self.load().await {
                 Ok((candidate, sources, diagnostics)) => {
                     honk_config::diagnostic::report_detailed_diagnostics(&diagnostics);
                     let completion = self
@@ -377,9 +375,6 @@ impl Worker {
                         })
                         .await;
                     completion::log_sighup(completion);
-                    if let Some(answer) = answer {
-                        let _ = answer.send(completion);
-                    }
                 }
                 Err(error) => {
                     let (code, message, details) = error.into_safe();
@@ -390,9 +385,6 @@ impl Worker {
                         details = details.as_deref(),
                         "SIGHUP configuration admission rejected"
                     );
-                    if let Some(answer) = answer {
-                        let _ = answer.send(Err(ActivationFailure::Rejected));
-                    }
                 }
             },
         }

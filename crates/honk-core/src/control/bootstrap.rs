@@ -421,10 +421,6 @@ impl ControlPlane {
             configuration: None,
             native_owner: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            #[cfg(feature = "clash_api")]
-            ui_download: Arc::new(tokio::sync::Mutex::new(None)),
-            #[cfg(feature = "clash_api")]
-            clash_api_ready: None,
             active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
             s1_slot_fences: Arc::new(parking_lot::RwLock::new(
                 [0; honk_config::Config::S1_USER_SLOTS],
@@ -434,8 +430,8 @@ impl ControlPlane {
             reload_slow_path_entries: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             pre_dns_publication_hook: parking_lot::Mutex::new(None),
-            #[cfg(all(any(test, feature = "test_support"), feature = "clash_api"))]
-            clash_publication_pause: parking_lot::Mutex::new(None),
+            #[cfg(any(test, feature = "test_support"))]
+            publication_pause: parking_lot::Mutex::new(None),
             #[cfg(feature = "ebpf")]
             iface_watcher: None,
             vpn_watcher: None,

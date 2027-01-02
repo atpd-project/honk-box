@@ -256,9 +256,7 @@ async fn a_native_bind_failure_rolls_back_started_owners_before_returning() {
 
     let error = crate::run_with_apis(
         cli,
-        #[cfg(feature = "clash_api")]
-        None,
-        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+        #[cfg(feature = "sing_api")]
         None,
         Some(Box::new(BindTestNativeBridge)),
     )

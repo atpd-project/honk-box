@@ -599,10 +599,8 @@ fn cmd_version(args: &[String]) {
         "grpc",
         #[cfg(feature = "reality")]
         "reality",
-        #[cfg(feature = "clash_api")]
-        "clash_api",
-        #[cfg(feature = "v2ray_api")]
-        "v2ray_api",
+        #[cfg(feature = "sing_api")]
+        "sing_api",
         #[cfg(feature = "tailscale")]
         "tailscale",
         #[cfg(feature = "mcp")]

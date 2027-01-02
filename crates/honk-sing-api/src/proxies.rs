@@ -1,4 +1,4 @@
-//! Proxy, group and provider documents, and delay tests, for both engines.
+//! Proxy, group and provider documents, and delay tests.
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -419,3 +419,6 @@ pub async fn group_delay(
     }
     Json(serde_json::Value::Object(delays)).into_response()
 }
+
+#[cfg(all(test, unix, feature = "ebpf"))]
+mod tests;

@@ -227,22 +227,13 @@ impl DeferredClaimSpec {
             owners: state::ActiveOwners {
                 cache: experimental.cache_file.stores_selections(),
                 dns: experimental.cache_file.stores_dns(),
-                clash: clash_owner_active(config),
+                clash: false,
                 subscriptions: config.runtime().store_subscribe,
             },
             store_subscribe: config.runtime().store_subscribe,
             subscriptions: config.subscriptions.clone(),
         }
     }
-}
-
-/// Whether the Clash API owns the persisted mode and GLOBAL rows.
-pub fn clash_owner_active(config: &Config) -> bool {
-    let experimental = &config.experimental;
-    experimental.cache_file.stores_mode()
-        && cfg!(feature = "clash_api")
-        && !experimental.native_api.enabled
-        && !experimental.clash_api.external_controller.trim().is_empty()
 }
 
 /// Startup changes to the state db, made with the instance lock held: the

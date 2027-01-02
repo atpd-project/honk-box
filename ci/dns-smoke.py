@@ -29,7 +29,6 @@ SHUTDOWN_TIMEOUT = 30.0
 BUILD_TIMEOUT = 900.0
 MAX_FAILURE_OUTPUT = 16 * 1024
 MAX_CAPTURED_LINES = 80
-CLASH_API_SECRET = "dns-smoke-clash-secret"
 NATIVE_API_SECRET = "dns-smoke-native-secret"
 
 
@@ -78,7 +77,7 @@ def _build_release_binary(project_root: Path) -> Path:
                     "honk-box",
                     "--no-default-features",
                     "--features",
-                    "ebpf,clash_api,jemalloc,tailscale",
+                    "ebpf,jemalloc,tailscale",
                 ],
                 cwd=project_root,
                 stdin=subprocess.DEVNULL,
@@ -428,7 +427,6 @@ def _http_get_json(url: str, secret: str) -> dict[str, object]:
 
 
 def _verify_control_apis(
-    clash_port: int,
     native_port: int,
     process: subprocess.Popen[bytes],
     stage: str,
@@ -466,29 +464,12 @@ def _verify_control_apis(
                 raise SmokeFailure(
                     f"{stage}: native /api/v1/runtime missing generation.active_id: {runtime!r}"
                 )
-            clash_version = _http_get_json(
-                f"http://{LOOPBACK}:{clash_port}/version",
-                CLASH_API_SECRET,
-            )
-            if "version" not in clash_version:
-                raise SmokeFailure(
-                    f"{stage}: clash /version missing 'version': {clash_version!r}"
-                )
-            clash_proxies = _http_get_json(
-                f"http://{LOOPBACK}:{clash_port}/proxies",
-                CLASH_API_SECRET,
-            )
-            proxies = clash_proxies.get("proxies")
-            if not isinstance(proxies, dict) or "direct" not in proxies:
-                raise SmokeFailure(
-                    f"{stage}: clash /proxies missing 'direct': {clash_proxies!r}"
-                )
             return
         except (OSError, ValueError, urllib.error.URLError, SmokeFailure) as error:
             last_error = str(error)
             if time.monotonic() >= deadline:
                 raise SmokeFailure(
-                    f"{stage} dual control API check failed: {last_error}"
+                    f"{stage} control API check failed: {last_error}"
                 ) from error
             time.sleep(0.1)
 
@@ -498,7 +479,6 @@ def _write_config(
     dns_port: int,
     tproxy_port: int,
     upstream_port: int,
-    clash_port: int,
     native_port: int,
 ) -> None:
     payload = {
@@ -539,10 +519,6 @@ def _write_config(
                 "check_interval_secs": 86400,
                 "preconnect_node_count": 0,
                 "udp_warm_node_count": 0,
-            },
-            "clash_api": {
-                "external_controller": f"{LOOPBACK}:{clash_port}",
-                "secret": CLASH_API_SECRET,
             },
             "native_api": {
                 "enabled": True,
@@ -634,7 +610,6 @@ def _run_smoke(project_root: Path) -> None:
     upstream: DeterministicUdpDns | None = None
     dns_reservation: PortReservation | None = None
     tproxy_reservation: PortReservation | None = None
-    clash_reservation: TcpPortReservation | None = None
     native_reservation: TcpPortReservation | None = None
     temporary: tempfile.TemporaryDirectory[str] | None = None
     primary_error: BaseException | None = None
@@ -648,23 +623,18 @@ def _run_smoke(project_root: Path) -> None:
         dns_reservation = PortReservation(LOOPBACK)
         tproxy_reservation = PortReservation("0.0.0.0")
         excluded_ports = {dns_reservation.port, tproxy_reservation.port, upstream.port}
-        clash_reservation = TcpPortReservation(LOOPBACK, excluded_ports)
-        excluded_ports.add(clash_reservation.port)
         native_reservation = TcpPortReservation(LOOPBACK, excluded_ports)
         _write_config(
             config_path,
             dns_reservation.port,
             tproxy_reservation.port,
             upstream.port,
-            clash_reservation.port,
             native_reservation.port,
         )
         dns_port = dns_reservation.port
-        clash_port = clash_reservation.port
         native_port = native_reservation.port
         dns_reservation.close()
         tproxy_reservation.close()
-        clash_reservation.close()
         native_reservation.close()
 
         environment = os.environ.copy()
@@ -687,7 +657,7 @@ def _run_smoke(project_root: Path) -> None:
             raise SmokeFailure("could not capture honk-core output")
         capture = ProcessOutput(process.stdout)
         capture.wait_for(capture.ready, process, START_TIMEOUT, "the standalone DNS listener")
-        _verify_control_apis(clash_port, native_port, process, "startup")
+        _verify_control_apis(native_port, process, "startup")
 
         expected_queries: list[str] = []
         udp_query = _make_query(0x1001, "udp.smoke.test")
@@ -706,7 +676,7 @@ def _run_smoke(project_root: Path) -> None:
 
         process.send_signal(signal.SIGHUP)
         capture.wait_for(capture.reloaded, process, RELOAD_TIMEOUT, "unchanged SIGHUP reload")
-        _verify_control_apis(clash_port, native_port, process, "post-SIGHUP")
+        _verify_control_apis(native_port, process, "post-SIGHUP")
 
         reload_query = _make_query(0x3001, "reload.smoke.test")
         _validate_answer(reload_query, _udp_exchange(dns_port, reload_query))
@@ -746,8 +716,6 @@ def _run_smoke(project_root: Path) -> None:
             dns_reservation.close()
         if tproxy_reservation is not None:
             tproxy_reservation.close()
-        if clash_reservation is not None:
-            clash_reservation.close()
         if native_reservation is not None:
             native_reservation.close()
         if temporary is not None:

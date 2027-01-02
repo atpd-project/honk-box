@@ -16,7 +16,11 @@ struct Running {
     _data: tempfile::TempDir,
 }
 
-async fn start(mut service: Value) -> Running {
+async fn start(service: Value) -> Running {
+    start_with(service, |engine| engine).await
+}
+
+async fn start_with(mut service: Value, prepare: impl FnOnce(Engine) -> Engine) -> Running {
     service["type"] = json!("api");
     service["listen_port"] = json!(1);
     let config = json!({
@@ -38,7 +42,7 @@ async fn start(mut service: Value) -> Running {
     let core =
         honk_core::engine::EngineCore::build_with_options(&config, None, None, None, false, None)
             .expect("build EngineCore for sing_api test");
-    let engine = Engine::from_core(core);
+    let engine = prepare(Engine::from_core(core));
     let (listener, addr) = bind_one(&api).await.unwrap();
     listeners.serve_one(&api, listener, addr, &engine, "info", data.path());
     Running {
@@ -198,6 +202,32 @@ async fn a_dashboard_lists_and_switches_outbounds() {
     assert!(connections.reset);
     let missing = unary::<proto::Empty>(api.addr, "StartSTUNTest", &proto::Empty {}).await;
     assert_eq!(missing.unwrap_err(), "12");
+}
+
+#[tokio::test]
+async fn a_dashboard_reads_what_the_process_logs() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let (layer, handle) = honk_core::log_stream::layer();
+    let subscriber = tracing_subscriber::registry().with(layer);
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let api = start_with(json!({}), |engine| engine.with_logs(handle)).await;
+    tracing::debug!("below the configured level");
+    tracing::warn!("a line for the dashboard");
+    let recorded = async {
+        loop {
+            let log: proto::Log = subscribed(api.addr, "SubscribeLog").await;
+            assert!(log.reset);
+            let has = |text: &str| log.messages.iter().any(|line| line.message.contains(text));
+            assert!(!has("below the configured level"));
+            if has("a line for the dashboard") {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), recorded)
+        .await
+        .expect("the log line never reached the dashboard");
 }
 
 #[tokio::test]

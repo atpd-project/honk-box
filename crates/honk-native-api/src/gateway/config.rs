@@ -39,8 +39,6 @@ use super::{
     timestamp,
     types::{RequestId, WriteRefusal},
 };
-#[cfg(unix)]
-use honk_adapter::ReloadAnswer;
 use honk_config::accepted::{
     Accepted, AcceptedSources, MAX_SOURCE_BYTES, MAX_SOURCES, SourceUpdate,
 };
@@ -127,9 +125,7 @@ enum Work {
         response: oneshot::Sender<Result<Value, ApiError>>,
     },
     #[cfg(unix)]
-    Sighup {
-        answer: Option<ReloadAnswer>,
-    },
+    Sighup,
 }
 
 impl ConfigService {
@@ -539,8 +535,8 @@ impl ConfigService {
     }
 
     #[cfg(unix)]
-    pub(crate) fn request_sighup(&self, answer: Option<ReloadAnswer>) -> Result<(), ApiError> {
-        self.enqueue(Work::Sighup { answer })
+    pub(crate) fn request_sighup(&self) -> Result<(), ApiError> {
+        self.enqueue(Work::Sighup)
     }
 }
 

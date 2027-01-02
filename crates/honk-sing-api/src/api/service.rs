@@ -8,10 +8,9 @@ use axum::http::{Method, StatusCode};
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use futures::stream;
-#[cfg(feature = "clash_api")]
-use honk_core::clash_log::{self, ClashLogHandle};
 use honk_core::connection_tracker::{CloseOutcome, ConnectionSnapshot};
 use honk_core::engine::EngineCore;
+use honk_core::log_stream::{self, LogStreamHandle};
 use honk_provider::download_route::SharedDownloadRouter;
 use parking_lot::Mutex;
 use prost::Message;
@@ -29,8 +28,7 @@ pub(super) type OutboundsNow = Arc<dyn Fn() -> SharedDownloadRouter + Send + Syn
 #[derive(Clone)]
 pub struct Engine {
     pub(super) core: Arc<EngineCore>,
-    #[cfg(feature = "clash_api")]
-    pub(super) log_handle: Option<ClashLogHandle>,
+    pub(super) log_handle: Option<LogStreamHandle>,
     pub(super) outbounds: OutboundsNow,
 }
 
@@ -39,21 +37,18 @@ impl Engine {
         let outbounds = core.download_router();
         Self {
             core,
-            #[cfg(feature = "clash_api")]
             log_handle: None,
             outbounds: Arc::new(move || Arc::clone(&outbounds)),
         }
     }
 
     /// Lets `SubscribeLog` report what the process logs.
-    #[cfg(feature = "clash_api")]
-    pub fn with_logs(mut self, log_handle: ClashLogHandle) -> Self {
+    pub fn with_logs(mut self, log_handle: LogStreamHandle) -> Self {
         self.log_handle = Some(log_handle);
         self
     }
 }
 
-#[cfg(feature = "clash_api")]
 const LOG_LINES: usize = 1000;
 const LOG_CHANNEL_CAPACITY: usize = 256;
 /// How often group, outbound and mode subscriptions look for a change.
@@ -85,7 +80,6 @@ impl Logs {
     }
 
     // Sent under the lock, so a new subscriber sees each line once.
-    #[cfg(feature = "clash_api")]
     fn push(&self, message: proto::LogMessage) {
         let mut lines = self.lines.lock();
         if lines.len() == LOG_LINES {
@@ -275,21 +269,7 @@ fn connection_events(
 }
 
 fn parse_log_level(level: &str) -> Option<tracing::Level> {
-    #[cfg(feature = "clash_api")]
-    {
-        clash_log::parse_level(level)
-    }
-    #[cfg(not(feature = "clash_api"))]
-    {
-        match level.to_ascii_lowercase().as_str() {
-            "trace" => Some(tracing::Level::TRACE),
-            "debug" => Some(tracing::Level::DEBUG),
-            "info" => Some(tracing::Level::INFO),
-            "warn" | "warning" => Some(tracing::Level::WARN),
-            "error" => Some(tracing::Level::ERROR),
-            _ => None,
-        }
-    }
+    log_stream::parse_level(level)
 }
 
 impl Service {
@@ -305,14 +285,13 @@ impl Service {
     }
 
     /// Keeps the last log lines for clients that connect later.
-    #[cfg(feature = "clash_api")]
     pub(super) fn record_logs(
         &self,
-        handle: &ClashLogHandle,
+        handle: &LogStreamHandle,
         level: &str,
     ) -> impl Future<Output = ()> + Send + use<> {
         let logs = self.logs.clone();
-        let subscription = clash_log::parse_level(level).map(|level| handle.subscribe(level));
+        let subscription = log_stream::parse_level(level).map(|level| handle.subscribe(level));
         async move {
             let Some(mut subscription) = subscription else {
                 return;

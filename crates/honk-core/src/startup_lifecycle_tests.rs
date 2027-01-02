@@ -571,9 +571,8 @@ fn startup_load_reports_duplicate_node_identity() {
 }
 
 /// Gateway startup, SIGHUP and native source writes all load through this path.
-#[cfg(not(feature = "clash_api"))]
 #[test]
-fn operator_load_names_the_missing_clash_api_feature() {
+fn operator_load_refuses_clash_api_settings() {
     let file = tempfile::Builder::new().suffix(".json").tempfile().unwrap();
     std::fs::write(
         file.path(),
@@ -582,23 +581,20 @@ fn operator_load_names_the_missing_clash_api_feature() {
     .unwrap();
 
     let error = load_operator_config(file.path().to_str().unwrap(), &mut Vec::new())
-        .expect_err("a build without clash_api must refuse the section");
+        .expect_err("the Clash API is gone");
     assert_eq!(error.diagnostic.code, "feature-not-included");
     assert_eq!(
         error.diagnostic.setting.to_string(),
         "experimental.clash_api"
     );
     assert!(
-        error
-            .to_string()
-            .contains("clash_api is not included in this build"),
+        error.to_string().contains("honk no longer has a Clash API"),
         "{error}"
     );
 }
 
-#[cfg(not(feature = "clash_api"))]
 #[test]
-fn operator_load_accepts_custom_modes_without_clash_api() {
+fn operator_load_accepts_custom_modes() {
     for clash_api in [
         serde_json::json!({}),
         serde_json::json!({ "default_mode": "Work", "mode_list": ["Work"] }),
@@ -614,7 +610,7 @@ fn operator_load_accepts_custom_modes_without_clash_api() {
         )
         .unwrap();
         let config = load_operator_config(file.path().to_str().unwrap(), &mut Vec::new()).unwrap();
-        let controller = crate::mode::ModeController::new(&config, None);
+        let controller = crate::mode::ModeController::new(&config);
         let state = controller.shared_state();
         assert_eq!(state.read().modes(), ["Rule", "Global", "Direct", "Work"]);
         assert_eq!(
@@ -680,8 +676,7 @@ const ROOTED_ANDROID: CompiledFeatures = CompiledFeatures {
     naive_outbound: false,
     acme: false,
     mcp: false,
-    clash_api: true,
-    v2ray_api: false,
+    sing_api: false,
 };
 
 fn admission(features: &CompiledFeatures, json: serde_json::Value) -> Result<(), String> {
@@ -732,23 +727,17 @@ fn a_refused_endpoint_is_named_with_its_missing_feature() {
 }
 
 #[test]
-fn an_api_service_needs_the_v2ray_api_feature() {
+fn an_api_service_needs_the_sing_api_feature() {
     let config = serde_json::json!({ "services": [{ "type": "api", "listen_port": 9095 }] });
     let with = CompiledFeatures {
-        clash_api: false,
-        v2ray_api: true,
-        ..ROOTED_ANDROID
-    };
-    let without = CompiledFeatures {
-        clash_api: true,
-        v2ray_api: false,
+        sing_api: true,
         ..ROOTED_ANDROID
     };
     assert_eq!(admission(&with, config.clone()), Ok(()));
     assert!(
-        admission(&without, config)
+        admission(&ROOTED_ANDROID, config)
             .unwrap_err()
-            .contains("v2ray_api")
+            .contains("sing_api")
     );
 }
 
@@ -785,22 +774,17 @@ fn masque_endpoint_names_wireguard_shared_engine() {
 }
 
 #[test]
-fn clash_api_settings_other_than_modes_require_the_feature() {
-    let without = CompiledFeatures {
-        clash_api: false,
-        ..ROOTED_ANDROID
-    };
+fn clash_api_settings_other_than_modes_are_refused() {
     let config = |clash_api| serde_json::json!({ "experimental": { "clash_api": clash_api } });
     let modes = config(serde_json::json!({ "default_mode": "Work", "mode_list": ["Work"] }));
-    assert_eq!(admission(&without, modes), Ok(()));
+    assert_eq!(admission(&ROOTED_ANDROID, modes), Ok(()));
 
     let secret = config(serde_json::json!({ "secret": "x", "mode_list": ["Work"] }));
     assert!(
-        admission(&without, secret.clone())
+        admission(&ROOTED_ANDROID, secret)
             .unwrap_err()
             .contains("clash_api")
     );
-    assert_eq!(admission(&ROOTED_ANDROID, secret), Ok(()));
 }
 
 #[test]
@@ -868,9 +852,7 @@ async fn a_configuration_this_build_cannot_run_is_refused_before_any_setup() {
     let cli = Cli::parse_from(["honk-core", "--mock-ebpf", "-c", config.to_str().unwrap()]);
     let error = crate::run_with_apis(
         cli,
-        #[cfg(feature = "clash_api")]
-        None,
-        #[cfg(all(feature = "v2ray_api", not(feature = "clash_api")))]
+        #[cfg(feature = "sing_api")]
         None,
         None,
     )

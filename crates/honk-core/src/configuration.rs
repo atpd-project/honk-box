@@ -6,48 +6,19 @@ pub use honk_config::digest::{digest, encode_digest};
 pub use operator::{OperatorConfig, load_operator_config, load_operator_config_captured};
 
 use honk_config::Config;
-use tokio::sync::{mpsc, oneshot};
+#[cfg(all(unix, feature = "ebpf"))]
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 
 #[cfg(all(unix, feature = "ebpf"))]
 use crate::control::ControlCommand;
 use honk_adapter::ReloadOutcome;
 pub use honk_adapter::activation::{
     ActivationCompletion, ActivationFailure, ActivationPort, ActivationRequest, PendingActivation,
-    ReloadAnswer,
 };
 #[cfg(all(unix, feature = "ebpf"))]
 use honk_provider::subscription::SubscriptionSupervisorHandle;
 use std::sync::Arc;
-
-/// Reloads the running configuration file as SIGHUP does, and reports the outcome.
-#[derive(Clone)]
-pub struct ReloadRequester {
-    config: Option<std::path::PathBuf>,
-    requests: mpsc::Sender<ReloadAnswer>,
-}
-
-impl ReloadRequester {
-    /// `config` is `None` if the running file is a merged copy, which no reload updates.
-    pub fn new(config: Option<std::path::PathBuf>) -> (Self, mpsc::Receiver<ReloadAnswer>) {
-        let (requests, receiver) = mpsc::channel(1);
-        (Self { config, requests }, receiver)
-    }
-
-    pub fn config(&self) -> Option<&std::path::Path> {
-        self.config.as_deref()
-    }
-
-    pub async fn reload(&self) -> ActivationCompletion {
-        let (answer, completion) = oneshot::channel();
-        self.requests
-            .send(answer)
-            .await
-            .map_err(|_| ActivationFailure::EngineUnavailable)?;
-        completion
-            .await
-            .unwrap_or(Err(ActivationFailure::Unconfirmed))
-    }
-}
 
 enum ActivationBackend {
     #[cfg(all(unix, feature = "ebpf"))]
@@ -205,15 +176,10 @@ impl ActivationPort for Activation {
 pub async fn load_and_prepare_file_reload(
     path: &std::path::Path,
     cli_tun: Option<&honk_config::inbound::CliTunOptions>,
-    check_placeholders: bool,
 ) -> anyhow::Result<Config> {
     let path_str = path
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("config path is not valid UTF-8: {}", path.display()))?;
-    if check_placeholders {
-        let raw = std::fs::read_to_string(path)?;
-        honk_adapter::refuse_placeholder(&raw).map_err(|msg| anyhow::anyhow!(msg))?;
-    }
     let mut new_cfg = Config::from_file(path_str)?;
     honk_config::inbound::synthesize_cli_tun(&mut new_cfg, cli_tun)?;
     crate::box_runtime::admit_compiled_features(&new_cfg)?;
