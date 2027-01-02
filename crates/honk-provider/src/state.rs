@@ -757,9 +757,12 @@ fn verify(connection: &Connection, check: &str) -> Result<(), StateError> {
     if check != "ok" {
         return Err(StateError::Corrupt);
     }
-    let application_id = pragma(connection, "application_id")?;
-    let version = pragma(connection, "user_version")?;
-    let tables: i64 = connection
+    // One snapshot: another process creating the schema between these reads would
+    // otherwise look like a foreign file.
+    let snapshot = connection.unchecked_transaction().map_err(sql)?;
+    let application_id = pragma(&snapshot, "application_id")?;
+    let version = pragma(&snapshot, "user_version")?;
+    let tables: i64 = snapshot
         .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))
         .map_err(sql)?;
     match (application_id, version, tables) {
@@ -1183,6 +1186,37 @@ mod tests;
 #[cfg(test)]
 mod portable_tests {
     use super::*;
+
+    #[test]
+    fn a_database_created_meanwhile_is_not_foreign() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(DB_FILE);
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;")
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        let done = &std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    writer
+                        .execute_batch(&format!(
+                            "BEGIN; CREATE TABLE t (x); PRAGMA application_id = {APPLICATION_ID};
+                             PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;
+                             BEGIN; DROP TABLE t; PRAGMA application_id = 0;
+                             PRAGMA user_version = 0; COMMIT;"
+                        ))
+                        .unwrap();
+                }
+            });
+            let mixed = (0..5000)
+                .filter_map(|_| verify(&reader, "ok").err())
+                .count();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(mixed, 0, "of 5000 checks");
+        });
+    }
 
     #[test]
     fn state_db_opens_locks_and_persists_across_reopen() {
