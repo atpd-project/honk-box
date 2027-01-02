@@ -57,7 +57,7 @@ impl ControlPlane {
             })
             .await,
         );
-        let udp = self.udp_pool.shutdown().await;
+        let udp = self.flows.udp_pool.shutdown().await;
         if !udp.joined || !udp.graceful {
             error.get_or_insert_with(|| anyhow::anyhow!("UDP quiescence required forced cleanup"));
         }
@@ -103,10 +103,10 @@ impl ControlPlane {
                 }
             }
         }
-        self.retirement.sink.lock().take();
+        self.flows.retirement.sink.lock().take();
         if let Some(epoch) = epoch {
             match join_retirement_owner(&mut epoch.removals, "flow retirement worker").await {
-                Ok(hints) => *self.retirement.hints.lock() = hints,
+                Ok(hints) => *self.flows.retirement.hints.lock() = hints,
                 Err(join_error) => {
                     error.get_or_insert(join_error);
                 }
@@ -169,7 +169,7 @@ impl ControlPlane {
         self.warm.udp_warm_ids.lock().clear();
         self.warm.selector_warm_ids.lock().clear();
         self.warm.selector_bare_warm.lock().clear();
-        if let Some(retry) = self.network_refresh_retry.as_mut() {
+        if let Some(retry) = self.lifecycle.network_refresh_retry.as_mut() {
             retry.abort();
             if let Err(join_error) = retry.await
                 && !join_error.is_cancelled()
@@ -177,7 +177,7 @@ impl ControlPlane {
                 error.get_or_insert_with(|| join_error.into());
             }
         }
-        self.network_refresh_retry.take();
+        self.lifecycle.network_refresh_retry.take();
         error.map_or(Ok(()), Err)
     }
 
@@ -209,12 +209,12 @@ impl ControlPlane {
         if let Some(watcher) = self.datapath.iface_watcher.take() {
             watcher.shutdown(STAGE_TIMEOUT).await;
         }
-        if let Some(watcher) = self.vpn_watcher.take() {
+        if let Some(watcher) = self.lifecycle.vpn_watcher.take() {
             watcher.shutdown(STAGE_TIMEOUT).await;
         }
         // No watcher can reattach after this terminal boundary.
         retain_error(&mut fatal, self.datapath.ebpf.write().await.detach_hooks());
-        if self.health_task.is_some() {
+        if self.lifecycle.health_task.is_some() {
             retain_error(
                 &mut fatal,
                 cleanup_stage(async {
@@ -227,7 +227,7 @@ impl ControlPlane {
                 .await,
             );
         }
-        retain_error(&mut fatal, joined(&mut self.health_task).await);
+        retain_error(&mut fatal, joined(&mut self.lifecycle.health_task).await);
         if let Some(owner) = &self.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }
@@ -241,7 +241,10 @@ impl ControlPlane {
                 .runtime()
                 .shutdown_wait_connections;
             if wait_for_connections {
-                retain_error(&mut fatal, self.drain_tracker.drain().await.map(|_| ()));
+                retain_error(
+                    &mut fatal,
+                    self.flows.drain_tracker.drain().await.map(|_| ()),
+                );
             }
         }
         retain_error(&mut fatal, self.stop_network_epoch(epoch).await);
@@ -318,7 +321,7 @@ mod tests {
                 #[cfg(feature = "ebpf")]
                 queue: None,
             };
-            let guard = ConnectionGuard::new(plane.drain_tracker.clone());
+            let guard = ConnectionGuard::new(plane.flows.drain_tracker.clone());
             let config = plane.core.state.config.clone();
             epoch.tcp.spawn(async move {
                 let _guard = guard;
@@ -344,8 +347,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(1), client.read_to_end(&mut response))
                 .await??;
             assert_eq!(response, expected_response);
-            assert!(plane.drain_tracker.should_reject());
-            assert_eq!(plane.drain_tracker.active_count(), 0);
+            assert!(plane.flows.drain_tracker.should_reject());
+            assert_eq!(plane.flows.drain_tracker.active_count(), 0);
             assert!(epoch.tcp.is_empty());
         }
         Ok(())

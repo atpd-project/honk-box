@@ -81,7 +81,7 @@ impl ControlPlane {
         nodes: Vec<Node>,
         diagnostics: Vec<honk_config::diagnostic::DetailedDiagnostic>,
     ) {
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         let _reload = self.core.reload_lock.lock().await;
         if let Err(error) = self
             .merge_subscription_nodes_locked(subscription_id, nodes, diagnostics, &drain)

@@ -1388,7 +1388,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     let core = crate::observe::Observation::for_test(&config);
     cp.core.state.set_native(Some(Arc::clone(&core)));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
-    cp.configuration = Some(Arc::clone(&core.sources));
+    cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
         r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"]}],"route":{"final":"direct"}}"#,
     );
@@ -1451,7 +1451,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let core = crate::observe::Observation::for_test(&config);
     cp.core.state.set_native(Some(Arc::clone(&core)));
     cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
-    cp.configuration = Some(Arc::clone(&core.sources));
+    cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
     let snapshot_sources = || {
         core.sources
             .accepted
@@ -1854,7 +1854,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         let core = crate::observe::Observation::for_test(&config);
         cp.core.state.set_native(Some(Arc::clone(&core)));
         cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
-        cp.configuration = Some(Arc::clone(&core.sources));
+        cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
         (cp, core)
     };
     let first_revision = 1;
@@ -1915,7 +1915,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
     ));
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
-    assert!(cp.drain_tracker.should_reject());
+    assert!(cp.flows.drain_tracker.should_reject());
     let trace = cp.datapath.ebpf.read().await.datapath_flags_write_trace();
     let last_applied = trace.iter().rev().find(|write| !write.failed).unwrap();
     assert_eq!(
@@ -1981,7 +1981,7 @@ async fn mode_reset_failure_still_restarts_warm_and_syncs_probes() {
     assert_eq!(trace[1].origin, DatapathFlagsWriteOrigin::Other);
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
-    assert!(cp.drain_tracker.should_reject());
+    assert!(cp.flows.drain_tracker.should_reject());
     assert_eq!(
         cp.core.alive_set.registered_nodes()[&node_id].name,
         "renamed-probe-node"
@@ -2038,7 +2038,7 @@ async fn fence_failure_rejects_reload_without_stranding_datapath() {
     );
     assert!(cp.is_datapath_healthy());
     assert!(!drain.should_reject());
-    assert!(!cp.drain_tracker.should_reject());
+    assert!(!cp.flows.drain_tracker.should_reject());
     let ebpf = cp.datapath.ebpf.read().await;
     let trace = ebpf.datapath_flags_write_trace();
     assert!(trace.first().unwrap().failed);
@@ -2075,7 +2075,7 @@ async fn quiesce_failure_keeps_reload_fenced_and_unhealthy() {
     );
     assert!(!cp.is_datapath_healthy());
     assert!(drain.should_reject());
-    assert!(cp.drain_tracker.should_reject());
+    assert!(cp.flows.drain_tracker.should_reject());
     let ebpf = cp.datapath.ebpf.read().await;
     let trace = ebpf.datapath_flags_write_trace();
     assert!(!trace.iter().any(|write| write.failed));
@@ -2399,7 +2399,7 @@ async fn assert_ready_direct_endpoint_after_reload(change_routing: bool) {
     }
 
     let cp = test_cp().await;
-    let pool = cp.udp_pool.clone();
+    let pool = cp.flows.udp_pool.clone();
     let stats = Arc::new(StatsManager::new());
     let ready_client: std::net::SocketAddr = "10.0.0.1:53000".parse().unwrap();
     let initializing_client: std::net::SocketAddr = "10.0.0.2:53000".parse().unwrap();
@@ -2543,7 +2543,7 @@ async fn assert_ready_direct_endpoint_after_reload(change_routing: bool) {
 #[tokio::test(start_paused = true)]
 async fn reload_timeout_keeps_runtime_and_restores_admission() {
     let cp = Arc::new(test_cp().await);
-    let pool = cp.udp_pool.clone();
+    let pool = cp.flows.udp_pool.clone();
     let stats = Arc::new(StatsManager::new());
     let client: std::net::SocketAddr = "10.0.0.9:53000".parse().unwrap();
     let dst: std::net::SocketAddr = "203.0.113.9:443".parse().unwrap();
@@ -3530,7 +3530,7 @@ async fn routing_push_failure_keeps_active_policy_and_userspace_generation() {
         Config::default().runtime().check_tolerance_ms,
     );
     assert!(cp.is_datapath_healthy());
-    assert!(!cp.drain_tracker.should_reject());
+    assert!(!cp.flows.drain_tracker.should_reject());
 }
 
 #[tokio::test]
@@ -3560,7 +3560,7 @@ async fn domain_route_staging_failure_keeps_the_active_generation() {
         Config::default().runtime().check_tolerance_ms,
     );
     assert!(cp.is_datapath_healthy());
-    assert!(!cp.drain_tracker.should_reject());
+    assert!(!cp.flows.drain_tracker.should_reject());
 }
 
 #[tokio::test]
@@ -3584,7 +3584,7 @@ async fn repeated_publication_failures_preserve_serving_generation() {
         );
         assert!(cp.is_datapath_healthy());
         assert!(!drain.should_reject());
-        assert!(!cp.drain_tracker.should_reject());
+        assert!(!cp.flows.drain_tracker.should_reject());
         assert_eq!(
             cp.datapath.ebpf.read().await.active_routing_slot().unwrap(),
             active
@@ -5616,7 +5616,7 @@ async fn marked_udp_dns_reserves_only_the_committed_group_name() -> anyhow::Resu
     cp.reload_group_manager().await?;
     assert!(matches!(admit(base, fenced).await, UdpSlowPathWork::Done));
     assert!(candidates().is_empty());
-    assert!(cp.udp_pool.is_empty());
+    assert!(cp.flows.udp_pool.is_empty());
     Ok(())
 }
 

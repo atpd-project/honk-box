@@ -393,29 +393,27 @@ impl ControlPlane {
                 #[cfg(feature = "ebpf")]
                 iface_watcher: None,
             },
-            drain_tracker: Arc::new(DrainTracker::new()),
-            udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
-                resource_budget.udp_endpoints,
-            )),
-            sniffer_pool: Arc::new(PacketSnifferPool::new()),
-            tcp_sniff_neg_cache: Arc::new(crate::control::tcp_sniff::TcpSniffNegCache::new()),
-            command_tx: tx,
-            command_rx: Some(rx),
-            network_refresh_retry: None,
-            tcp_flow_pins: Arc::new(TcpFlowPins::default()),
+            flows: FlowState {
+                drain_tracker: Arc::new(DrainTracker::new()),
+                udp_pool: Arc::new(UdpEndpointPool::with_capacity_limit(
+                    resource_budget.udp_endpoints,
+                )),
+                sniffer_pool: Arc::new(PacketSnifferPool::new()),
+                tcp_sniff_neg_cache: Arc::new(crate::control::tcp_sniff::TcpSniffNegCache::new()),
+                tcp_flow_pins: Arc::new(TcpFlowPins::default()),
+                retirement: Arc::new(retirement_worker::RetirementPort::default()),
+                concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
+                    resource_budget.active_tcp_flows,
+                )),
+                tcp_admission_target: Arc::new(std::sync::atomic::AtomicUsize::new(
+                    resource_budget.active_tcp_flows,
+                )),
+                udp_concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
+                    resource_budget.udp_slow_path,
+                )),
+            },
             janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
-            retirement: Arc::new(retirement_worker::RetirementPort::default()),
             degradations,
-            concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
-                resource_budget.active_tcp_flows,
-            )),
-            tcp_admission_target: Arc::new(std::sync::atomic::AtomicUsize::new(
-                resource_budget.active_tcp_flows,
-            )),
-            udp_concurrency_limit: Arc::new(tokio::sync::Semaphore::new(
-                resource_budget.udp_slow_path,
-            )),
-            health_task: None,
             warm: WarmState {
                 udp_warm_task: tokio::sync::Mutex::new(None),
                 udp_warm_ids: Default::default(),
@@ -424,10 +422,17 @@ impl ControlPlane {
                 selector_warm_ids: Default::default(),
                 selector_bare_warm: Default::default(),
             },
-            mode_state_initialized: false,
-            configuration: None,
+            lifecycle: LifecycleState {
+                command_tx: tx,
+                command_rx: Some(rx),
+                network_refresh_retry: None,
+                health_task: None,
+                mode_state_initialized: false,
+                configuration: None,
+                shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                vpn_watcher: None,
+            },
             native_owner: None,
-            shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             routing: RoutingState {
                 outbound_id_map,
                 active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
@@ -442,7 +447,6 @@ impl ControlPlane {
                 #[cfg(any(test, feature = "test_support"))]
                 publication_pause: parking_lot::Mutex::new(None),
             },
-            vpn_watcher: None,
         };
         install_interrupt_callback(
             &cp.core.state.group_manager.read(),
@@ -476,7 +480,7 @@ impl ControlPlane {
     pub(super) fn install_node_death_callback(&self) {
         let (pool, udp_pool, cfg, rt) = (
             self.core.connection_pool(),
-            self.udp_pool.clone(),
+            self.flows.udp_pool.clone(),
             self.core.config_handle(),
             self.core.runtime_registry(),
         );
@@ -491,7 +495,7 @@ impl ControlPlane {
                 });
                 pool.purge_node(addr.as_deref(), rt.read().generation(), id);
             })));
-        let routed_pool = Arc::downgrade(&self.udp_pool);
+        let routed_pool = Arc::downgrade(&self.flows.udp_pool);
         self.core
             .alive_set
             .set_routed_udp_death_callback(Some(Box::new(move |node, domain, family, role| {
@@ -554,7 +558,7 @@ impl ControlPlane {
             .mode_controller
             .set_observation(Arc::clone(&native));
         self.core.state.set_native(Some(Arc::clone(&native)));
-        self.configuration = Some(Arc::clone(&native.sources));
+        self.lifecycle.configuration = Some(Arc::clone(&native.sources));
         self.native_owner = Some(owner);
     }
 }

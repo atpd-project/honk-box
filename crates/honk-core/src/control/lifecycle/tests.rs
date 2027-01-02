@@ -165,7 +165,7 @@ impl Fixture {
         let phase = plane.observe_phase();
         let commands = plane.command_sender();
         let backend = plane.ebpf_handle();
-        let shutdown = plane.shutdown_requested.clone();
+        let shutdown = plane.lifecycle.shutdown_requested.clone();
         plane.alive_set().shutdown_health_checks().await?;
         let task = tokio::spawn(async move {
             let result = plane.run().await;
@@ -324,7 +324,7 @@ async fn ordinary_shutdown_preserves_live_tcp_until_graceful_completion() -> any
     drop(client);
     drop(peer);
     let plane = fixture.finish(false).await;
-    assert_eq!(plane.drain_tracker.active_count(), 0);
+    assert_eq!(plane.flows.drain_tracker.active_count(), 0);
     Ok(())
 }
 
@@ -406,7 +406,7 @@ async fn shutdown_detaches_hooks_only_after_udp_cleanup() -> anyhow::Result<()> 
     let detached = backend.detach_calls.clone();
     let mut plane = mock_plane(backend).await;
     let (release, parked) = tokio::sync::oneshot::channel::<()>();
-    assert!(plane.udp_pool.spawn_slow_path(async move {
+    assert!(plane.flows.udp_pool.spawn_slow_path(async move {
         let _ = parked.await;
     }));
     let shutdown = plane.shutdown_runtime(None, None);

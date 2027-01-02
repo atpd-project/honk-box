@@ -66,3 +66,33 @@ pub(in crate::control) struct WarmState {
     pub(in crate::control) selector_bare_warm:
         Arc<parking_lot::Mutex<std::collections::HashMap<uuid::Uuid, String>>>,
 }
+
+/// Flow admission, tracking and retirement.
+pub(in crate::control) struct FlowState {
+    pub(in crate::control) drain_tracker: Arc<DrainTracker>,
+    pub(in crate::control) udp_pool: Arc<UdpEndpointPool>,
+    pub(in crate::control) sniffer_pool: Arc<PacketSnifferPool>,
+    pub(in crate::control) tcp_sniff_neg_cache: Arc<crate::control::tcp_sniff::TcpSniffNegCache>,
+    pub(in crate::control) tcp_flow_pins: Arc<TcpFlowPins>,
+    pub(in crate::control) retirement: Arc<retirement_worker::RetirementPort>,
+    pub(in crate::control) concurrency_limit: Arc<tokio::sync::Semaphore>,
+    pub(in crate::control) tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
+    /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
+    pub(in crate::control) udp_concurrency_limit: Arc<tokio::sync::Semaphore>,
+}
+
+/// Commands, accepted configuration, background tasks and shutdown.
+pub(in crate::control) struct LifecycleState {
+    pub(in crate::control) command_tx: mpsc::Sender<ControlCommand>,
+    pub(in crate::control) command_rx: Option<mpsc::Receiver<ControlCommand>>,
+    /// Backoff retry for rejected interface-dependent runtime refreshes: the
+    /// iface watcher consumes each change once, so a transient rejection
+    /// would otherwise leave ECS on stale network-derived state.
+    pub(in crate::control) network_refresh_retry: Option<tokio::task::JoinHandle<()>>,
+    pub(in crate::control) health_task: Option<tokio::task::JoinHandle<()>>,
+    /// Whether `set_mode_state` has installed the startup mode snapshot.
+    pub(in crate::control) mode_state_initialized: bool,
+    pub(in crate::control) configuration: Option<Arc<crate::configuration::AcceptedSources>>,
+    pub(in crate::control) shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
+    pub(in crate::control) vpn_watcher: Option<vpn_ready::VpnWatcher>,
+}

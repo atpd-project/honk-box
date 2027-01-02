@@ -523,7 +523,7 @@ impl ControlPlane {
 
         let (pending, pending_fatal) = nfqueue::PendingUdpVerdicts::new(
             Arc::clone(&self.datapath.ebpf),
-            Arc::clone(&self.udp_pool),
+            Arc::clone(&self.flows.udp_pool),
             Arc::clone(&self.core.stats),
         );
         let pending = Arc::new(pending);
@@ -535,7 +535,7 @@ impl ControlPlane {
             Option<u64>,
         );
         let (ingest_tx, mut ingest_rx) = mpsc::channel::<IngestRequest>(NFQUEUE_INGEST_QUEUE_LEN);
-        let slow_limit = Arc::clone(&self.udp_concurrency_limit);
+        let slow_limit = Arc::clone(&self.flows.udp_concurrency_limit);
         let actor_queue = Arc::new(NfqueueActorQueue::new(
             Arc::clone(&self.core.stats),
             slow_limit,
@@ -588,10 +588,10 @@ impl ControlPlane {
         };
         let actor_pending = Arc::clone(&pending);
         let initializer = self.spawn_handle();
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         let ingest_queue = Arc::clone(&actor_queue);
         let dns_ingress = super::udp_ingress::UdpLoopState::new(self, true);
-        let initializer_tasks = Arc::clone(&self.udp_pool);
+        let initializer_tasks = Arc::clone(&self.flows.udp_pool);
         let ingest_worker = tokio::spawn(async move {
             while let Some((packet, guard, epoch)) = ingest_rx.recv().await {
                 let dns = packet.tuple.destination.port() == 53;

@@ -194,34 +194,14 @@ pub struct ControlPlane {
     log_files: LogFiles,
     startup_downgrades: StartupDowngrades,
     datapath: DatapathState,
-    drain_tracker: Arc<DrainTracker>,
-    udp_pool: Arc<UdpEndpointPool>,
-    sniffer_pool: Arc<PacketSnifferPool>,
-    tcp_sniff_neg_cache: Arc<crate::control::tcp_sniff::TcpSniffNegCache>,
-    command_tx: mpsc::Sender<ControlCommand>,
-    command_rx: Option<mpsc::Receiver<ControlCommand>>,
-    /// Backoff retry for rejected interface-dependent runtime refreshes: the
-    /// iface watcher consumes each change once, so a transient rejection
-    /// would otherwise leave ECS on stale network-derived state.
-    network_refresh_retry: Option<tokio::task::JoinHandle<()>>,
-    tcp_flow_pins: Arc<TcpFlowPins>,
+    flows: FlowState,
     janitor_telemetry: Arc<janitor::JanitorTelemetry>,
-    retirement: Arc<retirement_worker::RetirementPort>,
     /// Features running reduced; shared with startup and the native API.
     degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
-    concurrency_limit: Arc<tokio::sync::Semaphore>,
-    tcp_admission_target: Arc<std::sync::atomic::AtomicUsize>,
-    /// Cold non-DNS UDP initialization budget. Ready endpoints bypass it.
-    udp_concurrency_limit: Arc<tokio::sync::Semaphore>,
-    health_task: Option<tokio::task::JoinHandle<()>>,
     warm: WarmState,
-    /// Whether `set_mode_state` has installed the startup mode snapshot.
-    mode_state_initialized: bool,
-    configuration: Option<Arc<crate::configuration::AcceptedSources>>,
+    lifecycle: LifecycleState,
     native_owner: Option<Arc<dyn crate::observe::Owner>>,
-    shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     routing: RoutingState,
-    vpn_watcher: Option<vpn_ready::VpnWatcher>,
 }
 
 #[cfg(all(unix, feature = "ebpf"))]
@@ -289,7 +269,7 @@ impl ControlPlane {
             crate::mode::bump_mode_state_epoch();
             self.core.state.refresh_flow_snapshot();
         }
-        self.mode_state_initialized = true;
+        self.lifecycle.mode_state_initialized = true;
     }
 
     #[cfg(feature = "ebpf")]
@@ -309,7 +289,7 @@ impl ControlPlane {
         if self.datapath.datapath_flags.is_some() {
             anyhow::bail!("datapath flags writer already started");
         }
-        if !self.mode_state_initialized {
+        if !self.lifecycle.mode_state_initialized {
             anyhow::bail!("mode state is not initialized");
         }
         let mode_state = Arc::clone(self.core.state.mode_controller.shared_state());
@@ -434,7 +414,7 @@ impl ControlPlane {
     }
 
     pub fn command_sender(&self) -> mpsc::Sender<ControlCommand> {
-        self.command_tx.clone()
+        self.lifecycle.command_tx.clone()
     }
 
     pub fn control_client(&self) -> ControlClient {
@@ -493,7 +473,7 @@ impl ControlPlane {
     }
 
     pub(crate) fn shutdown_intent(&self) -> Arc<std::sync::atomic::AtomicBool> {
-        Arc::clone(&self.shutdown_requested)
+        Arc::clone(&self.lifecycle.shutdown_requested)
     }
 
     pub fn is_datapath_healthy(&self) -> bool {

@@ -103,6 +103,7 @@ impl ControlPlane {
         let _reload = self.core.reload_lock.lock().await;
         if let Some(expected) = expected_group_revision
             && self
+                .lifecycle
                 .configuration
                 .as_ref()
                 .and_then(|configuration| configuration.revision())
@@ -175,7 +176,7 @@ impl ControlPlane {
             crate::report_runtime_admission_error(&error);
             return false;
         }
-        let drain = Arc::clone(&self.drain_tracker);
+        let drain = Arc::clone(&self.flows.drain_tracker);
         self.apply_runtime_config(new_config, diagnostics, &drain)
             .await
             .accepted()
@@ -235,7 +236,8 @@ impl ControlPlane {
         let udp_recovery_unchanged =
             admitted_udp_check_dns == new_config.runtime().udp_check_dns.as_deref();
         let prepared_sources = sources.and_then(|sources| {
-            self.configuration
+            self.lifecycle
+                .configuration
                 .as_ref()
                 .map(|configuration| configuration.prepare_accept(sources))
         });
@@ -345,6 +347,7 @@ impl ControlPlane {
             {
                 if let Some(prepared) = &prepared_sources
                     && self
+                        .lifecycle
                         .configuration
                         .as_ref()
                         .is_some_and(|configuration| !configuration.can_accept(prepared))
@@ -370,7 +373,7 @@ impl ControlPlane {
                             .install_prepared(prepared_catalog.expect("native candidate catalog"));
                     }
                 }
-                if let Some(configuration) = &self.configuration {
+                if let Some(configuration) = &self.lifecycle.configuration {
                     if let Some(prepared) = prepared_sources {
                         configuration.accept(prepared, generation);
                     } else if replaces_sources {
@@ -728,7 +731,7 @@ impl ControlPlane {
         if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
-        if !self.udp_pool.cancel_initializers_and_wait().await {
+        if !self.flows.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain before reload commit");
             prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
@@ -747,7 +750,7 @@ impl ControlPlane {
                 .await;
             return Ok(ReloadOutcome::Rejected);
         }
-        if !self.udp_pool.wait_for_retirements().await {
+        if !self.flows.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain before reload commit");
             prepared_box.rollback().await;
             self.restore_datapath_flags_after_rejected_reload(&datapath_flags, drain)
@@ -776,6 +779,7 @@ impl ControlPlane {
             'publication: {
                 if let Some(prepared) = &prepared_sources
                     && self
+                        .lifecycle
                         .configuration
                         .as_ref()
                         .is_some_and(|configuration| !configuration.can_accept(prepared))
@@ -849,7 +853,7 @@ impl ControlPlane {
                                 self.datapath
                                     .datapath_healthy
                                     .store(false, std::sync::atomic::Ordering::Release);
-                                self.drain_tracker.start_rejecting();
+                                self.flows.drain_tracker.start_rejecting();
                                 drain.start_rejecting();
                             }
                         }
@@ -963,7 +967,7 @@ impl ControlPlane {
                     let mut active_diagnostics = self.core.diagnostics.write();
                     let previous_generation = active_diagnostics.generation;
                     active_diagnostics.generation = generation.get();
-                    if let Some(configuration) = &self.configuration {
+                    if let Some(configuration) = &self.lifecycle.configuration {
                         if let Some(prepared) = prepared_sources {
                             configuration.accept(prepared, generation.get());
                         } else if replaces_sources {
@@ -1060,10 +1064,13 @@ impl ControlPlane {
         probe_wake.wake();
         // Neither a relay nor a UDP session re-reads the rules, so what the old
         // configuration allowed ends here. Nothing below waits for it.
-        self.tcp_flow_pins.reloads.committed(policy_changed);
-        let closed_udp = self.udp_pool.close_after_reload(policy_changed, |key| {
-            super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
-        });
+        self.flows.tcp_flow_pins.reloads.committed(policy_changed);
+        let closed_udp = self
+            .flows
+            .udp_pool
+            .close_after_reload(policy_changed, |key| {
+                super::super::connection::dial_survives(key, &new_runtime_registry, &old_registry)
+            });
         let closed_inbound =
             self.core
                 .connection_tracker
@@ -1111,7 +1118,7 @@ impl ControlPlane {
                 .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return Ok(ReloadOutcome::CommittedDegraded {
                 generation: generation.get(),
             });
@@ -1132,7 +1139,7 @@ impl ControlPlane {
                 .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return Ok(ReloadOutcome::CommittedDegraded {
                 generation: generation.get(),
             });
@@ -1171,7 +1178,7 @@ impl ControlPlane {
     ) {
         if !self.is_datapath_healthy() {
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return;
         }
         self.open_pending_udp_admission();
@@ -1190,7 +1197,7 @@ impl ControlPlane {
                 .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
             return;
         }
         drain.stop_rejecting();
@@ -1208,7 +1215,7 @@ impl ControlPlane {
         if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
-        if !self.udp_pool.cancel_initializers_and_wait().await {
+        if !self.flows.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain during admission teardown");
         }
         #[cfg(feature = "ebpf")]
@@ -1219,7 +1226,7 @@ impl ControlPlane {
         {
             warn!("pending UDP verdicts did not drain during admission teardown");
         }
-        if !self.udp_pool.wait_for_retirements().await {
+        if !self.flows.udp_pool.wait_for_retirements().await {
             warn!("UDP endpoint retirements did not drain during admission teardown");
         }
     }
@@ -1228,10 +1235,10 @@ impl ControlPlane {
     fn stop_reload_rejection_if_healthy(&self, drain: &DrainTracker) {
         if self.is_datapath_healthy() {
             drain.stop_rejecting();
-            self.drain_tracker.stop_rejecting();
+            self.flows.drain_tracker.stop_rejecting();
         } else {
             drain.start_rejecting();
-            self.drain_tracker.start_rejecting();
+            self.flows.drain_tracker.start_rejecting();
         }
     }
 }

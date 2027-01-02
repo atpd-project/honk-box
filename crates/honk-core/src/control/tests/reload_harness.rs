@@ -38,11 +38,12 @@ impl ControlPlane {
         behavior: Arc<AtomicU8>,
     ) -> anyhow::Result<()> {
         let mut inbound = self
+            .lifecycle
             .command_rx
             .take()
             .expect("command receiver already taken");
         let (sender, commands) = mpsc::channel(1);
-        self.command_rx = Some(commands);
+        self.lifecycle.command_rx = Some(commands);
         let intercept = tokio::spawn(async move {
             while let Some(command) = inbound.recv().await {
                 let command = match command {

@@ -548,11 +548,12 @@ impl ControlPlane {
                 if !applied {
                     warn!("network-triggered runtime refresh rejected");
                     if self
+                        .lifecycle
                         .network_refresh_retry
                         .as_ref()
                         .is_none_or(|retry| retry.is_finished())
                     {
-                        self.network_refresh_retry =
+                        self.lifecycle.network_refresh_retry =
                             Some(spawn_network_refresh_retry(self.command_sender()));
                     }
                 }
@@ -562,7 +563,7 @@ impl ControlPlane {
                     .current()
                     .invalidate_upstream_addrs();
                 self.core.alive_set.notify_network_change();
-                if let Some(watcher) = &self.vpn_watcher {
+                if let Some(watcher) = &self.lifecycle.vpn_watcher {
                     watcher.notify();
                 }
             }
@@ -693,18 +694,19 @@ impl ControlPlane {
             ebpf: self.datapath.ebpf.clone(),
             active_routing_plan: self.routing.active_routing_plan.clone(),
             s1_slot_fences: Arc::clone(&self.routing.s1_slot_fences),
-            udp_pool: self.udp_pool.clone(),
+            udp_pool: self.flows.udp_pool.clone(),
             #[cfg(feature = "ebpf")]
             pending_udp_verdicts: self.datapath.pending_udp_verdicts.clone(),
-            tcp_sniff_neg_cache: self.tcp_sniff_neg_cache.clone(),
-            sniffer_pool: self.sniffer_pool.clone(),
+            tcp_sniff_neg_cache: self.flows.tcp_sniff_neg_cache.clone(),
+            sniffer_pool: self.flows.sniffer_pool.clone(),
             dns_controller: self.dns.dns_controller.clone(),
             alive_set: self.core.alive_set.clone(),
             connection_pool: self.core.connection_pool.clone(),
             connection_tracker: self.core.connection_tracker.clone(),
-            tcp_flow_pins: self.tcp_flow_pins.clone(),
-            retirement: Arc::clone(&self.retirement),
+            tcp_flow_pins: self.flows.tcp_flow_pins.clone(),
+            retirement: Arc::clone(&self.flows.retirement),
             mode_state: self
+                .lifecycle
                 .mode_state_initialized
                 .then(|| self.mode_state_handle()),
         }

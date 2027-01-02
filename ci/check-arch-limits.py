@@ -26,7 +26,7 @@ HONK_CORE_HARD = 48_000
 FILE_LIMIT = 1_500
 
 # Top-level fields of `ControlPlane`, lowered by each slice of #493.
-CONTROL_PLANE_FIELD_CEILING = 27
+CONTROL_PLANE_FIELD_CEILING = 12
 
 # Files still above FILE_LIMIT, each ratcheted at its current SLOC.
 FILE_LIMIT_EXCEPTIONS: dict[str, int] = {}

@@ -294,7 +294,7 @@ impl ControlPlane {
             interval_secs,
             check_timeout.as_secs()
         );
-        self.health_task = Some(
+        self.lifecycle.health_task = Some(
             self.core
                 .alive_set
                 .spawn_health_check_loop(Duration::from_secs(interval_secs), check_timeout),
@@ -345,9 +345,9 @@ impl ControlPlane {
             if let Some(bound) = epoch.listeners.dns.take() {
                 epoch.dns = Some(bound.spawn(
                     self.dns.dns_controller.clone(),
-                    self.concurrency_limit.clone(),
+                    self.flows.concurrency_limit.clone(),
                     self.core.stats.clone(),
-                    self.drain_tracker.clone(),
+                    self.flows.drain_tracker.clone(),
                     self.core.observation(),
                     self.core.diagnostics.clone(),
                 )?);
@@ -414,16 +414,16 @@ impl ControlPlane {
                 );
             }
             epoch.removals = Some(spawn_retirement_worker(
-                self.udp_pool.clone(),
+                self.flows.udp_pool.clone(),
                 self.datapath.ebpf.clone(),
                 self.core.connection_tracker.clone(),
                 removal_tx,
-                self.tcp_flow_pins.clone(),
-                Arc::clone(&self.retirement),
+                self.flows.tcp_flow_pins.clone(),
+                Arc::clone(&self.flows.retirement),
             ));
             epoch.janitor = Some(
-                BpfJanitor::new(self.datapath.ebpf.clone(), self.tcp_flow_pins.clone())
-                    .with_udp_pool(self.udp_pool.clone())
+                BpfJanitor::new(self.datapath.ebpf.clone(), self.flows.tcp_flow_pins.clone())
+                    .with_udp_pool(self.flows.udp_pool.clone())
                     .with_telemetry(Arc::clone(&self.janitor_telemetry))
                     .spawn_supervised(
                         CriticalTaskExit {
@@ -523,11 +523,11 @@ impl ControlPlane {
         if let Some(gate) = parsed_gate
             && let Some(flags) = self.datapath.datapath_flags.as_ref()
         {
-            self.vpn_watcher = Some(super::vpn_ready::VpnWatcher::spawn(
+            self.lifecycle.vpn_watcher = Some(super::vpn_ready::VpnWatcher::spawn(
                 gate,
                 flags.clone(),
                 Arc::clone(&self.datapath.ebpf),
-                self.udp_pool.clone(),
+                self.flows.udp_pool.clone(),
             ));
         }
         #[cfg(feature = "ebpf")]
@@ -537,7 +537,7 @@ impl ControlPlane {
             queue.pending.open_admission();
         }
         self.datapath.ebpf.write().await.set_datapath_ready(true)?;
-        self.drain_tracker.stop_rejecting();
+        self.flows.drain_tracker.stop_rejecting();
         Ok(())
     }
 
@@ -546,17 +546,17 @@ impl ControlPlane {
         let dns = self.dns.dns_controller.runtime_provider();
         let groups = self.core.state.group_manager.clone();
         let tasks = &mut epoch.maintenance.0;
-        tasks.push(self.udp_pool.spawn_janitor());
-        tasks.push(self.sniffer_pool.spawn_janitor());
+        tasks.push(self.flows.udp_pool.spawn_janitor());
+        tasks.push(self.flows.sniffer_pool.spawn_janitor());
         tasks.push(super::tcp_sniff::spawn_sniff_neg_cache_janitor(
-            self.tcp_sniff_neg_cache.clone(),
+            self.flows.tcp_sniff_neg_cache.clone(),
         ));
         tasks.push(self.core.connection_pool.spawn_janitor());
         tasks.push(tokio::spawn(run_tcp_admission_scaler(
-            self.concurrency_limit.clone(),
+            self.flows.concurrency_limit.clone(),
             self.core.resource_budget,
             self.core.stats.clone(),
-            self.tcp_admission_target.clone(),
+            self.flows.tcp_admission_target.clone(),
         )));
         tasks.push(tokio::spawn(async move {
             let mut tick = tokio::time::interval(honk_outbound::runtime::REAP_INTERVAL);
@@ -759,7 +759,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.flows.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.flows.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }
@@ -785,12 +785,13 @@ impl ControlPlane {
             &mut error,
             self.datapath.ebpf.write().await.set_datapath_ready(false),
         );
-        self.drain_tracker.start_rejecting();
+        self.flows.drain_tracker.start_rejecting();
         error.map_or(Ok(()), Err)
     }
 
     pub(crate) fn take_command_rx(&mut self) -> mpsc::Receiver<ControlCommand> {
-        self.command_rx
+        self.lifecycle
+            .command_rx
             .take()
             .expect("control command receiver already taken")
     }
@@ -818,7 +819,7 @@ impl ControlPlane {
         let mut accept_failing = false;
         let mut accept_backoff = Duration::ZERO;
         let mut fatal = None;
-        while fatal.is_none() && !self.shutdown_requested.load(Ordering::Acquire) {
+        while fatal.is_none() && !self.lifecycle.shutdown_requested.load(Ordering::Acquire) {
             tokio::select! {
                 biased;
                 stop = async {
@@ -842,13 +843,13 @@ impl ControlPlane {
                         mutations = None;
                         continue;
                     };
-                    let drain = self.drain_tracker.clone();
+                    let drain = self.flows.drain_tracker.clone();
                     self.dispatch_mutation_command(cmd, &drain, authorizations).await;
                 }
                 event = active.next(self, commands) => match event {
                     EpochEvent::Command(command) => {
                         let Some(command) = command else { break; };
-                        let drain = self.drain_tracker.clone();
+                        let drain = self.flows.drain_tracker.clone();
                         if !self.dispatch_control_command(command, &drain, authorizations).await {
                             break;
                         }
@@ -868,14 +869,14 @@ impl ControlPlane {
                         if std::mem::replace(&mut accept_failing, false) {
                             info!(message = "TPROXY TCP accept recovered");
                         }
-                        if self.drain_tracker.should_reject() {
+                        if self.flows.drain_tracker.should_reject() {
                             continue;
                         }
                         if let Err(error) = set_so_mark_zero(&stream) {
                             warn!(%error, "failed to clear accepted socket bypass mark");
                         }
                         let handle = self.spawn_handle();
-                        let guard = ConnectionGuard::new(self.drain_tracker.clone());
+                        let guard = ConnectionGuard::new(self.flows.drain_tracker.clone());
                         let flow = self.core.stats.track_tcp_flow();
                         active.tcp.spawn(async move {
                             let (_permit, _guard, _flow) = (permit, guard, flow);

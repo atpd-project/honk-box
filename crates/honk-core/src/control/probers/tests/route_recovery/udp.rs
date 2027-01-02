@@ -307,7 +307,7 @@ async fn check_recovery(response: Recovery) {
         crate::control::tests::support::udp_test_forwarder(),
     )
     .unwrap();
-    plane.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
+    plane.flows.udp_pool = Arc::new(UdpEndpointPool::with_reply_socket_factory(
         8,
         Arc::new(UdpTestReplySocketFactory),
     ));
