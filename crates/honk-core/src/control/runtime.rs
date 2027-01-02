@@ -344,7 +344,9 @@ impl ControlPlane {
             "NFQUEUE startup failed before datapath admission; disabling staging for this process"
         );
         self.datapath.pending_udp_verdicts = None;
-        self.startup_downgrades.record_nfqueue_unavailable();
+        self.diagnostics
+            .startup_downgrades
+            .record_nfqueue_unavailable();
         let mut config = self.core.state.config.write().await;
         disable_nfqueue_for_startup(Arc::make_mut(&mut config), enabled);
     }

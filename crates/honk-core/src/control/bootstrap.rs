@@ -377,11 +377,6 @@ impl ControlPlane {
                 dns_controller,
                 dns_resolver,
             },
-            log_files: LogFiles {
-                cli_override: None,
-                effective: effective_log_file,
-            },
-            startup_downgrades: StartupDowngrades::default(),
             datapath: DatapathState {
                 ebpf: ebpf_arc,
                 datapath_flags: None,
@@ -412,8 +407,6 @@ impl ControlPlane {
                     resource_budget.udp_slow_path,
                 )),
             },
-            janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
-            degradations,
             warm: WarmState {
                 udp_warm_task: tokio::sync::Mutex::new(None),
                 udp_warm_ids: Default::default(),
@@ -432,7 +425,6 @@ impl ControlPlane {
                 shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 vpn_watcher: None,
             },
-            native_owner: None,
             routing: RoutingState {
                 outbound_id_map,
                 active_routing_plan: Arc::new(parking_lot::RwLock::new(active_plan)),
@@ -446,6 +438,16 @@ impl ControlPlane {
                 pre_dns_publication_hook: parking_lot::Mutex::new(None),
                 #[cfg(any(test, feature = "test_support"))]
                 publication_pause: parking_lot::Mutex::new(None),
+            },
+            diagnostics: DiagnosticsState {
+                log_files: LogFiles {
+                    cli_override: None,
+                    effective: effective_log_file,
+                },
+                startup_downgrades: StartupDowngrades::default(),
+                janitor_telemetry: Arc::new(super::janitor::JanitorTelemetry::default()),
+                degradations,
+                native_owner: None,
             },
         };
         install_interrupt_callback(
@@ -470,7 +472,7 @@ impl ControlPlane {
         log_file_override: Option<PathBuf>,
         effective_log_file: Option<PathBuf>,
     ) {
-        self.log_files = LogFiles {
+        self.diagnostics.log_files = LogFiles {
             cli_override: log_file_override,
             effective: effective_log_file,
         };
@@ -559,7 +561,7 @@ impl ControlPlane {
             .set_observation(Arc::clone(&native));
         self.core.state.set_native(Some(Arc::clone(&native)));
         self.lifecycle.configuration = Some(Arc::clone(&native.sources));
-        self.native_owner = Some(owner);
+        self.diagnostics.native_owner = Some(owner);
     }
 }
 

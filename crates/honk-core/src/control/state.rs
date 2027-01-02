@@ -96,3 +96,13 @@ pub(in crate::control) struct LifecycleState {
     pub(in crate::control) shutdown_requested: Arc<std::sync::atomic::AtomicBool>,
     pub(in crate::control) vpn_watcher: Option<vpn_ready::VpnWatcher>,
 }
+
+/// Logs, degradations, telemetry and the observation owner.
+pub(in crate::control) struct DiagnosticsState {
+    pub(in crate::control) log_files: LogFiles,
+    pub(in crate::control) startup_downgrades: StartupDowngrades,
+    pub(in crate::control) janitor_telemetry: Arc<janitor::JanitorTelemetry>,
+    /// Features running reduced; shared with startup and the native API.
+    pub(in crate::control) degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
+    pub(in crate::control) native_owner: Option<Arc<dyn crate::observe::Owner>>,
+}

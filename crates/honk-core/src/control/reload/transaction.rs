@@ -228,7 +228,7 @@ impl ControlPlane {
             warn!(%error, "reload rejected: invalid subscription ids");
             return Ok(ReloadOutcome::Rejected);
         }
-        self.startup_downgrades.apply(&mut new_config);
+        self.diagnostics.startup_downgrades.apply(&mut new_config);
         let current_router = self.core.state.router.read().await.clone();
         let current_config = self.core.state.config.read().await.clone();
         let admitted_udp_check_dns = self.core.alive_set.admitted_udp_check_dns();
@@ -380,7 +380,7 @@ impl ControlPlane {
                         configuration.invalidate();
                     }
                 }
-                if let Some(owner) = &self.native_owner
+                if let Some(owner) = &self.diagnostics.native_owner
                     && replaces_sources
                 {
                     owner.activate(&new_config);
@@ -442,8 +442,8 @@ impl ControlPlane {
                 restart_required_fields(
                     &current_config,
                     &new_config,
-                    &self.log_files,
-                    &self.startup_downgrades,
+                    &self.diagnostics.log_files,
+                    &self.diagnostics.startup_downgrades,
                 )
             } else {
                 // A caller may prewrite Config before a manager-only rebind. The
@@ -451,8 +451,8 @@ impl ControlPlane {
                 super::policy::restart_required_fields_with_udp_dns(
                     &current_config,
                     &new_config,
-                    &self.log_files,
-                    &self.startup_downgrades,
+                    &self.diagnostics.log_files,
+                    &self.diagnostics.startup_downgrades,
                     admitted_udp_check_dns.unwrap_or_default(),
                 )
             };
@@ -946,7 +946,7 @@ impl ControlPlane {
                 honk_ebpf_runtime::ebpf::record_pname_routing(
                     &router_guard,
                     &**ebpf,
-                    &self.degradations,
+                    &self.diagnostics.degradations,
                 );
                 *config_guard = Arc::new(new_config);
                 honk_transport::tls::set_tls_fragment(
@@ -959,7 +959,7 @@ impl ControlPlane {
                         target.set_needed(crate::control::probers::needs_quic_probe(&config_guard))
                     }
                     None => crate::control::probers::report_quic_probe_restart(
-                        &self.degradations,
+                        &self.diagnostics.degradations,
                         &config_guard,
                     ),
                 }
@@ -981,7 +981,7 @@ impl ControlPlane {
                     );
                     if let Some(native) = &native {
                         self.core.alive_set.invalidate_group_health_observations();
-                        if replaces_sources && let Some(owner) = &self.native_owner {
+                        if replaces_sources && let Some(owner) = &self.diagnostics.native_owner {
                             owner.activate(&config_guard);
                         }
                         native.committed(

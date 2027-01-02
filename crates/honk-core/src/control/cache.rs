@@ -251,7 +251,7 @@ impl ControlPlane {
             None
         };
         let dns_policy = self.dns.dns_controller.forwarder().policy_id();
-        let degradations = Arc::clone(&self.degradations);
+        let degradations = Arc::clone(&self.diagnostics.degradations);
         let reporter: crate::engine::DegradationReporter = Arc::new(move |code, reason| {
             let reason = [
                 "open_failed",
@@ -438,6 +438,7 @@ mod tests {
         assert!(plane.cache_db().is_none());
         assert!(
             plane
+                .diagnostics
                 .degradations
                 .get(honk_ebpf_runtime::degradations::Component::StateCache)
                 .is_some()

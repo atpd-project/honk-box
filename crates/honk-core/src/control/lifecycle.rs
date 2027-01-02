@@ -144,7 +144,7 @@ impl ControlPlane {
             .map(dns_listener::BoundDnsListener::bind)
             .transpose()
             .map_err(|error| anyhow::anyhow!("bind dns.bind listener: {error}"))?;
-        let userspace_only = self.startup_downgrades.userspace_only();
+        let userspace_only = self.diagnostics.startup_downgrades.userspace_only();
         let tcp4_addr = if userspace_only {
             // No traffic is redirected here, and the TPROXY port may belong to another
             // instance. The epoch needs a listener, but never accepts from this one.
@@ -273,7 +273,7 @@ impl ControlPlane {
             Arc::new(QuicScoreProbeTarget::new(
                 url,
                 Some(Arc::clone(&resolver)),
-                Arc::clone(&self.degradations),
+                Arc::clone(&self.diagnostics.degradations),
             ))
         });
         self.core.set_quic_score_target(quic_score_target.clone());
@@ -403,7 +403,8 @@ impl ControlPlane {
                 });
             }
             #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
-            let trace_degraded = record_udp_trace(&self.degradations, trace_unavailable);
+            let trace_degraded =
+                record_udp_trace(&self.diagnostics.degradations, trace_unavailable);
             #[cfg(all(feature = "ebpf", any(target_os = "linux", target_os = "android")))]
             if trace_degraded && let Some(error) = &trace_error {
                 warn!(
@@ -424,7 +425,7 @@ impl ControlPlane {
             epoch.janitor = Some(
                 BpfJanitor::new(self.datapath.ebpf.clone(), self.flows.tcp_flow_pins.clone())
                     .with_udp_pool(self.flows.udp_pool.clone())
-                    .with_telemetry(Arc::clone(&self.janitor_telemetry))
+                    .with_telemetry(Arc::clone(&self.diagnostics.janitor_telemetry))
                     .spawn_supervised(
                         CriticalTaskExit {
                             name: "bpf_janitor",
@@ -759,7 +760,7 @@ impl RuntimeEpoch {
             } => event,
             command = commands.recv() => EpochEvent::Command(command),
             result = self.tcp.join_next(), if !self.tcp.is_empty() => reap_tcp(result),
-            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.flows.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.startup_downgrades.userspace_only() && !plane.flows.drain_tracker.should_reject() => EpochEvent::Accepted(result),
+            result = accept_tcp_with_admission(&self.listeners.tcp4, self.listeners.tcp6.as_ref(), plane.flows.concurrency_limit.clone(), plane.core.stats.clone()), if !plane.diagnostics.startup_downgrades.userspace_only() && !plane.flows.drain_tracker.should_reject() => EpochEvent::Accepted(result),
         }
     }
 }

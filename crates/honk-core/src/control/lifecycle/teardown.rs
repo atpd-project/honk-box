@@ -228,7 +228,7 @@ impl ControlPlane {
             );
         }
         retain_error(&mut fatal, joined(&mut self.lifecycle.health_task).await);
-        if let Some(owner) = &self.native_owner {
+        if let Some(owner) = &self.diagnostics.native_owner {
             retain_error(&mut fatal, cleanup_stage(owner.pause_probes()).await);
         }
         if fatal.is_none() && self.is_datapath_healthy() && epoch.is_some() {

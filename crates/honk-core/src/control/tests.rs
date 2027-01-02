@@ -206,7 +206,7 @@ async fn nfqueue_startup_degradation_clears_config_and_effective_flag() {
         super::reload::restart_required_fields(
             &current,
             &candidate,
-            &control.log_files,
+            &control.diagnostics.log_files,
             &downgrades,
         )
         .is_empty()

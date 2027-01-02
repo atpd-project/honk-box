@@ -191,17 +191,12 @@ impl Drop for PublicationPause {
 pub struct ControlPlane {
     pub(crate) core: Arc<crate::engine::EngineCore>,
     dns: DnsState,
-    log_files: LogFiles,
-    startup_downgrades: StartupDowngrades,
     datapath: DatapathState,
     flows: FlowState,
-    janitor_telemetry: Arc<janitor::JanitorTelemetry>,
-    /// Features running reduced; shared with startup and the native API.
-    degradations: Arc<honk_ebpf_runtime::degradations::Degradations>,
     warm: WarmState,
     lifecycle: LifecycleState,
-    native_owner: Option<Arc<dyn crate::observe::Owner>>,
     routing: RoutingState,
+    diagnostics: DiagnosticsState,
 }
 
 #[cfg(all(unix, feature = "ebpf"))]
@@ -238,7 +233,7 @@ impl ControlPlane {
     }
 
     pub fn degradations_handle(&self) -> Arc<honk_ebpf_runtime::degradations::Degradations> {
-        Arc::clone(&self.degradations)
+        Arc::clone(&self.diagnostics.degradations)
     }
 
     pub fn datapath_health_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
@@ -246,7 +241,7 @@ impl ControlPlane {
     }
 
     pub fn janitor_telemetry_handle(&self) -> Arc<janitor::JanitorTelemetry> {
-        Arc::clone(&self.janitor_telemetry)
+        Arc::clone(&self.diagnostics.janitor_telemetry)
     }
 
     pub fn core(&self) -> &Arc<crate::engine::EngineCore> {
@@ -336,10 +331,10 @@ impl ControlPlane {
         self.core.config_handle()
     }
     pub fn log_files(&self) -> LogFiles {
-        self.log_files.clone()
+        self.diagnostics.log_files.clone()
     }
     pub fn startup_downgrades(&self) -> StartupDowngrades {
-        self.startup_downgrades.clone()
+        self.diagnostics.startup_downgrades.clone()
     }
 
     pub async fn install_startup_diagnostics(

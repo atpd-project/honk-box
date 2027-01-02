@@ -1339,7 +1339,7 @@ async fn native_generation_is_reloading_until_the_activation_returns() {
     let mut cp = test_cp().await;
     let core = crate::observe::Observation::for_test(&Config::default());
     cp.core.state.set_native(Some(Arc::clone(&core)));
-    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.diagnostics.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     let seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (observer, witness) = (Arc::clone(&core), Arc::clone(&seen));
     let _hook_guard = cp.set_pre_dns_publication_hook(move |_| {
@@ -1387,7 +1387,7 @@ async fn group_patch_revision_rejects_same_named_provider_replacement_before_act
     cp.initialize_datapath_flags(false, false).await.unwrap();
     let core = crate::observe::Observation::for_test(&config);
     cp.core.state.set_native(Some(Arc::clone(&core)));
-    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.diagnostics.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
     let sources = source_update(
         r#"{"outbounds":[{"tag":"selected","type":"selector","outbounds":["peer"]}],"route":{"final":"direct"}}"#,
@@ -1450,7 +1450,7 @@ async fn accepted_sources_follow_noop_rejection_and_derived_updates() {
     let config = cp.core.state.config.read().await.as_ref().clone();
     let core = crate::observe::Observation::for_test(&config);
     cp.core.state.set_native(Some(Arc::clone(&core)));
-    cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+    cp.diagnostics.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
     cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
     let snapshot_sources = || {
         core.sources
@@ -1853,7 +1853,7 @@ async fn post_publication_datapath_failure_is_committed_degraded() {
         let config = cp.core.state.config.read().await.as_ref().clone();
         let core = crate::observe::Observation::for_test(&config);
         cp.core.state.set_native(Some(Arc::clone(&core)));
-        cp.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
+        cp.diagnostics.native_owner = Some(crate::observe::TestOwner::for_observation(&core));
         cp.lifecycle.configuration = Some(Arc::clone(&core.sources));
         (cp, core)
     };
@@ -4918,7 +4918,8 @@ async fn pname_routing_is_reported_only_while_an_applied_rule_uses_pname() {
     backend.pname_support = honk_ebpf_runtime::ebpf::PnameSupport::Unavailable;
     let cp = test_cp_with_backend(backend, false).await;
     let pname = || {
-        cp.degradations
+        cp.diagnostics
+            .degradations
             .get(honk_ebpf_runtime::degradations::Component::PnameRouting)
     };
     let without = changed_routing_config();
@@ -4950,10 +4951,11 @@ async fn quic_probe_is_reported_only_while_an_applied_score_group_needs_it() {
         .set_quic_score_target(Some(Arc::new(probers::QuicScoreProbeTarget::new(
             "http://quic.example/".into(),
             None,
-            Arc::clone(&cp.degradations),
+            Arc::clone(&cp.diagnostics.degradations),
         ))));
     let quic = || {
-        cp.degradations
+        cp.diagnostics
+            .degradations
             .get(honk_ebpf_runtime::degradations::Component::QuicProbe)
     };
     for (config, degraded) in [
@@ -4981,7 +4983,8 @@ async fn score_group_added_by_reload_reports_quic_probe_until_restart() {
     let cp = test_cp().await;
     assert!(cp.core.quic_score_target().is_none());
     let quic = || {
-        cp.degradations
+        cp.diagnostics
+            .degradations
             .get(honk_ebpf_runtime::degradations::Component::QuicProbe)
             .map(|issue| issue.reason)
     };
