@@ -677,8 +677,7 @@ impl ControlPlane {
                 return Ok(ReloadOutcome::Rejected);
             }
             let mode_state = self.mode_state_handle();
-            let handle =
-                crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state, None);
+            let handle = crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state);
             if let Err(error) = handle
                 .initialize(
                     false,

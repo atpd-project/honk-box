@@ -32,13 +32,10 @@ fn config() -> Config {
     config
 }
 
-async fn owner(
-    mode: ModeState,
-    cache: Option<Arc<honk_provider::state::cache::CacheDb>>,
-) -> (DatapathFlagsHandle, Backend) {
+async fn owner(mode: ModeState) -> (DatapathFlagsHandle, Backend) {
     let backend: Backend = Arc::new(tokio::sync::RwLock::new(Box::new(MockEbpfBackend::new())));
     let state: SharedModeState = Arc::new(parking_lot::RwLock::new(mode));
-    let flags = DatapathFlagsHandle::new(backend.clone(), state, cache);
+    let flags = DatapathFlagsHandle::new(backend.clone(), state);
     flags.initialize(true, true, false).await.unwrap();
     (flags, backend)
 }
@@ -51,11 +48,8 @@ async fn native_mode_and_target_publish_once_and_failure_preserves_both() {
     let config = config();
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
-    let (flags, backend) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, backend) =
+        owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     let first = flags
         .set_clash_mode("Global", &config, &identity.groups)
         .await
@@ -107,11 +101,8 @@ async fn concurrent_fence_and_atomic_mode_write_never_reopen_nfqueue() {
     let config = config();
     let catalog = Catalog::new(&config);
     let identity = catalog.snapshot();
-    let (flags, backend) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, backend) =
+        owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     let (mode, fence) = tokio::join!(
         flags.set_clash_mode("Direct", &config, &identity.groups),
         flags.fence_nfqueue(),
@@ -165,11 +156,7 @@ async fn refresh_retains_identity_and_missing_or_recreated_targets_fail_closed()
     );
     config.nodes_mut().nth(1).unwrap().name = "chosen".into();
     let catalog = Catalog::new(&config);
-    let (flags, _) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, _) = owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     let chosen = config.nodes().nth(1).unwrap().id;
     flags
         .set_clash_global_selection("chosen".into(), &config, &catalog.snapshot().groups)
@@ -254,11 +241,8 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
     };
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, backend) =
+        owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     flags.reconcile_kernel_trace(|| true).await.unwrap();
     flags
         .set_clash_mode("Direct", &config, &catalog.snapshot().groups)
@@ -296,20 +280,10 @@ async fn explicit_activation_reset_is_transactional_and_keeps_the_fence() {
 }
 
 #[tokio::test]
-async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
-    let directory = tempfile::tempdir().unwrap();
-    let db = Arc::new(honk_provider::state::cache::CacheDb::in_dir(
-        directory.path(),
-    ));
-    db.save_clash_mode("Direct");
-    db.save_clash_global("old-choice");
+async fn native_clash_mutations_leave_the_legacy_setters_refused() {
     let config = config();
     let catalog = Catalog::new(&config);
-    let (native, _) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        Some(db.clone()),
-    )
-    .await;
+    let (native, _) = owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     assert!(native.snapshot().is_rule());
     assert_eq!(native.snapshot().source, ModeSource::Config);
     native
@@ -324,16 +298,12 @@ async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
         matches!(native.snapshot().selection, Selection::Target(Some(ModeTarget::Group { id, .. })) if id == catalog.snapshot().groups["Proxy"])
     );
     assert_eq!(native.snapshot().source, ModeSource::Runtime);
-    assert_eq!(db.load_clash_mode().as_deref(), Some("Direct"));
-    assert_eq!(db.load_clash_global().as_deref(), Some("old-choice"));
     assert!(native.set_mode("Rule").await.is_err());
     assert!(native.set_global_selection("Proxy".into()).await.is_err());
 
-    let (legacy, backend) = owner(ModeState::new("Direct", "old-choice"), Some(db.clone())).await;
+    let (legacy, backend) = owner(ModeState::new("Direct", "old-choice")).await;
     legacy.set_mode("Global").await.unwrap();
     legacy.set_global_selection("Proxy".into()).await.unwrap();
-    assert_eq!(db.load_clash_mode().as_deref(), Some("Global"));
-    assert_eq!(db.load_clash_global().as_deref(), Some("Proxy"));
     legacy
         .publication()
         .await
@@ -350,11 +320,8 @@ async fn native_clash_mutations_do_not_restore_or_persist_legacy_mode_cache() {
 async fn unknown_mode_target_never_mutates_the_owner() {
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, backend) =
+        owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     assert!(
         flags
             .set_clash_global_selection("missing".into(), &config, &catalog.snapshot().groups)
@@ -375,11 +342,8 @@ async fn incomplete_fence_blocks_mode_ready_resurrection_and_explicit_reopen() {
     const DIRECT: u32 = ALL | 2 << DATAPATH_FLAG_MODE_SHIFT;
     let config = config();
     let catalog = Catalog::new(&config);
-    let (flags, backend) = owner(
-        ModeState::native(honk_router::builtin_clash_modes().into()),
-        None,
-    )
-    .await;
+    let (flags, backend) =
+        owner(ModeState::native(honk_router::builtin_clash_modes().into())).await;
     backend.write().await.arm_quiesce_fault();
     assert!(flags.fence_nfqueue().await.is_err());
     flags

@@ -1,8 +1,8 @@
 //! Runtime state in the cache tables of the state database: Selector choices,
-//! delay samples, Clash mode and GLOBAL, and DNS answers.
+//! delay samples and DNS answers.
 //!
 //! One writer thread owns the cache-class connection, so readers never wait
-//! behind a write batch. Point writes (selectors, Clash state) are coalesced
+//! behind a write batch. Selector writes are coalesced
 //! in `pending` and read from there until the writer has committed them; the
 //! writer flushes them `FLUSH_INTERVAL` after the first one arrives.
 //! Write failures are logged and never fatal.
@@ -45,9 +45,18 @@ impl From<rusqlite::Error> for CacheDbError {
 
 /// A coalesced point write.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Key {
-    Selector(String, &'static str),
-    Clash(&'static str),
+struct Key {
+    group: String,
+    network: &'static str,
+}
+
+impl Key {
+    fn selector(group: &str, network: SelectionNetwork) -> Self {
+        Self {
+            group: group.to_owned(),
+            network: network_name(network),
+        }
+    }
 }
 
 struct PendingWrite {
@@ -198,17 +207,8 @@ impl Writer {
             let mut selector = transaction.prepare(
                 "INSERT OR REPLACE INTO selector (grp, network, member) VALUES (?1, ?2, ?3)",
             )?;
-            let mut clash = transaction
-                .prepare("INSERT OR REPLACE INTO clash_state (key, value) VALUES (?1, ?2)")?;
             for (key, _, value) in &batch {
-                match key {
-                    Key::Selector(group, network) => {
-                        selector.execute(params![group, network, value])?;
-                    }
-                    Key::Clash(key) => {
-                        clash.execute(params![key, value])?;
-                    }
-                }
+                selector.execute(params![key.group, key.network, value])?;
             }
         }
         if fits(&transaction, self.budget_pages)? {
@@ -543,18 +543,11 @@ impl CacheDb {
             return Some(value.value.clone());
         }
         let conn = self.conn.lock().ok()?;
-        match key {
-            Key::Selector(group, network) => conn.query_row(
-                "SELECT member FROM selector WHERE grp = ?1 AND network = ?2",
-                params![group, network],
-                |row| row.get(0),
-            ),
-            Key::Clash(key) => conn.query_row(
-                "SELECT value FROM clash_state WHERE key = ?1",
-                [key],
-                |row| row.get(0),
-            ),
-        }
+        conn.query_row(
+            "SELECT member FROM selector WHERE grp = ?1 AND network = ?2",
+            params![key.group, key.network],
+            |row| row.get(0),
+        )
         .ok()
     }
 
@@ -612,7 +605,7 @@ impl CacheDb {
         group: &str,
         network: SelectionNetwork,
     ) -> Option<Result<SelectorMember, serde_json::Error>> {
-        self.get(&Key::Selector(group.to_owned(), network_name(network)))
+        self.get(&Key::selector(group, network))
             .map(|value| serde_json::from_str(&value))
     }
 
@@ -623,26 +616,9 @@ impl CacheDb {
         member: &SelectorMember,
     ) {
         self.set(
-            Key::Selector(group.to_owned(), network_name(network)),
+            Key::selector(group, network),
             serde_json::to_string(member).expect("selector identity serializes"),
         );
-    }
-
-    pub fn load_clash_mode(&self) -> Option<String> {
-        self.get(&Key::Clash("mode"))
-    }
-
-    pub fn save_clash_mode(&self, mode: &str) {
-        self.set(Key::Clash("mode"), mode.to_owned());
-    }
-
-    /// The Clash GLOBAL selection.
-    pub fn load_clash_global(&self) -> Option<String> {
-        self.get(&Key::Clash("global"))
-    }
-
-    pub fn save_clash_global(&self, selection: &str) {
-        self.set(Key::Clash("global"), selection.to_owned());
     }
 
     /// Records `(node, delay_ms, measured_at_unix)` samples in one transaction

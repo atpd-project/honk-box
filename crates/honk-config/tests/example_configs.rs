@@ -72,7 +72,6 @@ fn test_config_min_json_parses() {
     assert_eq!(config.routing.rules.len(), 1);
     assert_eq!(config.routing.default_outbound, "direct");
     assert!(config.experimental.cache_file.stores_selections());
-    assert!(!config.experimental.cache_file.stores_mode());
 }
 
 #[test]
