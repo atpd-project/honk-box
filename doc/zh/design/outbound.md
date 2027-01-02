@@ -813,7 +813,7 @@ replacement，现有流可以在旧 clone 上完成。移除最后一份 warm �
 于可选的 client 槽；profile 包含自适应接收/发送下限和冷却期。因此 warm 释放、重
 建和 speculative client 会复用同一份已经学到的路径画像。
 
-每条池化的 QUIC connection 每秒采样一次 Quinn 路径和 UDP I/O 计数器，汇总到 `/stats` 的 `quic` 字段。临时的 URL 和健康探测连接明确排除。采样使用 honk 的 Quinn fork 中应用已交付/对端已确认的 stream 计数器、connection-credit gauge 和 stream-blocked frame，驱动按地址族保存的流控 profile。
+每条池化的 QUIC connection 每秒采样一次 Quinn 路径和 UDP I/O 计数器，汇总到内部的 QUIC 统计。临时的 URL 和健康探测连接明确排除。采样使用 honk 的 Quinn fork 中应用已交付/对端已确认的 stream 计数器、connection-credit gauge 和 stream-blocked frame，驱动按地址族保存的流控 profile。
 
 收发方向使用 10 秒 goodput EWMA。SRTT 大于等于 80 ms，且连续三个样本确认高 BDP 时，会把 connection 的接收或发送下限朝 `2 x BDP` 提高。对端发来 `DATA_BLOCKED` 时，connection 接收样本不必再满足 RTT 条件即可合格，接收下限的目标改为 `max(adaptive_window(BDP), 2 × current_window)`，因为按受限速率算出的 `2 x BDP` 不会让窗口增长。这仍需连续三个样本，并遵守每个下限五分钟的升档冷却。stream 接收下限由 `STREAM_DATA_BLOCKED` 单独触发加倍，不要求连续三个样本，因为 connection 的聚合 goodput 判断不了单条 stream 的需求。每个下限最大 32 MiB，各自执行五分钟升档冷却，不会自动缩小。不需要重连，就能更新当前 connection 以及当前和后续 stream。只有对应的 connection credit 仍受压时，零进度样本才会保留未完成的升档 streak。
 

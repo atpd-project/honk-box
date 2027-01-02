@@ -55,9 +55,7 @@ pub(crate) fn open_state_cache_sync(
     reporter: Option<&crate::engine::DegradationReporter>,
 ) -> Option<Arc<CacheDb>> {
     let cache_cfg = &cfg.experimental.cache_file;
-    let Some(state) = state.filter(|_| cache_cfg.stores_selections()) else {
-        return None;
-    };
+    let state = state.filter(|_| cache_cfg.stores_selections())?;
     #[cfg(unix)]
     if let Some(legacy) = legacy {
         let scope = honk_provider::state::import::ImportScope {

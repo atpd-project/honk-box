@@ -1,5 +1,5 @@
 //! The outbound a control-plane download leaves through, chosen and dialed
-//! the way user traffic is: the external UI archive, remote rule-sets,
+//! the way user traffic is: remote rule-sets,
 //! subscriptions, NTP, and Tailscale detours.
 //!
 //! A configured detour forces the node or group it names. Otherwise the

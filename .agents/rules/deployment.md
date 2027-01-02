@@ -2,7 +2,7 @@
 
 Read with: `release.md` for the tarballs; `security.md`; `real-ebpf.md` for kernel requirements.
 
-- **Native:** root `honk-core` handles eBPF load, netns/link creation, transparent TPROXY sockets, sysctl. Self-contained: one config, embedded eBPF, optional `experimental.clash_api`.
+- **Native:** root `honk-core` handles eBPF load, netns/link creation, transparent TPROXY sockets, sysctl. Self-contained: one config, embedded eBPF, optional `experimental.native_api`.
 - **Gateway / VyOS:** copy a `just build-core` binary or static `build-musl` (`x86_64-unknown-linux-musl`, workspace `release-musl` profile). `just deploy-vyos HOST=...` builds musl, scps, and smoke-runs; `just deploy` is absent.
 - **Releases:** `v*` tags → GitHub Actions → sixteen binary tarballs, `.deb`/`.rpm`/Arch packages of the two static musl full builds and `SHA256SUMS` (`release.md`, CI / releases).
 - **Docker:** the root `Dockerfile` repackages a published release's Linux gateway musl tarball (`HONK_VERSION`, checked against its `SHA256SUMS`) and the `pins.env` geodata in `/usr/local/share/honk` on Alpine; it compiles nothing. `install/docker.dae` is the image's direct-only default config. `docker-compose.yml` runs it `privileged`, `network_mode: host`, `pid: host`, mounting `/sys`, `/etc/honk` and `/var/lib/honk` (runtime state).

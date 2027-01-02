@@ -187,7 +187,7 @@ pub struct UdpEndpoint {
     pending_reply_peers: Mutex<[(SocketAddr, bool); 8]>,
     /// Next ring position to write.
     pending_reply_next: AtomicU64,
-    /// Live byte counters shared with the clash-API tracker entry.
+    /// Live byte counters shared with the connection tracker entry.
     upload: Arc<AtomicU64>,
     download: Arc<AtomicU64>,
     score_reporter: Option<ScoreReporter>,
@@ -336,7 +336,7 @@ impl UdpEndpoint {
         self.native.finish(outcome);
     }
 
-    /// Bind the clash-API tracker entry to this endpoint: the entry shares
+    /// Bind the connection tracker entry to this endpoint: the entry shares
     /// the endpoint's atomic counters, and `conn_id` is stored for removal.
     pub fn set_tracker(&self, conn_id: String) {
         *self.tracker_id.lock() = Some(conn_id);

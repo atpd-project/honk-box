@@ -374,11 +374,11 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 
 `subtag` matcher 对象显式选择种类：`{"exact": "keyword: Air"}` 匹配名为 `keyword: Air` 的 tag，而 `{"keyword": "Air"}` 匹配包含 `Air` 的任意 tag。
 
-透明 53 端口和 `dns.bind` 入口的逻辑来源是 socket peer。为已通过 admission 的 TCP/UDP 流做 DNS 解析时，逻辑来源是这条流的客户端地址。内部查询、bootstrap 查询、prefetch 和 Clash API 查询都没有逻辑来源。来源未知时，正向和取反的来源条件都是 false，请求路由继续看下一条规则或回退；`network` 和 `port` 条件同样如此，`invert` 也不会把未知事实变成匹配。只有透明 53 端口的查询有已知的 `port`；`dns.bind` 的查询和 `tun` 入站重定向的查询没有。DNS 查询不带入站和进程信息，因此 `inbound` 和 `process_name` 会使加载失败。response 路由不接受来源条件。
+透明 53 端口和 `dns.bind` 入口的逻辑来源是 socket peer。为已通过 admission 的 TCP/UDP 流做 DNS 解析时，逻辑来源是这条流的客户端地址。内部查询、bootstrap 查询、prefetch 和 API 查询都没有逻辑来源。来源未知时，正向和取反的来源条件都是 false，请求路由继续看下一条规则或回退；`network` 和 `port` 条件同样如此，`invert` 也不会把未知事实变成匹配。只有透明 53 端口的查询有已知的 `port`；`dns.bind` 的查询和 `tun` 入站重定向的查询没有。DNS 查询不带入站和进程信息，因此 `inbound` 和 `process_name` 会使加载失败。response 路由不接受来源条件。
 
 来源条件和应答 IP 条件在内部模型中共用同一个 IP/CIDR 解码器。裸 IPv4 和 IPv6 地址分别表示 `/32` 和 `/128`；CIDR 里的主机位会被清零。无效网络会让校验失败，而不是静默丢掉规则。等价的网络写法使用相同的策略标识，参数顺序不变，重复参数也不会删除。
 
-包括内部查询和 Clash API 查询在内，每个请求看到的都是数据路径最近发布的模式。与 sing-box 一样，模式切换后，已缓存的应答在过期前继续使用。
+包括内部查询和 API 查询在内，每个请求看到的都是数据路径最近发布的模式。与 sing-box 一样，模式切换后，已缓存的应答在过期前继续使用。
 
 ### 节点服务器域名
 
@@ -412,7 +412,7 @@ Request 规则带 matcher 字段，外加 `server`（服务器 tag）或 `action
 - 这条规则只能和 `qname` 条件组合，而且所选服务器的每条声明都必须设置 `"detour": "direct"`，否则校验报错：`subtag-dns-condition`、`subtag-dns-action` 或 `subtag-dns-upstream-route`。
 - ECH 发现和离线 `delay` 子命令仍使用 bootstrap 解析器；上游自身的域名在没有 `domain_resolver` 时也是如此。
 - 域名匹配到 `use_host` 中的[别名](#hosts-快照use_host)时，honk 改为解析别名目标。别名链停在地址条目上，就直接用这些地址；否则把目标域名当作节点域名解析，也就是交给接管该目标的 `subtag` 规则，没有接管就走 bootstrap。直接匹配原始域名的地址条目不会经这个 hook 接管；honk 用的是别名链终点的地址条目。所有被接管的查询，包括本地地址结果和 bootstrap 目标，都遵守 DNS 运行时 admission 与取消机制。目标或 subtag 路径一旦选定，该路径失败就是最终结果。查询执行前 reload 删掉了这个别名时，原域名按没有别名的情况解析。
-- 别名匹配所有交给 bootstrap 解析器的域名，不限于节点服务器域名：没有指定显式 bootstrap 解析器的订阅、Geo 数据和外部 UI 下载的 URL 域名，SOCKS5 节点的 UDP 中继域名，以及健康检查、延迟测试、连通性探测和内部解析回退到 bootstrap 时的域名。DNS 上游自身的域名和 ECH 发现不走这个 hook。
+- 别名匹配所有交给 bootstrap 解析器的域名，不限于节点服务器域名：没有指定显式 bootstrap 解析器的订阅和 Geo 数据下载的 URL 域名，SOCKS5 节点的 UDP 中继域名，以及健康检查、延迟测试、连通性探测和内部解析回退到 bootstrap 时的域名。DNS 上游自身的域名和 ECH 发现不走这个 hook。
 - 每个 DNS generation 根据订阅 tag 和有序规则，预先算出节点域名的策略结果，包括没匹配上的结果。用到这些结果时，原生流追踪会以 `not_instrumented` 标成 `partial`：节点域名的规则决策证据还没有采集。
 
 #### `domain_resolver`

@@ -140,7 +140,7 @@ Subscription bodies and their nodes remain runtime state. Neither is written bac
 
 Subscription fetches follow routing unless the entry's [`download_detour`](#route) or `assets.route` overrides it. This matches other downloads honk initiates. Without the eBPF gateway they connect directly; see [`download_detour`](#route).
 
-Routed requests share route decisions and tunnels with geodata and external UI downloads. They retain the same `User-Agent`, headers and download constraints:
+Routed requests share route decisions and tunnels with geodata downloads. They retain the same `User-Agent`, headers and download constraints:
 
 | Constraint | Behavior |
 | --- | --- |

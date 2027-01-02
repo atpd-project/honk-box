@@ -106,7 +106,7 @@ Tailscale endpoint 的所有字段在配置重载（`SIGHUP` 或 Native API）�
 
 - **Tailnet ACL**：honk 会对每一条新建入站 TCP 连接与 UDP 流强制执行协调服务器下发的数据包过滤器（`MapResponse.PacketFilter` / `PacketFilters`）。在收到控制面过滤器前，入站流默认拒绝。
 - **路由规则**：入站转发的 TCP 连接按与普通 honk 流量相同的规则路由，适用 `route.rules`、`must`/`block`、策略组与代理节点，并按目的地址匹配（规则无法读取对端源地址）。入站转发的 UDP 仅在规则匹配到 `direct` 时发出；被路由到代理或策略组的 UDP 会被丢弃。
-- **永不转发的目标**：无论配置如何通告，loopback、未指定地址、link-local、组播/广播、IPv4-mapped IPv6 与 honk 内部 `fd00:686f:6e6b::/64` 地址段永不转发，对端无法借此访问路由器的本地 loopback 服务（如 Clash API 或 Native API）。
+- **永不转发的目标**：无论配置如何通告，loopback、未指定地址、link-local、组播/广播、IPv4-mapped IPv6 与 honk 内部 `fd00:686f:6e6b::/64` 地址段永不转发，对端无法借此访问路由器的本地 loopback 服务（如 Native API）。
 - 目标为本节点自身尾网 IP 的流量不会转发到宿主服务。
 - 容量上限：每个实例最多 1024 条并发入站转发 TCP 连接、512 条 UDP 流（任一方向空闲 60 s 后过期）。
 

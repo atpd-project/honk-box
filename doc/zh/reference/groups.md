@@ -213,13 +213,13 @@ TCP 按 TCP 探测延迟排序；设置了 `url` 时，按该组的 `url` 探测
 
 UDP 选择及 Score 比较要求路径合格且健康状态匹配。仅启用 TCP 的节点（如未开启 UoT v2 的 VMess）只要符合路径对 TCP 跳点的要求，且出口能封装 UDP，就可以成为[多跳 UDP 路径](#经出口的-udp)的一部分。开启 UoT v2 且网络允许 UDP 的 VMess 也可作为符合这些条件的出口。Selector 的已选路径不可用时只能走配置的 `final`。内置 `block` 和针对特定目标的 UDP 策略拒绝仍是终止动作。
 
-不同节点共用同一个显示 tag 时，按名称指定的默认选择和 Clash 写入会在健康过滤之前，绑定组内声明顺序里第一个匹配成员的 `NodeId`。原生成员 ID 可以直接选中某个直接成员。健康状态不会把任何一个选择改到同名的健康节点上。按名称指定的 `final` 节点同样绑定配置里第一个匹配的声明，不会被健康的同名节点替换；选择和 `final` 节点的健康注册使用同一个身份。
+不同节点共用同一个显示 tag 时，按名称指定的默认选择和按名称进行的选择会在健康过滤之前，绑定组内声明顺序里第一个匹配成员的 `NodeId`。原生成员 ID 可以直接选中某个直接成员。健康状态不会把任何一个选择改到同名的健康节点上。按名称指定的 `final` 节点同样绑定配置里第一个匹配的声明，不会被健康的同名节点替换；选择和 `final` 节点的健康注册使用同一个身份。
 
 组只有一个叶节点、没有配置 `final`，而 TCP 健康状态排除了这个节点时，honk 仍可把它作为最后尝试，但当前 Selector 的选择路径必须能到达它。这不能绕过选中的空子组，也不表示回退到 `direct`。节点保持失活，直到真实流量或探测让它恢复；UDP 仍按正常规则排除失活成员。走到这种最后尝试时，honk 会记录限流 warning，每组每 60 秒一条。
 
 每个已配置 Selector 的代理叶节点都保持热态。解析嵌套选择后，honk 会按叶节点协议保留可复用的多路复用 session、QUIC client 或一条到服务端的裸 TCP 连接；`direct` 与 `block` 不需要热资源。Selector 的固定预热跟随 TCP 选择，UDP 预热集使用 UDP 选择。
 
-原生 `PUT /api/v1/groups/{groupId}/selection` 用直接成员的 `member_id` 更新选择，`network: "tcp"|"udp"|"both"` 必填。`both` 会一起校验、原子发布，TCP 写入不会连带改变 UDP。Clash 写入映射为 `both`，`now` 明确显示 TCP 选择。两者共用 `control/reload` owner、按网络分开的持久化和预热回调。按网络的选择在 reload 和持久化后仍然保留，中断只在真正关闭后确认。自动代理组可以在运行时固定成员；下次配置激活，或通过 DELETE 请求清除固定成员时，固定失效。
+原生 `PUT /api/v1/groups/{groupId}/selection` 用直接成员的 `member_id` 更新选择，`network: "tcp"|"udp"|"both"` 必填。`both` 会一起校验、原子发布，TCP 写入不会连带改变 UDP。经 sing-box API 服务做出的选择会写入两个网络，并显示 TCP 选择。两者共用 `control/reload` owner、按网络分开的持久化和预热回调。按网络的选择在 reload 和持久化后仍然保留，中断只在真正关闭后确认。自动代理组可以在运行时固定成员；下次配置激活，或通过 DELETE 请求清除固定成员时，固定失效。
 
 组 PATCH 按记录的来源位置，改写可写 JSON 文件里组的 `type`、`default`、`final`、`tolerance`、`idle_timeout`、`interrupt_exist_connections` 和 `url`。其他原文字节保持不变。改动会走完整校验、持久写入和真实 reload，不只停留在内存。请求必须带针对组 ETag 的强 `If-Match`，并独立于源文件 hash 校验。写入后激活被拒绝时，磁盘内容不回滚。`icon` 可以在配置或源编辑器里改，不属于受限 PATCH 字段；`tag` 与 `filters` 同样不受支持。详见[原生组控制](./api.md#节点与代理组)。
 
@@ -262,21 +262,19 @@ setup/TX 之后的定向 Traffic RX 可以在流结束前开启一次半开恢�
 
 业务评分仍按组、transport、目标地址族、规范化目标和节点身份分别隔离；全局、地址族和精确目标的可靠性分层混合，但不把重叠的完成数相加。目标性能只在新鲜且可比时覆盖基线。探测 RTT 单独保留 protocol/family 身份，以及规范化后的 HTTP URI 和方法身份；预热只贡献 setup 质量。一次真实结果会向它经过的每个 Score 组各归因一次。
 
-透明 TCP/UDP、受支持的 DNS exchange 和 UI 下载都会反馈真实的业务 attempt。配置的 HTTP/UDP/QUIC 探测只提供近期质量：它们不增加业务成功数，也不清除真实的连续失败。手动 Clash delay 保留 Alive/API 历史，但不作为配置 Score 的基线，也不会把任意目标上的失败变成真实拨号降级；实际准备过程仍记入预热质量。独立的 Score QUIC 握手保留既有的 DataUdp 健康恢复，但不会虚构字节流量。
+透明 TCP/UDP、受支持的 DNS exchange 和 UI 下载都会反馈真实的业务 attempt。配置的 HTTP/UDP/QUIC 探测只提供近期质量：它们不增加业务成功数，也不清除真实的连续失败。手动延迟测量保留 Alive/API 历史，但不作为配置 Score 的基线，也不会把任意目标上的失败变成真实拨号降级；实际准备过程仍记入预热质量。独立的 Score QUIC 握手保留既有的 DataUdp 健康恢复，但不会虚构字节流量。
 
 持续且实际测得的 carrier 压力可以重新打开预算内的比较，但不增加业务失败，也不直接改变赢家。这是一种提示性证据，从 honk 发给代理服务器，不是端到端 UDP 丢包率，也不是首请求保证；无法观测的路径仍保持未知。详见[提示范围](../design/groups.md#score-评分与生命周期)。
 
 所有评分状态都只在当前进程内存里。精确的 node-target cell 用一个容量上限为 4,096 的 LRU，聚合 cell 用另一个 4,096 项 LRU。精确目标证据衡量的是实际 transport 质量，不代表某个服务在语义上已经解锁；需要这种粗粒度 cohort 时，用现有的 routing 或 geosite 规则选出专用的服务 Score 组。成功的进程内 reload 复用同一份共享状态，并移除已删除组或成员的 cell；进程重启则清空状态。评分 cell 和只由 scorer 持有的 domain/IP key 不会写进日志、持久化存储或任何 API 输出。已建立连接的元数据不受影响。
 
-为兼容 Clash，Score 仍由 honk 自动选择，但对外表示为 `type: "url_test"`；`now` 显示当前聚合后的 TCP 胜者，并拒绝对该组执行 `PUT /proxies/{name}`。
-
 独立的比较存储最多有 512 个 cell，逻辑分配上限为 1 MiB，包含所持有 key 与 vector 的容量。这不是进程 RSS 上限，分配器开销和其他状态都不在其中；缺失或被淘汰的支持保持未知。
 
 TCP 建立失败且可重试时，Score 组处理的请求最多再顺序试一个不同的合格叶节点，不需要普通评分先切换。两次尝试共用 deadline 和既有的拨号 admission。Selector 边界，以及首选实际走过的 final 边，仍然起决定作用；这里不新增 direct/final 兜底，也不重放应用负载。提交 reload 会清空探测基线，但保留有效的在途业务证据；中性 cell 仍受既有 LRU 容量约束。
 
-每次实际执行的多候选选择只记录一个互斥原因：`coldExplore`、`periodicExplore`、`incumbentIneligible`、`freshFailureBypass`、`insufficientEvidenceHeld`、`directionalTradeoffHeld`、`incumbentHeld`、`reliabilityWinner` 或 `performanceWinner`。`ordinarySwitch` 记录同一作用域内普通选择已提交的 A→B 变更，不含首次选择和试用；`switchFlap` 是其中在八次普通选择内又回到前一赢家的子集。候选过滤和退避计数保持独立。Peek 以及展示、API 读取保持中性。经认证的 `/stats.score.groups[]` 导出固定的组／网络原因、验证和预算字段；`/stats.score.cache` 描述证据与比较存储。试用结果和 setup／总耗时成本都是实际观测值，不能当作额外失败或开销的因果估计。详见 [API 原因语义](./api.md#score-选路原因字段)，它不导出 scorer 私有的节点或目标身份。
+每次实际执行的多候选选择只记录一个互斥原因：`coldExplore`、`periodicExplore`、`incumbentIneligible`、`freshFailureBypass`、`insufficientEvidenceHeld`、`directionalTradeoffHeld`、`incumbentHeld`、`reliabilityWinner` 或 `performanceWinner`。`ordinarySwitch` 记录同一作用域内普通选择已提交的 A→B 变更，不含首次选择和试用；`switchFlap` 是其中在八次普通选择内又回到前一赢家的子集。候选过滤和退避计数保持独立。Peek 以及展示、API 读取保持中性。这些计数器只在内部使用，没有 API 报告它们。
 
-采样在共享预算内补上可用性、响应、普通资格和恢复方面的缺口。只有资格／恢复的缺口也补上后，honk 才会对新鲜的等价 cohort 停止强制采样；缺少传输证据时，则等待真实负载出现。`scoreVerification` 区分临时转发、已观测可用性、新鲜的成对 `challengers` 关系、证据问题 `question` 和等待原因 `waitReason`；聚合读取会检查保留的 IPv4/IPv6 等待状态，不花费额度。详见 [API 验证](./api.md#score-验证信息)。这些关系是可撤销的经验观测，不是最优候选识别，也不保证未来的网络行为。
+采样在共享预算内补上可用性、响应、普通资格和恢复方面的缺口。只有资格／恢复的缺口也补上后，honk 才会对新鲜的等价 cohort 停止强制采样；缺少传输证据时，则等待真实负载出现。成员之间的关系是可撤销的经验观测，不是最优候选识别，也不保证未来的网络行为。
 
 每个挑战者与所选成员的比较，只在各自共享的时间块内判断，不会在挑战者之间联合对齐。可选工作只有一个派发顺序：先派发未训练的成员，再按成员未决问题的进展排序，最后按最久未被选中排序。试用保留业务额度和在途上限，不重放请求。只读的 `question`、`nextAction` 与 `waitReason` 报告这个顺序里的首个成员，不暴露目标身份。
 
@@ -309,7 +307,7 @@ TCP 建立失败且可重试时，Score 组处理的请求最多再顺序试一�
 
 嵌套 tag 必须指向已声明的组；未知 tag 会使配置在启动或 reload 时以 `invalid-nested-group-reference` 被拒绝。组管理器构图时删除每条构成环的边并记录 warning。嵌套选择深度上限为 8。每个嵌套组贡献其自身策略选出的单个叶节点，因此每次拨号最终都会解析到一个节点。
 
-面向 Clash 的组输出保留成员 tag：`all` 字段列出直接节点名和嵌套组 tag，而不展开嵌套组。面向叶节点的健康状态与连通性遍历会展开这些 tag 下的实际节点。
+API 的组输出保留成员 tag：它列出直接节点名和嵌套组 tag，而不展开嵌套组。面向叶节点的健康状态与连通性遍历会展开这些 tag 下的实际节点。
 
 ## 出口
 
@@ -317,9 +315,9 @@ TCP 建立失败且可重试时，Score 组处理的请求最多再顺序试一�
 
 - 普通路由要求叶节点可选、各出口可达，且节点之间的路径可用。即使子组返回 `final`，父组也检查整条路径。Selector 不会切到未选中的同级成员。没有可用路径时才走配置的 `final`；`block` 是终止动作，不会拨出口。根组只有一个 TCP 叶节点且没有 `final` 时，仍可在已选路径上做原有的最后一次尝试。
 - [出口存活](#出口存活)区分节点故障和到该节点的路径故障。新建 TCP 连接经确认后，建立连接的耗时只记给最外层出口，覆盖应用交换开始前的各跳。
-- 共享下载（订阅、geodata、外部 UI）以及使用 TCP、DoT、DoH 或代理 UDP 的 DNS 上游走路由的 TCP 流。DoQ 和 DoH3 要求有合格的节点目标，见 [DNS 出站选择](./dns.md#出站选择)。
-- 探测、延迟测试和组上显示的延迟只测量叶节点。flow 和 DNS flow 报告选中路由时捕获的叶节点；Clash 连接链还列出路由的各跳。
-- `"final": "direct"` 合并为单个出口时，原生 TCP 和 DNS 拨号记录的 `selection_path` 以内置 `direct` 成员结尾，`leaf_node_id` 和 `leaf_node_name` 标识实际拨号的出口。健康状态和 Score 重试排除仍使用该出口。Clash 连接链依次列出出口、`direct` 和各组。
+- 共享下载（订阅和 geodata）以及使用 TCP、DoT、DoH 或代理 UDP 的 DNS 上游走路由的 TCP 流。DoQ 和 DoH3 要求有合格的节点目标，见 [DNS 出站选择](./dns.md#出站选择)。
+- 探测、延迟测试和组上显示的延迟只测量叶节点。flow 和 DNS flow 报告选中路由时捕获的叶节点；连接链还列出路由的各跳。
+- `"final": "direct"` 合并为单个出口时，原生 TCP 和 DNS 拨号记录的 `selection_path` 以内置 `direct` 成员结尾，`leaf_node_id` 和 `leaf_node_name` 标识实际拨号的出口。健康状态和 Score 重试排除仍使用该出口。连接链依次列出出口、`direct` 和各组。
 - 若追加的出口与前一跳相同，不会重复拨号。不相邻的同名出口仍是单独的一跳；叶节点自身的配置链保持不变。
 - 校验拒绝超过四跳的路由。它沿用选路的上限（嵌套最多八层，同一路径上每个组只进入一次，`final` 只取第一个同名节点），但比选路严格：它遍历未切断循环的组图，从每个声明的组出发（包括被后面同名声明取代的组），组内没有叶节点时也计入它经过的各个出口。因此它可能拒绝选路永远不会拨出的路由。
 

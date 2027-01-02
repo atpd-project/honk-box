@@ -1,5 +1,5 @@
 //! Unified HTTP/1.1 + BoringSSL client for honk's own control-plane and
-//! background requests (subscriptions, remote rule-sets, geodata, external UI,
+//! background requests (subscriptions, remote rule-sets, geodata,
 //! ACME, DNS-01, and CLI tools).
 //!
 //! Every request dials either over a process bypass-marked socket

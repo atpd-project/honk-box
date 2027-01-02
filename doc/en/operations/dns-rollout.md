@@ -40,7 +40,7 @@ This deployment checklist has not been run in the local development environment.
    Confirm that the eBPF object contains `.BTF` and retain the build log.
 2. Stop the previous service normally. Install the candidate binary without overwriting the rollback copy, then start it with the retained production config and explicit BPF object through the host's service manager.
 3. Confirm load and attach success, interface and policy-route health, and a newly published routing generation. Do not run `just clean-all` or delete pinned maps, namespaces, routes, or cache rows.
-4. From an authorized client, issue one UDP and one TCP DNS query through the intercepted path. If enabled, also exercise Clash `/dns/query` and `/cache/dns/flush`; do not enable Clash solely for the canary.
+4. From an authorized client, issue one UDP and one TCP DNS query through the intercepted path.
 5. Reload the unchanged config through the normal SIGHUP or service-manager path and repeat the queries. Then make one pre-approved reversible policy change, reload, and verify the new coherent routing generation.
 6. Observe the internal low-cardinality diagnostics: cache hit, miss and stale; flight saturation, cancel and retry; persistence drop or flush failure; runtime retirement; transport init and reset; projection stale generation, write failure and retry; DNS outcome classes. Any growing failure or retry counter, retirement timeout, map-full condition, DNS answer regression or routing mismatch fails the canary.
 
@@ -49,7 +49,7 @@ This deployment checklist has not been run in the local development environment.
 1. Stop the candidate normally and retain its logs. Do not clean BPF state or mutate the persisted state.
 2. Restore the prior binary and config from the verified rollback copies. Restore the database backup only if the canary corrupted or replaced the database; normally keep the live database. A candidate with the state db imports and deletes `cache.db` on its first start. With `global.store_subscribe`, it also imports and deletes the legacy `.sub` subscription bodies. Rolling back to a binary without the state db therefore means restoring the `cache.db` and `.sub` backups.
 3. Start the prior binary with the prior config and BPF object. Trigger its normal config reload once, so that it re-pushes the prior routing generation. Verify the generation commit in the logs before you reopen traffic.
-4. Repeat the UDP/TCP DNS and routing smokes, plus the Clash smoke when it was configured. Confirm host health and compare counters and logs with the pre-deployment record.
+4. Repeat the UDP/TCP DNS and routing smokes. Confirm host health and compare counters and logs with the pre-deployment record.
 5. Preserve the candidate logs, checksums, build output, and query results for incident review. Never use destructive cleanup as a rollback mechanism.
 
 ## Evidence record

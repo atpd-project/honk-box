@@ -169,7 +169,7 @@ impl SelectionEffects {
 /// Shared, hot-swappable handle to the current [`GroupManager`].
 ///
 /// The outer cell is stable and cloned into the control plane, per-
-/// connection handles, and the clash API; a config reload swaps the inner
+/// connection handles, and the control APIs; a config reload swaps the inner
 /// `Arc` so every holder sees the rebuilt manager at once. Reads are
 /// effectively uncontended (reloads are rare), so a `parking_lot` RwLock
 /// keeps the hot path cheap.

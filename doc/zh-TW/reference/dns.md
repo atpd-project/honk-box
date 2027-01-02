@@ -374,11 +374,11 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 
 `subtag` matcher 物件明確選擇種類：`{"exact": "keyword: Air"}` 匹配名為 `keyword: Air` 的 tag，而 `{"keyword": "Air"}` 匹配包含 `Air` 的任意 tag。
 
-透明 53 埠和 `dns.bind` 入口的邏輯來源是 socket peer。為已通過 admission 的 TCP/UDP 流做 DNS 解析時，邏輯來源是這條流的用戶端位址。內部查詢、bootstrap 查詢、prefetch 和 Clash API 查詢都沒有邏輯來源。來源未知時，正向和取反的來源條件都是 false，請求路由繼續看下一條規則或回退；`network` 和 `port` 條件同樣如此，`invert` 也不會把未知事實變成匹配。只有透明 53 埠的查詢有已知的 `port`；`dns.bind` 的查詢和 `tun` 入站重新導向的查詢沒有。DNS 查詢不帶入站和行程資訊，因此 `inbound` 和 `process_name` 會使載入失敗。response 路由不接受來源條件。
+透明 53 埠和 `dns.bind` 入口的邏輯來源是 socket peer。為已通過 admission 的 TCP/UDP 流做 DNS 解析時，邏輯來源是這條流的用戶端位址。內部查詢、bootstrap 查詢、prefetch 和 API 查詢都沒有邏輯來源。來源未知時，正向和取反的來源條件都是 false，請求路由繼續看下一條規則或回退；`network` 和 `port` 條件同樣如此，`invert` 也不會把未知事實變成匹配。只有透明 53 埠的查詢有已知的 `port`；`dns.bind` 的查詢和 `tun` 入站重新導向的查詢沒有。DNS 查詢不帶入站和行程資訊，因此 `inbound` 和 `process_name` 會使載入失敗。response 路由不接受來源條件。
 
 來源條件和應答 IP 條件在內部模型中共用同一個 IP/CIDR 解碼器。裸 IPv4 和 IPv6 位址分別表示 `/32` 和 `/128`；CIDR 裡的主機位會被清零。無效網路會讓驗證失敗，而不是靜默丟棄規則。等價的網路寫法使用相同的策略識別碼，引數順序不變，重複引數也不會刪除。
 
-包括內部查詢和 Clash API 查詢在內，每個請求看到的都是資料路徑最近發布的模式。與 sing-box 一樣，模式切換後，已快取的回應在過期前繼續使用。
+包括內部查詢和 API 查詢在內，每個請求看到的都是資料路徑最近發布的模式。與 sing-box 一樣，模式切換後，已快取的回應在過期前繼續使用。
 
 ### 節點伺服器網域
 
@@ -412,7 +412,7 @@ Request 規則帶 matcher 欄位，外加 `server`（伺服器 tag）或 `action
 - 這條規則只能和 `qname` 條件組合，而且所選伺服器的每條宣告都必須設定 `"detour": "direct"`，否則驗證報錯：`subtag-dns-condition`、`subtag-dns-action` 或 `subtag-dns-upstream-route`。
 - ECH 發現和離線 `delay` 子命令仍使用 bootstrap 解析器；上游自身的網域在沒有 `domain_resolver` 時也是如此。
 - 網域匹配到 `use_host` 中的[別名](#hosts-快照use_host)時，honk 改為解析別名目標。別名鏈停在位址條目上，就直接用這些位址；否則把目標網域當作節點網域解析，也就是交給接管該目標的 `subtag` 規則，沒有接管就走 bootstrap。直接匹配原始網域的位址條目不會經這個 hook 接管；honk 用的是別名鏈終點的位址條目。所有被接管的查詢，包括本機位址結果和 bootstrap 目標，都遵守 DNS 執行時 admission 與取消機制。目標或 subtag 路徑一旦選定，該路徑失敗就是最終結果。查詢執行前 reload 刪掉了這個別名時，原網域按沒有別名的情況解析。
-- 別名匹配所有交給 bootstrap 解析器的網域，不限於節點伺服器網域：沒有指定明確 bootstrap 解析器的訂閱、Geo 資料和外部 UI 下載的 URL 網域，SOCKS5 節點的 UDP 中繼網域，以及健康檢查、延遲測試、連通性探測和內部解析回退到 bootstrap 時的網域。DNS 上游自身的網域和 ECH 發現不走這個 hook。
+- 別名匹配所有交給 bootstrap 解析器的網域，不限於節點伺服器網域：沒有指定明確 bootstrap 解析器的訂閱和 Geo 資料下載的 URL 網域，SOCKS5 節點的 UDP 中繼網域，以及健康檢查、延遲測試、連通性探測和內部解析回退到 bootstrap 時的網域。DNS 上游自身的網域和 ECH 發現不走這個 hook。
 - 每個 DNS generation 根據訂閱 tag 和有序規則，預先算出節點網域的策略結果，包括沒匹配上的結果。用到這些結果時，原生流追蹤會以 `not_instrumented` 標成 `partial`：節點網域的規則決策證據還沒有收集。
 
 #### `domain_resolver`

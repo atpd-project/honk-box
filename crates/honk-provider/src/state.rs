@@ -365,8 +365,7 @@ pub struct ActiveOwners {
     pub cache: bool,
     /// `cache_file.store_dns`.
     pub dns: bool,
-    /// `cache_file.enabled: true`, the native API off and the Clash API on:
-    /// Clash mode and GLOBAL.
+    /// Clash mode and GLOBAL; nothing owns them since the Clash API is gone.
     pub clash: bool,
     /// `global.store_subscribe`: subscription bodies.
     pub subscriptions: bool,

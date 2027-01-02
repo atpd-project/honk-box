@@ -212,7 +212,7 @@ pub(super) struct UdpStats {
     nfqueue: UdpNfqueueStats,
 }
 
-/// Immutable snapshot of the fixed UDP metrics schema exposed by `/stats`.
+/// Immutable snapshot of the fixed UDP metrics schema.
 #[derive(Debug, Clone)]
 pub struct UdpStatsSnapshot {
     pub endpoint_hits: u64,

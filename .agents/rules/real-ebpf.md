@@ -13,11 +13,11 @@ Read with: `AGENTS.md` (Technology stack, Current validation guidance); `datapat
 
 The proxy engine (library `honk_core` + `honk-core` binary). Cargo features:
 
-- `default = ["clash_api", "jemalloc", "rprx"]`
+- `default = []`
 - `ebpf` — aya real backend + `honk-nfqueue`, requires Linux kernel 6.12+ (Android NDK builds: 6.1+ via `clsact` TC fallback when `TCX` is unavailable); otherwise `MockEbpfBackend`. NFQUEUE activation follows `configuration.md`.
-- `clash_api` — Clash-compatible REST/WS API (pulls in optional axum/tower-http).
-- `native_api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native_api`; the Linux gateway and Android releases include it. It can run with mock or real eBPF and without Clash; real-kernel CI enables it for lifecycle regression coverage.
-- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "clash_api,ebpf,rprx,native_api"` for the release capabilities with stock malloc.
+- `sing_api` — sing-box `services[type=api]` gRPC API and dashboard; not shipped.
+- `native_api` — independent, opt-in native HTTP observations/control with a default-off listener; build with `--features native_api`; the Linux gateway and Android releases include it. It can run with mock or real eBPF; real-kernel CI enables it for lifecycle regression coverage.
+- `jemalloc` — shipped binary allocates through jemalloc (see Technology stack in `AGENTS.md`); build with `--no-default-features --features "ebpf,rprx,native_api"` for the release capabilities with stock malloc.
 - `rprx` — forwards to `honk-outbound/rprx`: registers VLESS (VLESS Encryption and xtls-rprx-vision) and VMess handlers; without it VLESS/VMess nodes parse fine but fail at dial with "No handler for protocol".
 
 Score is always compiled, without a Cargo feature; omitted policy selects Selector.
@@ -103,7 +103,7 @@ suites run only in the guest, under the fixture guard and markers that skill
 
 Keep every object map unpinned, including allocator maps; core owns explicit pin paths (see [object admission](../../doc/en/design/control-plane.md#startup-and-shutdown)).
 
-`build.rs` always emits `HONK_VERSION` from the GitHub release tag, local `git describe`, or Cargo package version without Git metadata. `honk_core::VERSION` supplies both CLIs and Clash `/version`; runtime needs no Git. With `ebpf`, locate `crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf` or `target/honk-core.o` and **verify `.BTF`**. Missing, BTF-less or stale objects trigger a rebuild with the channel read from `crates/honk-ebpf/rust-toolchain.toml`, stripping child `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`: environment flags override `crates/honk-ebpf/.cargo/config.toml`'s `--btf` and silently omit BTF. The child also strips inherited `CARGO_PROFILE_*` overrides so host profiling cannot replace the standalone kernel crate's release policy. The object records its compiler channel in a `.toolchain` sidecar; source or pin changes invalidate it, and a sidecar older than core's `build.rs` triggers a rebuild after embedding-policy changes. Copy to `OUT_DIR/honk-ebpf.o`, set `HONK_EBPF_OBJECT`; `lib.rs` embeds with `include_bytes!`. Runtime override: `--bpf-object`; manually built or supplied objects remain the caller's responsibility.
+`build.rs` always emits `HONK_VERSION` from the GitHub release tag, local `git describe`, or Cargo package version without Git metadata. `honk_core::VERSION` supplies the CLI and API versions; runtime needs no Git. With `ebpf`, locate `crates/honk-ebpf/target/bpfel-unknown-none/release/honk-ebpf` or `target/honk-core.o` and **verify `.BTF`**. Missing, BTF-less or stale objects trigger a rebuild with the channel read from `crates/honk-ebpf/rust-toolchain.toml`, stripping child `RUSTFLAGS`/`CARGO_ENCODED_RUSTFLAGS`: environment flags override `crates/honk-ebpf/.cargo/config.toml`'s `--btf` and silently omit BTF. The child also strips inherited `CARGO_PROFILE_*` overrides so host profiling cannot replace the standalone kernel crate's release policy. The object records its compiler channel in a `.toolchain` sidecar; source or pin changes invalidate it, and a sidecar older than core's `build.rs` triggers a rebuild after embedding-policy changes. Copy to `OUT_DIR/honk-ebpf.o`, set `HONK_EBPF_OBJECT`; `lib.rs` embeds with `include_bytes!`. Runtime override: `--bpf-object`; manually built or supplied objects remain the caller's responsibility.
 
 ```bash
 # Requires Linux kernel 6.12+, clang/llvm/libbpf headers, nightly + bpf-linker.

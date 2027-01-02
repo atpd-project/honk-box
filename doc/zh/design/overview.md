@@ -2,7 +2,7 @@
 
 `honk-box` 是透明代理平台：Linux/Android eBPF 网关数据面、Windows 用户态 TUN 数据面与独立用户态服务器模式合为一个二进制。项目处于实验性 alpha 阶段，使用 `GPL-3.0-only` 许可证，仓库为 `atpd-project/honk-box`。下文数据面章节如无说明均指 Linux eBPF 网关路径。
 
-TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `sing-box` JSON），旧 `.dae` DSL 解析器已移除。出站 handler、代理组和 Clash API 采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
+TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `sing-box` JSON），旧 `.dae` DSL 解析器已移除。出站 handler 和代理组采用 sing-box 风格的设计。它是独立实现，与两者都有明显差异。
 
 ## 目标与非目标
 
@@ -10,7 +10,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 
 - 在 Linux/Android 上通过 eBPF 透明代理数据路径代理 LAN 转发与本机流量，在 Windows 上通过用户态 TUN 数据面代理流量。
 - 以 JSON 配置（标准 `honk` JSON 与原生 `sing-box` JSON）作为唯一写入文档的配置格式。
-- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查，以及 Clash 兼容与原生控制 API。
+- 提供多协议出站与入站、Selector/URLTest/LoadBalance/Fallback/Score 组、健康检查，以及原生控制 API。
 - 只发布一个 `honk-box` 二进制（网关、用户态服务器、endpoint 与管理 CLI），不另设 GraphQL 服务。
 
 ### 非目标
@@ -38,7 +38,7 @@ TC 数据路径来自 dae。配置使用 JSON（标准 `honk` JSON 与原生 `si
 | `honk-nfqueue` | 成员 | raw `NETLINK_NETFILTER` 队列 `320`、verdict 所有权和自有 nftables 事务。 |
 | `honk-tailscale` | 成员 | 纯 Rust 的零 TUN Tailscale/Headscale 客户端（`ts2021` Noise/H2 控制、DERP、STUN/Disco、`gotatun` WireGuard，以及分片的 `stack_go` TCP+BBR/UDP netstack）。 |
 | `honk-outbound` | 成员 | 协议 handler、逐节点 runtime、出站组、健康状态、URLTest 探测和始终编译的 Score 评分器。 |
-| `honk-core` | 成员 | 引擎库（无独立二进制）：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 Clash/原生 API。 |
+| `honk-core` | 成员 | 引擎库（无独立二进制）：eBPF/NFQUEUE runtime、控制面、DNS、路由、中继和 API 支持。 |
 | `honk-ebpf` | 排除 | TC、`sk_lookup` 和 cgroup eBPF 程序；单独构建，并在启用真实 eBPF 时嵌入。 |
 
 ```mermaid
@@ -128,19 +128,18 @@ flowchart TB
 - 普通组将符合条件的叶节点状态取 OR 后发布到 eBPF 槽。带出口路由的组，以及包含可承载 UDP 的配置链的 UDP 组，按当前策略允许的路径发布连通性。选中 `block` 时槽保持开放，由用户态拒绝流量。详见[出站存活状态](datapath.md#出站存活状态)。
 - Score 隔离与原因：健康过滤与业务目标地址族保持独立。首次选择的 utility 仍是启发式的。健康晋升会在一个评估集内比较所有合格挑战者与固定现任：评估集有界，大小按需确定；比较依据共同的目标与时间证据，而不是无关的聚合值或 setup 均值。可选试用共享一份保留的组／网络／地址族预算，额度由原始业务开始赚取，时间流逝不产生额度；试用不会取得已提交现任的身份。真实业务的连续失败保留退避与三连败排除。精确证据与聚合证据各有一个 4,096 项 LRU；比较存储最多 512 个 cell、1 MiB 逻辑分配，这不是进程 RSS。重叠计数不相加。reload 保留已通过 admission 的业务结果，并撤销近期可用性与探测基线。公开摘要与计数始终有明确范围，不导出原始目标 key。详见[组设计](./groups.md#score-评分与生命周期)。
 - Score 按需反馈：setup／首响应与有界的分方向进展可以在终态前发布，不会增加 Beta 完成次数。业务、配置健康和预热三种来源承担不同作用；任意手动 delay 测量都不会变成业务可靠性或配置基线。Score 的 TCP 建立失败可以在原 deadline 内通过另一个合格叶节点恢复一次，不打开新的 final、不绕过 Selector、也不重放负载。
-- 条件性验证接口：Score 代理组会发布聚合的临时／可用状态、新鲜的成对挑战者响应关系、证据问题与等待原因，这些内容与同一次只读选择出的成员一致。不存在全组范围的比较结论。`/stats` 增加固定的组／网络验证以及预算／成本字段，还有经嵌套去重的根业务计数；观察到的试用失败不会被计为额外的因果失败。两者都不导出原始目标 key 或最优概率。详见 [API 验证](../reference/api.md#score-验证信息)。
+- 条件性验证：Score 组为选中的成员记录临时／可用状态、新鲜的成对挑战者响应关系、证据问题与等待原因。不存在全组范围的比较结论。观察到的试用失败不是额外的因果失败。原始目标 key 和最优概率都不会离开评分器。
 - 内部与特殊流量：honk 的内部链路地址范围 `169.254.0.0/16` 和 `fd00:686f:6e6b::/64` 永不代理。L2 广播/组播、IPv4 广播/组播/未指定目的地址以及 IPv6 组播会在路由或 conntrack 之前直通。
 
 ## 构建 feature 与 mock 模式
 
 `honk-box` 是自适应单一二进制：客户端与服务端角色始终编译，由配置（`inbounds[]` / `outbounds[]`）决定启用哪些功能。
 
-下表列出 `honk-box` 的 13 个面向用户的 Cargo feature（临时过渡 feature `core = ["ebpf"]` 已在 4e 移除，请使用 `--features ebpf`）。`honk-box` 采用按需启用（opt-in）的默认值（`default = []`，与 sing-box 对齐）：裸跑 `cargo build` 只会编译自适应轻量协议的客户端与服务端，不含任何可选重型能力，也不含 `jemalloc`。`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（listener 仍由 `experimental.native_api.enabled` 控制，默认关闭）。裸构建仍会传递性携带共享类型与原语/测试所需的 `honk-ebpf-common`/`aya` 与 `quinn`/`h3`/`h3-quinn`。`ebpf` 仅支持 Linux/Android；在 macOS 或 Windows 上显式启用会触发编译期错误。`jemalloc` 仅支持 Unix；在 Windows/非 Unix 上显式启用会触发编译期错误。
+下表列出 `honk-box` 的 12 个面向用户的 Cargo feature（临时过渡 feature `core = ["ebpf"]` 已在 4e 移除，请使用 `--features ebpf`）。`honk-box` 采用按需启用（opt-in）的默认值（`default = []`，与 sing-box 对齐）：裸跑 `cargo build` 只会编译自适应轻量协议的客户端与服务端，不含任何可选重型能力，也不含 `jemalloc`。`native_api` 在 `honk-box` 与 `honk-core` 中始终编译（listener 仍由 `experimental.native_api.enabled` 控制，默认关闭）。裸构建仍会传递性携带共享类型与原语/测试所需的 `honk-ebpf-common`/`aya` 与 `quinn`/`h3`/`h3-quinn`。`ebpf` 仅支持 Linux/Android；在 macOS 或 Windows 上显式启用会触发编译期错误。`jemalloc` 仅支持 Unix；在 Windows/非 Unix 上显式启用会触发编译期错误。
 
 | Feature | 默认 | 作用 |
 | --- | --- | --- |
 | `acme` | 否 | 启用 ACME 证书签发与续期服务。关闭时启用 ACME 会 fail-closed 报错 `"acme is not included in this build, rebuild with --features acme"`。 |
-| `clash_api` | 否 | 引入可选 `axum` 与 `tower-http`，提供 Clash 兼容 REST/WebSocket 服务。关闭时，`experimental.clash_api` 下除 `default_mode` 和 `mode_list` 外的任何非默认字段都会 fail-closed 报错 `"clash_api is not included in this build: ..."`。 |
 | `cloudflared` | 否 | 启用 Cloudflare Tunnel（`cloudflared`）集成。 |
 | `ebpf` | 否 | 仅限 Linux/Android（在 macOS/Windows 上会触发编译期错误）。引入 `aya`、`aya-obj`、`aya-log` 和可选 `honk-nfqueue`；`build.rs` 嵌入静态 `honk-ebpf` 对象，用户态在运行时编译 policy extension。运行时要求 Linux kernel 6.12+。 |
 | `grpc` | 否 | 同时门控出站与入站 gRPC 流传输（无轻量回退实现；发布配方显式包含 `grpc`）。 |
@@ -149,8 +148,8 @@ flowchart TB
 | `naive_outbound` | 否 | 仅门控 NaiveProxy 出站客户端；naive 入站始终编译。 |
 | `quic` | 否 | 门控 Hysteria2/TUIC 入站与出站、DoQ/DoH3 DNS 传输以及 TrustTunnel/XHTTP H3 入站。（因共享 QUIC 原语/测试无条件编译，`quinn`/`h3`/`h3-quinn` 仍保留在 crate 依赖中。） |
 | `reality` | 否 | 门控 REALITY TLS 传输/入站/出站（仅 cfg 门控；BoringSSL uTLS 指纹独立于 `reality` 始终可用）。 |
+| `sing_api` | 否 | 加入 sing-box gRPC 控制 API 与面板（`services[type="api"]`）。未启用时，该条目会 fail-closed 报错 `"services[type="api"] is not included in this build, rebuild with --features sing_api"`。 |
 | `tailscale` | 否 | 启用 `honk-outbound/tailscale` 并链接 `honk-tailscale`，提供纯 Rust 零 TUN 的 Tailscale/Headscale 出站、MagicDNS、`exit_node` 与入站转发；见 [Tailscale 设计（英文）](../../en/design/tailscale.md)。 |
-| `v2ray_api` | 否 | 启用 V2Ray stats gRPC API（`services[type="api"]`）；在用户态与 Unix eBPF 网关中均已与 `clash_api` 解耦。 |
 | `wireguard` | 否 | 门控 WireGuard 出站/端点与 MASQUE 出站/端点（共享 `honk-tailscale` netstack/Noise 引擎；MASQUE 错误信息明确说明该依赖）。 |
 
 各平台发布配方显式指定的 feature 集合（不做静默精简；`native_api` 始终编译）：
@@ -177,7 +176,8 @@ flowchart TB
 | `server_inbounds`、`server`、`userspace`、`rprx`、`dns_syslog` | 已删除 | 始终开启；从 `--features` 中移除。 |
 | `native_api_ebpf` | 已删除 | 改用 `--features ebpf`。 |
 | `with_*` 前缀 | 已移除 | 使用无前缀 feature 名（无别名）。 |
-| `v2ray_api` | 已变更 | 在用户态与 Unix eBPF 网关中均已与 `clash_api` 解耦。 |
+| `clash_api` | 已删除 | Clash API 已移除，请使用原生 API。 |
+| `v2ray_api` | 已改名 | 改用 `--features sing_api`。 |
 | `naive_outbound` | 已变更 | 仅门控出站客户端；naive 入站始终开启。 |
 
 `mock-ebpf` 不是 Cargo feature。不带 `ebpf` 的构建使用 `MockEbpfBackend`，`--mock-ebpf` 则显式选择无特权开发路径。没有 `ebpf` 入站的配置也使用它，且不打开 TPROXY 监听。若请求 `global.nfqueue_enable = true`，启动会记录 warning，仅在本进程关闭 NFQUEUE 暂存，配置文件保持不变。
@@ -187,7 +187,7 @@ flowchart TB
 ## 作者与分工说明
 
 - 项目维护者主要负责 eBPF 数据路径的人工设计、实现审查与验证，包括 `honk-ebpf`、`honk-ebpf-common` 以及 `honk-core` 中的 attach/map 路径。
-- 其余多数用户态子系统主要由 AI 辅助编写，包括配置解析器、出站 handler、组与健康检查、用户态 DNS、Clash API 和大量控制面衔接代码。维护者做了部分代码审查，并没有逐行负责。
+- 其余多数用户态子系统主要由 AI 辅助编写，包括配置解析器、出站 handler、组与健康检查、用户态 DNS 和大量控制面衔接代码。维护者做了部分代码审查，并没有逐行负责。
 
 ## 相关文档
 

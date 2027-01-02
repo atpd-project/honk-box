@@ -994,7 +994,7 @@ not the optional client slot. Warm release, rebuild, and speculative clients
 therefore reuse the same learned path profile.
 
 Each pooled QUIC connection samples Quinn path and UDP I/O counters once per
-second for the aggregate `quic` section of `/stats`. Temporary URL and health
+second for the aggregate internal QUIC statistics. Temporary URL and health
 probe connections are intentionally excluded. The same sample drives
 per-address-family flow-control profiles from honk Quinn's application-delivered
 and peer-acknowledged stream counters, connection-credit gauges, and

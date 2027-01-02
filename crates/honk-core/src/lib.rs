@@ -7,9 +7,9 @@
 //!   remote `.srs` rule-set fetching & caching (`rule_set_remote`), sniffing,
 //!   and HTTP/TLS download transport (`honk_transport::http_client`).
 //! - Unix / Linux gateway datapath (`#[cfg(unix)]` + optional `ebpf`,
-//!   `clash-api`, `tailscale`, `mcp`):
+//!   `sing_api`, `tailscale`, `mcp`):
 //!   eBPF TC/sk_lookup transparent proxy, isolated `daens` netns, DNS engine,
-//!   Clash/Native APIs, and control plane.
+//!   Native API support, and control plane.
 
 #[cfg(all(feature = "ebpf", not(any(target_os = "linux", target_os = "android"))))]
 compile_error!(

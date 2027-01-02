@@ -1,6 +1,6 @@
 # Experimental 設定參考
 
-頂層 JSON `experimental` 物件設定 Clash 相容 HTTP API、原生 API 和執行時狀態的持久化。它與 Clash/mihomo 的 `experimental` 設定段同名，但鍵不同。
+頂層 JSON `experimental` 物件設定原生 API、Clash 模式和執行時狀態的持久化。它與 Clash/mihomo 的 `experimental` 設定段同名，但鍵不同。
 
 ## 範例
 
@@ -8,10 +8,8 @@
 {
   "experimental": {
     "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "external_ui": "zashboard",
-      "secret": "replace-me",
-      "default_mode": "Rule"
+      "default_mode": "Rule",
+      "mode_list": ["Work"]
     },
     "cache_file": {
       "enabled": true,
@@ -21,23 +19,12 @@
 }
 ```
 
-面板下載預設值是內部 `assets` 模型欄位（見 [Assets 參考](./assets.md)）；以片段形式表示：
-
-```json
-{
-  "ui": {
-    "url": "https://example.com/dashboard.zip",
-    "route": "proxy"
-  }
-}
-```
-
 ## 巢狀設定段
 
 | 巢狀設定段 | 用途 |
 | --- | --- |
-| `clash_api` | Clash 相容 HTTP API 與外部面板。 |
-| `cache_file` | 把執行時選擇、模式、延遲樣本和可選的 DNS 狀態存進狀態資料庫。 |
+| `clash_api` | Clash 模式：`default_mode` 和 `mode_list`。 |
+| `cache_file` | 把執行時選擇、延遲樣本和可選的 DNS 狀態存進狀態資料庫。 |
 | `native_api` | 需明確啟用的觀測、有界診斷、執行時與來源控制，並託管本機 UI 目錄。 |
 | `runtime` | 跨平台執行階段調校（資料目錄、健康檢查、逾時、預熱、撥號預算、TLS 分片）。 |
 
@@ -68,7 +55,7 @@
 
 ## `native_api`
 
-原生 API 在 `honk-box` 與 `honk-core` 中一律編譯（原 `native_api` Cargo feature 已移除）。它不依賴 `clash_api`，listener 預設關閉，需要透過 `experimental.native_api.enabled: true` 啟用。
+原生 API 在 `honk-box` 與 `honk-core` 中一律編譯（原 `native_api` Cargo feature 已移除）。listener 預設關閉，需要透過 `experimental.native_api.enabled: true` 啟用。
 
 類型為 `native_api` 的 `services` 條目也可以啟用這個監聽器：`{ "type": "native_api", "listen": "127.0.0.1", "listen_port": 9080 }`。該條目同時接受 `listen` + `listen_port` 分離寫法和 `listen: "127.0.0.1:9080"` 合併寫法；`experimental.native_api` 本身只接受合併寫法。兩者同時存在且 `experimental.native_api.enabled` 為 true 時，以 `experimental` 段為準，`services` 條目會被忽略並發出警告。類型為 `api` 的條目是另一個 API，見 [sing-box API 服務](#sing-box-api-服務)。
 
@@ -82,7 +69,7 @@
 | --- | --- | --- |
 | `enabled` | `false` | 啟動獨立的原生 listener。 |
 | `listen` | `"127.0.0.1:9080"` | 數字 IP 加 1–65535 連接埠；不接受主機名稱，也不接受 `:port` 簡寫。 |
-| `secret` | `""` | 獨立於 Clash 認證資訊的靜態 Bearer token。見 [`native_api.secret`](#native_apisecret)。 |
+| `secret` | `""` | 靜態 Bearer token。見 [`native_api.secret`](#native_apisecret)。 |
 | `password_auth` | `false` | 用管理員密碼登入代替 token。見 [`native_api.password_auth`](#native_apipassword_auth)。 |
 | `allow_anonymous_loopback` | `false` | loopback listener 上不帶認證資訊的請求。見 [`native_api.allow_anonymous_loopback`](#native_apiallow_anonymous_loopback)。 |
 | `allow_anonymous` | `false` | 僅保留用於設定解析；非 loopback 匿名存取已被拒絕。請設定 `secret`、`password_auth` 或 loopback 的 `allow_anonymous_loopback`。 |
@@ -110,9 +97,9 @@
 
 ### `native_api.secret`
 
-原生 listener 的靜態 Bearer token，獨立於 Clash 認證資訊。填非空值即選擇 token 模式，token 模式不能和 `password_auth` 同時使用。值必須是可見 ASCII，不能有空白或逗號，與 HTTP Bearer 解析器一致；出現不支援的位元組時，共用的設定 admission 會報錯，而不是啟動一個無法認證的 listener。
+原生 listener 的靜態 Bearer token。填非空值即選擇 token 模式，token 模式不能和 `password_auth` 同時使用。值必須是可見 ASCII，不能有空白或逗號，與 HTTP Bearer 解析器一致；出現不支援的位元組時，共用的設定 admission 會報錯，而不是啟動一個無法認證的 listener。
 
-原生 API 回應會依值遮蔽本欄位和 `clash_api.secret`。短於 8 位元組的值不遮蔽，啟動時回報。監聽非 loopback 位址時，Native API 或 MCP 使用這麼短的 secret 會使設定驗證失敗。
+原生 API 回應會依值遮蔽本欄位。短於 8 位元組的值不遮蔽，啟動時回報。監聽非 loopback 位址時，Native API 或 MCP 使用這麼短的 secret 會使設定驗證失敗。
 
 該 listener 只使用明文 HTTP。在非 loopback 位址上使用認證資訊時，啟動時會記一條 WARN，提示認證資訊在網路上未加密傳輸。
 
@@ -216,7 +203,7 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 流量歷史和記憶體歷史共用現成的一秒 sampler。歷史只放在記憶體裡，重新啟動即清空。錯過取樣點時留下缺口或 null，honk 既不補零，也不插值。記憶體讀數取自行程 RSS 和可用的 cgroup v2 資料，不採用核心記憶體核算。
 
-`record_flows: false` 禁止記錄流，明確的執行時設定也不例外。`record_logs: false` 禁止擷取日誌，`record_dns_log: false` 禁止記錄 DNS 歷史。`record_traffic: false` 和 `record_memory: false` 關閉對應歷史，並在重新啟動後釋放緩衝。即時計數、runtime 讀數、出站讀數、記憶體讀數、主控台日誌和 Clash 日誌照常可用。
+`record_flows: false` 禁止記錄流，明確的執行時設定也不例外。`record_logs: false` 禁止擷取日誌，`record_dns_log: false` 禁止記錄 DNS 歷史。`record_traffic: false` 和 `record_memory: false` 關閉對應歷史，並在重新啟動後釋放緩衝。即時計數、runtime 讀數、出站讀數、記憶體讀數和主控台日誌照常可用。
 
 流、日誌和 DNS 日誌三種自動擷取各有獨立的 60 秒寬限期。普通 events 請求只開啟事件擷取。成功的流讀取或明確的流事件過濾器開啟流擷取；`/logs` SSE 開啟日誌擷取；成功的 `/dns/log` GET 開啟 DNS 日誌擷取。其他 API 請求、設定驗證、失敗的 GET 和 HEAD 都不會開啟診斷擷取；執行時的 On/Off 和設定禁止依[使用者態記錄流](./api.md#使用者態記錄流)的契約處理。
 
@@ -245,104 +232,22 @@ Geodata 的下載 URL 和出口由 [`assets.geodata`](./assets.md) 設定。載�
 
 ## `clash_api`
 
-`clash_api` 需要 `clash_api` Cargo feature，發行版本已不再包含它；請改用 [`native_api`](#native_api)。沒編譯該 feature 時，如果 `experimental.clash_api` 下除 `default_mode` 和 `mode_list` 外有任何非預設欄位，啟動、reload 和 `honk-box check` 都會拒絕該設定並報錯 `"clash_api is not included in this build: ..."`。這兩個欄位屬於路由設定，因此自訂模式在所有建置中都可用；用 [`PUT /api/v1/x-honk/runtime/mode`](./api.md) 切換。只含預設值的 `clash_api` 不啟用任何功能，可以保留。
-
-`--store db` 模式不執行 Clash API。該模式下 `external_controller` 非空會導致啟動被拒，詳見[設定資料庫](./api.md#設定資料庫--store-db)。
+`experimental.clash_api` 沿用 sing-box 的名稱，但只儲存路由規則使用的 Clash 模式。honk 沒有 Clash API：啟動、reload 和 `honk-box check` 會拒絕其中其他任何非預設欄位，並報錯 `"honk no longer has a Clash API: ..."`。請改用 [`native_api`](#native_api)，並用 [`PUT /api/v1/x-honk/runtime/mode`](./api.md#連線關閉模式與資料面生命週期) 切換模式。取預設值的欄位可以保留。
 
 | Key | 預設值 | 含義 |
 | --- | --- | --- |
-| `external_controller` | `""` | 監聽位址，由 IP 和連接埠組成；空值關閉 API 服務。見 [`clash_api.external_controller`](#clash_apiexternal_controller)。 |
-| `external_ui` | `""` | 外部面板目錄；空值關閉面板服務和下載。見 [`clash_api.external_ui`](#clash_apiexternal_ui)。 |
-| `secret` | `""` | API 認證 token；空值關閉認證。見 [`clash_api.secret`](#clash_apisecret)。 |
 | `default_mode` | `"Rule"` | 原生 API 未啟用時的啟動模式。見 [`clash_api.default_mode`](#clash_apidefault_mode)。 |
 | `mode_list` | `[]` | 排在 `Rule`、`Global`、`Direct` 之後的自訂 Clash 模式。見 [`clash_api.mode_list`](#clash_apimode_list)。 |
-| `access_control_allow_origin` | `[]` | 可以使用 API 的網頁 Origin。見 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
-| `access_control_allow_private_network` | `false` | 告訴瀏覽器，公網網站可以存取私有位址上的 API。見 [`clash_api.access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。 |
-
-### `clash_api.external_controller`
-
-監聽位址，由 IP 和連接埠組成，例如 `127.0.0.1:9090` 或 `[::1]:9090`；`:9090` 等於 `0.0.0.0:9090`。不接受主機名稱。空值關閉 API 服務。位址無效時記一條 warning，引擎照常啟動，只是沒有這個 listener。
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090"
-    }
-  }
-}
-```
-
-### `clash_api.secret`
-
-API 認證 token；空值關閉認證。短於 8 位元組的值不會在原生 API 回應裡遮蔽。
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "secret": "replace-me"
-    }
-  }
-}
-```
-
-### `clash_api.access_control_allow_origin`
-
-可以使用 API 的網頁 Origin，寫一個字串或一個清單。Origin 由協定、主機和非預設連接埠組成，例如 `https://panel.example`，結尾不帶斜線。每一項可以用一個 `*` 代表任意文字，例如 `https://*.panel.example`。
-
-空清單和 `"*"` 一樣，表示所有 Origin。寫了清單後，瀏覽器不讓其他網站讀取 API 回應，honk 用 403 拒絕它們的 WebSocket 連線。
-
-`secret` 為空時，只有不含 `*` 的項目有效：列出的網頁不用認證資訊就能使用 API。`Host` 仍必須是本機。
-
-Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把 `access_control_allow_private_network` 設為 `true` 即允許。
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "secret": "replace-me",
-      "access_control_allow_origin": ["https://panel.example"],
-      "access_control_allow_private_network": true
-    }
-  }
-}
-```
-
-### 認證與傳輸
-
-`secret` 為空時，API 只回應 `Host` 和 `Origin` 為 `localhost` 或 loopback 位址的請求，其他請求回傳 403，避免瀏覽器裡開啟的網站控制 honk。要使用託管在別處的 dashboard，請設定 `secret`，或把它的 Origin 寫進 [`access_control_allow_origin`](#clash_apiaccess_control_allow_origin)。會傳遞自身主機名稱的反向代理需要 `secret`。
-
-`secret` 非空時，API 請求要帶 `Authorization: Bearer <secret>`；WebSocket upgrade 也可以改用 `?token=<secret>`。靜態 `/ui` 內容不經過這層認證中介軟體。
-
-內建 listener 只提供明文 HTTP，沒有 TLS。它應該繫結到 `127.0.0.1` 這類 loopback 位址，或者前面放一個帶認證的 TLS 反向代理；不要直接暴露到不可信的網路。endpoint 清單見 [Clash API 參考](./api.md)。
-
-明確啟用的非 loopback 繫結如果 `secret` 為空，honk 會在 `experimental.clash_api.external_controller` 上回報 `unsafe-api-bind`，結構化輸入也一樣。診斷裡不含 endpoint 或 secret。隨後設定驗證會在 `experimental.clash_api.secret` 上以同一代碼失敗，honk 拒絕啟動或 reload。請設定 `secret`，或繫結 loopback 位址。
-
-### `clash_api.external_ui`
-
-[使用者態引擎](./api.md#使用者態引擎)（Windows）只提供既有目錄，不會下載；本節其餘內容針對閘道器。
-
-`external_ui` 寫絕對路徑就依原值使用。寫相對路徑時，honk 依序在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下和目前工作目錄裡找第一個已存在的路徑，檔案或目錄都算；先找到的是檔案也直接使用。三處都沒有時，honk 在 `experimental.runtime.data_dir` 下建立目標目錄。
-
-面板的下載 URL 和出口見 [`assets.ui`](./assets.md)。目標目錄不存在或為空時，honk 在背景下載 dashboard ZIP。`assets.ui.url` 非空會替換內建的 zashboard URL；`HONK_UI_DOWNLOAD_URL` 比兩者優先順序都高。
-
-`assets.ui.route` 優先於 `assets.route`，初始請求和每次重新導向都依這個優先順序。出口寫 `direct` 就直接下載；路由規則選中 `block` 時中止下載；寫群組名稱時，每次請求都解析出該群組最終選用的葉節點。沒設定出口時，每個 URL 都走普通流量路由。標籤不可用、下載失敗或解壓縮失敗只記日誌，不會停掉引擎。
-
-壓縮檔寫入一個位於目標目錄、沒有檔名的私有檔案，不放在記憶體中；解壓縮完成或下載失敗後，honk 刪掉這個壓縮檔。項目超過 10,000 個或內容超過 128 MiB 時，honk 拒絕繼續解壓縮並清空已寫出的目錄；該上限與壓縮檔本身相同。下次啟動會重新下載。
-
-下載最多跟隨五次重新導向。每次 HTTP 交換逾時 30 秒；經代理時，計時從隧道撥號完成後開始。所有 ZIP 項目都在同一個頂層目錄下時，解壓縮會去掉這一層，`dist/index.html` 變成 `index.html`。路徑裡含空分量、`.`、`..` 或反斜線的項目，honk 會跳過。
 
 ### `clash_api.default_mode`
 
-原生 API 沒啟用時，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名稱，不區分大小寫；設定了 `mode_list` 時，其他值驗證失敗，報 `unknown-clash-mode`。`cache_file.enabled: true` 且快取的 Clash 模式仍在宣告中時，以快取為準；快取的模式已不再宣告時，退回 `default_mode`。
+原生 API 沒啟用時，`default_mode` 接受 `Rule`、`Global`、`Direct` 或 [`mode_list`](#clash_apimode_list) 中的名稱，不區分大小寫；設定了 `mode_list` 時，其他值驗證失敗，報 `unknown-clash-mode`。模式不會儲存，重新啟動後仍用 `default_mode`。
 
-啟用原生 API 後，兩個 API 共用同一個臨時模式 owner，既不恢復也不持久化模式，啟動時用 `Rule`。已接受的明確啟用（哪怕只是 no-op）都會在後端重置成功後恢復 `Rule`；provider 重新整理或網路重新整理則保留目前模式。如果提交後重置失敗，honk 保留原模式、關閉 admission，並傳回 `CommittedDegraded`。`Global` 模式繫結穩定的節點或群組身分；重新整理把目標移除後，honk 會拒絕新的流量。見[執行時模式](./api.md#連線關閉模式與資料面生命週期)。
+啟用原生 API 後，honk 忽略 `default_mode`，同樣不儲存模式，啟動時用 `Rule`。已接受的明確啟用（哪怕只是 no-op）都會在後端重置成功後恢復 `Rule`；provider 重新整理或網路重新整理則保留目前模式。如果提交後重置失敗，honk 保留原模式、關閉 admission，並傳回 `CommittedDegraded`。`Global` 模式繫結穩定的節點或群組身分；重新整理把目標移除後，honk 會拒絕新的流量。見[執行時模式](./api.md#連線關閉模式與資料面生命週期)。
 
 ### `clash_api.mode_list`
 
-宣告自訂 Clash 模式，與 sing-box `clash_api` 的模式一致。有效清單依序是 `Rule`、`Global`、`Direct`，再按宣告順序排列自訂名稱；`GET /configs` 以 `mode-list` 回傳該清單，`PATCH /configs` 接受其中任一項。清單裡的內建名稱會被略過，因此可以直接照搬 Clash 的 `mode-list`。
+宣告自訂 Clash 模式，與 sing-box `clash_api` 的模式一致。有效清單依序是 `Rule`、`Global`、`Direct`，再按宣告順序排列自訂名稱；原生 API 以 `mode_list` 回傳該清單，並接受其中任一項。清單裡的內建名稱會被略過，因此可以直接照搬 Clash 的 `mode-list`。
 
 省略 `mode_list` 時，自訂模式就是 `default_mode` 和規則中出現的名稱，與 sing-box 相同。設定後，其他名稱會被拒絕，可用來發現拼寫錯誤。
 
@@ -360,14 +265,14 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 }
 ```
 
-- 名稱去掉首尾空白後按 ASCII 不區分大小寫比較；API、快取和日誌使用宣告時的寫法。
+- 名稱去掉首尾空白後按 ASCII 不區分大小寫比較；API 和日誌使用宣告時的寫法。
 - 名稱不能為空，不超過 64 位元組，不含控制字元（`invalid-clash-mode`），忽略大小寫後不能重複（`duplicate-clash-mode`）。最多 61 個自訂名稱，總計 64 個模式（`too-many-clash-modes`）。
 - 自訂模式與 `Rule` 一樣由路由規則決定，直連卸載也與 `Rule` 相同。只有含 [`clash_mode(...)`](./routing.md#clash_mode) 的路由規則和含 [`clash_mode(...)`](./dns.md#條件) 的 DNS request 規則能區分它們。
 - 與 `default_mode` 一樣，修改 `mode_list` 需要重新啟動：改變有效清單的重新載入會被拒絕。
 
 ## sing-box API 服務
 
-類型為 `api` 的 `services` 條目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 用戶端使用。它支援 gRPC、gRPC-Web 和基於 WebSocket 的 gRPC-Web（`grpc-websockets` 子協定），並在 `/dashboard/` 提供面板。它獨立於 `experimental.native_api` 和 `experimental.clash_api`，需要 `v2ray_api` Cargo feature（在使用者態與 Unix eBPF 閘道器中均已與 `clash_api` 解耦）；沒有編譯 `v2ray_api` 時，honk 遇到該條目會拒絕啟動。
+類型為 `api` 的 `services` 條目提供 sing-box 的 gRPC 控制 API，供 [sing-box 面板](https://github.com/SagerNet/sing-box-dashboard)和其他 sing-box 用戶端使用。它支援 gRPC、gRPC-Web 和基於 WebSocket 的 gRPC-Web（`grpc-websockets` 子協定），並在 `/dashboard/` 提供面板。它獨立於 `experimental.native_api`，需要 `sing_api` Cargo feature，發行版本不包含它；沒有編譯 `sing_api` 時，honk 遇到該條目會拒絕啟動。
 
 ```json
 {
@@ -389,7 +294,7 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 | `listen` | `"127.0.0.1"` | 數字形式的監聽位址。 |
 | `listen_port` | 必填 | 監聽連接埠，也可以寫在 `listen` 裡。 |
 | `secret` | `""` | 每次呼叫使用的 Bearer token。非 loopback 位址必須設定，且至少 8 位元組。 |
-| `access_control_allow_origin` | `[]` | 允許使用該 API 的網頁，寫法與 [`clash_api`](#clash_apiaccess_control_allow_origin) 相同。 |
+| `access_control_allow_origin` | `[]` | 允許使用該 API 的網頁 Origin，寫成一個字串或清單。條目中可用一個 `*` 代表任意文字，如 `https://*.panel.example`。 |
 | `access_control_allow_private_network` | `false` | 告訴瀏覽器公網網站可以存取私有位址上的該 API。 |
 | `dashboard` | 關閉 | `true`、一個目錄，或下表的物件。 |
 
@@ -418,9 +323,9 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 
 ### `cache_file.enabled`
 
-`enabled` 決定狀態資料庫儲存哪些執行時快取表。省略時儲存 Selector 選擇和延遲樣本；`true` 還會儲存 Clash 模式和 GLOBAL 選擇，並允許 `store_dns`；`false` 什麼都不存。
+`enabled` 決定狀態資料庫儲存哪些執行時快取表。省略時儲存 Selector 選擇和延遲樣本；`true` 還允許 `store_dns`；`false` 什麼都不存。
 
-升級提示：想儲存 Clash 模式和 GLOBAL 選擇，要把 `enabled` 明確設為 `true`；DNS 應答還要另外開啟 `store_dns: true`。明確寫 `false` 會關掉這些執行時快取儲存，但設定、認證資訊和訂閱各自的儲存不受影響。
+升級提示：想儲存 DNS 應答，要同時設定 `enabled: true` 和 `store_dns: true`。明確寫 `false` 會關掉這些執行時快取儲存，但設定、認證資訊和訂閱各自的儲存不受影響。
 
 ```json
 {
@@ -455,7 +360,7 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 
 ### 持久化的狀態
 
-只要 `enabled` 不是 `false`，honk 就在狀態資料庫裡儲存 TCP 和 UDP 各自的 Selector 選擇，以及每個節點最後一次真實延遲樣本，行為與 mihomo 的 `store-selected` 一致。只有在 `enabled: true` 且原生 API 未啟用時，honk 才恢復並儲存 Clash 模式和 Clash GLOBAL 選擇。原生 API 沒啟用、快取模式也沒恢復時，重新啟動後用 `default_mode`；啟用原生 API 後，啟動始終用 `Rule`。延遲樣本每分鐘批次寫入一次；恢復時丟掉為零的和超過 24 小時的樣本。存活狀態不恢復。
+只要 `enabled` 不是 `false`，honk 就在狀態資料庫裡儲存 TCP 和 UDP 各自的 Selector 選擇，以及每個節點最後一次真實延遲樣本，行為與 mihomo 的 `store-selected` 一致。延遲樣本每分鐘批次寫入一次；恢復時丟掉為零的和超過 24 小時的樣本。存活狀態不恢復。
 
 沒設定 `--store db`，也沒啟用 `native_api.password_auth` 時，資料庫故障依下面的方式處理：
 
@@ -476,9 +381,8 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 | 啟動設定 | 清空的表 |
 | --- | --- |
 | `enabled: false` | Selector、延遲、Clash 狀態與 DNS |
-| 未設定 `enabled` | Clash 狀態與 DNS |
+| 未設定 `enabled` | DNS |
 | `store_dns: false` | DNS |
-| 啟用原生 API 或未啟用 Clash API | Clash 狀態 |
 
 啟動時沒開啟狀態資料庫，honk 就不會動這個檔案。
 
@@ -492,7 +396,7 @@ Chrome 還會詢問公網網站能否存取私有位址或 loopback 位址。把
 
 在有狀態資料庫，且 `enabled` 不是 `false` 時，首次啟動會匯入 `path` 指向的舊 `cache.db`。絕對路徑依原樣使用；相對路徑依序在 `experimental.runtime.data_dir` 下、`/var/share/honk` 下，以及原設定目錄的相對位置找已存在的檔案。
 
-honk 只讀本實例 `cache_id` 字首下的 key，複製設定裡 Selector 群組在各網路上的選擇，以及已設定節點 24 小時內的延遲樣本。Clash 模式和 Clash GLOBAL 選擇只在同時滿足三個條件時複製：`enabled: true`、原生 API 未啟用、`clash_api` 建置裡設定了 `external_controller`。狀態資料庫裡已有的列優先。舊版本依名稱儲存的 Selector 選擇、DNS 應答和 FakeIP 記錄不匯入，所以已持久化的 DNS 應答需要重新查詢。
+honk 只讀本實例 `cache_id` 字首下的 key，複製設定裡 Selector 群組在各網路上的選擇，以及已設定節點 24 小時內的延遲樣本。Clash 模式和 Clash GLOBAL 選擇不會複製。狀態資料庫裡已有的列優先。舊版本依名稱儲存的 Selector 選擇、DNS 應答和 FakeIP 記錄不匯入，所以已持久化的 DNS 應答需要重新查詢。
 
 honk 依檔案和 `cache_id` 在狀態資料庫裡記錄匯入進度；舊版本即使重新建了該檔案，也不會再匯入一次。其他 `cache_id` 仍能從保留下來的檔案裡匯入各自的 key。如果 `cache.db` 是符號連結、不是 honk 使用者所有的一般檔案、能被其他使用者寫入，或者無法當作 `cache.db` 讀取，honk 會保留該檔案並記一條 warning，下次啟動再試。
 
@@ -502,6 +406,6 @@ honk 依檔案和 `cache_id` 在狀態資料庫裡記錄匯入進度；舊版本
 
 ## 相關文件
 
-- [Clash API 參考](./api.md)
+- [API 參考](./api.md)
 - [NFQUEUE 設計](../design/nfqueue.md)
 - [全域設定參考](./global.md)

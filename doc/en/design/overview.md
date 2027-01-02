@@ -2,7 +2,7 @@
 
 `honk-box` is a transparent-proxy platform: a Linux/Android eBPF gateway datapath, a Windows userspace TUN datapath, and a standalone userspace server mode, in one binary. It is experimental alpha, licensed `GPL-3.0-only`, and developed in `atpd-project/honk-box`. This page describes its architecture and runtime invariants; the datapath sections below describe the Linux eBPF gateway path unless stated otherwise.
 
-The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON and native `sing-box` JSON); the legacy `.dae` DSL parser has been removed. Outbound handlers, groups, and the Clash API follow sing-box designs. `honk` is an independent implementation and has diverged substantially from both.
+The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON and native `sing-box` JSON); the legacy `.dae` DSL parser has been removed. Outbound handlers and groups follow sing-box designs. `honk` is an independent implementation and has diverged substantially from both.
 
 ## Goals and non-goals
 
@@ -10,7 +10,7 @@ The TC datapath derives from dae. Configuration is JSON (canonical `honk` JSON a
 
 - Intercept Linux/Android LAN-forwarded and host-originated traffic with an eBPF transparent-proxy datapath, and Windows traffic through a Windows userspace TUN datapath.
 - Use JSON configuration (canonical `honk` JSON and native `sing-box` JSON) as the only documented configuration format.
-- Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, and Clash-compatible and native control APIs.
+- Provide multi-protocol outbounds and inbounds, Selector/URLTest/LoadBalance/Fallback/Score groups, health checks, and a native control API.
 - Ship one `honk-box` binary (gateway, userspace server, endpoint, and management CLI) rather than a separate GraphQL service.
 
 ### Non-goals
@@ -38,7 +38,7 @@ The root workspace contains 15 crates. `honk-ebpf` is a separate Cargo project b
 | `honk-nfqueue` | member | Raw `NETLINK_NETFILTER` queue `320`, verdict ownership, and the owned nftables transaction. |
 | `honk-tailscale` | member | Pure-Rust zero-TUN Tailscale/Headscale client (`ts2021` Noise/H2 control, DERP, STUN/Disco, `gotatun` WireGuard, and sharded `stack_go` TCP+BBR/UDP netstack). |
 | `honk-outbound` | member | Protocol handlers, per-node runtimes, outbound groups, health state, URLTest probing, and the always-compiled Score scorer. |
-| `honk-core` | member | Engine library (no standalone binary): eBPF/NFQUEUE runtime, control plane, DNS, Tailscale supervisor, routing, relay, and Clash/native APIs. |
+| `honk-core` | member | Engine library (no standalone binary): eBPF/NFQUEUE runtime, control plane, DNS, Tailscale supervisor, routing, relay, and API support. |
 | `honk-ebpf` | excluded | TC, `sk_lookup`, and cgroup eBPF programs; built separately and embedded when real eBPF is enabled. |
 
 ```mermaid
@@ -112,7 +112,7 @@ flowchart TB
 - Ordinary groups publish the OR of their eligible leaf states. Groups with exit routes, and UDP groups with capable configured chains, publish the availability of a path allowed by the current policy. A selected `block` keeps the slot open for userspace rejection. See [outbound liveness](datapath.md#outbound-liveness).
 - Score isolation and reasons: health filtering and business-target family stay independent. First-choice utility stays heuristic. Healthy promotion compares every eligible challenger with a fixed incumbent, using shared target/time evidence rather than unrelated aggregate/setup averages. The evaluation set is bounded and sized by demand. Optional trials share a retained group/network/family budget funded by original business starts, never by elapsed time. Trials do not become committed incumbents. Real-flow streaks retain backoff and three-failure exclusion. Exact and aggregate evidence use separate 4,096-entry LRUs. Comparison storage is capped at 512 cells and 1 MiB of logical allocation, not process RSS. Overlapping counts are not added. Reload preserves admitted business outcomes while revoking recent usability and probe baselines. Public summaries and counters stay scope-limited and never expose raw scorer target keys; see [group design](./groups.md#score-scoring-and-lifecycle).
 - Demand-driven Score feedback: setup/response and bounded directional progress publish before terminal settlement, without extra Beta completions. Traffic, configured health, and warm-up sources have separate roles. An arbitrary manual delay measurement never becomes business reliability or a configured baseline. Score TCP setup can recover once through a different permitted leaf under the original deadline, without new final edges, Selector escape, or payload replay.
-- Conditional verification surface: Score proxy objects publish aggregate provisional/usable state, fresh pairwise challenger response relations, and evidence questions and wait reasons with the same readonly selected member. There is no group-wide comparison claim. `/stats` adds fixed group/network verification and budget/cost fields, plus a nested-deduplicated root business count. Observed trial failures are not causal extra failures. Neither surface exports raw target keys or a probability of optimality. See [API verification](../reference/api.md#score-verification).
+- Conditional verification: a Score group tracks provisional and usable state, fresh pairwise challenger response relations, and evidence questions and wait reasons for its selected member. There is no group-wide comparison claim. Observed trial failures are not causal extra failures. No raw target keys or probability of optimality leave the scorer.
 - Internal and special traffic: honk's link-internal ranges `169.254.0.0/16` and `fd00:686f:6e6b::/64` are never proxied. L2 broadcast/multicast, IPv4 broadcast/multicast/unspecified destinations, and IPv6 multicast pass through before routing or conntrack.
 - Explicit local routing: users [configure gateway management access](../reference/routing.md#explicit-local-rules) explicitly; no generated interface rules provide it. WAN egress still bypasses destinations matching `PARAM.local_ip`. This is not a general management-access guarantee. `PARAM.local_ip` is a startup snapshot. It selects the first resolved, existing LAN entry with a bindable canonical root, skipping refused roots. If there is none, it falls back to WAN. It then takes that root's first IPv4 address. Canonicalization follows the interface planner: bond/bridge members use their canonical master, while `vrf`/`openvswitch` members stay themselves. If no root is selectable, or the selected root has no IPv4 address, the value is 0 and that bypass stays off. Later interface or address changes do not update the snapshot. A WAN address chosen while the LAN is absent also stays for the process lifetime. Interface observation still serves topology/ECS/health, and the existing non-DNS TCP pure-SYN local-probe skip remains.
 
@@ -120,12 +120,11 @@ flowchart TB
 
 `honk-box` is an adaptive binary: client and server roles are always compiled and selected by config (`inbounds[]` / `outbounds[]`).
 
-The table lists the 13 user-facing Cargo features of `honk-box` (temporary `core = ["ebpf"]` was removed in 4e; use `--features ebpf`). `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. `native_api` is always compiled in `honk-box` and `honk-core` (its HTTP/1.1 listener stays off until configured via `experimental.native_api.enabled`). Bare builds still carry `honk-ebpf-common`/`aya` and `quinn`/`h3`/`h3-quinn` transitively as shared types/primitives and tests. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error. `jemalloc` is Unix-only; explicitly enabling it on Windows/non-Unix produces a compile-time error.
+The table lists the 12 user-facing Cargo features of `honk-box` (temporary `core = ["ebpf"]` was removed in 4e; use `--features ebpf`). `honk-box` uses opt-in defaults (`default = []`, aligned with sing-box): a bare `cargo build` compiles the adaptive light-protocol client+server with zero optional heavy capabilities and zero `jemalloc`. `native_api` is always compiled in `honk-box` and `honk-core` (its HTTP/1.1 listener stays off until configured via `experimental.native_api.enabled`). Bare builds still carry `honk-ebpf-common`/`aya` and `quinn`/`h3`/`h3-quinn` transitively as shared types/primitives and tests. The `ebpf` feature is Linux/Android only; explicitly enabling it on macOS or Windows produces a compile-time error. `jemalloc` is Unix-only; explicitly enabling it on Windows/non-Unix produces a compile-time error.
 
 | Feature | Default | Effect |
 | --- | --- | --- |
 | `acme` | no | Enables ACME certificate issuance and renewal services. When disabled, enabling ACME fails closed with `"acme is not included in this build, rebuild with --features acme"`. |
-| `clash_api` | no | Pulls in optional `axum` and `tower-http` for the Clash-compatible REST/WebSocket service. When disabled, any non-default field under `experimental.clash_api` other than `default_mode` and `mode_list` fails closed with `"clash_api is not included in this build: ..."`. |
 | `cloudflared` | no | Enables Cloudflare Tunnel (`cloudflared`) integration. |
 | `ebpf` | no | Linux/Android only (compile-time error on macOS/Windows). Pulls in `aya`, `aya-obj`, `aya-log`, and optional `honk-nfqueue`. `build.rs` embeds the static `honk-ebpf` object, and userspace compiles policy extensions at runtime. Requires Linux kernel 6.12+ at runtime. |
 | `grpc` | no | Gates both outbound and inbound gRPC stream transport support (no lite fallback; shipped recipes explicitly include `grpc`). |
@@ -134,8 +133,8 @@ The table lists the 13 user-facing Cargo features of `honk-box` (temporary `core
 | `naive_outbound` | no | Gates only the NaiveProxy outbound client; naive inbound is always compiled. |
 | `quic` | no | Gates Hysteria2/TUIC inbound+outbound, DoQ/DoH3 DNS transports, and TrustTunnel/XHTTP H3 inbounds. (`quinn`/`h3`/`h3-quinn` remain in crate dependencies because shared QUIC primitives/tests are compiled unconditionally.) |
 | `reality` | no | Gates REALITY TLS transport/inbound/outbound (cfg-only; BoringSSL uTLS fingerprints remain always available independently of `reality`). |
+| `sing_api` | no | Adds the sing-box gRPC control API and dashboard (`services[type="api"]`). Without it, such an entry fails closed with `"services[type="api"] is not included in this build, rebuild with --features sing_api"`. |
 | `tailscale` | no | Enables `honk-outbound/tailscale` and links `honk-tailscale` for pure-Rust zero-TUN Tailscale/Headscale outbounds, MagicDNS, `exit_node`, and inbound forwarding; see [Tailscale design](./tailscale.md). |
-| `v2ray_api` | no | Enables the V2Ray stats gRPC API (`services[type="api"]`); decoupled from `clash_api` in both userspace and Unix eBPF gateway. |
 | `wireguard` | no | Gates WireGuard outbound/endpoint and MASQUE outbound/endpoint (shares the `honk-tailscale` netstack/Noise engine; MASQUE errors clarify this requirement). |
 
 Explicit per-platform shipped recipe feature sets (no silent slimming; `native_api` is always compiled):
@@ -162,7 +161,8 @@ Deleted and changed Cargo features:
 | `server_inbounds`, `server`, `userspace`, `rprx`, `dns_syslog` | deleted | Always on; remove from `--features`. |
 | `native_api_ebpf` | deleted | Use `--features ebpf`. |
 | `with_*` prefix | dropped | Use the unprefixed feature name (no aliases). |
-| `v2ray_api` | changed | Decoupled from `clash_api` in both userspace and Unix eBPF gateway. |
+| `clash_api` | deleted | The Clash API is gone; use the native API. |
+| `v2ray_api` | renamed | Use `--features sing_api`. |
 | `naive_outbound` | changed | Gates only the outbound client; naive inbound is always on. |
 
 `mock-ebpf` is not a Cargo feature. A build without `ebpf` uses `MockEbpfBackend`, and `--mock-ebpf` selects the unprivileged development path explicitly. A configuration without an `ebpf` inbound uses it too, without TPROXY listeners. If `global.nfqueue_enable = true` is requested, startup logs a warning and disables NFQUEUE staging for that process. The config file is unchanged.
@@ -172,7 +172,7 @@ When embedding eBPF, `build.rs` rebuilds with the kernel crate's pinned compiler
 ## Authorship disclosure
 
 - The eBPF datapath (`honk-ebpf`, `honk-ebpf-common`, and the attach/map path in `honk-core`) is the project maintainer's primary human design, implementation-review, and verification focus.
-- Most remaining userspace subsystems (configuration parsers, outbound handlers, groups and health checks, userspace DNS, Clash API, and much of the control-plane glue) were largely authored with AI assistance. The maintainer performed partial code review rather than line-by-line ownership.
+- Most remaining userspace subsystems (configuration parsers, outbound handlers, groups and health checks, userspace DNS, and much of the control-plane glue) were largely authored with AI assistance. The maintainer performed partial code review rather than line-by-line ownership.
 
 ## Related docs
 

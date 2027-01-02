@@ -379,7 +379,7 @@ OpenWrt 上則改為在 LAN 區域開啟 IP 動態偽裝。以上 iptables 規�
 
 ### 網頁介面與 API
 
-把下面任一組設定加入設定檔，然後重新啟動 honk。這些範例只監聽本機位址；其他欄位和反向代理要求見 [experimental 參考](reference/experimental.md)。
+把下面的設定區塊加入設定檔，然後重新啟動 honk。該範例只監聽本機位址；其他欄位和反向代理要求見 [experimental 參考](reference/experimental.md)。
 
 原生 API（`/api/v1/*` 與 MCP）可供外部面板或自動化用戶端連線。`native_api` 在 `honk-box` 與 `honk-core` 中一律編譯（listener 預設關閉，需在設定中啟用）：
 
@@ -400,24 +400,6 @@ OpenWrt 上則改為在 LAN 區域開啟 IP 動態偽裝。以上 iptables 規�
 - `password_auth` 啟用密碼登入（透過 `POST /api/v1/auth/setup` 建立管理員帳號；帳號儲存在 `data_dir` 下的 `state/honk.db` 裡，不在設定檔中）。
 - `config_write` 允許通過驗證的使用者寫入設定並 reload。含 listener 憑證的原始檔仍然唯讀。
 - zashboard v3.30.0 以上版本選擇後端類型 `dae` 即可連線。honk 不代管該頁面，需要把頁面來源寫入 [`allow_origins`](reference/experimental.md#native_apiallow_origins)。
-
-Clash 面板要透過 Clash API 存取。發行版本不包含它，並會拒絕下面的設定；請在上文的建置命令中加上 `clash_api` feature 自行建置，並把 secret 換成一個夠長的隨機字串：
-
-```json
-{
-  "experimental": {
-    "clash_api": {
-      "external_controller": "127.0.0.1:9090",
-      "external_ui": "zashboard",
-      "secret": "<a long random string>"
-    }
-  }
-}
-```
-
-`external_controller` 啟用 Clash listener，`external_ui` 指定面板目錄。首次啟動時如果目錄不存在或是空的，honk 會下載 zashboard。開啟 `http://127.0.0.1:9090/ui/`，在面板裡填入設定的 `secret` 連線 API。API 用它驗證，靜態介面檔案不需要驗證就能存取。
-
-建置包含 `clash_api` 時，兩者可以一起執行（`native_api` 一律編譯）。把 `native_api` 和 `clash_api` 並排寫在同一個 `experimental` 小節裡，各自使用不同的監聽連接埠。
 
 ### 網域和 IP 清單的規則集
 
@@ -657,7 +639,7 @@ sudo /usr/local/bin/honk-box reload
 
 取消開機啟動不會停止正在執行的服務。要讓 honk 在重新啟動後保持停止，要同時執行停止和取消開機啟動。
 
-介面、TPROXY、`data_dir`、NFQUEUE 開關、DNS 繫結、Clash API listener/secret、快取等程式層級設定變更時，需要重新啟動。執行期間出現或消失的介面不用 reload，介面觀察器會自動繫結和釋放它們。
+介面、TPROXY、`data_dir`、NFQUEUE 開關、DNS 繫結、原生 API 設定、快取等程式層級設定變更時，需要重新啟動。執行期間出現或消失的介面不用 reload，介面觀察器會自動繫結和釋放它們。
 
 正常停止：
 

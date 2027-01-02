@@ -1848,7 +1848,6 @@ dependencies = [
  "base64 0.23.1",
  "boring",
  "clap",
- "honk-adapter",
  "honk-config",
  "honk-core",
  "honk-ebpf-common",

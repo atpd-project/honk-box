@@ -16,7 +16,7 @@ English / [简体中文](README.zh.md)
 
 > **Early alpha, not recommended for production.** Expect breaking changes, incomplete features, and limited real-world validation.
 
-`honk-box` (internal Rust crates `honk-*`) combines dae-inspired TC eBPF transparent proxying on Linux/Android, a high-performance userspace TUN/netstack (`honk-tun` + `honk-netstack`) on Linux and Windows, and `sing-box`-aligned JSON configuration, outbound groups, and Clash/Native APIs. It is an independent implementation, not a port of either project.
+`honk-box` (internal Rust crates `honk-*`) combines dae-inspired TC eBPF transparent proxying on Linux/Android, a high-performance userspace TUN/netstack (`honk-tun` + `honk-netstack`) on Linux and Windows, and `sing-box`-aligned JSON configuration, outbound groups, and a native API. It is an independent implementation, not a port of either project.
 
 ## Capabilities
 
@@ -24,7 +24,7 @@ English / [简体中文](README.zh.md)
 - Outbounds include SOCKS5, Shadowsocks/2022, Trojan, AnyTLS, Hysteria2, TUIC, VMess, VLESS, `direct`, and `block`, plus pure-Rust zero-TUN [Tailscale / Headscale](doc/en/reference/tailscale.md) clients (`exit_node`, `advertise_exit_node`, `advertise_routes`, `detour`, and MagicDNS `tailscale://<name>`). Trojan, VMess, and VLESS support H2 XHTTP (`packet-up`, `stream-up`, `stream-one`). VMess carries UDP when UoT v2 is explicitly enabled on a compatible peer. [Proxy chains](doc/en/reference/nodes.md#proxy-chains) (`front -> land`) carry TCP through two to four supported proxies. For UDP, every hop must qualify for tunneled TCP, including the entry, and the exit must be an eligible Trojan, VMess UoT v2, or native-UDP VLESS node. See [protocol limits](doc/en/reference/nodes.md).
 - Groups: Selector (the default), URLTest, LoadBalance, Fallback, and Score. Score uses business observations and bounded validation; see [group policies](doc/en/reference/groups.md#score-policy). A group [`exit`](doc/en/reference/groups.md#exit) appends a fixed exit to the selected path. Multi-hop UDP follows the same hop requirements as a chain.
 - DNS: UDP, TCP, DoT, DoH, DoQ, and DoH3 upstreams, optionally through a node or group, with routing and caching.
-- Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a Clash-compatible REST/WebSocket API, and the `honk-box` management CLI (`run`, `check`, `format`, `merge`, `schema`, `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`).
+- Configuration and control: canonical `honk` JSON & `sing-box` JSON configs, subscriptions, reload, a native HTTP API, and the `honk-box` management CLI (`run`, `check`, `format`, `merge`, `schema`, `rule-set`, `generate`, `geoip`, `geosite`, `api`, `tools`).
 
 There is no FakeIP DNS server, no full mihomo parity and no macOS datapath or release build. Windows uses a userspace TUN datapath, not eBPF.
 
@@ -47,11 +47,11 @@ Follow the [startup guide](doc/en/how-to-start.md) for kernel checks, installati
 
 ## Web interface
 
-Dashboards and automation clients connect to `experimental.native_api` (`/api/v1/*`) and MCP (`/mcp`). [zashboard](https://github.com/Zephyruso/zashboard) v3.30.0 or later connects to it with the backend type `dae`. The releases no longer include the Clash API, and refuse a configuration that sets `experimental.clash_api`; a source build with `--features clash_api` still has it. The [experimental settings](doc/en/reference/experimental.md) list every field of both APIs.
+Dashboards and automation clients connect to `experimental.native_api` (`/api/v1/*`) and MCP (`/mcp`). [zashboard](https://github.com/Zephyruso/zashboard) v3.30.0 or later connects to it with the backend type `dae`. honk has no Clash API, and refuses a configuration that sets `experimental.clash_api`, other than `default_mode` and `mode_list`. The [experimental settings](doc/en/reference/experimental.md) list every field.
 
 ## Documentation
 
-The [documentation index](doc/README.md) links configuration guides, native and Clash API references, subsystem designs, and operations guides in English, Simplified Chinese, and Traditional Chinese (Taiwan).
+The [documentation index](doc/README.md) links configuration guides, the native API reference, subsystem designs, and operations guides in English, Simplified Chinese, and Traditional Chinese (Taiwan).
 
 ## Versions and compatibility
 
@@ -62,7 +62,7 @@ The [documentation index](doc/README.md) links configuration guides, native and 
 
 ## Development
 
-The workspace contains 24 core crates (`honk-adapter`, `honk-config`, `honk-ebpf-common`, `honk-netstack`, `honk-tun`, `honk-nfqueue`, `honk-transport`, `honk-outbound`, `honk-group`, `honk-inbound`, `honk-endpoint`, `honk-platform`, `honk-router`, `honk-dns`, `honk-ebpf-runtime`, `honk-provider`, `honk-tailscale`, `honk-service`, `honk-core`, `honk-sing-api`, `honk-clash-api`, `honk-native-api`, `honk-mcp`, and `honk-box`) plus the protocol crates under `crates/protocol/*`; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
+The workspace contains 23 core crates (`honk-adapter`, `honk-config`, `honk-ebpf-common`, `honk-netstack`, `honk-tun`, `honk-nfqueue`, `honk-transport`, `honk-outbound`, `honk-group`, `honk-inbound`, `honk-endpoint`, `honk-platform`, `honk-router`, `honk-dns`, `honk-ebpf-runtime`, `honk-provider`, `honk-tailscale`, `honk-service`, `honk-core`, `honk-sing-api`, `honk-native-api`, `honk-mcp`, and `honk-box`) plus the protocol crates under `crates/protocol/*`; `crates/honk-ebpf` builds separately. See the [Justfile](Justfile) and [contribution policy](CONTRIBUTING.md).
 
 Use [mock mode](doc/en/how-to-start.md#unprivileged-development) for unprivileged userspace development. `--mock-ebpf` does not intercept traffic or test the datapath.
 
@@ -75,7 +75,7 @@ For vulnerabilities, follow [SECURITY.md](.github/SECURITY.md).
 ## Acknowledgments
 
 - [dae](https://github.com/daeuniverse/dae) / daed-rs: eBPF transparent proxy lineage
-- [sing-box](https://github.com/SagerNet/sing-box): outbound group and Clash API patterns
+- [sing-box](https://github.com/SagerNet/sing-box): outbound group and API patterns
 - [daeuniverse/outbound](https://github.com/daeuniverse/outbound): protocol reference
 - [meow-rs](https://github.com/meow-rs/meow-rs) (MIT): Snell codecs and simple-obfs client ported into `honk-outbound/src/proxy/snell/` (see [Third-party notices](#third-party-notices))
 - [aya-rs](https://github.com/aya-rs/aya): Rust eBPF

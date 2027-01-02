@@ -164,7 +164,7 @@ impl ModeState {
         }
     }
 
-    /// The effective mode list (`mode-list` in the Clash API).
+    /// The effective mode list (`mode_list` in the native API).
     pub fn modes(&self) -> &[String] {
         &self.modes
     }

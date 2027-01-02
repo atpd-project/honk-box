@@ -63,7 +63,7 @@ hosts、快取、請求和回應策略，以及投影。
     - `cache/` — [應答快取與持久化](#快取與持久化)。
     - `upstream_pool/`、`transport/` — [上游 session 與 driver](#上游-transport)；`transport/retry.rs` 負責重試判定，`transport/lifecycle.rs` 負責 session 退役，`transport/udp_pool/error_queue.rs` 負責 Linux 錯誤引用封包接收。
     - `projection/` — 由 generation 持有的路由投影與網域事實協調（[路由投影](#路由投影)）。
-    - `service.rs`、`resolver.rs` — 供透明 DNS、`dns.bind`、Clash API 與應用查詢存取目前的 provider。
+    - `service.rs`、`resolver.rs` — 供透明 DNS、`dns.bind`、控制 API 與應用查詢存取目前的 provider。
 
 ## 入口路徑
 
@@ -72,7 +72,7 @@ hosts、快取、請求和回應策略，以及投影。
 | 透明攔截的 53 埠，無終態使用者 `must` 結果 | 按[流量規則所有權](../reference/routing.md#出站目標與-must)admission 的有效查詢進入 `DnsController`。 | 控制器接管的透明 UDP 使用繫結到原始目的位址的 anyfrom socket；TCP 在被攔截的 stream 上應答。請求動作 `asis` 撥該原始目的位址並保留 TCP/UDP，包括 UDP `TC` 後回退 TCP。 |
 | 獨立 `dns.bind` | 所選 TCP/UDP socket 是 host network namespace 中一般且未標上 mark 的 socket。它們沒有攔截所得的目的位址。 | TCP 在 accept 得到的 socket 上應答。UDP 使用 packet info，使通配 bind 從查詢實際命中的本機位址與網路卡應答。 |
 
-`DnsRequestMeta { source_ip, original_dst }` 用一個不可變值同時承載邏輯用戶端來源與攔截所得目的位址。透明 adapter 和獨立 adapter 都從 socket peer 設定 `source_ip`；只有透明攔截設定 `original_dst`。IPv4-mapped IPv6 peer 會規範化為 IPv4。代表已通過 admission 的 TCP/UDP 流執行的查詢使用該流的用戶端位址，且沒有攔截所得的 DNS 目的位址。內部、bootstrap、prefetch 與 Clash API 查詢兩者都為空。
+`DnsRequestMeta { source_ip, original_dst }` 用一個不可變值同時承載邏輯用戶端來源與攔截所得目的位址。透明 adapter 和獨立 adapter 都從 socket peer 設定 `source_ip`；只有透明攔截設定 `original_dst`。IPv4-mapped IPv6 peer 會規範化為 IPv4。代表已通過 admission 的 TCP/UDP 流執行的查詢使用該流的用戶端位址，且沒有攔截所得的 DNS 目的位址。內部、bootstrap、prefetch 與 API 查詢兩者都為空。
 
 `asis` 仍然透過 honk 新建的 socket 查詢原始目的解析器，不保留用戶端的網路來源位址。只有原生 `direct(must)` 繞過使用者態重送；是否仍發生 SNAT/MASQUERADE 取決於其他防火牆和網路設定。原生直連或原始群組轉送繞過的 DNS 應答不會補充 honk 的網域路由事實；anyfrom 負責用戶端側回覆來源位址，不是上游來源位址偽裝。私有 DNS 繞過遷移見[路由參考](../reference/routing.md#顯式本地路由)。
 
@@ -149,7 +149,7 @@ DNS 自己的 socket 用一份獨立扣減的行程級描述符分割區，活�
 
 必要的 admission 阻塞時，按 generation 註冊的弱 owner 透過保留的 close/join 路徑，回收沒有被借用的快取 UDP socket 以及空閒的 TCP/TLS/H2/QUIC 資源。完成和取消在釋放借用後會重新檢查壓力，其他等待中的上游不必依賴維護定時器；已經開始交換的不會被淘汰。Socket admission 失敗時，重試和 resolver hook 裡保留型別化的 `Capacity`，可能渲染成 `SERVFAIL`，這不同於 singleflight 的 `REFUSED`。入口飽和時，獨立 listener 仍傳回拒絕，透明 UDP 仍丟棄，行為和原來一樣。
 
-Clash [`/stats.dns`](../reference/api.md#dns-欄位) 暴露行程生命週期內實體 admission 的拒絕和逾時計數、邏輯代理 admission 的逾時計數，以及因為壓力而選中退役的資源數。這些計數不表示已經釋放的描述符，也不按 singleflight follower 重複統計失敗；原生 DNS 診斷和歷史仍只提供原有的結果檢視。
+honk 的內部 DNS 統計（沒有 API 回報它們）記錄行程生命週期內實體 admission 的拒絕和逾時計數、邏輯代理 admission 的逾時計數，以及因為壓力而選中退役的資源數。這些計數不表示已經釋放的描述符，也不按 singleflight follower 重複統計失敗；原生 DNS 診斷和歷史仍只提供原有的結果檢視。
 
 初始化與 flight fan-out 使用 `SharedError`。這個 Arc-backed error 給 builder 和
 waiter 複製的是原始 causal chain，不是從 display 文字重建的。已完成的 failure 不

@@ -25,7 +25,7 @@ Windows, and every build without the `ebpf` feature on Unix, serves the same end
 - **Read-only:** `get_status`, `get_config`, `validate_config`, `trace_route`, `list_rules`, `list_rule_sets`, `list_dns_rules`, `list_dns_cache`, `query_dns`, `list_groups`, `get_group`, `list_nodes`, `get_node`, `list_providers`, `list_connections`, `get_memory`, `get_outbounds`, `get_tailscale_status`, `get_datapath_diagnostics` and `run_diagnostics`.
 - **Mutating:** `set_mode`, `select_group_node`, `probe_delay` (kind `http`), `close_connection`, `close_all_connections`, `flush_dns_cache`, `reload_config`, `refresh_provider`, `update_config_source` and `patch_config_source`.
 
-With the MCP `secret` alone, the two configuration tools cannot change the `native_api`, `clash_api` or `services` settings, and refuse every edit while the file holds the secret of `native_api`, `clash_api` or a `services` entry of type `api`; use the Native API secret for that.
+With the MCP `secret` alone, the two configuration tools cannot change the `native_api`, `clash_api` or `services` settings, and refuse every edit while the file holds the secret of `native_api` or a `services` entry of type `api`; use the Native API secret for that.
 
 The other tools are not listed, and a call to one is an error. `run_diagnostics` passes the datapath check when the TUN and every configured inbound run; it does not expect eBPF. The [userspace routes](./api.md#userspace-engine) describe the results.
 
@@ -123,4 +123,4 @@ MCP results show a pending Tailscale login URL as `<redacted>`. Anonymous caller
 - **Resources (`resources/list`, `resources/read`)**: `honk://runtime`, `honk://config`, `honk://groups`, `honk://rules`, `honk://rule-sets`, `honk://dns/rules` (all return `application/json`).
 - **Prompts (`prompts/list`, `prompts/get`)**: `diagnose_connectivity`, `explain_domain_routing`, `review_config_health`.
 
-See also [Native API & Clash API reference](./api.md) and [CLI reference](./cli.md).
+See also [Native API reference](./api.md) and [CLI reference](./cli.md).

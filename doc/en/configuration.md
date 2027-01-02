@@ -13,7 +13,7 @@ honk-box configuration is JSON: canonical `honk` JSON and native `sing-box` JSON
 | `route` | Ordered traffic rules (`route.rules`) and the fallback outbound (`route.final`). | [Routing reference](./reference/routing.md) |
 | `dns` | DNS servers, request/response rules, and cache behavior. | [DNS reference](./reference/dns.md) |
 | `endpoints` | WireGuard / MASQUE / Tailscale L3 endpoints. | [Tailscale reference](./reference/tailscale.md) |
-| `experimental` | Runtime tuning (`runtime`), Native API, Clash API, and persistent cache settings. | [Experimental reference](./reference/experimental.md) |
+| `experimental` | Runtime tuning (`runtime`), Native API, Clash modes, and persistent cache settings. | [Experimental reference](./reference/experimental.md) |
 | CLI | Select a config, backend, object file, or local command. | [CLI reference](./reference/cli.md) |
 
 Use `direct` and `block` as built-in outbounds in groups and routing rules; do not redeclare them as proxy nodes.
@@ -226,7 +226,7 @@ Declare upstreams in `dns.servers` with a `type` (`udp`, `tcp`, `tls`, `https`, 
 }
 ```
 
-`sip(...)` is request-only and matches the logical DNS client IP against host addresses or CIDRs. Transparent port-53 and `dns.bind` queries use their socket peer. DNS lookups made for an admitted TCP/UDP flow use that flow's client address. Internal, bootstrap, prefetch, and Clash API queries have no client source, so neither `sip(...)` nor `!sip(...)` matches and routing falls through. A source-aware flow lookup still lacks an intercepted DNS-server destination, so selecting `asis` fails closed.
+`sip(...)` is request-only and matches the logical DNS client IP against host addresses or CIDRs. Transparent port-53 and `dns.bind` queries use their socket peer. DNS lookups made for an admitted TCP/UDP flow use that flow's client address. Internal, bootstrap, prefetch, and API queries have no client source, so neither `sip(...)` nor `!sip(...)` matches and routing falls through. A source-aware flow lookup still lacks an intercepted DNS-server destination, so selecting `asis` fails closed.
 
 Leave `bind` empty to disable only standalone listening, not transparent port-53 interception. Transparent port-53 interception still follows [traffic-rule ownership](./reference/routing.md#outbound-targets-and-must). Standalone forms require an explicit port: bare numeric `IP:port` (UDP), `udp://host:port`, `tcp://host:port`, or `tcp+udp://host:port`; an empty host binds wildcard addresses. Bind loopback unless a host firewall protects LAN exposure. Omit `ipversion_prefer` for `both`, or set `4`/`6` to prefer that family for both DNS results and bootstrap-resolved upstream dials; a failed preferred-family dial falls back to the other family.
 
@@ -246,7 +246,7 @@ Declare each source as a `providers` entry with `tag`, `type: "remote"`, and `ur
 
 See the [subscription reference](./reference/subscription.md).
 
-## Enabling the Clash API, cache file, and held-first-packet UDP
+## Enabling the native API, cache file, and held-first-packet UDP
 
 **Native API.** `native_api` is always compiled in `honk-box` and `honk-core` (the former `native_api` Cargo feature has been removed). The listener requires `experimental.native_api.enabled: true` and one of a bearer `secret`, `password_auth: true`, or `allow_anonymous_loopback: true` on a loopback `listen`. honk sets no minimum `secret` length, so use a long random value. The default address is `127.0.0.1:9080`; explicitly anonymous loopback is for local development only. All effective native fields require a restart. Traffic and memory histories default on and retain at most 600 points over 600 seconds. See [native settings](./reference/experimental.md#native_api) and the [API contract](./reference/api.md#native-api).
 
@@ -254,9 +254,7 @@ For a captured JSON startup, source metadata, offline validation, and real reloa
 
 With `--store db`, honk runs the active db revision; at startup it imports the `-c` file only when the db is empty. See [configuration db](./reference/api.md#configuration-db---store-db).
 
-**Clash API.** The releases do not include it; see [`clash_api`](./reference/experimental.md#clash_api). In a build with `--features clash_api`, a non-empty `experimental.clash_api.external_controller` enables the server. Keep it on loopback unless a firewall and non-empty `secret` protect it; honk refuses to start with an empty secret on any other address. A relative `external_ui` prefers an existing directory below `data_dir`, then `/var/share/honk`, then the working directory; if none exists, the dashboard is downloaded under `data_dir`. `assets.ui.url` selects the ZIP source, while `assets.ui.route` selects the download route, defaulting to `assets.route`. Without a configured URL or route, the built-in URL and normal traffic routing apply. `HONK_UI_DOWNLOAD_URL` overrides the ZIP URL.
-
-**Cache file.** By default, Selector choices and delay samples persist in `<data_dir>/state/honk.db`. Setting `experimental.cache_file.enabled: true` also persists the Clash mode and GLOBAL selection when the native API is disabled; an enabled native API keeps them transient. With `store_dns: true`, it persists eligible DNS answers too. `enabled: false` persists none of them. `path`, `cache_id` and `store_fakeip` no longer have an effect; the first start imports and removes a legacy `cache.db` ([upgrade notes](./reference/experimental.md#upgrading-from-cachedb)).
+**Cache file.** By default, Selector choices and delay samples persist in `<data_dir>/state/honk.db`. Setting `experimental.cache_file.enabled: true` with `store_dns: true` also persists eligible DNS answers. The Clash mode is not persisted. `enabled: false` persists none of them. `path`, `cache_id` and `store_fakeip` no longer have an effect; the first start imports and removes a legacy `cache.db` ([upgrade notes](./reference/experimental.md#upgrading-from-cachedb)).
 
 **Held-first-packet UDP.** The ebpf inbound's `nfqueue_enable` defaults to `true`, which stages ambiguous LAN-forwarded UDP through NFQUEUE. Set it to `false` to disable that staging. Changing the setting requires a restart. If startup uses mock eBPF, lacks the `ebpf` feature, or fails the fixed-queue preflight, honk logs a warning and disables NFQUEUE for that process without rewriting the config file. After the real-instance lock is acquired, startup binds queue `320` and reclaims the stale owned nftables table before publishing `inet honk_nfqueue` / `udp_decision`. A firewall manager must not mutate those reserved objects while honk runs.
 
@@ -264,7 +262,7 @@ See the [global reference](./reference/global.md), [experimental reference](./re
 
 ## Warm-up and dial budget
 
-These mechanisms are independent and bounded by configured groups or explicit budgets rather than raw subscription size. On-demand Clash delay tests are separate: cold session/QUIC nodes use a throwaway warm transport for measurement and close it afterward.
+These mechanisms are independent and bounded by configured groups or explicit budgets rather than raw subscription size. On-demand delay tests are separate: cold session/QUIC nodes use a throwaway warm transport for measurement and close it afterward.
 
 | Mechanism | Key | Default | Behavior |
 | --- | --- | --- | --- |
@@ -273,7 +271,7 @@ These mechanisms are independent and bounded by configured groups or explicit bu
 | UDP warm set | `udp_warm_node_count` | `0` | Takes the top `min(N,3)` UDP leaves per group and IP family, runs at most 4 attempts concurrently, and caps retained nodes at `4×N`. UDP and Selector ownership are independent. |
 | Concurrent dial cap | `max_concurrent_dials` | `64` | Bounds physical proxy connects and handshakes per generation. Ready-pool hits, logical streams on warm transports, `direct`, and `block` are exempt; overlapping reload generations also share the startup descriptor gate. |
 
-Periodic HTTP health checks use the same throwaway warm-path timing as Clash delay tests. Cold reusable transports warm outside the timer and close afterward. The reported latency is the second request on the warmed connection: one round trip, with dial and TLS excluded. Only a successful post-warm target exchange reports health and supplies selection RTT; setup and exchange failures update liveness/cooldown without a latency sample or ranking strike. Scans never retain one idle tunnel per node.
+Periodic HTTP health checks use the same throwaway warm-path timing as on-demand delay tests. Cold reusable transports warm outside the timer and close afterward. The reported latency is the second request on the warmed connection: one round trip, with dial and TLS excluded. Only a successful post-warm target exchange reports health and supplies selection RTT; setup and exchange failures update liveness/cooldown without a latency sample or ranking strike. Scans never retain one idle tunnel per node.
 
 See the [group selection design](./design/groups.md).
 

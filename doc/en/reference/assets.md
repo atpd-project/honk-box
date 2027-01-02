@@ -1,6 +1,6 @@
 # Assets configuration reference
 
-`assets` is the internal download-defaults model (`assets.route`, `assets.geodata.*`, `assets.ui.*`, `assets.subscription.*`): it sets download defaults for geodata, the external Clash dashboard, and subscriptions, plus the geodata update schedule and checksum verification. The example JSON configs (`config.json` / `config.min.json`) show no top-level `assets` key, so the JSON fragments below show the internal field names and nesting without claiming a top-level JSON path. Per-subscription values are set on `providers` entries (for example `user_agent`); dashboard and geodata download fields also exist as the legacy `experimental` aliases listed at the end of this page.
+`assets` is the internal download-defaults model (`assets.route`, `assets.geodata.*`, `assets.subscription.*`): it sets download defaults for geodata and subscriptions, plus the geodata update schedule and checksum verification. The example JSON configs (`config.json` / `config.min.json`) show no top-level `assets` key, so the JSON fragments below show the internal field names and nesting without claiming a top-level JSON path. Per-subscription values are set on `providers` entries (for example `user_agent`); geodata download fields also exist as the legacy `experimental` aliases listed at the end of this page.
 
 ```json
 {
@@ -12,9 +12,6 @@
     "auto_update": true,
     "cron": "0 3 * * *",
     "checksum": true
-  },
-  "ui": {
-    "url": "https://example.org/dashboard.zip"
   },
   "subscription": {
     "ua": "clash.meta",
@@ -35,15 +32,13 @@
 | `geodata.auto_update` | Omitted; `true` | Update the geodata files that routing or DNS loaded. See [`geodata.auto_update`](#geodataauto_update). |
 | `geodata.cron` | Omitted; `0 3 * * *` | Time of the automatic updates in the system's local time. See [`geodata.cron`](#geodatacron). |
 | `geodata.checksum` | Omitted; `true` | Verify each downloaded file against its published `.sha256sum`. See [`geodata.checksum`](#geodatachecksum). |
-| `ui.url` | Omitted; `https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip` | External dashboard ZIP source. See [`ui.url`](#uiurl). |
-| `ui.route` | Omitted; `assets.route` | Route for the external UI ZIP download. See [`ui.route`](#uiroute). |
 | `subscription.ua` | Omitted; `honk/<version>` | Default request User-Agent for subscription entries. |
 | `subscription.interval` | Omitted; `86400s` | Default periodic refresh interval. See [`subscription.interval`](#subscriptioninterval). |
 | `subscription.cache` | Omitted; `true` | Default per-entry body caching. See [`subscription.cache`](#subscriptioncache). |
 
 ### route
 
-Default route for the downloads this file configures: geodata, the external dashboard, and subscriptions.
+Default route for the downloads this file configures: geodata and subscriptions.
 
 - `routing` follows the routing rules.
 - `direct` connects directly.
@@ -143,24 +138,6 @@ If the first token does not match the file's SHA-256, or the request fails other
 }
 ```
 
-### ui.url
-
-External dashboard ZIP source. `HONK_UI_DOWNLOAD_URL` overrides it.
-
-A missing or empty configured external-UI directory triggers the download.
-
-```json
-{
-  "ui": {
-    "url": "https://example.org/dashboard.zip"
-  }
-}
-```
-
-### ui.route
-
-Route for the external UI ZIP download. It also accepts a node tag.
-
 ### subscription.ua
 
 Default request User-Agent for subscription entries.
@@ -196,11 +173,11 @@ With a state db, honk writes the configured geodata URLs, route, schedule and ch
 
 ## Precedence
 
-An entry's options override `assets.subscription` and `assets.route`. `geodata.route` and `ui.route` override `assets.route`. Built-in defaults apply only when neither the entry nor `assets` sets a value.
+An entry's options override `assets.subscription` and `assets.route`. `geodata.route` overrides `assets.route`. Built-in defaults apply only when neither the entry nor `assets` sets a value.
 
 See the [subscription reference](./subscription.md) for provider entry fields and the [API reference](./api.md#geodata-sources-and-automatic-updates) for stored geodata settings.
 
-An empty `geodata.route` or `ui.route` inherits `assets.route`. To send geodata through routing while other downloads use a group, set `routing` explicitly:
+An empty `geodata.route` inherits `assets.route`. To send geodata through routing while other downloads use a group, set `routing` explicitly:
 
 ```json
 {
@@ -213,7 +190,7 @@ An empty `geodata.route` or `ui.route` inherits `assets.route`. To send geodata 
 
 ## Restart and reload
 
-Changing any `assets.geodata` setting, or the resolved UI download URL or route, requires a restart. SIGHUP rejects it. Subscription defaults reload with the subscriptions that use them.
+Changing any `assets.geodata` setting requires a restart. SIGHUP rejects it. Subscription defaults reload with the subscriptions that use them.
 
 ## Time zone and schedule checks
 
@@ -240,8 +217,6 @@ The JSON loader accepts the following `experimental` fields as aliases. Each occ
 | `experimental.native_api.geosite_download_url` | `assets.geodata.geosite` |
 | `experimental.native_api.geoip_download_url` | `assets.geodata.geoip` |
 | `experimental.native_api.geodata_download_detour` | `assets.geodata.route` |
-| `experimental.clash_api.external_ui_download_url` | `assets.ui.url` |
-| `experimental.clash_api.external_ui_download_detour` | `assets.ui.route` |
 
 A nonempty legacy value together with the matching `assets` setting fails with `conflicting-assets-setting`; an empty legacy value does not conflict. A legacy route setting without a corresponding `assets` route can still override `assets.route`.
 

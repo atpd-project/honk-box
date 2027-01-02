@@ -106,7 +106,7 @@ When `advertise_exit_node` or `advertise_routes` is set, peers can send traffic 
 
 - **Tailnet ACLs**: honk enforces the packet filter from the coordination server (`MapResponse.PacketFilter` / `PacketFilters`) on every new inbound TCP connection and UDP flow. Until control sends a filter, inbound flows are denied.
 - **Routing rules**: a forwarded TCP connection is routed like other honk traffic: `route.rules`, `must`/`block`, groups and proxies apply, matched on destination (the peer's source address is not available to rules). Forwarded UDP is sent only when the rules choose `direct`; UDP routed to a proxy or group is dropped.
-- **Never forwarded**: loopback, unspecified, link-local, multicast/broadcast, IPv4-mapped IPv6 and honk's internal `fd00:686f:6e6b::/64`, whatever is advertised. Peers cannot reach the router's own loopback services, such as the Clash or Native API.
+- **Never forwarded**: loopback, unspecified, link-local, multicast/broadcast, IPv4-mapped IPv6 and honk's internal `fd00:686f:6e6b::/64`, whatever is advertised. Peers cannot reach the router's own loopback services, such as the Native API.
 - Traffic addressed to this node's own tailnet IP is not forwarded to host services.
 - Limits: 1024 concurrent forwarded TCP connections per instance; 512 UDP flows, idle-expired after 60 s in either direction.
 

@@ -41,7 +41,6 @@ mcp = ["honk-core/mcp", "honk-native-api/mcp"]
 acme = ["honk-core/acme"]
 
 [dependencies]
-honk-adapter.workspace = true
 honk-sing-api = { workspace = true, optional = true }
 honk-native-api.workspace = true
 honk-config.workspace = true

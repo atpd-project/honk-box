@@ -12,7 +12,7 @@ honk 將代理群組解析為葉節點出站，追蹤其健康狀態，並限制
 
 `SharedGroupManager = Arc<parking_lot::RwLock<Arc<GroupManager>>>`
 
-普通 reload 會建構一個完整的替代 `GroupManager`。它先透過 `migrate_selector_choices_from`，把 TCP 和 UDP Selector 裡仍然存在的成員身分分別遷過去，再安裝連線中斷、預熱和持久化回呼，最後切換內部 `Arc`。已刪除節點的選擇不會轉到同名的新節點上。原生 API 和 Clash API 的選擇寫入，以及管理器替換，都由同一個 `control/reload` owner 依序處理；寫入已被替換的管理器無法確認。因此讀取方看到的只會是完整的舊管理器或新管理器。
+普通 reload 會建構一個完整的替代 `GroupManager`。它先透過 `migrate_selector_choices_from`，把 TCP 和 UDP Selector 裡仍然存在的成員身分分別遷過去，再安裝連線中斷、預熱和持久化回呼，最後切換內部 `Arc`。已刪除節點的選擇不會轉到同名的新節點上。API 的選擇寫入，以及管理器替換，都由同一個 `control/reload` owner 依序處理；寫入已被替換的管理器無法確認。因此讀取方看到的只會是完整的舊管理器或新管理器。
 
 共用 reload 的正規化在 `control/reload/fingerprint.rs` 裡做。它依名稱保留設定群組的 UUID 和 `created_at`，插入、刪除、重排都不影響。改名即視為新群組，不繼承舊身分；程式化改名如果還帶著舊 UUID，也會重新生成。SIGHUP、明確啟用，以及 provider/runtime reload，包括 no-op 比較，都依這條規則處理，與原生觀測是否啟用無關。
 
@@ -40,7 +40,7 @@ UDP 在一般策略排序和 Score 比較前檢查組合後的路徑。一般節
 
 | 策略 | 執行時行為 |
 | --- | --- |
-| Selector | TCP 和 UDP 各維護一份選擇。健康過濾之前，依序尋找對應網路的執行時選擇、`group.default`，再找第一個成員；只有 tag 缺失或不是成員時才繼續往後找。沒有合格葉節點時，只執行顯式 `final` 或同葉 TCP 最後嘗試。原生 API 可寫 tcp、udp 或 both；Clash 寫 both，讀的是 TCP 投影。寫入 both 時一次驗證、原子發布。有效選擇依網路持久化。啟用 `interrupt_connections` 時，會關閉捕獲了該群組路徑的舊 transport owner，不只是刪掉 tracker。 |
+| Selector | TCP 和 UDP 各維護一份選擇。健康過濾之前，依序尋找對應網路的執行時選擇、`group.default`，再找第一個成員；只有 tag 缺失或不是成員時才繼續往後找。沒有合格葉節點時，只執行顯式 `final` 或同葉 TCP 最後嘗試。原生 API 可寫 tcp、udp 或 both；sing-box API 服務寫 both，顯示的是 TCP 選擇。寫入 both 時一次驗證、原子發布。有效選擇依網路持久化。啟用 `interrupt_connections` 時，會關閉捕獲了該群組路徑的舊 transport owner，不只是刪掉 tracker。 |
 | URLTest | 選擇最小的減半遞推移動平均，TCP 和 UDP 各存一份選擇，套用 tolerance 滯後，並在撥號和選擇查詢時 lazy 重算。真實選擇變化時可以呼叫 `InterruptCallback`。 |
 | LoadBalance | 依宣告順序輪流使用合格成員。每個群組的 TCP 和 UDP 各有一個獨立的 `AtomicUsize` 游標。輪轉從不呼叫 `InterruptCallback`。 |
 | Fallback | TCP 和 UDP 各自固定為宣告順序裡的第一個合格成員。該成員死亡前一直固定；更靠前的成員恢復也不會觸發 failback。 |
@@ -137,7 +137,7 @@ Score 狀態隨 manager 初始化，證據條目視需要填入，由 mutex 保�
 
 同一判定器識別可用性與回應證據缺口，安排下一次預算內真實流量驗證，並生成唯讀 API 摘要。精確目標檢視不會把共同目標或探測證據標為 `targetResponse`；HEAD/QUIC 成功最多支援其目前設定測量 cohort，不證明業務目標可用或持續頻寬。`nextBusinessFlow` 表示未來真實工作需求，不是已預留或已派送 I/O；`question` 與 `waitReason` 區分證據問題，以及預算、在途、可比流量和退避等待。缺少傳輸證據不產生問題或工作：分方向 goodput 等待真實負載，不在背景測速，也不複製使用者請求。聚合讀取檢查已保留 IPv4/IPv6 預算的等待狀態，不建立或花費作用域。
 
-業務比較支援保留 60 秒邊界，設定探測比較採用上述隨週期調整的保留視窗與最近支援邊界。業務失敗與提交 reload 撤銷近期可用性，但不清空長期可靠度。API 讀取即時重算有效性，不推進取樣或計數；已授權 Apply 利用既有有界歷史記錄臨時、可用與驗證選擇。詳見 [API 語意](../reference/api.md#score-驗證資訊)。
+業務比較支援保留 60 秒邊界，設定探測比較採用上述隨週期調整的保留視窗與最近支援邊界。業務失敗與提交 reload 撤銷近期可用性，但不清空長期可靠度。API 讀取即時重算有效性，不推進取樣或計數；已授權 Apply 利用既有有界歷史記錄臨時、可用與驗證選擇。
 
 每個 Score 群組／網路只擁有一個已提交的服務候選池，所有父群組入口與 target 共用。普通首次選擇、失敗逃逸、恢復、晉升和可選試用都從池內選擇，勝者不再額外佔用一個名額。冷啟動把普通首選納入已排名名額，更新排名時先考慮普通資格，再比較 utility 與探測平局，避免未合格成員擠掉唯一可用服務。容量 k 仍隨真實業務變化：原始開始數依五分鐘半衰期衰減，再換算到 30 分鐘證據半衰期；在 `q = 16` 下賺得的可選開始額度，一半用於讓每個挑戰者保持四個有效完成。記換算後需求為 D，則 k = 1 + ⌊D/128⌋；超過四個唯一候選的檢視下限為 3，上限為 min(25, ⌈√n⌉ + 1)，45 個候選時為 8。更小的群組只使用實際可用成員。檢視大於 k 時，從這 k 個名額中保留一個十分鐘輪轉位置。輪轉成員被選為普通服務勝者時，與一個已排名成員交換位置，成員集合不變，被換出的成員獲得新的輪轉週期；不能僅因輪轉到期就驅逐該服務勝者。該上限集中工作，但不保證足夠的可比流量或全域最佳選擇。
 
@@ -159,9 +159,9 @@ Score 狀態隨 manager 初始化，證據條目視需要填入，由 mutex 保�
 
 適用失敗、提交 reload 或至少 60 秒的進展間隔會重置 cohort。一個恢復接收的 reporter 不能復活四份舊信用；存續 reporter 可在失敗／reload 與 incarnation 邊界內各貢獻真正新增的 RX。終態與活躍回報共用去重，只依實際 RX 時間補發合格進展，不能使用清理時間或跨越已過期視窗。中性取消保留事實 RX 而不增加成功。可用性本身不授予冷啟動資格；只有真正失敗 cohort 的四個新 reporter 才能取得上述恢復 lease。資格和恢復缺口仍獨立於比較支援接受有界試用。
 
-一次已授權的多候選 rank 只增加一個最終原因：`coldExplore`、`periodicExplore`、`incumbentIneligible`、`freshFailureBypass`、`insufficientEvidenceHeld`、`directionalTradeoffHeld`、`incumbentHeld`、`reliabilityWinner` 或 `performanceWinner`。`insufficientEvidenceHeld` 表示沒有挑戰者獲得晉升，且普通 utility 贏家缺少合格的共同效能比較，並不表示沒有可靠度歷史。`directionalTradeoffHeld` 表示無挑戰者晉升時，存在已知方向一升一降的權衡。`ordinarySwitch` 獨立統計同一 `(group, network, family, target)` 歷史中的普通已提交 A→B 變更，不含首次選擇和試用；`switchFlap` 是其中八次普通選擇內返回前一贏家的子集。`deadFiltered`、`failStreakExcluded`、`exploreBackedOff` 累計受影響候選，不是失敗連線數。歷史仍是 4,096 筆 LRU，缺失／淘汰歷史不能證明發生了切換。Peek、proxy/stat 讀取、單例旁路和最後嘗試不增加這些原因計數。經認證的 `/stats.score` 匯出固定群組／網路原因、驗證和預算欄位，以及證據快取總量，不匯出 scorer 私有節點／目標／cell 身分。試用結果與耗時／setup 成本計數描述實際觀測工作，不表示反事實額外失敗或因果額外開銷。
+一次已授權的多候選 rank 只增加一個最終原因：`coldExplore`、`periodicExplore`、`incumbentIneligible`、`freshFailureBypass`、`insufficientEvidenceHeld`、`directionalTradeoffHeld`、`incumbentHeld`、`reliabilityWinner` 或 `performanceWinner`。`insufficientEvidenceHeld` 表示沒有挑戰者獲得晉升，且普通 utility 贏家缺少合格的共同效能比較，並不表示沒有可靠度歷史。`directionalTradeoffHeld` 表示無挑戰者晉升時，存在已知方向一升一降的權衡。`ordinarySwitch` 獨立統計同一 `(group, network, family, target)` 歷史中的普通已提交 A→B 變更，不含首次選擇和試用；`switchFlap` 是其中八次普通選擇內返回前一贏家的子集。`deadFiltered`、`failStreakExcluded`、`exploreBackedOff` 累計受影響候選，不是失敗連線數。歷史仍是 4,096 筆 LRU，缺失／淘汰歷史不能證明發生了切換。Peek、proxy/stat 讀取、單例旁路和最後嘗試不增加這些原因計數。沒有 API 回報這些計數器。試用結果與耗時／setup 成本計數描述實際觀測工作，不表示反事實額外失敗或因果額外開銷。
 
-Clash 將 Score 群組表示為 `type: "url_test"`，在 `now` 中報告目前聚合 TCP 勝者，並拒絕 `PUT /proxies/{name}`。
+sing-box API 服務把 Score 群組顯示為 URLTest 群組，選中項為目前聚合 TCP 勝者，並拒絕選擇成員。
 
 ### URLTest 排名與滯後
 
@@ -201,7 +201,7 @@ Score 歸屬。普通成員/展示清單不包含 final 邊；健康註冊、預
 可用的普通 IPv4 代理路徑，再執行 final，業務目標位址族不變。缺失或成環的
 final 仍然拒絕；這裡不重試傳輸錯誤或終態 packet rejection。
 
-Selector 在候選展開和健康過濾前繫結具體節點或子群組成員；依名稱設定的預設選擇和 Clash 寫入在節點 tag 重複時，依宣告順序繫結第一個匹配的 `NodeId`；原生成員 ID 可選擇特定直接成員。服務選擇只對已選子群組執行 Apply，再檢查父群組健康條件；不預覽未選兄弟，也不要求子群組已提交的 Peek 必須先成功。TCP 與 UDP 的已選路徑不可用時，都只能透過其明確設定的 final 繼續選擇。候選保留來源子群組的引用，不再根據顯示 tag 反查身分。選中的自動策略子群組仍可在自己的成員範圍內選擇其他葉節點。唯一 TCP 葉節點的最後嘗試遍歷也遵守每一級 Selector 選擇，而顯式延遲測試仍可檢查全部成員以發現恢復。
+Selector 在候選展開和健康過濾前繫結具體節點或子群組成員；依名稱設定的預設選擇和依名稱進行的選擇在節點 tag 重複時，依宣告順序繫結第一個匹配的 `NodeId`；原生成員 ID 可選擇特定直接成員。服務選擇只對已選子群組執行 Apply，再檢查父群組健康條件；不預覽未選兄弟，也不要求子群組已提交的 Peek 必須先成功。TCP 與 UDP 的已選路徑不可用時，都只能透過其明確設定的 final 繼續選擇。候選保留來源子群組的引用，不再根據顯示 tag 反查身分。選中的自動策略子群組仍可在自己的成員範圍內選擇其他葉節點。唯一 TCP 葉節點的最後嘗試遍歷也遵守每一級 Selector 選擇，而顯式延遲測試仍可檢查全部成員以發現恢復。
 
 展示和 API 輸出仍使用成員 tag；即使實體撥號落到更深的葉節點，實際選擇也會單獨保留具體節點或子群組身分：
 
@@ -252,7 +252,7 @@ Selector 在候選展開和健康過濾前繫結具體節點或子群組成員�
 
 每個節點最近一次真實 TCP 延遲樣本每 60 秒寫入狀態資料庫；啟動時只恢復不超過 24 小時的樣本。存活性不從快取恢復。合成的 10 秒佔位樣本帶標記，不出現在歷史裡，不進入移動平均，也不會當作最近真實樣本持久化。選擇降級由失敗 strike 計數負責，與佔位樣本無關。
 
-- `src/alive/` API 包括 `register_node`、`notify_check_*`、`report_*_traffic` 和 `record_dial_failure`。群組表和 `(member tag, check_url)` 狀態仍以名稱為 key，因為群組沒有 NodeId、成員可能是子群組，即 sing-box RealTag。`mod.rs` 負責狀態、閾值、registry 和 eBPF 連通性推送回呼。`probe.rs` 負責 HTTP/raw-connect 的 `probe_node`，以及經 `dial_udp_transport` 的 DNS `probe_node_udp` 測量。`runner.rs` 負責健康檢查的 admission、取消和排空，並行探測週期，以及週期、恢復、緊急三種探測迴圈。`collection.rs` 負責 `DialerCollection` 的延遲、移動平均和撥號失敗追蹤。`latencies.rs` 用操作複雜度 O(1)、容量 10 的環狀緩衝區，測量的 `SystemTime` 提供真實的 Clash 歷史記錄時間。`last_real_sample()` 會排除合成條目，以免儀表板顯示虛構的 10000 ms。
+- `src/alive/` API 包括 `register_node`、`notify_check_*`、`report_*_traffic` 和 `record_dial_failure`。群組表和 `(member tag, check_url)` 狀態仍以名稱為 key，因為群組沒有 NodeId、成員可能是子群組，即 sing-box RealTag。`mod.rs` 負責狀態、閾值、registry 和 eBPF 連通性推送回呼。`probe.rs` 負責 HTTP/raw-connect 的 `probe_node`，以及經 `dial_udp_transport` 的 DNS `probe_node_udp` 測量。`runner.rs` 負責健康檢查的 admission、取消和排空，並行探測週期，以及週期、恢復、緊急三種探測迴圈。`collection.rs` 負責 `DialerCollection` 的延遲、移動平均和撥號失敗追蹤。`latencies.rs` 用操作複雜度 O(1)、容量 10 的環狀緩衝區，測量的 `SystemTime` 提供真實的歷史記錄時間。`last_real_sample()` 會排除合成條目，以免儀表板顯示虛構的 10000 ms。
 
 `honk-outbound/src/urltest.rs` 負責 HTTP 請求建構和測量，URL 解釋委託給
 `honk-config::check` 的規範解碼器。core 和 generation URLTest 還共享顯式的冷
