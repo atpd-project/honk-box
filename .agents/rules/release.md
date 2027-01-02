@@ -31,13 +31,9 @@ The independent weekly `fuzz` job uses the nightly channel from `crates/honk-ebp
 
 `.github/workflows/release.yml` runs on `v*` tags and by hand with `release_tag`; [Release process](#release-process-standing-convention) describes it.
 
-`.github/workflows/docker.yml` runs when a `v*` release is published (`published`, including prereleases published from drafts), not on the tag: drafts stay private and the `Dockerfile` downloads the published archives. It builds linux/amd64 and linux/arm64 without emulation (downloads run on the build platform; the target stage only copies) and pushes `ghcr.io/daeuniverse/honk:<version>`, plus `latest` for formal releases only, logging in with the workflow's `GITHUB_TOKEN` (`packages: write`); the `org.opencontainers.image.source` label links the package to this repository. Docker Hub is not used for now. `workflow_dispatch` takes a published version and builds without pushing unless `push` is set; it never moves `latest`.
+No workflow builds or publishes a honk-box container image. The root `Dockerfile` repackages a published release by hand (`deployment.md`).
 
-A new GHCR package starts private. After the first publication, an organization owner opens the package settings (https://github.com/orgs/daeuniverse/packages/container/honk/settings) and sets its visibility to public, so `docker pull` works without a login; until then only organization members can pull. A successful local build does not verify publication.
-
-Before upload, every matrix entry (`x86_64`/`aarch64`, gnu/musl, both allocators) extracts its tarball to a temp dir and runs `honk-core --version` natively (loader and early startup only, not config or datapath). Manual release runs keep the same checks; publication stays restricted to `v*` and `debug.*` tag refs.
-
-Every publication, formal or Debug, also uploads one `SHA256SUMS` covering all published archives and records a build-provenance attestation for each archive, checked with `gh attestation verify <archive> -R daeuniverse/honk`. The publication job alone holds `id-token: write` and `attestations: write` for that, next to `contents: write`.
+Before publishing, `release.yml` checks that the archives open, that the `.deb` files have the expected contents and metadata, and that the Linux musl binaries are static. Every release also carries one `SHA256SUMS` and an SPDX SBOM. Its files have a build-provenance attestation, checked with `gh attestation verify <file> -R atpd-project/honk-box`. Only the publication job holds `contents: write`, `id-token: write` and `attestations: write`.
 
 ### Temporary and ablation runs
 
@@ -56,15 +52,6 @@ Every publication, formal or Debug, also uploads one `SHA256SUMS` covering all p
   ```
 
 - A workflow that still has runs stays in the Actions list. `gh workflow disable <id>` stops it without touching them.
-
-### Debug releases
-
-- Push a source tag such as `debug.2026.9.19.score.1`; the trigger accepts `debug.*` without prescribing a date or component format. It runs the same tests and sixteen release-profile builds as formal tags.
-- Each source tag gets its own release, titled with the tag, at `/releases/tag/<tag>`. Earlier Debug releases are never moved or overwritten. Every Debug release is a prerelease with `make_latest: false`; notes identify the source tag, commit and workflow run.
-- After the tag release, the workflow force-moves `refs/tags/debug` to the same commit and updates the release titled `Debug` at `/releases/tag/debug` with the same tarballs, so that page and `/releases/download/debug/<asset>` always serve the newest published build. Assets the new build does not have are deleted. Downstream pins name the per-tag release, not `debug`. Updating `debug` cannot retrigger `debug.*`.
-- After publishing, the workflow keeps the release it just published plus the nine newest other per-tag Debug releases and deletes the rest; `.github/ci/release-prune.sh` selects that set and `.github/ci/test-release-prune.sh` covers it. Their source tags remain, so `git` can still check them out, but downloads from an older per-tag release stop working; downstream pins should follow the newest Debug tags.
-- A pending intermediate run may be superseded by a newer tag. Publication is not transactional: a failed update can leave the tag, notes and assets inconsistent until the release job is re-run.
-- All Debug workflows share a concurrency group with `cancel-in-progress: false`, so a new push does not interrupt a running publication. `contents: write` stays confined to the publication job; formal `v*` publication remains independent.
 
 ### Release process (standing convention)
 
