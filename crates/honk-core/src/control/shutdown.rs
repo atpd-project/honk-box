@@ -17,7 +17,7 @@ impl ControlPlane {
         if let Err(error) = runtime.finish_pending_drain().await {
             error!(%error, "failed to drain NFQUEUE after startup failure");
         }
-        self.pending_udp_verdicts = None;
+        self.datapath.pending_udp_verdicts = None;
     }
 
     /// Stop the retained DNS/persistence owners and clean up backend state.
@@ -50,7 +50,7 @@ impl ControlPlane {
             }
         }
         info!("shutdown: cleaning up eBPF backend");
-        let backend = self.ebpf.write().await.cleanup().await;
+        let backend = self.datapath.ebpf.write().await.cleanup().await;
         state_tick?;
         backend?;
         info!("Control plane stopped");

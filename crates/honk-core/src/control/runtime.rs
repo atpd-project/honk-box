@@ -343,7 +343,7 @@ impl ControlPlane {
             %error,
             "NFQUEUE startup failed before datapath admission; disabling staging for this process"
         );
-        self.pending_udp_verdicts = None;
+        self.datapath.pending_udp_verdicts = None;
         self.startup_downgrades.record_nfqueue_unavailable();
         let mut config = self.core.state.config.write().await;
         disable_nfqueue_for_startup(Arc::make_mut(&mut config), enabled);
@@ -405,7 +405,7 @@ impl ControlPlane {
         match command {
             ControlCommand::SetRuntimeMode { request, reply } => {
                 let _reload = self.core.reload_lock.lock().await;
-                let result = if self.datapath_flags.is_none() {
+                let result = if self.datapath.datapath_flags.is_none() {
                     Err(super::client::ControlError::Unavailable)
                 } else {
                     let view = self.core.view();
@@ -689,12 +689,12 @@ impl ControlPlane {
             dns_resolver: Arc::clone(&self.dns_resolver),
             group_manager: self.core.state.group_manager.clone(),
             stats: self.core.stats.clone(),
-            ebpf: self.ebpf.clone(),
+            ebpf: self.datapath.ebpf.clone(),
             active_routing_plan: self.active_routing_plan.clone(),
             s1_slot_fences: Arc::clone(&self.s1_slot_fences),
             udp_pool: self.udp_pool.clone(),
             #[cfg(feature = "ebpf")]
-            pending_udp_verdicts: self.pending_udp_verdicts.clone(),
+            pending_udp_verdicts: self.datapath.pending_udp_verdicts.clone(),
             tcp_sniff_neg_cache: self.tcp_sniff_neg_cache.clone(),
             sniffer_pool: self.sniffer_pool.clone(),
             dns_controller: self.dns_controller.clone(),

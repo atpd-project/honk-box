@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for ci/check-arch-limits.py (counting, test exclusions, file limits, edge ratchets)."""
+"""Unit tests for ci/check-arch-limits.py (counting, test exclusions, file limits, edge and field ratchets)."""
 
 from __future__ import annotations
 
@@ -272,6 +272,29 @@ let _ = honk_outbound::real_two::D;
         assert len(errors) == 1 and "2 > ceiling 1" in errors[0], errors
 
 
+def test_control_plane_field_ceiling_counts_cfg_fields_and_fails_closed() -> None:
+    sample = """
+pub struct ControlPlane {
+    pub(crate) core: Arc<Core>,
+    /// not_a_field: text
+    r#type: DnsState,
+    #[cfg(test)]
+    hook: Option<
+        Box<dyn Fn()>,
+    >,
+}
+pub struct Other {
+    ignored: u8,
+}
+"""
+    assert MOD.check_control_plane_fields(sample, 3) == (3, [])
+    count, errors = MOD.check_control_plane_fields(sample, 2)
+    assert count == 3 and "3 top-level fields > ceiling 2" in errors[0], errors
+    for broken in ("pub struct Renamed {\n    a: u8,\n}\n", "pub struct ControlPlane {\n}\n"):
+        _, errors = MOD.check_control_plane_fields(broken, 3)
+        assert len(errors) == 1 and "cannot count" in errors[0], errors
+
+
 def main() -> int:
     test_strip_comments_strings_and_chars()
     test_strip_test_gated_items_keeps_following_prod_code()
@@ -280,6 +303,7 @@ def main() -> int:
     test_file_size_check_fails_on_oversized_file_growth_and_stale_exception()
     test_ratchet_counts_prod_only_and_fails_above_ceiling()
     test_reverse_dep_edge_ratchet_counts_prod_only_and_fails_above_ceiling()
+    test_control_plane_field_ceiling_counts_cfg_fields_and_fails_closed()
     print("check-arch-limits tests: ok")
     return 0
 

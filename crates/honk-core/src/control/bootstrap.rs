@@ -378,7 +378,17 @@ impl ControlPlane {
                 effective: effective_log_file,
             },
             startup_downgrades: StartupDowngrades::default(),
-            ebpf: ebpf_arc,
+            datapath: DatapathState {
+                ebpf: ebpf_arc,
+                datapath_flags: None,
+                #[cfg(feature = "ebpf")]
+                pending_udp_verdicts: None,
+                #[cfg(feature = "ebpf")]
+                nfqueue_prebind: None,
+                datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                #[cfg(feature = "ebpf")]
+                iface_watcher: None,
+            },
             dns_controller,
             dns_resolver,
             drain_tracker: Arc::new(DrainTracker::new()),
@@ -412,12 +422,6 @@ impl ControlPlane {
             selector_warm_ids: Default::default(),
             selector_bare_warm: Default::default(),
             mode_state_initialized: false,
-            datapath_flags: None,
-            #[cfg(feature = "ebpf")]
-            pending_udp_verdicts: None,
-            #[cfg(feature = "ebpf")]
-            nfqueue_prebind: None,
-            datapath_healthy: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             configuration: None,
             native_owner: None,
             shutdown_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -432,8 +436,6 @@ impl ControlPlane {
             pre_dns_publication_hook: parking_lot::Mutex::new(None),
             #[cfg(any(test, feature = "test_support"))]
             publication_pause: parking_lot::Mutex::new(None),
-            #[cfg(feature = "ebpf")]
-            iface_watcher: None,
             vpn_watcher: None,
         };
         install_interrupt_callback(
@@ -518,7 +520,11 @@ impl ControlPlane {
                 &trace_config,
                 &plan,
             ) {
-                self.ebpf.write().await.bind_kernel_trace_dictionary(dict);
+                self.datapath
+                    .ebpf
+                    .write()
+                    .await
+                    .bind_kernel_trace_dictionary(dict);
             }
         }
         provider

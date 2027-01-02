@@ -189,7 +189,13 @@ impl ControlPlane {
         authorizations: Option<&mut honk_provider::subscription::SubscriptionAuthorizations>,
         sources: Option<&crate::configuration::SourceUpdate>,
     ) -> Result<ReloadOutcome, honk_config::error::DetailedConfigError> {
-        if let Err(error) = self.ebpf.read().await.validate_runtime_config(&new_config) {
+        if let Err(error) = self
+            .datapath
+            .ebpf
+            .read()
+            .await
+            .validate_runtime_config(&new_config)
+        {
             warn!(%error, "reload rejected: unsupported datapath configuration");
             return Ok(ReloadOutcome::Rejected);
         }
@@ -340,9 +346,9 @@ impl ControlPlane {
                 {
                     return Ok(ReloadOutcome::Rejected);
                 }
-                if replaces_sources && let Some(flags) = &self.datapath_flags {
+                if replaces_sources && let Some(flags) = &self.datapath.datapath_flags {
                     let mut mode = flags.publication().await;
-                    let mut backend = self.ebpf.write().await;
+                    let mut backend = self.datapath.ebpf.write().await;
                     if let Err(error) = mode.reset_for_activation(backend.as_mut()) {
                         warn!(%error, "reload rejected: runtime mode reset failed");
                         return Ok(ReloadOutcome::Rejected);
@@ -666,7 +672,7 @@ impl ControlPlane {
             None => None,
         });
         let route_count = new_router.route_count();
-        let datapath_flags = if let Some(handle) = self.datapath_flags.clone() {
+        let datapath_flags = if let Some(handle) = self.datapath.datapath_flags.clone() {
             handle
         } else {
             if current_config.ebpf_inbound().nfqueue_enable
@@ -677,7 +683,8 @@ impl ControlPlane {
                 return Ok(ReloadOutcome::Rejected);
             }
             let mode_state = self.mode_state_handle();
-            let handle = crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.ebpf), mode_state);
+            let handle =
+                crate::mode::DatapathFlagsHandle::new(Arc::clone(&self.datapath.ebpf), mode_state);
             if let Err(error) = handle
                 .initialize(
                     false,
@@ -693,9 +700,13 @@ impl ControlPlane {
             handle
         };
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::FenceNfqueue,
+            );
         if let Err(error) = datapath_flags.fence_nfqueue().await {
             error!(error = %format_args!("{error:#}"), "failed to fence NFQUEUE before reload");
             self.close_and_drain_pending_udp_admission().await;
@@ -706,7 +717,7 @@ impl ControlPlane {
         }
         drain.start_rejecting();
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
         if !self.udp_pool.cancel_initializers_and_wait().await {
@@ -717,7 +728,7 @@ impl ControlPlane {
             return Ok(ReloadOutcome::Rejected);
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref()
             && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
                 .await
                 .is_err()
@@ -746,7 +757,7 @@ impl ControlPlane {
             } else {
                 None
             };
-            let mut ebpf = self.ebpf.write().await;
+            let mut ebpf = self.datapath.ebpf.write().await;
             let projection_publication = self.dns_controller.prepare_projection_publication();
             let mut group_guard = self.core.state.group_manager.write();
             let mut outbound_guard = self.outbound_id_map.write();
@@ -827,7 +838,8 @@ impl ControlPlane {
                                     %restore_error,
                                     "Routing publication rejected but health restoration failed"
                                 );
-                                self.datapath_healthy
+                                self.datapath
+                                    .datapath_healthy
                                     .store(false, std::sync::atomic::Ordering::Release);
                                 self.drain_tracker.start_rejecting();
                                 drain.start_rejecting();
@@ -1086,7 +1098,8 @@ impl ControlPlane {
             warn!(code, %message, "BoxRuntime reload committed with degradation");
         }
         if mode_reset_failed {
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
             self.drain_tracker.start_rejecting();
@@ -1096,13 +1109,18 @@ impl ControlPlane {
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+            );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, message = "failed to reopen NFQUEUE after reload");
             self.close_and_drain_pending_udp_admission().await;
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
             self.drain_tracker.start_rejecting();
@@ -1121,7 +1139,8 @@ impl ControlPlane {
 
         // A completed slow path has republished everything a latch could
         // have torn; re-arm.
-        self.datapath_healthy
+        self.datapath
+            .datapath_healthy
             .store(true, std::sync::atomic::Ordering::Release);
         self.stop_reload_rejection_if_healthy(drain);
         honk_platform::reclaim_heap_pages();
@@ -1148,13 +1167,18 @@ impl ControlPlane {
         }
         self.open_pending_udp_admission();
         #[cfg(test)]
-        self.ebpf.write().await.mark_datapath_flags_write_origin(
-            honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
-        );
+        self.datapath
+            .ebpf
+            .write()
+            .await
+            .mark_datapath_flags_write_origin(
+                honk_ebpf_runtime::ebpf::DatapathFlagsWriteOrigin::ReopenNfqueue,
+            );
         if let Err(error) = datapath_flags.reopen_nfqueue().await {
             error!(%error, "failed to reopen NFQUEUE after rejected reload");
             self.close_and_drain_pending_udp_admission().await;
-            self.datapath_healthy
+            self.datapath
+                .datapath_healthy
                 .store(false, std::sync::atomic::Ordering::Release);
             drain.start_rejecting();
             self.drain_tracker.start_rejecting();
@@ -1165,21 +1189,21 @@ impl ControlPlane {
 
     fn open_pending_udp_admission(&self) {
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.open_admission();
         }
     }
 
     async fn close_and_drain_pending_udp_admission(&self) {
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref() {
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref() {
             pending.cancel_all().await;
         }
         if !self.udp_pool.cancel_initializers_and_wait().await {
             warn!("UDP initializers did not drain during admission teardown");
         }
         #[cfg(feature = "ebpf")]
-        if let Some(pending) = self.pending_udp_verdicts.as_ref()
+        if let Some(pending) = self.datapath.pending_udp_verdicts.as_ref()
             && tokio::time::timeout(PENDING_UDP_VERDICT_DRAIN_TIMEOUT, pending.wait_empty())
                 .await
                 .is_err()
